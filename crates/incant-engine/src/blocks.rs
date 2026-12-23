@@ -2,7 +2,7 @@
 
 use crate::session::token_number;
 use crate::wire::Frame;
-use incant_core::markdown::{Align, Block, BlockKind, IMAGE, LINK, Markdown, Span, Task};
+use incant_core::markdown::{Align, Block, BlockKind, Content, IMAGE, LINK, Markdown, Run, Span, Task};
 use incant_core::syntax::{Grammar, Language};
 use incant_core::text::Text;
 use std::ops::Range;
@@ -12,36 +12,40 @@ pub fn blocks(request: usize, text: &Text, language: &Language, lines: Range<usi
     if language.grammar != Grammar::Markdown {
         return Err("this document is not Markdown".to_owned());
     }
-    let read = Markdown::read(text, lines).ok_or("the document is too long for a rendered view")?;
+    let mut read = Markdown::read(text, lines).ok_or("the document is too long for a rendered view")?;
     let mut frame = Frame::new(request, 7);
-    frame.number(read.targets.len());
-    read.targets.iter().for_each(|target| frame.text(target));
     frame.number(read.blocks.len());
-    read.blocks.iter().for_each(|block| write_block(&mut frame, &read, block));
+    let mut content = Content::default();
+    for i in 0..read.blocks.len() {
+        read.content(i, &mut content);
+        write_block(&mut frame, &read.blocks[i], &content);
+    }
+    frame.number(read.targets.iter().len());
+    read.targets.iter().for_each(|target| frame.text(target));
     Ok(frame)
 }
 
-fn write_block(frame: &mut Frame, read: &Markdown, block: &Block) {
+fn write_block(frame: &mut Frame, block: &Block, content: &Content) {
     frame.byte(match block.kind {
+        BlockKind::Paragraph if content.is_image() => 7,
         BlockKind::Paragraph => 0,
         BlockKind::Heading(_) => 1,
         BlockKind::Quote => 2,
         BlockKind::Item { .. } => 3,
-        BlockKind::Code { .. } => 4,
-        BlockKind::Table { .. } => 5,
+        BlockKind::Code(_) => 4,
+        BlockKind::Table => 5,
         BlockKind::Rule => 6,
-        BlockKind::Image => 7,
-        BlockKind::FrontMatter { .. } => 8,
+        BlockKind::FrontMatter(_) => 8,
     });
     frame.byte(block.depth);
     frame.number(block.first as usize);
     frame.number(block.last as usize);
     match block.kind {
         BlockKind::Quote | BlockKind::Rule => {}
-        BlockKind::Paragraph | BlockKind::Image => write_runs(frame, read, block.parts),
+        BlockKind::Paragraph => write_runs(frame, content, &content.runs),
         BlockKind::Heading(level) => {
             frame.byte(level);
-            write_runs(frame, read, block.parts);
+            write_runs(frame, content, &content.runs);
         }
         BlockKind::Item { numbered, number, task } => {
             frame.byte(u8::from(numbered));
@@ -52,23 +56,23 @@ fn write_block(frame: &mut Frame, read: &Markdown, block: &Block) {
                 Task::Done => 2,
             });
         }
-        BlockKind::Code { language, line } | BlockKind::FrontMatter { language, line } => {
-            frame.text(read.text_of(language));
+        BlockKind::Code(line) | BlockKind::FrontMatter(line) => {
+            frame.text(content.text_of(content.language));
             frame.number(line as usize);
-            frame.number(block.parts.range().len());
-            for line in &read.lines[block.parts.range()] {
-                frame.text(read.text_of(line.text));
+            frame.number(content.lines.len());
+            for line in &content.lines {
+                frame.text(content.text_of(line.text));
                 frame.number(line.tokens.range().len());
-                for token in &read.tokens[line.tokens.range()] {
+                for token in &content.tokens[line.tokens.range()] {
                     frame.number(token.start as usize);
                     frame.number(token.end as usize);
                     frame.byte(token_number(token.kind));
                 }
             }
         }
-        BlockKind::Table { columns } => {
-            frame.number(columns.range().len());
-            for column in &read.columns[columns.range()] {
+        BlockKind::Table => {
+            frame.number(content.columns.len());
+            for column in &content.columns {
                 frame.byte(match column {
                     Align::None => 0,
                     Align::Left => 1,
@@ -76,20 +80,21 @@ fn write_block(frame: &mut Frame, read: &Markdown, block: &Block) {
                     Align::Right => 3,
                 });
             }
-            frame.number(block.parts.range().len());
-            for row in &read.rows[block.parts.range()] {
+            frame.number(content.rows.len());
+            for row in &content.rows {
                 frame.number(row.range().len());
-                read.cells[row.range()].iter().for_each(|&cell| write_runs(frame, read, cell));
+                let runs = |cell: &Span| &content.runs[cell.range()];
+                content.cells[row.range()].iter().for_each(|cell| write_runs(frame, content, runs(cell)));
             }
         }
     }
 }
 
-fn write_runs(frame: &mut Frame, read: &Markdown, runs: Span) {
-    frame.number(runs.range().len());
-    for run in &read.runs[runs.range()] {
+fn write_runs(frame: &mut Frame, content: &Content, runs: &[Run]) {
+    frame.number(runs.len());
+    for run in runs {
         frame.byte(run.style);
-        frame.text(read.text_of(run.text));
+        frame.text(content.text_of(run.text));
         if run.style & LINK != 0 {
             frame.number(run.link as usize);
         }

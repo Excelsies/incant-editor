@@ -33,19 +33,22 @@ one
 three\
 four<br>five<BR />six
 
+<br>
+
     code
 -->
 0-3 paragraph | one two⏎three⏎four⏎five⏎six
-5-5 code from 5 | 
+5-5 paragraph | ⏎
+7-7 code from 7 | 
 > code
 
 === emphasis
 *a* _b_ **c** __d__ ***e*** ~~f~~ ~g~ `h`
 snake_case_name 2*3*4 * no * **no ** a**b**c "*q*"
 *a **b** c* **a *b*** *a*b *(**x**)*
-**a*b** ~~~no~~~ \*no\* ****x****
+**a*b** ~~~no~~~ \*no\* ****x**** ~~a~ ~b~~
 -->
-0-3 paragraph | ⟦emphasis|a⟧ ⟦emphasis|b⟧ ⟦strong|c⟧ ⟦strong|d⟧ ⟦strong emphasis|e⟧ ⟦strike|f⟧ ⟦strike|g⟧ ⟦code|h⟧ snake_case_name 2⟦emphasis|3⟧4 * no * ⟦strong|no ** a⟧b**c "⟦emphasis|q⟧" ⟦emphasis|a ⟧⟦strong emphasis|b⟧⟦emphasis| c⟧ ⟦strong|a ⟧⟦strong emphasis|b⟧ ⟦emphasis|a⟧b ⟦emphasis|(⟧⟦strong emphasis|x⟧⟦emphasis|)⟧ ⟦strong|a*b⟧ ~~~no~~~ *no* ⟦strong|x⟧
+0-3 paragraph | ⟦emphasis|a⟧ ⟦emphasis|b⟧ ⟦strong|c⟧ ⟦strong|d⟧ ⟦strong emphasis|e⟧ ⟦strike|f⟧ ⟦strike|g⟧ ⟦code|h⟧ snake_case_name 2⟦emphasis|3⟧4 * no * ⟦strong|no ** a⟧b**c "⟦emphasis|q⟧" ⟦emphasis|a ⟧⟦strong emphasis|b⟧⟦emphasis| c⟧ ⟦strong|a ⟧⟦strong emphasis|b⟧ ⟦emphasis|a⟧b ⟦emphasis|(⟧⟦strong emphasis|x⟧⟦emphasis|)⟧ ⟦strong|a*b⟧ ~~~no~~~ *no* ⟦strong|x⟧ ⟦strike|a~ ~b⟧
 
 === marks beside letters of other scripts and symbols
 **強調**です **「a」**b *é*x “*q*”
@@ -60,9 +63,9 @@ b` `c **d**` *e`*`f* `open
 
 === links
 [a](b) [c *d*](<e f> "title") [](g) [h](i(j)k 'l') [m]( n
-) [o] (p) [q](r s) [t](\)&amp;u) [[v](w)](x)
+) [o] (p) [q](r s) [t](\)&amp;u) [[v](w)](x) [y](z)
 -->
-0-1 paragraph | ⟦link b|a⟧ ⟦link e f|c ⟧⟦emphasis link e f|d⟧  ⟦link i(j)k|h⟧ ⟦link n|m⟧ [o] (p) [q](r s) ⟦link )&u|t⟧ [⟦link w|v⟧](x)
+0-1 paragraph | ⟦link b|a⟧ ⟦link e f|c ⟧⟦emphasis link e f|d⟧  ⟦link i(j)k|h⟧ ⟦link n|m⟧ [o] (p) [q](r s) ⟦link )&u|t⟧ [⟦link w|v⟧](x) ⟦link z|y⟧
 
 === links defined elsewhere
 [Full][the  REF] [ref][] [Ref] ![ref] [ref]: [none][no] [ref](x) [ẞ]
@@ -75,10 +78,12 @@ b` `c **d**` *e`*`f* `open
 u"
 After [bad]: x
 [^1]: a footnote
+
 [^2]: word
 -->
 0-0 paragraph | ⟦link d e|Full⟧ ⟦link https://a.b/c|ref⟧ ⟦link https://a.b/c|Ref⟧ ⟦image https://a.b/c|ref⟧ ⟦link https://a.b/c|ref⟧: [none][no] ⟦link x|ref⟧ ⟦link s|ẞ⟧
-8-10 paragraph | After [bad]: x [^1]: a footnote [^2]: word
+8-9 paragraph | After [bad]: x [^1]: a footnote
+11-11 paragraph | [^2]: word
 
 === a definition may stand in a quote and before a heading
 [x]
@@ -103,11 +108,14 @@ Title [z]
 ![a [three](x) ![four](z)](b.png)
 
 ![four](d.png) text ![](e.png)![](e.png)
+
+![f [g](h)](i) j
 -->
 0-0 image | ⟦image a.png|one⟧
 2-2 image | ⟦link c image b.png|two and⟧
 4-4 image | ⟦image b.png|a three four⟧
 6-6 paragraph | ⟦image d.png|four⟧ text ⟦image e.png|⟧⟦image e.png|⟧
+8-8 paragraph | ⟦image i|f g⟧ j
 
 === addresses in plain text
 https://a.b/c_d_(e)?f=1&g. (http://localhost:80/x) www.a.b, www.a xhttp://no.no

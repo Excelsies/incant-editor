@@ -55,15 +55,15 @@ process, which reads one file at a time and never holds up typing.
 An open file takes its own size plus about 1 MiB for the program and 13 bytes per line. Nothing that can be computed
 again on request is kept: an outline is read anew each time, and takes about five times the file while it is read.
 Opening takes twice the file for a moment, as the request holds it too. The blocks of a screen of Markdown take about
-100 KiB while they are read, and those of a whole document about five times the file, the reply included.
+100 KiB while they are read, and those of a whole document two to seven times the file, the reply included.
 
 ## Markdown
 
 `markdown/` reads a Markdown document into a flat list of blocks for a rendered view, on request only.
 `blocks.rs` goes through all lines once and finds which quotes and items each goes on, and what starts or ends on it.
 A block outside the lines asked for is dropped as soon as it ends; only link definitions are kept from it.
-`inline.rs` then reads the text of the blocks that stayed, and a block of code gets the lexer of its language, made
-for the first block that needs one. Nothing is kept once the answer is written.
+`inline.rs` and `content.rs` then read what is in the blocks that stayed, one at a time, straight into the reply. A
+block of code gets the lexer of its language, made for the first block that needs one. Nothing is kept afterward.
 
 Marks and brackets are matched on stacks, and what was looked for in vain is noted, so the time stays in proportion
 to the text. Link targets are given once and referred to by number, and the empty cells of a table are left out, so

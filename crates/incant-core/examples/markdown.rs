@@ -2,7 +2,7 @@
 //! Usage: markdown FOLDER
 
 use incant_core::document::Document;
-use incant_core::markdown::Markdown;
+use incant_core::markdown::{Content, Markdown};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -17,6 +17,14 @@ fn visit(dir: &Path, found: &mut Vec<PathBuf>) {
             _ => {}
         }
     }
+}
+
+/// Reads the blocks with a line in `lines` and what is in each.
+fn read(doc: &Document, lines: std::ops::Range<usize>) -> Option<Markdown> {
+    let mut read = Markdown::read(doc.text(), lines)?;
+    let mut content = Content::default();
+    (0..read.blocks.len()).for_each(|i| read.content(i, &mut content));
+    Some(read)
 }
 
 /// The most memory the process has held since the last [`forget_peak`], in KiB.
@@ -38,7 +46,7 @@ fn measure(doc: &Document, lines: std::ops::Range<usize>) -> (f64, usize) {
     let mut memory = 0;
     for turn in 0..9 {
         let start = Instant::now();
-        let read = Markdown::read(doc.text(), lines.clone());
+        let read = read(doc, lines.clone());
         fastest = fastest.min(start.elapsed().as_secs_f64() * 1e3);
         assert!(read.is_some());
         if turn == 0 {
@@ -80,7 +88,7 @@ fn main() {
             continue;
         };
         let start = Instant::now();
-        let read = std::panic::catch_unwind(|| Markdown::read(doc.text(), 0..usize::MAX));
+        let read = std::panic::catch_unwind(|| read(&doc, 0..usize::MAX));
         let took = start.elapsed().as_secs_f64();
         let Ok(Some(read)) = read else {
             failed += 1;

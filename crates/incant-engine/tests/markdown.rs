@@ -46,7 +46,8 @@ impl Reply {
         String::from_utf8(self.0[self.1 - length..self.1].to_vec()).unwrap()
     }
 
-    fn runs(&mut self, targets: &[String]) -> String {
+    /// Targets come last, so their numbers stand in for them until then.
+    fn runs(&mut self) -> String {
         let mut out = String::new();
         for _ in 0..self.number() {
             let (style, text) = (self.byte(), self.text().replace('\n', "⏎"));
@@ -57,7 +58,7 @@ impl Reply {
                 styles.push(names[bit].to_owned());
             }
             for bit in [4, 5].into_iter().filter(|bit| style >> bit & 1 == 1) {
-                styles.push(format!("{} {}", names[bit], targets[self.number()]));
+                styles.push(format!("{} \u{1}{}\u{1}", names[bit], self.number()));
             }
             assert!(style < 128 && !(text.is_empty() && style & 32 == 0), "an empty run");
             out += &if style == 0 { text } else { format!("⟦{}|{text}⟧", styles.join(" ")) };
@@ -68,7 +69,6 @@ impl Reply {
     /// The blocks as the conformance file writes them.
     fn blocks(mut self) -> Vec<String> {
         assert_eq!(self.byte(), 7, "{}", String::from_utf8_lossy(&self.0));
-        let targets: Vec<_> = (0..self.number()).map(|_| self.text()).collect();
         let mut out = Vec::new();
         for _ in 0..self.number() {
             let (kind, depth) = (self.byte(), self.byte() as usize);
@@ -76,8 +76,8 @@ impl Reply {
             let head = format!("{indent}{}-{}", self.number(), self.number());
             let mut more = Vec::new();
             let what = match kind {
-                0 => format!("paragraph | {}", self.runs(&targets)),
-                1 => format!("heading {} | {}", self.byte(), self.runs(&targets)),
+                0 => format!("paragraph | {}", self.runs()),
+                1 => format!("heading {} | {}", self.byte(), self.runs()),
                 2 => "quote".to_owned(),
                 3 => {
                     let (numbered, number) = (self.byte(), self.number());
@@ -102,21 +102,26 @@ impl Reply {
                     let aligns = ["none", "left", "center", "right"];
                     let columns: Vec<_> = (0..self.number()).map(|_| aligns[self.byte() as usize]).collect();
                     for _ in 0..self.number() {
-                        let cells: Vec<_> = (0..self.number()).map(|_| self.runs(&targets)).collect();
+                        let cells: Vec<_> = (0..self.number()).map(|_| self.runs()).collect();
                         assert!(cells.len() <= columns.len(), "a row has more cells than there are columns");
                         more.push(format!("{indent}| {}", cells.join(" | ")));
                     }
                     format!("table {}", columns.join(" "))
                 }
                 6 => "rule".to_owned(),
-                7 => format!("image | {}", self.runs(&targets)),
+                7 => format!("image | {}", self.runs()),
                 _ => panic!("no such kind of block: {kind}"),
             };
             out.push(format!("{head} {what}"));
             out.append(&mut more);
         }
+        let targets: Vec<_> = (0..self.number()).map(|_| self.text()).collect();
         assert_eq!(self.1, self.0.len(), "bytes are left over");
-        out
+        let target = |(i, part): (usize, &str)| match i % 2 {
+            0 => part.to_owned(),
+            _ => targets[part.parse::<usize>().unwrap()].clone(),
+        };
+        out.iter().map(|line| line.split('\u{1}').enumerate().map(target).collect()).collect()
     }
 }
 
@@ -212,6 +217,9 @@ fn a_host_asks_for_the_lines_it_shows() {
     for (first, count) in [(1, 1), (0, 0), (6, 1), (50, 10)] {
         assert!(host.blocks(1, first, count).is_empty(), "{first} {count}");
     }
+    // What follows the last line break is no line of the code.
+    host.open(2, "a.md", "```\na\n");
+    assert_eq!(host.blocks(2, 0, 9), ["0-1 code from 1 | ", "> a"]);
     // An edit shows in the next answer.
     host.ask(4, 1, &[&number(1), &number(2), &number(3)]);
     host.ask(5, 1, &[&text("Z")]);
@@ -223,7 +231,9 @@ fn a_host_asks_for_the_lines_it_shows() {
 #[test]
 fn blocks_take_little_memory_and_leave_none_behind() {
     let part = "## Title\n\nSome *text* with a [link](a.md) and `code`.\n\n- one\n- two\n\n```js\nlet a = 1;\n```\n\n";
-    let source = part.repeat((8 << 20) / part.len());
+    // The block of code at the end is not asked for at first, and must not be held then.
+    let source =
+        part.repeat((4 << 20) / part.len()) + "```\n" + &part.repeat((4 << 20) / part.len()).replace("```", "");
     let (lines, kib) = (source.lines().count(), source.len() / 1024);
     let mut host = Host::start();
     host.open(1, "a.md", &source);
@@ -231,13 +241,13 @@ fn blocks_take_little_memory_and_leave_none_behind() {
     let open = host.memory("VmRSS");
     // The peak of opening is over the limit for a few blocks, so it is cleared first.
     std::fs::write(format!("/proc/{}/clear_refs", host.child.id()), "5").unwrap();
-    assert!(host.blocks(1, lines / 2, 60).len() > 30);
+    assert!(host.blocks(1, lines / 4, 60).len() > 30);
     let peak = host.memory("VmHWM");
     assert!(peak < open + 1024, "{open} KiB before a few blocks, {peak} at most");
     host.ask(24, 1, &[&number(0), &number(lines)]);
     host.ask(3, 1, &[&number(0), &number(60)]);
     let (peak, after) = (host.memory("VmHWM"), host.memory("VmRSS"));
-    assert!(peak < open + kib * 12, "{open} KiB before all blocks of {kib} KiB, {peak} at most");
+    assert!(peak < open + kib * 8, "{open} KiB before all blocks of {kib} KiB, {peak} at most");
     assert!(after < open + 1024, "{open} KiB before all blocks, {after} after");
 }
 

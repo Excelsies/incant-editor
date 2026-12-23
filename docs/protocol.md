@@ -70,7 +70,7 @@ a guess are sent again once they are known.
 | 4 content | save number, content |
 | 5 done | |
 | 6 copied | whole lines `u8`, text |
-| 7 blocks | list of targets, list of blocks |
+| 7 blocks | list of blocks, list of targets |
 
 The caret is the head of the selection that moved last; its line and its column in bytes let a host scroll to it when
 it is outside the rows. `find` gives at most 10,000 places. `copied` holds the selected texts joined by line breaks, or
@@ -108,7 +108,8 @@ lines let a host scroll the source and the view together: blocks come in the ord
 | 8 front matter | as code |
 
 A text is a list of runs. A run is its style `u8`, its string, the number of its link's target when the style has
-bit 4, and the number of its image's target when it has bit 5. Numbers count from 0 in the list of targets. The bits
+bit 4, and the number of its image's target when it has bit 5. Numbers count from 0 in the list of targets, which
+follows the blocks. The bits
 of a style are 0 strong, 1 emphasis, 2 strikethrough, 3 code, 4 link, 5 image and 6 HTML. The string of an image is
 its description and may be empty. A line break in a string is a break to draw; other breaks of the source are blanks.
 

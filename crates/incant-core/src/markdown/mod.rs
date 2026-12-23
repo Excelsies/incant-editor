@@ -2,11 +2,13 @@
 //! tags are text, and the targets of links and images are data that only the host may open or load.
 
 mod blocks;
+mod content;
 mod entities;
 mod inline;
 
-use crate::syntax::Token;
+use crate::syntax::{Lexer, Token};
 use crate::text::Text;
+use inline::Inline;
 use std::ops::Range;
 
 /// The longest text that is read, in bytes.
@@ -25,7 +27,7 @@ pub const IMAGE: u8 = 32;
 /// The run is an HTML tag or comment as it is written.
 pub const HTML: u8 = 64;
 
-/// A stretch of one of the lists of [`Markdown`], or of its text.
+/// A stretch of a list or a text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Span {
     pub start: u32,
@@ -58,22 +60,11 @@ pub enum BlockKind {
         number: u32,
         task: Task,
     },
-    /// `language` is in the text; `line` is the source line of the first line of code.
-    Code {
-        language: Span,
-        line: u32,
-    },
-    FrontMatter {
-        language: Span,
-        line: u32,
-    },
-    /// `columns` is in the list of the same name.
-    Table {
-        columns: Span,
-    },
+    /// The source line of the first line of code.
+    Code(u32),
+    FrontMatter(u32),
+    Table,
     Rule,
-    /// A paragraph that is one image.
-    Image,
 }
 
 /// Quotes and items come before the blocks inside them, which are one deeper.
@@ -84,8 +75,9 @@ pub struct Block {
     /// The first and the last source line.
     pub first: u32,
     pub last: u32,
-    /// Runs, or lines of code, or rows of a table.
-    pub parts: Span,
+    /// Its text is HTML.
+    html: bool,
+    source: Span,
 }
 
 /// Text of one style. A line break in it is a break to draw.
@@ -104,12 +96,13 @@ pub struct CodeLine {
     pub tokens: Span,
 }
 
-/// Blocks, and the lists their spans point into.
+/// What is in one block. The spans in its lists point into the others.
 #[derive(Default)]
-pub struct Markdown {
-    pub blocks: Vec<Block>,
+pub struct Content {
     pub text: String,
+    /// The text of a paragraph or heading, or of the cells of a table.
     pub runs: Vec<Run>,
+    pub language: Span,
     pub lines: Vec<CodeLine>,
     pub tokens: Vec<Token>,
     pub columns: Vec<Align>,
@@ -117,7 +110,24 @@ pub struct Markdown {
     pub rows: Vec<Span>,
     /// Each a span of runs.
     pub cells: Vec<Span>,
-    pub targets: Vec<String>,
+}
+
+/// Where links and images lead, by number. They share one text, for there may be very many.
+#[derive(Default)]
+pub struct Targets {
+    text: String,
+    spans: Vec<Span>,
+}
+
+/// The blocks of a file with their text as it is written. What that says is read for one block at a time, so a long
+/// file does not take many times its size.
+pub struct Markdown {
+    pub blocks: Vec<Block>,
+    /// Where the links and images of the blocks read so far lead.
+    pub targets: Targets,
+    source: String,
+    inline: Inline,
+    lexers: Vec<Lexer>,
 }
 
 impl Span {
@@ -130,6 +140,61 @@ impl Span {
     }
 }
 
+impl Targets {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.spans.iter().map(|&span| self.text_of(span))
+    }
+
+    fn text_of(&self, span: Span) -> &str {
+        &self.text[span.range()]
+    }
+
+    fn add_text(&mut self, text: &str) -> Span {
+        let start = self.text.len();
+        self.text.push_str(text);
+        Span::new(start, self.text.len())
+    }
+
+    fn add_span(&mut self, span: Span) -> u32 {
+        self.spans.push(span);
+        self.spans.len() as u32 - 1
+    }
+
+    /// Adds a target made of two parts, and gives its number.
+    fn add(&mut self, before: &str, rest: &str) -> u32 {
+        let (start, end) = (self.add_text(before).start, self.add_text(rest).end);
+        self.add_span(Span { start, end })
+    }
+}
+
+impl Content {
+    pub fn text_of(&self, span: Span) -> &str {
+        &self.text[span.range()]
+    }
+
+    /// Whether this is one image and nothing else.
+    pub fn is_image(&self) -> bool {
+        self.runs.len() == 1 && self.runs[0].style & IMAGE != 0
+    }
+
+    fn add_text(&mut self, text: &str) -> Span {
+        let start = self.text.len();
+        self.text.push_str(text);
+        Span::new(start, self.text.len())
+    }
+
+    fn clear(&mut self) {
+        self.text.clear();
+        self.runs.clear();
+        self.language = Span::default();
+        self.lines.clear();
+        self.tokens.clear();
+        self.columns.clear();
+        self.rows.clear();
+        self.cells.clear();
+    }
+}
+
 impl Markdown {
     /// The blocks with a source line in `lines`, each one whole. All of the text is looked through, for what comes
     /// before decides how a line is read and a link may be defined anywhere, but only these blocks are kept.
@@ -138,7 +203,20 @@ impl Markdown {
         (text.len() <= MAX_BYTES).then(|| blocks::read(text, lines))
     }
 
-    pub fn text_of(&self, span: Span) -> &str {
-        &self.text[span.range()]
+    /// Puts what is in a block in `out`.
+    pub fn content(&mut self, block: usize, out: &mut Content) {
+        out.clear();
+        let block = &self.blocks[block];
+        let source = &self.source[block.source.range()];
+        match block.kind {
+            BlockKind::Quote | BlockKind::Item { .. } | BlockKind::Rule => {}
+            BlockKind::Code(_) | BlockKind::FrontMatter(_) => content::read_code(source, &mut self.lexers, out),
+            BlockKind::Table => content::read_table(source, &mut self.inline, &mut self.targets, out),
+            BlockKind::Paragraph | BlockKind::Heading(_) if block.html => {
+                let text = out.add_text(source);
+                out.runs.push(Run { text, style: HTML, link: 0, image: 0 });
+            }
+            BlockKind::Paragraph | BlockKind::Heading(_) => self.inline.read(source, &mut self.targets, out),
+        }
     }
 }

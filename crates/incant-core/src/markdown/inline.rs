@@ -2,26 +2,27 @@
 //! nodes; marks and brackets are matched on stacks as they come, so the time stays in proportion to the length.
 
 use super::entities::named;
-use super::{CODE, EMPHASIS, HTML, IMAGE, LINK, Markdown, Run, STRIKE, STRONG, Span};
+use super::{CODE, Content, EMPHASIS, HTML, IMAGE, LINK, Run, STRIKE, STRONG, Span, Targets};
 
 const NONE: u32 = u32::MAX;
 /// The longest text that is read for styles, in bytes; longer text is one plain run.
 const MAX_TEXT: usize = 4 << 20;
 /// The longest label of a link, in bytes.
 const MAX_LABEL: usize = 999;
-/// The longest run of backticks that can hold code.
+/// The longest run of backticks that can hold code. Only the last run of each length is looked for to the end of the
+/// text in vain, so this bounds how often that happens.
 const MAX_TICKS: usize = 64;
 /// The longest host name.
 const MAX_HOST: usize = 253;
 /// Brackets inside a link target.
 const MAX_BRACKETS: usize = 32;
 
-/// `[name]: target`
+/// `[name]: target`, both in the text of the targets.
 pub(super) struct Label {
-    pub(super) name: String,
-    target: String,
+    pub(super) name: Span,
+    pub(super) target: Span,
     /// Its place in the targets, once it is used.
-    number: Option<u32>,
+    pub(super) number: Option<u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -84,8 +85,6 @@ pub(super) struct Inline {
     brackets: Vec<Bracket>,
     /// Brackets below this one hold a link and cannot be links themselves.
     dead: usize,
-    /// The last run of backticks of each length, once looked for.
-    ticks: Option<[usize; MAX_TICKS + 1]>,
     /// Ends of comments and the like that are known to be missing from the rest of the text.
     missing: [bool; 4],
     special: [bool; 256],
@@ -106,18 +105,17 @@ impl Inline {
             last_mark: NONE,
             brackets: Vec::new(),
             dead: 0,
-            ticks: None,
             missing: [false; 4],
             special,
         }
     }
 
-    /// Adds the runs of `source` to `out`.
-    pub(super) fn read(&mut self, source: &str, out: &mut Markdown) {
+    /// Adds the runs of `source` to `out`, and where they lead to `targets`.
+    pub(super) fn read(&mut self, source: &str, targets: &mut Targets, out: &mut Content) {
         self.nodes.clear();
         self.marks.clear();
         self.brackets.clear();
-        (self.last_mark, self.dead, self.ticks, self.missing) = (NONE, 0, None, [false; 4]);
+        (self.last_mark, self.dead, self.missing) = (NONE, 0, [false; 4]);
         if source.len() > MAX_TEXT {
             write_run(source, 0, None, false, &mut false, out);
             return;
@@ -151,7 +149,7 @@ impl Inline {
                 },
                 b'`' => {
                     let run = run_of(bytes, at);
-                    match self.closing_ticks(bytes, at, run) {
+                    match closing_ticks(bytes, at, run) {
                         Some(end) => (at, plain) = self.add(NodeKind::Code, plain, at, end),
                         None => at += run,
                     }
@@ -169,7 +167,7 @@ impl Inline {
                 b'<' => {
                     if let Some((end, mail)) = address(bytes, at) {
                         let text = &source[at + 1..end - 1];
-                        let target = add_target([if mail { "mailto:" } else { "" }, text].concat(), out);
+                        let target = targets.add(if mail { "mailto:" } else { "" }, text);
                         self.add_text(plain, at);
                         self.add(NodeKind::Address(target), at + 1, at + 1, end - 1);
                         (at, plain) = (end, end);
@@ -191,7 +189,7 @@ impl Inline {
                     let (node, marks) = (self.nodes.len() as u32 - 1, self.marks.len() as u32);
                     self.brackets.push(Bracket { node, marks, start: at as u32, image, holds: false });
                 }
-                b']' => match self.close_bracket(source, at, out) {
+                b']' => match self.close_bracket(source, at, targets) {
                     Some((bracket, target, end)) => {
                         let image = bracket.image;
                         self.nodes[bracket.node as usize].kind = NodeKind::Open { target, image };
@@ -205,7 +203,7 @@ impl Inline {
                 },
                 _ => match bare_address(source, plain, at, !self.brackets.is_empty()) {
                     Some((start, end, before)) => {
-                        let target = add_target([before, &source[start..end]].concat(), out);
+                        let target = targets.add(before, &source[start..end]);
                         (at, plain) = self.add(NodeKind::Address(target), plain, start, end);
                     }
                     None => at += 1,
@@ -232,26 +230,26 @@ impl Inline {
 
     /// Takes the bracket that closes at `at` off the stack. When it makes a link or an image, gives it with its target
     /// and where that ends.
-    fn close_bracket(&mut self, source: &str, at: usize, out: &mut Markdown) -> Option<(Bracket, u32, usize)> {
+    fn close_bracket(&mut self, source: &str, at: usize, targets: &mut Targets) -> Option<(Bracket, u32, usize)> {
         let bracket = self.brackets.pop()?;
         let dead = !bracket.image && self.brackets.len() < self.dead;
         self.dead = self.dead.min(self.brackets.len());
         if dead {
             return None;
         }
-        let (target, end) = self.target(source, at, &bracket, out)?;
+        let (target, end) = self.target(source, at, &bracket, targets)?;
         Some((bracket, target, end))
     }
 
     /// What the bracket that closes at `at` links to, and where the link ends.
-    fn target(&mut self, source: &str, at: usize, bracket: &Bracket, out: &mut Markdown) -> Option<(u32, usize)> {
+    fn target(&mut self, source: &str, at: usize, bracket: &Bracket, targets: &mut Targets) -> Option<(u32, usize)> {
         if let Some((target, end)) = inline_target(source, at + 1) {
-            return Some((add_target(target, out), end));
+            return Some((targets.add("", &target), end));
         }
         let own = &source[bracket.start as usize..at];
         let (name, end) = match label(source, at + 1) {
             Some((name, end)) if !name.is_empty() => (name, end),
-            _ if bracket.holds || own.len() > MAX_LABEL => return None,
+            _ if bracket.holds => return None,
             Some((_, end)) => (own, end),
             None => (own, at + 1),
         };
@@ -259,43 +257,10 @@ impl Inline {
             return None;
         }
         let name = fold(name);
-        let found = self.labels.partition_point(|l| l.name < name);
-        let label = self.labels.get_mut(found).filter(|l| l.name == name)?;
-        let number = *label.number.get_or_insert_with(|| add_target(std::mem::take(&mut label.target), out));
+        let found = self.labels.partition_point(|l| targets.text_of(l.name) < name.as_str());
+        let label = self.labels.get_mut(found).filter(|l| targets.text_of(l.name) == name)?;
+        let number = *label.number.get_or_insert_with(|| targets.add_span(label.target));
         Some((number, end))
-    }
-
-    /// The end of the code that `run` backticks at `at` open.
-    fn closing_ticks(&mut self, bytes: &[u8], at: usize, run: usize) -> Option<usize> {
-        if run > MAX_TICKS {
-            return None;
-        }
-        // Runs without a match would each be looked for to the end of the text, so the last of each length is noted.
-        let last = self.ticks.get_or_insert_with(|| {
-            let (mut last, mut i) = ([0; MAX_TICKS + 1], at);
-            while let Some(found) = bytes[i..].iter().position(|&b| b == b'`') {
-                i += found;
-                let run = run_of(bytes, i);
-                if run <= MAX_TICKS {
-                    last[run] = i;
-                }
-                i += run;
-            }
-            last
-        });
-        if last[run] <= at {
-            return None;
-        }
-        let mut i = at + run;
-        while let Some(found) = bytes[i..].iter().position(|&b| b == b'`') {
-            i += found;
-            let length = run_of(bytes, i);
-            i += length;
-            if length == run {
-                return Some(i);
-            }
-        }
-        None
     }
 
     fn add_mark(&mut self, byte: u8, length: u32, opens: bool, closes: bool) {
@@ -388,7 +353,7 @@ impl Inline {
     }
 
     /// Turns the nodes into runs.
-    fn write(&self, source: &str, out: &mut Markdown) {
+    fn write(&self, source: &str, out: &mut Content) {
         // Open styles: strong, emphasis, strikethrough.
         let mut open = [0u32; 3];
         let (mut link, mut images) = (None, 0usize);
@@ -423,7 +388,6 @@ impl Inline {
                 }
                 NodeKind::Close { image: true } => {
                     images -= 1;
-                    grows = false;
                     continue;
                 }
                 NodeKind::Open { target, .. } => {
@@ -453,7 +417,7 @@ fn style_of(open: [u32; 3]) -> u8 {
 }
 
 /// Adds text to the last run when its style is the same, and to the description of an open image in any case.
-fn write_run(text: &str, style: u8, link: Option<u32>, image: bool, grows: &mut bool, out: &mut Markdown) {
+fn write_run(text: &str, style: u8, link: Option<u32>, image: bool, grows: &mut bool, out: &mut Content) {
     if text.is_empty() {
         return;
     }
@@ -472,11 +436,6 @@ fn write_run(text: &str, style: u8, link: Option<u32>, image: bool, grows: &mut 
     *grows = true;
 }
 
-fn add_target(target: String, out: &mut Markdown) -> u32 {
-    out.targets.push(target);
-    out.targets.len() as u32 - 1
-}
-
 /// The code between backticks, without the blank that sets it apart from them.
 fn code_text(text: &str) -> &str {
     let ticks = text.bytes().take_while(|&b| b == b'`').count();
@@ -485,6 +444,22 @@ fn code_text(text: &str) -> &str {
     let bytes = code.as_bytes();
     let apart = blank(bytes.first()) && blank(bytes.last()) && bytes.iter().any(|b| !matches!(b, b' ' | b'\n'));
     if apart { &code[1..code.len() - 1] } else { code }
+}
+
+/// The end of the code that `run` backticks at `at` open.
+fn closing_ticks(bytes: &[u8], at: usize, run: usize) -> Option<usize> {
+    if run > MAX_TICKS {
+        return None;
+    }
+    let mut i = at + run;
+    while let Some(found) = bytes[i..].iter().position(|&b| b == b'`') {
+        let length = run_of(bytes, i + found);
+        i += found + length;
+        if length == run {
+            return Some(i);
+        }
+    }
+    None
 }
 
 /// The length of the run of one mark at `at`.
@@ -651,8 +626,9 @@ fn inline_target(source: &str, at: usize) -> Option<(String, usize)> {
     (bytes.get(close) == Some(&b')')).then_some((target, close + 1))
 }
 
-/// The link definition at the start of `text`, whose lines end with a break, and where it ends.
-pub(super) fn definition(text: &str) -> Option<(Label, usize)> {
+/// The label and target of the link definition at the start of `text`, whose lines end with a break, and where it
+/// ends.
+pub(super) fn definition(text: &str) -> Option<(String, String, usize)> {
     let bytes = text.as_bytes();
     let (name, end) = label(text, 0)?;
     // Footnotes are written the same way and stay text.
@@ -674,7 +650,7 @@ pub(super) fn definition(text: &str) -> Option<(Label, usize)> {
     let next = skip_blanks(bytes, end);
     let titled = if next > end { title(bytes, next).and_then(line_end) } else { None };
     let end = titled.or_else(|| line_end(end))?;
-    Some((Label { name, target, number: None }, end))
+    Some((name, target, end))
 }
 
 /// `<scheme:rest>` or `<name@host>` at `at`: where it ends, and whether it is a mail address.

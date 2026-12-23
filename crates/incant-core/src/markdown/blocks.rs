@@ -1,14 +1,10 @@
-//! Finds the blocks: which quotes and list items each line goes on, and what starts or ends on it. The text inside
-//! blocks is read once the whole file was seen, because a link may be defined after its use.
+//! Finds the blocks: which quotes and list items each line goes on, and what starts or ends on it.
 
+use super::content::cells;
 use super::inline::{self, Inline, Label};
-use super::{Align, Block, BlockKind, CodeLine, HTML, IMAGE, MAX_DEPTH, Markdown, Run, Span, Task};
-use crate::syntax::{Grammar, Language, Lexer, State, fenced, for_fence, for_file, languages};
+use super::{Block, BlockKind, MAX_DEPTH, Markdown, Span, Targets, Task};
 use crate::text::Text;
 use std::ops::Range;
-
-/// Bytes of a line of code that are colored. Some lexers look ahead on a line, so a line has to end for them.
-const MAX_COLORED: usize = 4_000;
 
 /// An open quote or list item.
 struct Container {
@@ -39,21 +35,14 @@ enum Leaf {
     Fence { mark: u8, run: usize, indent: usize },
 }
 
-/// Text of a block that stays, in `raw`. Code has the word that names its language on a line before it, and a table
-/// has all of its lines.
-struct Waiting {
-    block: usize,
-    html: bool,
-    start: usize,
-    end: usize,
-}
-
 struct Reader {
-    out: Markdown,
+    blocks: Vec<Block>,
     lines: Range<usize>,
+    /// The text of the blocks that stay. Code has the word that names its language on a line before it, and a table
+    /// has all of its lines.
     raw: String,
-    waiting: Vec<Waiting>,
     labels: Vec<Label>,
+    targets: Targets,
     containers: Vec<Container>,
     /// The mark and number of the item that was the last block at each depth.
     siblings: [Option<(u8, u32)>; MAX_DEPTH + 2],
@@ -141,11 +130,11 @@ impl<'a> Cursor<'a> {
 
 pub(super) fn read(text: &Text, lines: Range<usize>) -> Markdown {
     let mut reader = Reader {
-        out: Markdown::default(),
+        blocks: Vec::new(),
         lines,
         raw: String::new(),
-        waiting: Vec::new(),
         labels: Vec::new(),
+        targets: Targets::default(),
         containers: Vec::new(),
         siblings: [None; MAX_DEPTH + 2],
         leaf: Leaf::None,
@@ -166,7 +155,11 @@ pub(super) fn read(text: &Text, lines: Range<usize>) -> Markdown {
         number += 1;
     }
     reader.close_to(0);
-    reader.finish()
+    let (mut labels, targets) = (reader.labels, reader.targets);
+    // The first definition of a label counts, so equal ones keep their order.
+    labels.sort_by(|a, b| targets.text_of(a.name).cmp(targets.text_of(b.name)));
+    let inline = Inline::new(labels);
+    Markdown { blocks: reader.blocks, targets, source: reader.raw, inline, lexers: Vec::new() }
 }
 
 impl Reader {
@@ -186,8 +179,7 @@ impl Reader {
             }
             count += 1;
             if matches!(end, "---" | "...") {
-                let kind = BlockKind::FrontMatter { language: Span::default(), line: 1 };
-                self.open(kind, 0, Leaf::Fence { mark: 0, run: 0, indent: 0 });
+                self.open(BlockKind::FrontMatter(1), 0, Leaf::Fence { mark: 0, run: 0, indent: 0 });
                 self.touch(count - 1);
                 self.raw.push_str("YAML\n");
                 let mut source = text.lines_from(1);
@@ -211,8 +203,9 @@ impl Reader {
         }
         self.last = line;
         let line = line as u32;
-        self.out.blocks.push(Block { kind, depth: depth as u8, first: line, last: line, parts: Span::default() });
-        self.out.blocks.len() - 1
+        let depth = depth as u8;
+        self.blocks.push(Block { kind, depth, first: line, last: line, html: false, source: Span::default() });
+        self.blocks.len() - 1
     }
 
     fn open(&mut self, kind: BlockKind, line: usize, leaf: Leaf) {
@@ -231,12 +224,12 @@ impl Reader {
     /// The leaf has something on `line`.
     fn touch(&mut self, line: usize) {
         self.last = line;
-        self.out.blocks[self.leaf_block].last = line as u32;
+        self.blocks[self.leaf_block].last = line as u32;
     }
 
     /// Whether a block was asked for. One that was not is dropped as soon as it ends.
     fn stays(&self, block: usize) -> bool {
-        let block = &self.out.blocks[block];
+        let block = &self.blocks[block];
         (block.first as usize) < self.lines.end && block.last as usize >= self.lines.start
     }
 
@@ -245,9 +238,9 @@ impl Reader {
         self.close_leaf();
         while self.containers.len() > depth {
             let Some(container) = self.containers.pop() else { return };
-            self.out.blocks[container.block].last = self.last as u32;
+            self.blocks[container.block].last = self.last as u32;
             if !self.stays(container.block) {
-                self.out.blocks.truncate(container.block);
+                self.blocks.truncate(container.block);
             }
         }
     }
@@ -274,11 +267,12 @@ impl Reader {
         }
         let gone = leaf == Leaf::Paragraph && end == self.leaf_start;
         if gone || !self.stays(self.leaf_block) {
-            self.out.blocks.truncate(self.leaf_block);
+            self.blocks.truncate(self.leaf_block);
             self.raw.truncate(self.leaf_start);
         } else {
-            let html = matches!(leaf, Leaf::Html(_));
-            self.waiting.push(Waiting { block: self.leaf_block, html, start: self.leaf_start, end });
+            let block = &mut self.blocks[self.leaf_block];
+            block.html = matches!(leaf, Leaf::Html(_));
+            block.source = Span::new(self.leaf_start, end);
         }
     }
 
@@ -293,7 +287,7 @@ impl Reader {
         let blanks = text[3..].iter().take_while(|b| b.is_ascii_whitespace()).count();
         let leads = self.leaf_leads && 3 + blanks < text.len();
         let Some(parent) = self.containers.last().filter(|_| leads) else { return };
-        if let BlockKind::Item { task: state, .. } = &mut self.out.blocks[parent.block].kind {
+        if let BlockKind::Item { task: state, .. } = &mut self.blocks[parent.block].kind {
             *state = task;
             self.leaf_start += 3 + blanks;
         }
@@ -301,10 +295,11 @@ impl Reader {
 
     /// Takes the link definitions that start the paragraph out of it.
     fn take_definitions(&mut self) {
-        while let Some((label, end)) = inline::definition(&self.raw[self.leaf_start..]) {
-            self.labels.push(label);
+        while let Some((name, target, end)) = inline::definition(&self.raw[self.leaf_start..]) {
+            let (name, target) = (self.targets.add_text(&name), self.targets.add_text(&target));
+            self.labels.push(Label { name, target, number: None });
             let lines = self.raw.as_bytes()[self.leaf_start..][..end].iter().filter(|&&b| b == b'\n').count();
-            self.out.blocks[self.leaf_block].first += lines as u32;
+            self.blocks[self.leaf_block].first += lines as u32;
             self.leaf_start += end;
         }
     }
@@ -321,7 +316,7 @@ impl Reader {
             self.touch(number);
         }
         // A block that starts after the lines asked for is only followed to its end.
-        if (self.out.blocks[self.leaf_block].first as usize) < self.lines.end {
+        if (self.blocks[self.leaf_block].first as usize) < self.lines.end {
             cursor.rest_into(&mut self.raw);
             self.raw.push('\n');
         }
@@ -407,8 +402,7 @@ impl Reader {
                     break;
                 }
                 self.close_to(depth);
-                let kind = BlockKind::Code { language: Span::default(), line: number as u32 };
-                self.open(kind, number, Leaf::Indented);
+                self.open(BlockKind::Code(number as u32), number, Leaf::Indented);
                 self.raw.push('\n');
                 cursor.skip(4);
                 self.add_code(number, &cursor);
@@ -433,7 +427,7 @@ impl Reader {
                 self.close_to(depth);
                 let info = text[run..].trim();
                 let end = info.find(char::is_whitespace).unwrap_or(info.len());
-                let kind = BlockKind::Code { language: Span::default(), line: number as u32 + 1 };
+                let kind = BlockKind::Code(number as u32 + 1);
                 self.open(kind, number, Leaf::Fence { mark: bytes[0], run, indent: cursor.indent() });
                 self.raw.push_str(&inline::unescape(&info[..end]));
                 self.raw.push('\n');
@@ -450,7 +444,7 @@ impl Reader {
                 if self.raw.len() > self.leaf_start {
                     self.touch(number);
                     self.leaf = Leaf::Heading;
-                    self.out.blocks[self.leaf_block].kind = BlockKind::Heading(if bytes[0] == b'=' { 1 } else { 2 });
+                    self.blocks[self.leaf_block].kind = BlockKind::Heading(if bytes[0] == b'=' { 1 } else { 2 });
                     self.close_leaf();
                     return;
                 }
@@ -460,8 +454,8 @@ impl Reader {
             if is_rule(bytes) {
                 self.close_to(depth);
                 self.push(BlockKind::Rule, number);
-                if !self.stays(self.out.blocks.len() - 1) {
-                    self.out.blocks.pop();
+                if !self.stays(self.blocks.len() - 1) {
+                    self.blocks.pop();
                 }
                 return;
             }
@@ -522,143 +516,14 @@ impl Reader {
         }
         let head = self.raw.split_off(head);
         if self.raw.len() > self.leaf_start {
-            self.out.blocks[self.leaf_block].last = line as u32 - 2;
+            self.blocks[self.leaf_block].last = line as u32 - 2;
         }
         self.close_leaf();
-        self.open(BlockKind::Table { columns: Span::default() }, line - 1, Leaf::Table);
+        self.open(BlockKind::Table, line - 1, Leaf::Table);
         self.raw.push_str(&head);
         self.add_line(line, text);
         true
     }
-
-    /// Reads the text of the blocks that stayed.
-    fn finish(mut self) -> Markdown {
-        // The first definition of a label counts, so equal ones keep their order.
-        self.labels.sort_by(|a, b| a.name.cmp(&b.name));
-        let mut inline = Inline::new(self.labels);
-        let mut lexers: Vec<Lexer> = Vec::new();
-        for Waiting { block, html, start, end } in self.waiting {
-            let source = &self.raw[start..end];
-            let out = &mut self.out;
-            let mut kind = out.blocks[block].kind;
-            let parts = match &mut kind {
-                BlockKind::Code { language, .. } | BlockKind::FrontMatter { language, .. } => {
-                    let first = out.lines.len();
-                    *language = read_code(source, &mut lexers, out);
-                    Span::new(first, out.lines.len())
-                }
-                BlockKind::Table { columns } => {
-                    let first = out.rows.len();
-                    *columns = read_table(source, &mut inline, out);
-                    Span::new(first, out.rows.len())
-                }
-                _ => {
-                    let first = out.runs.len();
-                    if html {
-                        let text = add_text(source, out);
-                        out.runs.push(Run { text, style: HTML, link: 0, image: 0 });
-                    } else {
-                        inline.read(source, out);
-                    }
-                    Span::new(first, out.runs.len())
-                }
-            };
-            if kind == BlockKind::Paragraph && parts.range().len() == 1 {
-                let only = &out.runs[parts.start as usize];
-                if only.style & IMAGE != 0 {
-                    kind = BlockKind::Image;
-                }
-            }
-            (out.blocks[block].kind, out.blocks[block].parts) = (kind, parts);
-        }
-        self.out
-    }
-}
-
-fn add_text(text: &str, out: &mut Markdown) -> Span {
-    let start = out.text.len();
-    out.text.push_str(text);
-    Span::new(start, out.text.len())
-}
-
-/// Adds the rows of a table, and gives its columns.
-fn read_table(source: &str, inline: &mut Inline, out: &mut Markdown) -> Span {
-    let first = out.columns.len();
-    if let Some(marks) = source.lines().nth(1) {
-        out.columns.extend(cells(marks).into_iter().map(|cell| {
-            let cell = &marks[cell];
-            match (cell.starts_with(':'), cell.ends_with(':')) {
-                (true, true) => Align::Center,
-                (true, false) => Align::Left,
-                (false, true) => Align::Right,
-                (false, false) => Align::None,
-            }
-        }));
-    }
-    let columns = Span::new(first, out.columns.len());
-    for (_, row) in source.lines().enumerate().filter(|&(i, _)| i != 1) {
-        read_row(row, columns.range().len(), inline, out);
-    }
-    columns
-}
-
-fn read_row(row: &str, columns: usize, inline: &mut Inline, out: &mut Markdown) {
-    let first = out.cells.len();
-    for cell in cells(row).into_iter().take(columns) {
-        let (cell, start) = (&row[cell], out.runs.len());
-        if cell.contains("\\|") {
-            inline.read(&cell.replace("\\|", "|"), out);
-        } else {
-            inline.read(cell, out);
-        }
-        out.cells.push(Span::new(start, out.runs.len()));
-    }
-    out.rows.push(Span::new(first, out.cells.len()));
-}
-
-/// Adds lines of code with their tokens, and gives the name of the language: the engine's, or the word itself for one
-/// it does not know. A lexer is made for the first block that needs it.
-fn read_code(source: &str, lexers: &mut Vec<Lexer>, out: &mut Markdown) -> Span {
-    let (word, source) = source.split_once('\n').unwrap_or((source, ""));
-    let word = word.trim_start_matches(['{', '.']).split([',', '}']).next().unwrap_or("");
-    let language = language(word);
-    let name = add_text(language.map_or(word, |l| l.name), out);
-    let lexer = language.filter(|l| is_colored(l)).map(|language| {
-        lexers.iter().position(|l| l.language().name == language.name).unwrap_or_else(|| {
-            lexers.push(Lexer::new(language));
-            lexers.len() - 1
-        })
-    });
-    let (mut state, mut tokens) = (State::default(), Vec::new());
-    for line in source.split_terminator('\n') {
-        let first = out.tokens.len();
-        if let Some(lexer) = lexer {
-            state = lexers[lexer].line(&line[..line.floor_char_boundary(MAX_COLORED)], state, &mut tokens);
-            out.tokens.extend_from_slice(&tokens);
-        }
-        let text = add_text(line, out);
-        out.lines.push(CodeLine { text, tokens: Span::new(first, out.tokens.len()) });
-    }
-    name
-}
-
-fn language(word: &str) -> Option<&'static Language> {
-    if word.is_empty() {
-        return None;
-    }
-    if let Some(at) = for_fence(word) {
-        return fenced().nth(at);
-    }
-    let named = languages().iter().find(|l| l.name.eq_ignore_ascii_case(word));
-    named.or_else(|| {
-        let by_extension = for_file(&["a.", word].concat());
-        (by_extension.name != languages()[0].name).then_some(by_extension)
-    })
-}
-
-/// Markdown inside a code block stays plain, as it does in the source view.
-fn is_colored(language: &Language) -> bool {
-    language.grammar != Grammar::Markdown && language.name != languages()[0].name
 }
 
 /// Dashes, with a colon at the sides the column is aligned to.
@@ -729,29 +594,6 @@ fn list_mark(line: &[u8]) -> Option<ListMark> {
     let number = line[..digits].iter().fold(0, |n, b| n * 10 + u32::from(b - b'0'));
     let number = if digits == 0 { 1 } else { number };
     Some(ListMark { width: digits + 1, sign, number })
-}
-
-/// Where the cells of a table row are. A bar between them may be escaped.
-fn cells(row: &str) -> Vec<Range<usize>> {
-    let bytes = row.as_bytes();
-    let end = row.trim_ascii_end().len();
-    let mut start = row.len() - row.trim_ascii_start().len();
-    let mut found = Vec::new();
-    if bytes.get(start) == Some(&b'|') {
-        start += 1;
-    }
-    let mut at = start;
-    while start < end {
-        while at < end && bytes[at] != b'|' {
-            at += if bytes[at] == b'\\' && at + 1 < end { 2 } else { 1 };
-        }
-        let blanks = |cell: &[u8]| cell.len() - cell.trim_ascii_start().len();
-        let from = start + blanks(&bytes[start..at]);
-        found.push(from..from + bytes[from..at].trim_ascii_end().len());
-        at += 1;
-        start = at;
-    }
-    found
 }
 
 /// Tags that start a block of HTML, which ends at a blank line.
