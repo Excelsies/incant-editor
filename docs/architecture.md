@@ -73,7 +73,7 @@ indented line shows, a text that is right by the latter is left alone.
 differ, only those are stored. A cursor in a changed stretch is found again by the text around it. `packed.rs` holds
 the changes of both in one undo step, 12 bytes each besides their text, and makes those near each other in one edit.
 
-A pass over 1 MB takes 10 to 60 ms on a busy machine for either.
+Either takes 6 to 40 ms for 1 MB, and about 1 s at most for 32 MB.
 
 ## Navigation
 
@@ -110,9 +110,9 @@ about 1 MiB at its limits, plus a copy of the file when it matches line breaks. 
 first match to its last twice in undo when matches are close to each other.
 
 Formatting needs no copy of the file. It takes 12 bytes and the blanks for each place that changes, which stay as the
-undo step: nothing for a formatted file, half its size when every line changes. `replace all` holds the request and
-16 bytes per line while it compares, and keeps the blanks or lines that differ. As the last undo step is always kept, replacing a
-large file by an unrelated one keeps both until the next edit.
+undo step: nothing for a formatted file, a third of its size to all of it when most lines change. `replace all` holds the
+request and 16 bytes per line while it compares, and keeps the blanks or lines that differ. As the last undo step is
+always kept, replacing a large file by an unrelated one keeps both until the next edit.
 
 ## Conformance
 
