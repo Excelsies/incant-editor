@@ -18,6 +18,15 @@ const CODE: u8 = 254; // value: open braces of code inside a string
 const RAW: u8 = 253; // C++ raw string; value: a hash of its delimiter
 
 impl State {
+    /// Something from an earlier line goes on: a comment, a string, a tag or a code block.
+    pub fn is_open(&self) -> bool {
+        self.len > 0
+    }
+
+    pub fn in_comment(&self) -> bool {
+        matches!(self.top(), Some((COMMENT, _)))
+    }
+
     pub(super) fn depth(&self) -> usize {
         self.len as usize
     }

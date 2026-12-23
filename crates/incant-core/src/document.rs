@@ -4,6 +4,7 @@ use crate::cluster;
 use crate::lines::Place;
 use crate::motion::Goals;
 use crate::text::Text;
+use crate::typing::follow;
 use std::collections::VecDeque;
 use std::ops::Range;
 
@@ -64,18 +65,18 @@ pub enum OpenError {
 pub struct StateId(u64);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Typing,
     EraseBackward,
     EraseForward,
     Other,
 }
 
-struct Change {
+pub(crate) struct Change {
     // Offset in the text before the whole transaction.
-    at: usize,
-    removed: String,
-    inserted: String,
+    pub(crate) at: usize,
+    pub(crate) removed: String,
+    pub(crate) inserted: String,
 }
 
 struct Transaction {
@@ -102,6 +103,8 @@ pub struct Document {
     // The selection that moved last.
     primary: usize,
     pub(crate) goals: Goals,
+    // Opening marks and the closing ones typing added for them, ascending, while a cursor is between the two.
+    pub(crate) pairs: Vec<(usize, usize)>,
     undo: VecDeque<Step>,
     redo: Vec<Step>,
     history_bytes: usize,
@@ -130,6 +133,7 @@ impl Document {
             selections: vec![Selection::cursor(0)],
             primary: 0,
             goals: Goals::default(),
+            pairs: Vec::new(),
             undo: VecDeque::new(),
             redo: Vec::new(),
             history_bytes: 0,
@@ -180,6 +184,7 @@ impl Document {
             selections.iter().map(|s| Selection { anchor: self.text.clamp(s.anchor), head: self.text.clamp(s.head) });
         let before = std::mem::take(&mut self.selections);
         self.settle(clamped.collect(), primary);
+        follow(&mut self.pairs, &[], &self.selections);
         if before != self.selections {
             self.group_open = false;
         }
@@ -231,9 +236,12 @@ impl Document {
         self.apply(edits, Kind::Other, now_ms)
     }
 
-    /// Erases what is selected, or one unit before each plain cursor.
+    /// Erases what is selected, or one unit before each plain cursor. A mark goes with the partner typing gave it.
     pub fn erase_backward(&mut self, unit: Unit, now_ms: u64) -> Vec<LineEdit> {
-        self.erase(Kind::EraseBackward, now_ms, |doc, at| doc.before(at, unit)..at)
+        self.erase(Kind::EraseBackward, now_ms, |doc, at| {
+            let pair = unit == Unit::Character && at > 0 && doc.pairs.binary_search(&(at - 1, at)).is_ok();
+            doc.before(at, unit)..at + usize::from(pair)
+        })
     }
 
     /// Erases what is selected, or one unit after each plain cursor.
@@ -296,14 +304,14 @@ impl Document {
             }
     }
 
-    fn with_line_breaks(&self, text: &str) -> String {
+    pub(crate) fn with_line_breaks(&self, text: &str) -> String {
         if !text.contains(['\n', '\r']) {
             return text.to_owned();
         }
         text.replace("\r\n", "\n").replace('\r', "\n").replace('\n', self.line_break)
     }
 
-    fn apply(&mut self, edits: Vec<(Range<usize>, String)>, kind: Kind, now_ms: u64) -> Vec<LineEdit> {
+    pub(crate) fn apply(&mut self, edits: Vec<(Range<usize>, String)>, kind: Kind, now_ms: u64) -> Vec<LineEdit> {
         let mut changes = Vec::with_capacity(edits.len());
         let mut after = Vec::with_capacity(edits.len());
         let (mut end, mut added, mut removed) = (0, 0, 0);
@@ -320,6 +328,7 @@ impl Document {
         }
         let before = self.selections.clone();
         self.settle(after, self.primary);
+        follow(&mut self.pairs, &changes, &self.selections);
         if changes.is_empty() {
             return Vec::new();
         }
@@ -348,14 +357,30 @@ impl Document {
             self.text.clamp((self.text.line_start(line) + column).min(self.text.line_end(line)))
         };
         let after = after.into_iter().map(|(anchor, head)| Selection { anchor: at(anchor), head: at(head) }).collect();
-        self.settle(after, primary);
         // Two equal lines may trade places: the selections move, and there is no step to undo.
-        if !lines.is_empty()
-            && let Some(last) = self.undo.back_mut().and_then(|step| step.transactions.last_mut())
-        {
+        self.land(after, primary, !lines.is_empty());
+        lines
+    }
+
+    /// Puts the selections where an edit wants them; when it `changed` the text, redoing it puts them there too.
+    pub(crate) fn land(&mut self, selections: Vec<Selection>, primary: usize, changed: bool) {
+        self.settle(selections, primary);
+        if changed && let Some(last) = self.undo.back_mut().and_then(|step| step.transactions.last_mut()) {
             last.after.clone_from(&self.selections);
         }
-        lines
+    }
+
+    /// A keystroke that moved the cursors and changed no text goes on with the typing before it.
+    pub(crate) fn go_on_typing(&mut self, now_ms: u64) {
+        if let Some(step) = self.undo.back_mut()
+            && self.group_open
+            && step.kind == Kind::Typing
+            && now_ms.saturating_sub(step.time_ms) <= TYPING_GROUP_MS
+            && let Some(last) = step.transactions.last_mut()
+        {
+            step.time_ms = now_ms;
+            last.after.clone_from(&self.selections);
+        }
     }
 
     fn record(&mut self, transaction: Transaction, kind: Kind, now_ms: u64) {
@@ -400,6 +425,7 @@ impl Document {
         self.state = step.state_before;
         self.history_bytes -= step.bytes;
         self.group_open = false;
+        self.pairs.clear();
         self.redo.push(step);
         lines
     }
@@ -416,6 +442,7 @@ impl Document {
         self.state = step.state_after;
         self.history_bytes += step.bytes;
         self.group_open = false;
+        self.pairs.clear();
         self.undo.push_back(step);
         lines
     }

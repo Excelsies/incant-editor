@@ -1,0 +1,299 @@
+//! Holds the program to conformance/assist.txt, and times what runs while someone types.
+
+use std::io::{Read, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::Instant;
+
+struct Host {
+    child: Child,
+    input: Option<ChildStdin>,
+    output: ChildStdout,
+}
+
+struct Reply(Vec<u8>, usize);
+
+impl Reply {
+    fn byte(&mut self) -> u8 {
+        self.1 += 1;
+        self.0[self.1 - 1]
+    }
+
+    fn number(&mut self) -> usize {
+        self.1 += 4;
+        u32::from_le_bytes(self.0[self.1 - 4..self.1].try_into().unwrap()) as usize
+    }
+
+    fn text(&mut self) -> String {
+        let length = self.number();
+        self.1 += length;
+        String::from_utf8(self.0[self.1 - length..self.1].to_vec()).unwrap()
+    }
+}
+
+fn number(value: usize) -> [u8; 4] {
+    (value as u32).to_le_bytes()
+}
+
+fn text(value: &str) -> Vec<u8> {
+    [&number(value.len())[..], value.as_bytes()].concat()
+}
+
+impl Host {
+    fn start() -> Self {
+        let own = env!("CARGO_BIN_EXE_incant-engine").to_owned();
+        let mut command = Command::new(std::env::var("INCANT_ENGINE").unwrap_or(own));
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let (input, output) = (child.stdin.take(), child.stdout.take().unwrap());
+        Self { child, input, output }
+    }
+
+    fn ask(&mut self, operation: u8, document: usize, fields: &[&[u8]]) -> Reply {
+        let body = [&number(7)[..], &[operation], &number(document), &fields.concat()].concat();
+        self.input.as_mut().unwrap().write_all(&[&number(body.len())[..], &body].concat()).unwrap();
+        loop {
+            let mut length = [0; 4];
+            self.output.read_exact(&mut length).unwrap();
+            let mut body = vec![0; u32::from_le_bytes(length) as usize];
+            self.output.read_exact(&mut body).unwrap();
+            let mut reply = Reply(body, 0);
+            if reply.number() == 7 {
+                return reply;
+            }
+        }
+    }
+
+    fn open(&mut self, document: usize, name: &str, content: &str) {
+        assert_eq!(self.ask(1, document, &[&text(name), &text(content)]).byte(), 1);
+    }
+
+    fn select(&mut self, document: usize, selections: &[(usize, usize)]) {
+        let mut fields = number(selections.len()).to_vec();
+        selections.iter().for_each(|s| fields.extend([number(s.0), number(s.1)].concat()));
+        assert_eq!(self.ask(4, document, &[&fields]).byte(), 2);
+    }
+
+    fn saved(&mut self, document: usize) -> String {
+        let mut reply = self.ask(13, document, &[]);
+        assert_eq!(reply.byte(), 4);
+        reply.number();
+        reply.text()
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.input = None;
+        assert!(self.child.wait().unwrap().success(), "the engine ends cleanly when its input closes");
+    }
+}
+
+fn unmark(marked: &str) -> (String, Vec<(usize, usize)>) {
+    let (mut text, mut selections, mut head, mut anchor) = (String::new(), Vec::new(), None, None);
+    for c in marked.chars() {
+        match c {
+            '|' if anchor.is_some() => selections.push((anchor.take().unwrap(), text.len())),
+            '|' => selections.extend(head.replace(text.len()).map(|at| (at, at))),
+            '^' if head.is_some() => selections.push((text.len(), head.take().unwrap())),
+            '^' => anchor = Some(text.len()),
+            '␍' => text.push('\r'),
+            '¦' => text.push('|'),
+            c => text.push(c),
+        }
+    }
+    selections.extend(head.map(|at| (at, at)));
+    (text, selections)
+}
+
+/// What a reply says, in the words of the conformance file. Rows give their selections.
+fn told(mut reply: Reply) -> Result<Vec<(usize, usize)>, String> {
+    let pair = |reply: &mut Reply| (reply.number(), reply.number());
+    Err(match reply.byte() {
+        0 => format!("error {}", reply.text()),
+        2 => {
+            pair(&mut reply);
+            reply.byte();
+            return Ok((0..reply.number()).map(|_| pair(&mut reply)).collect());
+        }
+        3 => {
+            reply.byte();
+            reply.text();
+            let places = (0..reply.number()).map(|_| {
+                let (start, end) = pair(&mut reply);
+                pair(&mut reply);
+                reply.byte();
+                reply.text();
+                format!(" {start}-{end}")
+            });
+            format!("matches{}", places.collect::<String>())
+        }
+        8 => {
+            let (what, (at, partner)) = (reply.byte(), pair(&mut reply));
+            match what {
+                0 => "none".to_owned(),
+                1 => format!("pair {at} {partner}"),
+                2 => format!("single {at}"),
+                _ => format!("unknown {at}"),
+            }
+        }
+        9 => {
+            let folds = (0..reply.number()).map(|_| {
+                let ((first, last), kind) = (pair(&mut reply), reply.byte());
+                format!("{first}-{last} {}", ["block", "comment", "imports", "section"][kind as usize])
+            });
+            let folds = folds.collect::<Vec<_>>().join("\n");
+            if folds.is_empty() { "no folds".to_owned() } else { folds }
+        }
+        other => panic!("a reply of kind {other}"),
+    })
+}
+
+#[test]
+fn assist_conformance() {
+    let data = include_str!("../../../conformance/assist.txt");
+    let mut host = Host::start();
+    let (mut count, mut wrong) = (0, Vec::new());
+    for case in data.split("\n=== ").skip(1) {
+        let (head, mut body) = case.split_once('\n').unwrap();
+        let mut requests = Vec::new();
+        while let Some(rest) = body.strip_prefix(": ") {
+            let (request, rest) = rest.split_once('\n').unwrap();
+            requests.push(request.replace('⏎', "\n").replace('¦', "|"));
+            body = rest;
+        }
+        let (before, after) = body.trim_end_matches('\n').split_once("\n---\n").unwrap();
+        let (content, start) = unmark(before);
+        count += 1;
+        host.open(count, head.split(' ').next().unwrap(), &content);
+        if !start.is_empty() {
+            host.select(count, &start);
+        }
+        let mut last = Err(String::new());
+        for request in &requests {
+            let (name, rest) = request.split_once(' ').unwrap_or((request, ""));
+            let n = |i: usize| rest.split(' ').nth(i).unwrap().parse::<usize>().unwrap();
+            last = told(match name {
+                "insert" => host.ask(5, count, &[&text(rest)]),
+                "break" => host.ask(6, count, &[]),
+                "erase" => host.ask(7, count, &[&[n(0) as u8, n(1) as u8]]),
+                "undo" => host.ask(8, count, &[]),
+                "redo" => host.ask(9, count, &[]),
+                "move" => host.ask(15, count, &[&[n(0) as u8, n(1) as u8], &number(n(2)), &[n(3) as u8]]),
+                "find" => host.ask(18, count, &[&text(&rest[2..]), &[n(0) as u8]]),
+                "bracket" => host.ask(25, count, &[&number(n(0))]),
+                "folds" => host.ask(26, count, &[]),
+                "type" => host.ask(27, count, &[&text(rest)]),
+                "replace" => {
+                    let (pattern, with) = rest[4..].split_once(" => ").unwrap();
+                    host.ask(28, count, &[&text(pattern), &[n(0) as u8], &text(with), &[n(1) as u8]])
+                }
+                other => panic!("{other}"),
+            });
+        }
+        match last {
+            Err(answer) if answer != after => wrong.push(format!("{head}\n  got  {answer}\n  want {after}")),
+            Err(_) => {}
+            Ok(selections) => {
+                let (got, want) = ((host.saved(count), selections), unmark(after));
+                if got != want {
+                    wrong.push(format!("{head}\n  got  {got:?}\n  want {want:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {count}\n{}", wrong.len(), wrong.join("\n"));
+    assert!(count >= 120, "only {count} cases were found");
+}
+
+/// The best time, which says most on a busy machine, and the median.
+fn best_and_middle(mut times: Vec<f64>) -> (f64, f64) {
+    times.sort_by(f64::total_cmp);
+    (times[0], times[times.len() / 2])
+}
+
+fn timed(host: &mut Host, operation: u8, fields: &[&[u8]]) -> (f64, Reply) {
+    let start = Instant::now();
+    let reply = host.ask(operation, 1, fields);
+    (start.elapsed().as_secs_f64() * 1e3, reply)
+}
+
+/// Lines of code, about 1.2 MB, with one long block around all of them.
+fn large() -> String {
+    format!("class A {{\n{}}}\n", "    int size(Foo foo) { return foo.count(1) + \"}\"; } // }\n".repeat(20_000))
+}
+
+/// These run at every key and every move of the caret. The limits leave room for a busy machine.
+#[test]
+fn typing_and_brackets_in_a_large_file_are_answered_quickly() {
+    let mut host = Host::start();
+    let content = large();
+    host.open(1, "A.java", &content);
+    host.ask(3, 1, &[&number(10_000), &number(60)]);
+    // Waits for the colors.
+    host.ask(12, 1, &[]);
+    let line = content[600_000..].find('\n').unwrap() + 600_001;
+    let mut run = |name: &str, limit: f64, at: usize, operation: u8, keys: &[&str]| {
+        let times = (0..200).map(|i| {
+            if at > 0 && i % 20 == 0 {
+                host.select(1, &[(at, at)]);
+            }
+            let fields = if operation == 25 { number(at.max(1)).to_vec() } else { text(keys[i % keys.len()]) };
+            timed(&mut host, operation, &[&fields]).0
+        });
+        let (best, time) = best_and_middle(times.collect());
+        println!("1.2 MB, 60 rows, {name}: best {best:.2} ms, p50 {time:.2} ms");
+        assert!(time < limit, "{name} took {time:.2} ms");
+    };
+    run("bracket out of reach", 5.0, content.len() - 2, 25, &[]);
+    run("bracket out of reach forward", 5.0, 8, 25, &[]);
+    run("a letter", 5.0, line, 27, &["k"]);
+    run("a pair and over it", 5.0, line, 27, &["(", ")"]);
+    run("line breaks", 5.0, line, 27, &["\n"]);
+    // The opening bracket is the one around everything, out of reach.
+    run("a closing bracket on a blank line", 8.0, line, 27, &["\n", "}"]);
+}
+
+#[test]
+fn a_request_over_a_large_file_does_not_take_long() {
+    let mut host = Host::start();
+    host.open(1, "A.java", &large());
+    let mut run = |name: &str, limit: f64, operation: u8, fields: &[&[u8]]| {
+        let (time, mut reply) = timed(&mut host, operation, fields);
+        println!("1.2 MB, {name}: {time:.1} ms");
+        assert_ne!(reply.byte(), 0, "{name}: {}", reply.text());
+        assert!(time < limit, "{name} took {time:.1} ms");
+    };
+    run("folds", 500.0, 26, &[]);
+    run("find what is not there", 1000.0, 18, &[&text(r"foo\.cost\(\d+\)"), &[4]]);
+    run("find words of many lengths", 3000.0, 18, &[&text(r"\w{3,20}x"), &[4]]);
+    run("replace by pattern", 2000.0, 28, &[&text(r"(\w+)\.(\w+)"), &[4], &text("$2.$1\n"), &[0]]);
+    run("undo it", 2000.0, 8, &[]);
+}
+
+/// A pattern may be made to take long; the engine says so instead of hanging.
+#[test]
+fn a_search_without_end_is_refused() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", &"a".repeat(1_000_000));
+    let start = Instant::now();
+    let mut reply = host.ask(18, 1, &[&text("(?:a?){900}b"), &[4]]);
+    println!("refused after {:.1} s", start.elapsed().as_secs_f64());
+    assert_eq!((reply.byte(), reply.text().as_str()), (0, "this pattern takes too long on this text"));
+    assert!(start.elapsed().as_secs() < 30);
+}
+
+#[test]
+fn bad_requests_change_nothing() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", "text");
+    let mut error = |operation: u8, fields: &[&[u8]]| {
+        let mut reply = host.ask(operation, 1, fields);
+        assert_eq!(reply.byte(), 0);
+        reply.text()
+    };
+    assert_eq!(error(25, &[&number(5)]), "no such position");
+    assert_eq!(error(27, &[&text("\0")]), "text cannot hold a zero byte");
+    assert_eq!(error(28, &[&text("e"), &[0], &text("\0"), &[0]]), "text cannot hold a zero byte");
+    assert_eq!(error(28, &[&text("e"), &[0], &text("a"), &[2]]), "no such scope");
+    assert_eq!(error(28, &[&text("e"), &[0], &text("a")]), "the request ends early");
+    assert_eq!(host.saved(1), "text");
+}
