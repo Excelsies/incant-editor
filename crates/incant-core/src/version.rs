@@ -584,4 +584,12 @@ mod tests {
         assert_eq!(compare(&numbers(0, half), &numbers(half, half)).map(|blocks| blocks.len()), Some(1));
         assert_eq!(compare(&numbers(0, half + 1), &numbers(half + 1, half + 1)), None);
     }
+
+    #[test]
+    fn a_search_that_took_too_many_steps_ends() {
+        let mut search = Search { ahead: Vec::new(), back: Vec::new(), steps: MAX_STEPS };
+        assert!(search.middle(&[1, 2], &[3, 4]).is_some());
+        search.steps += 1;
+        assert_eq!(search.middle(&[1, 2], &[3, 4]), None);
+    }
 }

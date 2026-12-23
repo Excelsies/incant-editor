@@ -69,12 +69,8 @@ impl Highlighter {
         // hold in the list as it is before all of them.
         for run in edits.chunk_by(|below, above| above.first + above.removed <= below.first) {
             run.iter().for_each(|edit| self.follow(*edit));
-            // No line moves, so the list stays where it is.
+            // No line moves, so what was known stays as a guess.
             if run.iter().all(|edit| edit.removed == edit.inserted) {
-                for edit in run {
-                    let state = self.states[edit.first];
-                    self.states[edit.first + 1..][..edit.inserted].fill(state);
-                }
                 continue;
             }
             if let [edit] = run {

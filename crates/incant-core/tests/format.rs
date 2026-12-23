@@ -410,6 +410,9 @@ fn a_text_grows_by_no_more_than_its_room() {
     assert_eq!(doc.replace_all("[1,\n2,\n3]\n", 3, 0), None);
     assert_eq!((written(&doc).as_str(), doc.is_modified()), ("[1,\r\n2]\r\n", false));
     assert!(doc.replace_all("[1,\n2,\n3]\n", 4, 0).is_some());
+    // The `\r` of the new text do not count where the document has none.
+    let mut doc = Document::open(b"1\n").unwrap();
+    assert!(doc.replace_all("1\r\n2\r\n", 2, 0).is_some());
     let mut doc = Document::open(b"[1,\n2]").unwrap();
     // Two more breaks and two indents of 4.
     assert!(doc.format("JSON", 9, 0).is_err());
