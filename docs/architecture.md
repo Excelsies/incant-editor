@@ -29,6 +29,17 @@ Edits return `LineEdit`s, which the highlighter follows.
 text, and `search.rs` finds text. The step of an indent is read from the file's first 2,000 lines. The caret is the
 head of the selection that moved last.
 
+`typing.rs` does what one key does. To see whether a cursor is in a string it puts a mark there and colors the line. The
+document remembers the partners typing added until the cursor leaves them. `replace.rs` finds and replaces by regular
+expression; matches close to each other become one edit, which takes less memory than many.
+
+`regex.rs` turns a pattern into a program of at most 4,000 instructions and follows all ways to match side by side, so
+the time is at most the text times the program. A search that takes more than 50 million steps and 16 for each byte
+of the file ends with an error.
+
+`brackets.rs` finds partners line by line, and colors only lines that hold the bracket. `folds.rs` reads the folds in
+one pass with the colors, without keeping either.
+
 ## Syntax
 
 A `Language` is a table: comments, quotes, words and a few switches. One lexer reads all code. `documents.rs` reads
@@ -38,6 +49,31 @@ its language. The state at a line's start says which comments, strings and code 
 `Highlighter` keeps that state for every line. After an edit it reads on from the changed line and stops at the first
 line that starts as it did before. `advance` takes a number of lines, so a frontend spreads a large file over several
 frames; until a line is reached its tokens are a guess. The engine reads only as far as the rows a host shows.
+
+## Formatting
+
+`format/` holds one formatter per language. Each reads the text once where it is stored and asks for blanks to be
+changed; it has no way to change anything else. The step of an indent is the file's own. Line breaks inside a
+statement and one empty line between items stay.
+
+- JSON: every item gets a line. An array or object on one line that holds no filled one stays there up to 100 columns,
+  except the outermost. Comments and commas before a closing bracket are kept.
+- XML: every element gets a line. The content of an element is left as it is when it holds text, CDATA or no element,
+  when a blank without a line break stands between two elements, under `xml:space="preserve"`, and in `pre`,
+  `textarea`, `script`, `style`, `text` and `tspan`. Lines inside a tag move along with it.
+- CSS, SCSS, Less: every statement gets a line. Blanks come or go only around commas, brackets, a property's colon,
+  `{`, `;` and the marks between selectors. Custom properties, `url()` without quotes and `progid:` filters are left as
+  they are.
+
+A formatted text is formatted again without a change: when the step read from the file differs from the one its first
+indented line shows, a text that is right by the latter is left alone.
+
+`version.rs` compares another version of the text line by line, by Myers' method without a trace, and gives up past
+2,000 lines removed or added; then everything between the first and the last difference is replaced. Where only blanks
+differ, only those are stored. A cursor in a changed stretch is found again by the text around it. `packed.rs` holds
+the changes of both in one undo step, 12 bytes each besides their text, and makes those near each other in one edit.
+
+Either takes 6 to 40 ms for 1 MB, and about 1 s at most for 32 MB.
 
 ## Navigation
 
@@ -61,17 +97,41 @@ process, which reads one file at a time and never holds up typing.
 ## Memory
 
 An open file takes its own size plus about 1 MiB for the program and 13 bytes per line. Nothing that can be computed
-again on request is kept: an outline is read anew each time, and takes about five times the file while it is read. The
-reply holds the line of each declaration, which for minified JavaScript is thirty times the file.
-Opening takes twice the file for a moment, as the request holds it too.
+again on request is kept: an outline is read anew each time, and takes about five times the file while it is read.
+Opening takes twice the file for a moment, as the request holds it too. The blocks of a screen of Markdown take about
+100 KiB while they are read, and those of a whole document two to seven times the file, the reply included.
+
+## Markdown
+
+`markdown/` reads a Markdown document into a flat list of blocks for a rendered view, on request only.
+`blocks.rs` goes through all lines once and finds which quotes and items each goes on, and what starts or ends on it.
+A block outside the lines asked for is dropped as soon as it ends; only link definitions are kept from it.
+`inline.rs` and `content.rs` then read what is in the blocks that stayed, one at a time, straight into the reply. A
+block of code gets the lexer of its language, made for the first block that needs one. Nothing is kept afterward.
+
+Marks and brackets are matched on stacks, and what was looked for in vain is noted, so the time stays in proportion
+to the text. Link targets are given once and referred to by number, and the empty cells of a table are left out, so
+the answer does too.
+
+Compiled patterns, matches and folds are not kept either. A regular expression takes a few KiB while it runs and
+about 1 MiB at its limits, plus a copy of the file when it matches line breaks. A replacement keeps the text from its
+first match to its last twice in undo when matches are close to each other.
+
+Formatting needs no copy of the file. It takes 12 bytes and the blanks for each place that changes, which stay as the
+undo step: nothing for a formatted file, a third of its size to all of it when most lines change. `replace all` holds the
+request and 16 bytes per line while it compares, and keeps the blanks or lines that differ. As the last undo step is
+always kept, replacing a large file by an unrelated one keeps both until the next edit.
 
 ## Conformance
 
-`conformance/` holds the expected colors, declarations and results of edits as text, apart from the tests that read them. The tests of
+`conformance/` holds the expected colors, declarations, Markdown blocks and results of edits as text, apart from the tests that read them. The tests of
 `incant-engine` talk to the program named by `INCANT_ENGINE` when it is set. Together they are what another
 implementation of the engine has to pass.
 
 ## Limits
+
+- What a line opens after its first 100,000 bytes, such as a comment, is not seen by the lines below it.
+- A link, emphasis or tag in Markdown is colored when it ends within 1,000 bytes, a regular expression within 2,000.
 
 - Navigation goes by names, not types: members of the same name in different classes are all offered.
 - `.h` files are read as C++, so C names such as `new` and `class` are keywords in them. Raw names (`r#type` in Rust,
@@ -85,8 +145,24 @@ implementation of the engine has to pass.
 - Rows are cut at 20,000 bytes, so the rest of a longer line is not shown.
 - HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text.
 - Emphasis, links and code in Markdown are found within one line, and blocks made by indentation are read as text.
+- The rendered view of Markdown differs from CommonMark and GitHub in these ways: footnotes, alerts, math and emoji
+  names stay text, titles of links are left out, and Markdown inside HTML blocks is not read. Of the named characters,
+  those of HTML 4 and some punctuation are known.
+- In the rendered view, quotes and items are at most 32 deep, a paragraph over 4 MiB is plain text, code in Markdown
+  has no colors, and other code has them in the first 4,000 bytes of a line.
+- A change anywhere in a Markdown document means going through its lines again from the start, and a long table or
+  block of code is sent whole when any line of it is asked for.
 - Here-documents in shells and PHP are read as code, and `$'...'` ignores escaped quotes. Nix `''$` and `'''` are read
   as quotes.
 - JSX text is read as code.
+- Formatting checks brackets, quotes and tags, not all of a language: an unknown property or a repeated attribute passes.
+  JSON5's own syntax and JSON Lines are refused, as are XML files with several outermost elements.
+- Formatting does not join lines, wrap long ones or line up values, and leaves HTML alone.
+- XML elements that hold only elements are laid out even if a document type declares their blanks to matter.
 - Sigil words that are special in one place only, such as `send` and `body`, are colored as names.
+- A pattern has no lookaround, no references back and no names for groups. `\d` is 0 to 9.
+- Folds of YAML and Markdown do not follow brackets. Markdown headings underlined with `=` or `-` make no section.
+- In the code blocks of Markdown and the scripts of HTML, quotes get partners by the rules of the document around them.
+- A key gets no partner past the first 20,000 bytes of a line, and none at cursors after the first 32 KiB of lines read.
+- A line break indents after brackets only, not after the colon of Python or YAML.
 - A character is a letter with its marks, a flag or a joined emoji; Indic conjuncts count as several.

@@ -5,6 +5,7 @@ use std::ops::Range;
 
 /// Lines read to find out how a file is indented.
 const SAMPLE: usize = 2000;
+const SAMPLE_BYTES: usize = 100_000;
 
 /// A line and a byte in it.
 pub(crate) type Place = (usize, usize);
@@ -23,6 +24,15 @@ pub enum LineAction {
 
 fn blanks(line: &str) -> usize {
     line.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count()
+}
+
+/// How many lines the runs before each one hold, and all of them at the end.
+fn lines_before(runs: &[(usize, usize)]) -> Vec<usize> {
+    let mut sums = vec![0];
+    for run in runs {
+        sums.push(sums[sums.len() - 1] + run.1 - run.0 + 1);
+    }
+    sums
 }
 
 impl Document {
@@ -87,11 +97,11 @@ impl Document {
     }
 
     /// What one step of indentation is in this file.
-    fn indent_unit(&self) -> String {
+    pub(crate) fn indent_unit(&self) -> String {
         let (mut tabs, mut spaces, mut steps, mut previous) = (0, 0, [0usize; 9], 0usize);
         let (mut lines, mut line) = (self.text().lines_from(0), String::new());
         for _ in 0..SAMPLE {
-            if !lines.next_into(&mut line) {
+            if lines.offset() > SAMPLE_BYTES || !lines.next_into(&mut line) {
                 break;
             }
             let width = blanks(&line);
@@ -188,7 +198,8 @@ impl Document {
         }
         let after = self.places(|(line, column)| {
             // The end of a selection may be the start of the line below its run.
-            let run = runs.iter().find(|r| r.0 <= line && (line <= r.1 || (line == r.1 + 1 && column == 0)));
+            let near = runs.get(runs.partition_point(|r| r.1 + 1 < line));
+            let run = near.filter(|r| r.0 <= line && (line <= r.1 || column == 0));
             match run {
                 Some(run) if can(run) => (if down { line + 1 } else { line - 1 }, column),
                 _ => (line, column),
@@ -199,6 +210,7 @@ impl Document {
 
     fn duplicate_lines(&mut self, now_ms: u64) -> Vec<LineEdit> {
         let runs = self.touched();
+        let lines_in = lines_before(&runs);
         let mut edits = Vec::new();
         for &(first, last) in &runs {
             let (start, end) = (self.text().line_start(first), self.line_after(last));
@@ -206,11 +218,7 @@ impl Document {
             let ends = last + 1 == self.text().line_count();
             edits.push((end..end, if ends { format!("{}{text}", self.line_break()) } else { text }));
         }
-        let after = self.places(|(line, column)| {
-            let above = |r: &&(usize, usize)| r.0 <= line && !(line == r.0 && column == 0 && line > r.1);
-            let added: usize = runs.iter().filter(above).map(|r| r.1 - r.0 + 1).sum();
-            (line + added, column)
-        });
+        let after = self.places(|(line, column)| (line + lines_in[runs.partition_point(|r| r.0 <= line)], column));
         self.edit_lines(edits, after, now_ms)
     }
 
@@ -223,10 +231,12 @@ impl Document {
             let start = if ends { self.text().line_end(first - 1) } else { self.text().line_start(first) };
             edits.push((start..self.line_after(last), String::new()));
         }
-        let left = self.text().line_count() - runs.iter().map(|r| r.1 - r.0 + 1).sum::<usize>();
+        let lines_in = lines_before(&runs);
+        let left = self.text().line_count() - lines_in[runs.len()];
         let after = self.places(|(line, column)| {
-            let gone: usize = runs.iter().filter(|r| r.1 < line).map(|r| r.1 - r.0 + 1).sum();
-            let first = runs.iter().find(|r| r.0 <= line && line <= r.1).map_or(line, |r| r.0);
+            let run = runs.partition_point(|r| r.1 < line);
+            let gone = lines_in[run];
+            let first = runs.get(run).filter(|r| r.0 <= line).map_or(line, |r| r.0);
             // Below the last line that is left there is nothing.
             ((first - gone).min(left.saturating_sub(1)), column)
         });

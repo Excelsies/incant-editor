@@ -15,6 +15,12 @@ fn is_flag_half(c: char) -> bool {
 
 /// The end of the character that starts at `at`; the end of `line` when there is none.
 pub fn next(line: &str, at: usize) -> usize {
+    if let [a, b, ..] = line.as_bytes()[at..]
+        && a.is_ascii()
+        && b.is_ascii()
+    {
+        return at + 1;
+    }
     let mut chars = line[at..].char_indices();
     let Some((_, first)) = chars.next() else { return line.len() };
     let (mut previous, mut flag) = (first, is_flag_half(first));

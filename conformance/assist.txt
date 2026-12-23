@@ -1,0 +1,1108 @@
+What typing, finding, replacing, brackets and folds answer. Each case is a file name and a title, one request on each
+line that starts with a colon, the text before, and the text after or the answer to the last request. `|` is the head
+of a selection and `^` its anchor, as in editing.txt; ¦ is a plain bar and ␍ a carriage return. Requests are named
+after docs/protocol.md: type and insert take the rest of the line, where ⏎ is a line break; replace takes options,
+scope, the pattern, ` => ` and the new text; find takes options and the pattern. Answers are `none`, `pair`, `single`
+or `unknown` with positions; folds as first line, last line and kind; matches as start and end.
+
+=== a.js an opening bracket brings its partner
+: type (
+go|
+---
+go(|)
+
+=== a.js typing the closing bracket steps over the partner
+: type (
+: type a
+: type )
+: type ;
+go|
+---
+go(a);|
+
+=== a.js nested partners are stepped over one by one
+: type (
+: type [
+: type {
+: type }
+: type ]
+|
+---
+([{}]|)
+
+=== a.js a closing bracket that was there before is not stepped over
+: type )
+go(|)
+---
+go()|)
+
+=== a.js a partner is only text once the cursor has left it
+: type (
+: move 1 0 1 0
+: move 0 0 1 0
+: type )
+go|
+---
+go()|)
+
+=== a.js no partner before a word
+: type (
+|word
+---
+(|word
+
+=== a.js no partner before a quote or an opening bracket
+: type [
+|"a" |(b)
+---
+[|"a" [|(b)
+
+=== a.js a partner before a closing mark
+: type (
+go(|);
+---
+go((|));
+
+=== a.js no partner when the bracket behind the cursor lacks its opening one
+: type (
+go|);
+---
+go(|);
+
+=== a.js no partner in a string
+: type (
+s = "a|";
+---
+s = "a(|";
+
+=== a.js no partner in a comment
+: type [
+// a|
+---
+// a[|
+
+=== a.js no partner on a later line of a comment
+: type {
+/* one
+two |
+*/
+---
+/* one
+two {|
+*/
+
+=== a.js a string that is not closed is a string to its end
+: type (
+s = "a|
+---
+s = "a(|
+
+=== a.js a partner in the code of a template
+: type (
+s = `a ${go|}`;
+---
+s = `a ${go(|)}`;
+
+=== a.js a partner behind a closed string
+: type (
+"a" |
+---
+"a" (|)
+
+=== a.js a quote brings its partner and typing it again steps over
+: type "
+: type a
+: type "
+: type ;
+s = |
+---
+s = "a";|
+
+=== a.js an escaped quote is put in
+: type "
+: insert a\
+: type "
+s = |
+---
+s = "a\"|"
+
+=== a.txt an apostrophe stays single
+: type '
+don|
+---
+don'|
+
+=== a.js an apostrophe after a letter stays single
+: type '
+don|
+---
+don'|
+
+=== a.py letters that belong to a string do not make an apostrophe
+: type "
+x = f|
+---
+x = f"|"
+
+=== a.py other letters do
+: type "
+x = fa|
+---
+x = fa"|
+
+=== a.py the third quote opens a long string
+: type "
+: type "
+: type "
+|
+---
+"""|"""
+
+=== a.py a long string is stepped out of
+: type "
+: type "
+: type "
+: type a
+: type "
+: type "
+: type "
+: type +
+|
+---
+"""a"""+|
+
+=== a.js a second quote behind a string stays single
+: type "
+"a"|
+---
+"a""|
+
+=== a.rs a lifetime gets no partner
+: type '
+fn a<|>
+---
+fn a<'|>
+
+=== a.json a value without quotes yet
+: type "
+{"a": |}
+---
+{"a": "|"}
+
+=== a.html a quote in a tag
+: type "
+<a href=|>
+---
+<a href="|">
+
+=== a.html a quote in running text stays single
+: type "
+<p>say | </p>
+---
+<p>say "| </p>
+
+=== a.html a bracket in running text gets its partner
+: type (
+<p>say | </p>
+---
+<p>say (|) </p>
+
+=== a.yaml a value of YAML
+: type "
+a: |
+---
+a: "|"
+
+=== a.yaml no quote partner inside plain words
+: type "
+a: it |
+---
+a: it "|
+
+=== a.yaml a list of YAML
+: type [
+: type "
+a: |
+---
+a: ["|"]
+
+=== a.md a bracket in Markdown
+: type [
+see |
+---
+see [|]
+
+=== a.js a selection gets wrapped and stays selected
+: type (
+a = ^b + c|;
+---
+a = (^b + c|);
+
+=== a.js a backward selection keeps its direction
+: type "
+a = |b^;
+---
+a = "|b^";
+
+=== a.txt wrapping works in every language
+: type '
+a ^b| c
+---
+a '^b|' c
+
+=== a.js selections that touch are wrapped one by one
+: type {
+^a|^b|
+---
+{^a|}{^b|}
+
+=== a.js a closing bracket takes the place of a selection
+: type )
+^a|
+---
+)|
+
+=== a.js several cursors decide for themselves
+: type (
+^e|
+a|
+"b|"
+c|d
+---
+(^e|)
+a(|)
+"b(|"
+c(|d
+
+=== a.js several cursors step over together
+: type (
+: type x
+: type )
+a| b| c|
+---
+a(x)| b(x)| c(x)|
+
+=== a.js erasing takes an empty pair
+: type (
+: type [
+: erase 0 0
+|
+---
+(|)
+
+=== a.js erasing takes empty pairs at every cursor
+: type "
+: erase 0 0
+a = | + |;
+---
+a = | + |;
+
+=== a.js erasing takes one bracket of a pair that is not empty
+: type (
+: type a
+: erase 0 0
+: insert b
+: move 0 0 1 0
+: erase 0 0
+|
+---
+|b)
+
+=== a.js erasing takes one bracket of a pair that was there before
+: erase 0 0
+(|)
+---
+|)
+
+=== a.js erasing a word leaves the partner
+: type (
+: erase 0 1
+|
+---
+|)
+
+=== a.js a pasted bracket gets no partner
+: insert (
+|
+---
+(|
+
+=== a.js typed text, its partners and the step over them are undone together
+: type a
+: type (
+: type b
+: type )
+: type c
+: undo
+|
+---
+|
+
+=== a.js redo ends where typing ended
+: type (
+: type b
+: type )
+: undo
+: redo
+|
+---
+(b)|
+
+=== a.js a partner that was undone and done again is only text
+: type (
+: undo
+: redo
+: type )
+|
+---
+()|)
+
+=== a.js a line break between brackets
+: type ⏎
+  if (a) {|}
+---
+  if (a) {
+    |
+  }
+
+=== a.js a line break takes the blanks in front of the closing bracket
+: type ⏎
+[ | ]
+  a
+---
+[ 
+  |
+]
+  a
+
+=== a.js a line break after an opening bracket
+: type ⏎
+  go(| a, b)
+---
+  go(
+    |a, b)
+
+=== a.js a line break elsewhere keeps the indentation
+: type ⏎
+  a;|
+---
+  a;
+  |
+
+=== a.js a line break after a bracket in a comment keeps the indentation
+: type ⏎
+  // a (|
+---
+  // a (
+  |
+
+=== a.js a line break after a bracket in a string keeps the indentation
+: type ⏎
+  s = `(|`
+---
+  s = `(
+  |`
+
+=== a.js a line break uses the file's own line break and tabs
+: type ⏎
+	a {|}␍
+	b␍
+---
+	a {␍
+		|␍
+	}␍
+	b␍
+
+=== a.js a line break takes the place of a selection
+: type ⏎
+  {^a|}
+---
+  {
+    |
+  }
+
+=== a.js line breaks at several cursors
+: type ⏎
+a {|}
+  b;|
+---
+a {
+  |
+}
+  b;
+  |
+
+=== a.js cursors with only blanks between them
+: type ⏎
+{ | | }
+---
+{ 
+    |
+    |
+}
+
+=== a.js the old line break stays as it was
+: break
+{|}
+---
+{
+|}
+
+=== a.js the partner can be stepped over after a line break
+: type {
+: type ⏎
+: type a
+: move 1 0 1 0
+: type }
+|
+---
+{
+    a
+}|
+
+=== a.js a closing bracket on a blank line takes the indentation of its opening one
+: type }
+  if (a) {
+    b({});
+    |
+---
+  if (a) {
+    b({});
+  }|
+
+=== a.js a closing bracket goes back over several steps
+: type )
+  go(a,
+          b, "(",
+          |
+---
+  go(a,
+          b, "(",
+  )|
+
+=== a.js a closing bracket without its opening one stays
+: type }
+    a;
+    |
+---
+    a;
+    }|
+
+=== a.js a closing bracket behind text stays
+: type }
+{
+    a |
+---
+{
+    a }|
+
+=== a.js a closing bracket in a comment stays
+: type }
+{ /*
+    |
+*/
+---
+{ /*
+    }|
+*/
+
+=== a.js two cursors on a blank line keep to themselves
+: type }
+{
+  | |
+---
+{
+  }| }|
+
+=== a.js a partner that was erased is not stepped over
+: type (
+: erase 1 0
+: type )
+(|)
+---
+(()|)
+
+=== a.js a partner whose opening mark was erased is not stepped over
+: type (
+: erase 0 1
+: type )
+a |
+---
+a )|)
+
+=== a.js text of several characters goes in as it is
+: type ()
+|
+---
+()|
+
+=== a.js the bracket at the position comes before the one in front of it
+: bracket 3
+a()(b)
+---
+pair 3 5
+
+=== a.js the bracket just before the position
+: bracket 6
+a()(b)
+---
+pair 5 3
+
+=== a.js a bracket over several lines, past strings and comments
+: bracket 3
+go {
+  "}" // }
+  a[{}];
+}
+---
+pair 3 25
+
+=== a.js and back from the closing one
+: bracket 25
+go {
+  "}" // }
+  a[{}];
+}
+---
+pair 25 3
+
+=== a.js a bracket in a string is none
+: bracket 1
+"("
+---
+none
+
+=== a.js a position without brackets
+: bracket 1
+abc
+---
+none
+
+=== a.js an opening bracket without a partner
+: bracket 0
+(a
+---
+single 0
+
+=== a.js a closing bracket without a partner
+: bracket 1
+a)
+b
+---
+single 1
+
+=== a.js a closing bracket on a line after blank lines
+: bracket 5
+(
+
+
+)
+---
+pair 4 0
+
+=== a.txt brackets in plain text
+: bracket 0
+(a
+b)
+---
+pair 0 4
+
+=== a.js brackets of code inside a string
+: bracket 3
+`${a}`
+---
+pair 2 4
+
+=== a.js the last line has the bracket and no line break
+: bracket 3
+{
+
+}
+---
+pair 3 0
+
+=== a.js brackets, comments and imports fold
+: folds
+import a from "a";
+import {
+  b,
+} from "b";
+
+import c from "c";
+/* one
+   two */
+function go(a, {
+  b
+}) {
+  if (a) {
+    b([
+      1,
+    ]);
+  } else {
+    c();
+  }
+}
+/* x
+*/ go();
+---
+0-5 imports
+1-2 block
+6-7 comment
+8-9 block
+10-17 block
+11-14 block
+12-13 block
+15-16 block
+
+=== a.js one import is no group
+: folds
+import a;
+go();
+import("b");
+import("c");
+---
+no folds
+
+=== a.rs imports of Rust, one over several lines
+: folds
+use a::b;
+pub(crate) use c::{
+    d,
+};
+mod e {
+    use f;
+    use g; }
+use h;
+use i;
+---
+0-3 imports
+1-2 block
+4-5 block
+7-8 imports
+
+=== a.php imports between the tags of PHP
+: folds
+<p>it's</p>
+<?php
+use a;
+use b;
+/* one
+   two */
+---
+2-3 imports
+4-5 comment
+
+=== a.c includes fold
+: folds
+#include <a.h>
+#include "b.h"
+
+int a;
+---
+0-1 imports
+
+=== a.py blocks by indentation
+: folds
+import a
+from b import c
+
+def go(
+    a,
+):
+    """One
+two
+    """
+    if a:
+        b()
+        # inside
+
+    # still inside
+    else:
+        c()
+    # and here
+# not here
+
+x = [
+    1,
+]
+---
+0-1 imports
+3-16 block
+9-11 block
+14-15 block
+19-20 block
+
+=== a.yaml blocks of YAML
+: folds
+a:
+  b: 1
+
+  c:
+  - d: 1
+    e: 2
+  - f
+g: ¦
+  text
+
+  more
+h: [1,
+  2,
+]
+---
+0-6 block
+3-6 block
+4-5 block
+7-10 block
+11-12 block
+
+=== a.md sections and code blocks
+: folds
+# One
+
+text (
+## Two
+```sh
+# no heading
+```
+## Three
+text)
+
+# Four
+<!-- a
+b -->
+---
+0-8 section
+3-6 section
+4-5 block
+7-8 section
+10-12 section
+11-12 comment
+
+=== a.html elements, and the code in them
+: folds
+<html>
+<body
+  class="a">
+<img src="a">
+<br/>
+<ul>
+  <li>one
+  <li>two
+</ul>
+<script>
+  go({
+    a: "</ul>"
+  });
+</script>
+<!-- a
+-->
+</body>
+</html>
+---
+0-16 block
+1-15 block
+5-7 block
+9-12 block
+10-11 block
+14-15 comment
+
+=== a.xml elements of XML
+: folds
+<a>
+  <b
+    c="d"/>
+  <br>
+    text (
+  </br>
+  <B>
+  </b>
+</a>
+---
+0-7 block
+3-4 block
+
+=== a.js brackets that do not match
+: folds
+{
+  (
+  ]
+}
+)
+---
+0-2 block
+
+=== a.txt a pattern
+: find 4 b+[cd]
+abc abbd BD
+---
+matches 1-3 5-8 9-11
+
+=== a.txt a pattern by case and whole words
+: find 7 b.?
+b abc bc B
+---
+matches 0-1 6-8
+
+=== a.txt anchors stand for the edges of each line
+: find 4 ^a¦z$
+aza
+az
+---
+matches 0-1 4-5 5-6
+
+=== a.txt the end of a line is before its whole break
+: find 4 a$
+a␍
+a
+---
+matches 0-1 3-4
+
+=== a.txt a line break in a pattern is either kind
+: find 4 a\nb
+a␍
+b a
+b
+---
+matches 0-4 5-8
+
+=== a.txt nothing else goes over a line break
+: find 4 a[^x]*\s*\W*.*
+a
+b
+---
+matches 0-1
+
+=== a.txt nor does it in a pattern with a line break
+: find 4 a[^x]*\s*\W*.*\n
+a
+b
+
+---
+matches 0-2
+
+=== a.txt words end at letters of any language
+: find 4 \b\w+\b
+né, a_1
+---
+matches 0-3 5-8
+
+=== a.txt the first alternative wins
+: find 4 a¦ab
+ab
+---
+matches 0-1
+
+=== a.txt lazy and greedy
+: find 4 <.+?>¦\(.+\)
+<a><b> (a)(b)
+---
+matches 0-3 3-6 7-13
+
+=== a.txt counted repetitions
+: find 4 \b(?:ab){2,3}\b
+ab abab ababab abababab
+---
+matches 3-7 8-14
+
+=== a.txt a bracket that counts nothing is a bracket
+: find 4 {a}{,2}
+{a}{,2}
+---
+matches 0-7
+
+=== a.txt empty matches stand apart from others
+: find 4 b*
+abc
+---
+matches 0-0 1-2 3-3
+
+=== a.txt an empty pattern matches nothing
+: find 4 
+abc
+---
+matches
+
+=== a.txt sets with ranges, dashes and brackets
+: find 4 [a-c-][^]a-f\d]
+ax -] b1 -z
+---
+matches 0-2 9-11
+
+=== a.txt case folds outside ASCII
+: find 4 [à-é]Σ
+ÉΣ éσ
+---
+matches 0-4 5-9
+
+=== a.txt a letter whose other case is outside ASCII
+: find 4 k
+KK
+---
+matches 0-1 1-4
+
+=== a.txt characters by number
+: find 5 \x41\u0042\x{43}\t
+ABC	
+---
+matches 0-4
+
+=== a.txt a pattern that is wrong says where: a group
+: find 4 a(b
+abc
+---
+error the pattern is wrong at byte 1: this group is not closed
+
+=== a.txt a pattern that is wrong says where: a bracket
+: find 4 ab)
+abc
+---
+error the pattern is wrong at byte 2: nothing is open here to close
+
+=== a.txt a pattern that is wrong says where: a set
+: find 4 é[b
+abc
+---
+error the pattern is wrong at byte 2: this set is not closed
+
+=== a.txt a pattern that is wrong says where: a repetition
+: find 4 a¦*
+abc
+---
+error the pattern is wrong at byte 2: there is nothing here to repeat
+
+=== a.txt a pattern that is wrong says where: a range
+: find 4 [z-a]
+abc
+---
+error the pattern is wrong at byte 1: this range runs backward
+
+=== a.txt a pattern that is wrong says where: an escape
+: find 4 a\q
+abc
+---
+error the pattern is wrong at byte 1: there is no such escape
+
+=== a.txt a pattern that is wrong says where: a count
+: find 4 a{1001}
+abc
+---
+error the pattern is wrong at byte 1: a repetition counts to 1000 at most
+
+=== a.txt a pattern that grows too large
+: find 4 (a{100}){100}
+abc
+---
+error the pattern is wrong at byte 8: the pattern is too large
+
+=== a.txt a pattern cannot look around
+: find 4 (?=a)
+abc
+---
+error the pattern is wrong at byte 0: only plain groups and (?: are known
+
+=== a.txt replace everything as it is written
+: replace 0 0 a.b => $1
+x| A.B aab a.b
+---
+x| $1 aab $1
+
+=== a.txt replace by pattern with groups
+: replace 4 0 (\w+)=(\w*)(x)? => $2=$1$3$$$0$4$
+a=1, b=
+|
+---
+1=a$a=1$4$, =b$b=$4$
+|
+
+=== a.txt a group in a repetition keeps its last text
+: replace 4 0 (?:(a)¦b)+ => [$1]
+|abb
+---
+|[a]
+
+=== a.txt an anchor puts text in at every line
+: replace 4 0 ^ => > 
+|a␍
+␍
+b
+---
+> |a␍
+> ␍
+> b
+
+=== a.txt replace in the selections only
+: replace 0 1 a => bb
+aa ^aa| a|^ aa
+---
+aa ^bbbb| a|^ aa
+
+=== a.txt a match that begins before a selection does not hide the one in it
+: replace 1 1 aa => b
+a^aa|
+---
+a^b|
+
+=== a.txt a match does not reach out of a selection
+: replace 4 1 a+ => b
+a^aa|aa
+---
+a^b|aa
+
+=== a.txt a selection that ends at a line's start leaves that line
+: replace 4 1 ^ => -
+^a
+|b
+---
+^-a
+|b
+
+=== a.txt a line break in the new text becomes the file's own
+: replace 0 0 , => ⏎
+a,b␍
+c,d␍
+|
+---
+a␍
+b␍
+c␍
+d␍
+|
+
+=== a.txt lines are joined by a pattern
+: replace 4 0 \n => ,
+a␍
+b␍
+|c
+---
+a,b,|c
+
+=== a.txt a cursor in a match goes behind the new text
+: replace 0 0 word => x
+wo|rd word
+---
+x| x
+
+=== a.txt a replacement is one step
+: replace 0 0 a => b
+: undo
+a|a
+a
+---
+a|a
+a
+
+=== a.txt a replacement is done again
+: replace 0 0 a => bc
+: undo
+: redo
+a|a
+a
+---
+bc|bc
+bc
+
+=== a.txt replacing in selections needs one
+: replace 0 1 a => b
+a|a
+---
+error nothing is selected

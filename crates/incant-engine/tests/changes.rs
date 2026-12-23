@@ -1,0 +1,298 @@
+//! Holds the program to conformance/changes.txt, and tests what it offers hosts to build on: capabilities, marks and
+//! reading. INCANT_ENGINE names another program to hold to the same behavior.
+
+use std::io::{Read, Write};
+use std::process::{Child, Command, Stdio};
+
+fn number(value: usize) -> [u8; 4] {
+    (value as u32).to_le_bytes()
+}
+
+fn text(value: &str) -> Vec<u8> {
+    [&number(value.len())[..], value.as_bytes()].concat()
+}
+
+struct Host(Child);
+
+impl Host {
+    fn start() -> Self {
+        let own = env!("CARGO_BIN_EXE_incant-engine").to_owned();
+        let mut command = Command::new(std::env::var("INCANT_ENGINE").unwrap_or(own));
+        // As docs/protocol.md asks of a host.
+        let release = "glibc.malloc.mmap_threshold=131072:glibc.malloc.trim_threshold=131072:glibc.malloc.arena_max=1";
+        command.env("GLIBC_TUNABLES", release);
+        Self(command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap())
+    }
+
+    /// The kind of the reply and what follows it.
+    fn ask(&mut self, operation: u8, document: usize, fields: &[u8]) -> (u8, Vec<u8>) {
+        let body = [&number(7)[..], &[operation], &number(document), fields].concat();
+        self.0.stdin.as_mut().unwrap().write_all(&[&number(body.len())[..], &body].concat()).unwrap();
+        loop {
+            let mut length = [0; 4];
+            let output = self.0.stdout.as_mut().unwrap();
+            output.read_exact(&mut length).unwrap();
+            let mut body = vec![0; u32::from_le_bytes(length) as usize];
+            output.read_exact(&mut body).unwrap();
+            if body[..4] == number(7) {
+                return (body[4], body[5..].to_vec());
+            }
+        }
+    }
+
+    fn open(&mut self, document: usize, name: &str, content: &str) {
+        assert_eq!(self.ask(1, document, &[text(name), text(content)].concat()).0, 1);
+    }
+
+    fn error(&mut self, operation: u8, document: usize, fields: &[u8]) -> String {
+        let (kind, reply) = self.ask(operation, document, fields);
+        assert_eq!(kind, 0, "an error");
+        String::from_utf8(reply[4..].to_vec()).unwrap()
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        assert!(self.0.wait().unwrap().success(), "the engine ends cleanly when its input closes");
+    }
+}
+
+fn numbers(values: &[usize]) -> Vec<u8> {
+    values.iter().flat_map(|&value| number(value)).collect()
+}
+
+struct Reply(Vec<u8>, usize);
+
+impl Reply {
+    fn byte(&mut self) -> u8 {
+        self.1 += 1;
+        self.0[self.1 - 1]
+    }
+
+    fn number(&mut self) -> usize {
+        self.1 += 4;
+        u32::from_le_bytes(self.0[self.1 - 4..self.1].try_into().unwrap()) as usize
+    }
+
+    fn text(&mut self) -> String {
+        let length = self.number();
+        self.1 += length;
+        String::from_utf8(self.0[self.1 - length..self.1].to_vec()).unwrap()
+    }
+
+    fn ranges(&mut self) -> Vec<(usize, usize)> {
+        (0..self.number()).map(|_| (self.number(), self.number())).collect()
+    }
+
+    /// The first line and the text of each row.
+    fn rows(&mut self) -> (usize, Vec<String>) {
+        let first = self.number();
+        let row = |reply: &mut Self| {
+            reply.number();
+            let text = reply.text();
+            assert_eq!(reply.byte() & 1, 1, "colors are known");
+            for _ in 0..reply.number() {
+                reply.number();
+                reply.number();
+                reply.byte();
+            }
+            text
+        };
+        (first, (0..self.number()).map(|_| row(self)).collect())
+    }
+
+    /// Layer, start, end, id and whether the text changed.
+    fn marks(&mut self) -> Vec<(usize, usize, usize, usize, u8)> {
+        (0..self.number()).map(|_| (self.number(), self.number(), self.number(), self.number(), self.byte())).collect()
+    }
+
+    fn end(&self) {
+        assert_eq!(self.1, self.0.len(), "nothing else in the reply");
+    }
+}
+
+/// Lines with their places and without their breaks.
+fn lines(text: &str) -> Vec<(usize, &str)> {
+    let mut at = 0;
+    let mut found = Vec::new();
+    for line in text.split_inclusive('\n') {
+        found.push((at, line.trim_end_matches(['\r', '\n'])));
+        at += line.len();
+    }
+    found
+}
+
+fn show(out: &mut String, sign: char, text: &str, line: (usize, &str), words: &[(usize, usize)]) {
+    out.push(sign);
+    let (start, end) = (line.0, line.0 + line.1.len());
+    let mut at = start;
+    for &(from, to) in words.iter().filter(|w| w.0 < end && w.1 > start || w.0 == end) {
+        out.push_str(&text[at..from.max(start)]);
+        out.push('⟦');
+        out.push_str(&text[from.max(start)..to.min(end)]);
+        if to > end {
+            // It goes on over the break.
+            out.push('␊');
+            at = end;
+            continue;
+        }
+        out.push('⟧');
+        at = to;
+    }
+    out.push_str(&text[at..end]);
+    out.push('\n');
+}
+
+#[test]
+fn changes_conformance() {
+    let data = include_str!("../../../conformance/changes.txt");
+    let mut host = Host::start();
+    let (mut count, mut wrong) = (0, Vec::new());
+    for case in data.split("\n=== ").skip(1) {
+        let (title, body) = case.split_once('\n').unwrap();
+        let texts: Vec<_> = format!("\n{}", body.trim_end_matches('\n')).split("\n---").map(str::to_owned).collect();
+        let plain = |text: &str| {
+            text.strip_prefix('\n').unwrap_or("").replace("\n␊", "␊").replace('␍', "\r").replace('␊', "\n")
+        };
+        let (old, new, want) = (plain(&texts[0]), plain(&texts[1]), texts[2].strip_prefix('\n').unwrap_or(""));
+        count += 1;
+        host.open(2 * count, "a.txt", &old);
+        host.open(2 * count + 1, "a.txt", &new);
+        let options = u8::from(title.starts_with("blanks:"));
+        let (kind, reply) = host.ask(34, 2 * count + 1, &[&number(2 * count)[..], &[options]].concat());
+        assert_eq!(kind, 13);
+        let mut reply = Reply(reply, 0);
+        let (a, b) = (lines(&old), lines(&new));
+        let (mut got, mut at) = (String::new(), 0);
+        for _ in 0..reply.number() {
+            let change = [reply.number(), reply.number(), reply.number(), reply.number()];
+            b[at..change[2]].iter().for_each(|&line| show(&mut got, ' ', &new, line, &[]));
+            got.push_str(["", "(blanks)\n", "(line breaks)\n"][reply.byte() as usize]);
+            let (kind, words) =
+                host.ask(35, 2 * count + 1, &[numbers(&[2 * count]), numbers(&change), vec![options]].concat());
+            assert_eq!(kind, 14);
+            let mut words = Reply(words, 0);
+            let (gone, come) = (words.ranges(), words.ranges());
+            words.end();
+            a[change[0]..change[0] + change[1]].iter().for_each(|&line| show(&mut got, '-', &old, line, &gone));
+            b[change[2]..change[2] + change[3]].iter().for_each(|&line| show(&mut got, '+', &new, line, &come));
+            at = change[2] + change[3];
+        }
+        reply.end();
+        b[at..].iter().for_each(|&line| show(&mut got, ' ', &new, line, &[]));
+        if got.trim_end_matches('\n') != want {
+            wrong.push(format!("{title}\n{got}"));
+        }
+    }
+    assert_eq!(count, 15);
+    assert!(wrong.is_empty(), "{} of {count} are wrong\n\n{}", wrong.len(), wrong.join("\n"));
+}
+
+#[test]
+fn a_host_can_ask_what_the_engine_does() {
+    let mut host = Host::start();
+    let (kind, reply) = host.ask(30, 0, &[]);
+    assert_eq!(kind, 10);
+    let mut reply = Reply(reply, 0);
+    assert!(!reply.text().is_empty());
+    let operations: Vec<u8> = (0..reply.number()).map(|_| reply.byte()).collect();
+    let languages: Vec<String> = (0..reply.number()).map(|_| reply.text()).collect();
+    reply.end();
+    assert!(languages.iter().any(|name| name == "Rust"));
+    // The list and what the engine takes are the same. A request without fields does nothing.
+    for operation in 0..=255 {
+        host.open(1, "a.txt", "a");
+        let (kind, reply) = host.ask(operation, 1, &[]);
+        let known = kind != 0 || String::from_utf8_lossy(&reply[4..]) != "no such operation";
+        assert_eq!(known, operations.contains(&operation), "operation {operation}");
+        host.ask(2, 1, &[]);
+    }
+}
+
+#[test]
+fn marks_come_with_the_rows_and_follow_edits() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", "one\ntwo\nthree\nfour\n");
+    let rows = |host: &mut Host, operation: u8, fields: &[u8]| {
+        let (kind, reply) = host.ask(operation, 1, fields);
+        assert_eq!(kind, 2);
+        let mut reply = Reply(reply, 0);
+        reply.number();
+        reply.number();
+        reply.byte();
+        reply.ranges();
+        reply.number();
+        reply.number();
+        reply.rows();
+        reply
+    };
+    rows(&mut host, 3, &numbers(&[1, 2])).end();
+    // Two layers; a mark that is not among the rows is left out.
+    let mut reply = rows(&mut host, 31, &numbers(&[5, 3, 0, 3, 10, 4, 7, 11, 14, 19, 12]));
+    assert_eq!(reply.marks(), [(5, 4, 7, 11, 0)]);
+    reply.end();
+    let mut reply = rows(&mut host, 31, &numbers(&[6, 1, 7, 7, 20]));
+    assert_eq!(reply.marks(), [(5, 4, 7, 11, 0), (6, 7, 7, 20, 0)]);
+    host.ask(4, 1, &numbers(&[1, 5, 5]));
+    let mut reply = rows(&mut host, 5, &text("--"));
+    assert_eq!(reply.marks(), [(5, 4, 9, 11, 1), (6, 9, 9, 20, 0)]);
+    let (kind, reply) = host.ask(32, 1, &number(5));
+    assert_eq!(kind, 11);
+    let mut reply = Reply(reply, 0);
+    assert_eq!(reply.marks(), [(5, 0, 3, 10, 0), (5, 4, 9, 11, 1), (5, 16, 21, 12, 0)]);
+    reply.end();
+    // A document without marks has nothing after its rows.
+    rows(&mut host, 31, &numbers(&[5, 0]));
+    rows(&mut host, 31, &numbers(&[6, 0])).end();
+    let many = [numbers(&[5, 100_001]), numbers(&[0, 0, 0]).repeat(100_001)].concat();
+    assert_eq!(host.error(31, 1, &many), "the document has too many marks");
+    assert_eq!(host.error(31, 1, &numbers(&[5, 4_000_000_000])), "the request ends early");
+}
+
+#[test]
+fn a_host_reads_parts_of_a_document_and_moves_nothing() {
+    let mut host = Host::start();
+    let content: String = (0..5000).map(|i| format!("line {i}\n")).collect();
+    host.open(1, "a.java", &content);
+    let before = host.ask(3, 1, &numbers(&[10, 2]));
+    host.ask(31, 1, &numbers(&[1, 1, 0, 4, 9]));
+    let (kind, reply) = host.ask(33, 1, &numbers(&[3, 0, 2, 4998, 100, 4_000_000_000, 5]));
+    assert_eq!(kind, 12);
+    let mut reply = Reply(reply, 0);
+    assert_eq!((reply.number(), reply.number()), (5001, 3));
+    assert_eq!(reply.rows(), (0, vec!["line 0".to_owned(), "line 1".to_owned()]));
+    assert_eq!(reply.marks(), [(1, 0, 4, 9, 0)]);
+    assert_eq!(reply.rows(), (4998, vec!["line 4998".to_owned(), "line 4999".to_owned(), String::new()]));
+    assert_eq!(reply.marks(), []);
+    assert_eq!(reply.rows(), (5000, vec![String::new()]));
+    assert_eq!(reply.marks(), []);
+    reply.end();
+    assert_eq!(host.error(33, 1, &numbers(&[2, 0, 1000, 0, 1001])), "too many lines at once");
+    assert_eq!(
+        host.error(
+            33,
+            1,
+            &numbers(&[2001].iter().chain([0, 0].iter().cycle().take(4002)).copied().collect::<Vec<_>>())
+        ),
+        "too many lines at once"
+    );
+    host.ask(31, 1, &numbers(&[1, 0]));
+    assert_eq!(host.ask(3, 1, &numbers(&[10, 2])), before);
+}
+
+#[test]
+fn comparing_needs_two_open_documents() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", "a\n");
+    let ask = [&number(2)[..], &[0]].concat();
+    assert_eq!(host.error(34, 1, &ask), "no such document");
+    assert_eq!(host.error(34, 2, &[&number(1)[..], &[0]].concat()), "no such document");
+    assert_eq!(host.error(35, 1, &numbers(&[2, 0, 1, 0, 1])), "no such document");
+    // A document is the same as itself, and lines that are not there have no words.
+    assert_eq!(host.ask(34, 1, &[&number(1)[..], &[0]].concat()), (13, numbers(&[0])));
+    assert_eq!(
+        host.ask(35, 1, &[numbers(&[1, 0, 9, 4_000_000_000, 4_000_000_000]), vec![0]].concat()),
+        (14, numbers(&[0, 0]))
+    );
+}

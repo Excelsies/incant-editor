@@ -1,5 +1,6 @@
 use incant_core::cluster;
 use incant_core::document::{Document, HISTORY_BYTES, OpenError, Selection, Unit};
+use incant_core::search::find;
 use incant_core::text::Text;
 
 struct Random(u64);
@@ -261,4 +262,48 @@ fn a_run_of_typing_or_erasing_with_several_cursors_is_undone_exactly() {
 
 fn whole(doc: &Document) -> String {
     doc.text().slice(0..doc.text().len())
+}
+
+#[test]
+fn a_cursor_never_stands_inside_a_line_break() {
+    let open = |at| {
+        let mut doc = Document::open(b"ab\r\ncd\r\n").unwrap();
+        doc.select(&[Selection::cursor(at)]);
+        assert_eq!(doc.caret(), 2);
+        doc
+    };
+    let mut doc = open(3);
+    doc.erase_backward(Unit::Character, 0);
+    assert_eq!(whole(&doc), "a\r\ncd\r\n");
+    let mut doc = open(3);
+    doc.insert("X", 0);
+    assert_eq!(whole(&doc), "abX\r\ncd\r\n");
+    // Erasing what is between the two makes a line break of them.
+    let mut doc = Document::open(b"a\rx\nb").unwrap();
+    doc.select(&[Selection::cursor(3)]);
+    doc.erase_backward(Unit::Character, 0);
+    assert_eq!((whole(&doc).as_str(), doc.caret()), ("a\r\nb", 1));
+    // The two parts may be in different chunks.
+    for before in 6140..6150 {
+        let text = "x".repeat(before) + "\r\n" + &"y".repeat(9000);
+        let doc = Document::open(text.as_bytes()).unwrap();
+        assert_eq!([0, 1, 2].map(|i| doc.text().clamp(before + i)), [before, before, before + 2]);
+    }
+}
+
+#[test]
+fn text_over_several_lines_is_found_whatever_the_breaks_are() {
+    let found = |text: &str, pattern: &str, case, whole| {
+        let ranges = find(&Text::new(text), pattern, case, whole, 100);
+        ranges.into_iter().map(|r| (r.start, r.end)).collect::<Vec<_>>()
+    };
+    assert_eq!(found("one\r\ntwo\none\ntwo", "one\ntwo", true, false), [(0, 8), (9, 16)]);
+    assert_eq!(found("one\ntwo", "one\r\ntwo", true, false), [(0, 7)]);
+    assert_eq!(found("a\r\nb\n", "\n", true, false), [(1, 3), (4, 5)]);
+    assert_eq!(found("\n\n\n\n", "\n\n", true, false), [(0, 2), (2, 4)]);
+    assert_eq!(found("ONE\n\u{c9}T\u{c9} x", "e\n\u{e9}t\u{e9}", false, false), [(2, 9)]);
+    assert_eq!(found("ONE\nTWO", "one\ntwo", true, false), []);
+    assert_eq!(found("one\ntwos", "one\ntwo", true, true), []);
+    assert_eq!(found("bone\ntwo", "one\ntwo", true, true), []);
+    assert_eq!(found("a\nb\nc\na\nb\nd", "a\nb\nd", true, false), [(6, 11)]);
 }

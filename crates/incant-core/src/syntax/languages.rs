@@ -534,8 +534,16 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "JSON",
-        extensions: "json jsonc json5 jsonl ndjson webmanifest",
+        extensions: "json jsonc json5 webmanifest",
         file_names: ".prettierrc .eslintrc",
+        capital_types: false,
+        constants: "true false null",
+        ..BRACES
+    },
+    // One value on each line, so it is not laid out like JSON.
+    Language {
+        name: "JSON Lines",
+        extensions: "jsonl ndjson",
         capital_types: false,
         constants: "true false null",
         ..BRACES

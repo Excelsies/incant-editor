@@ -2,8 +2,11 @@
 
 use crate::cluster;
 use crate::lines::Place;
+use crate::marks::{Mark, Moved, carry};
 use crate::motion::Goals;
+use crate::packed::Packed;
 use crate::text::Text;
+use crate::typing::follow;
 use std::collections::VecDeque;
 use std::ops::Range;
 
@@ -13,6 +16,9 @@ pub const HISTORY_BYTES: usize = 8 * 1024 * 1024;
 const STEP_BYTES: usize = HISTORY_BYTES / 8;
 /// Typing within this many milliseconds of the last keystroke is undone with it.
 pub const TYPING_GROUP_MS: u64 = 1000;
+
+/// Blanks a new line takes over at most, so that many cursors in a long run of blanks stay cheap.
+const MAX_INDENT: usize = 1000;
 
 const BOM: &str = "\u{FEFF}";
 
@@ -66,32 +72,59 @@ pub enum OpenError {
 pub struct StateId(u64);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Typing,
     EraseBackward,
     EraseForward,
     Other,
 }
 
-struct Change {
+/// One line, kept while cursors on it are read one after another.
+#[derive(Default)]
+pub(crate) struct Around {
+    number: usize,
+    start: usize,
+    text: String,
+    read: bool,
+}
+
+pub(crate) struct Change {
     // Offset in the text before the whole transaction.
-    at: usize,
-    removed: String,
-    inserted: String,
+    pub(crate) at: usize,
+    pub(crate) removed: String,
+    pub(crate) inserted: String,
 }
 
 struct Transaction {
     // Ascending and apart from each other.
     changes: Vec<Change>,
+    // Used in place of those for a change of the whole text.
+    packed: Packed,
     before: Vec<Selection>,
     after: Vec<Selection>,
 }
 
 impl Transaction {
+    /// The changes it makes, or takes back, with their places in the text before that.
+    fn moves(&self, forward: bool) -> Vec<Moved> {
+        let own = self.changes.iter().map(|c| Moved { at: c.at, removed: c.removed.len(), inserted: c.inserted.len() });
+        let mut moves: Vec<Moved> = own.chain(self.packed.moves()).collect();
+        if !forward {
+            let mut longer = 0isize;
+            for change in &mut moves {
+                change.at = change.at.wrapping_add_signed(longer);
+                longer += change.inserted as isize - change.removed as isize;
+                (change.removed, change.inserted) = (change.inserted, change.removed);
+            }
+        }
+        moves
+    }
+
     /// The memory it takes, about.
     fn bytes(&self) -> usize {
         let text: usize = self.changes.iter().map(|c| c.removed.len() + c.inserted.len()).sum();
-        text + self.changes.len() * size_of::<Change>()
+        text + self.packed.bytes()
+            + self.changes.len() * size_of::<Change>()
             + (self.before.len() + self.after.len()) * size_of::<Selection>()
             + size_of::<Self>()
     }
@@ -106,7 +139,8 @@ impl Transaction {
         for (own, new) in self.changes.iter().zip(&next.changes) {
             // Where the new change is in the text before this transaction, past what this one inserted.
             let at = new.at.wrapping_add_signed(-shift);
-            let types = new.removed.is_empty() && at == own.at + own.inserted.len();
+            // Between a bracket and its partner typing goes on inside of what was inserted.
+            let types = new.removed.is_empty() && at >= own.at && at - own.at <= own.inserted.len();
             let erases = own.inserted.is_empty()
                 && new.inserted.is_empty()
                 && (at == own.at || at + new.removed.len() == own.at);
@@ -117,7 +151,9 @@ impl Transaction {
             shift += own.inserted.len() as isize - own.removed.len() as isize;
         }
         for ((own, new), at) in self.changes.iter_mut().zip(&next.changes).zip(places) {
-            own.inserted.push_str(&new.inserted);
+            if new.removed.is_empty() {
+                own.inserted.insert_str(at - own.at, &new.inserted);
+            }
             if at < own.at {
                 own.removed.insert_str(0, &new.removed);
                 own.at = at;
@@ -147,6 +183,9 @@ pub struct Document {
     // The selection that moved last.
     primary: usize,
     pub(crate) goals: Goals,
+    // Opening marks and the closing ones typing added for them, ascending, while a cursor is between the two.
+    pub(crate) pairs: Vec<(usize, usize)>,
+    pub(crate) marks: Vec<Mark>,
     undo: VecDeque<Step>,
     redo: Vec<Step>,
     history_bytes: usize,
@@ -175,6 +214,8 @@ impl Document {
             selections: vec![Selection::cursor(0)],
             primary: 0,
             goals: Goals::default(),
+            pairs: Vec::new(),
+            marks: Vec::new(),
             undo: VecDeque::new(),
             redo: Vec::new(),
             history_bytes: 0,
@@ -225,6 +266,7 @@ impl Document {
             selections.iter().map(|s| Selection { anchor: self.text.clamp(s.anchor), head: self.text.clamp(s.head) });
         let before = std::mem::take(&mut self.selections);
         self.settle(clamped.collect(), primary);
+        follow(&mut self.pairs, &[], &self.selections);
         if before != self.selections {
             self.group_open = false;
         }
@@ -268,22 +310,27 @@ impl Document {
             let range = s.range();
             let line = self.text.line_of(range.start);
             let before = range.start - self.text.line_start(line);
-            let text = self.text.line(line);
-            let blanks = text.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count().min(before);
+            let text = self.text.slice(range.start - before..range.start - before + before.min(MAX_INDENT));
+            let blanks = text.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count();
             (range, format!("{}{}", self.line_break, &text[..blanks]))
         });
         let edits = edits.collect();
         self.apply(edits, Kind::Other, now_ms)
     }
 
-    /// Erases what is selected, or one unit before each plain cursor.
+    /// Erases what is selected, or one unit before each plain cursor. A mark goes with the partner typing gave it.
     pub fn erase_backward(&mut self, unit: Unit, now_ms: u64) -> Vec<LineEdit> {
-        self.erase(Kind::EraseBackward, now_ms, |doc, at| doc.before(at, unit)..at)
+        let mut line = Around::default();
+        self.erase(Kind::EraseBackward, now_ms, |doc, at| {
+            let pair = unit == Unit::Character && at > 0 && doc.pairs.binary_search(&(at - 1, at)).is_ok();
+            doc.step_back(&mut line, at, unit)..at + usize::from(pair)
+        })
     }
 
     /// Erases what is selected, or one unit after each plain cursor.
     pub fn erase_forward(&mut self, unit: Unit, now_ms: u64) -> Vec<LineEdit> {
-        self.erase(Kind::EraseForward, now_ms, |doc, at| at..doc.after(at, unit))
+        let mut line = Around::default();
+        self.erase(Kind::EraseForward, now_ms, |doc, at| at..doc.step_on(&mut line, at, unit))
     }
 
     /// Replaces several stretches of text as one undo step. They must be ascending and must not overlap.
@@ -291,7 +338,7 @@ impl Document {
         self.apply(edits, Kind::Other, now_ms)
     }
 
-    fn erase(&mut self, kind: Kind, now_ms: u64, reach: impl Fn(&Self, usize) -> Range<usize>) -> Vec<LineEdit> {
+    fn erase(&mut self, kind: Kind, now_ms: u64, mut reach: impl FnMut(&Self, usize) -> Range<usize>) -> Vec<LineEdit> {
         let plain = self.selections.iter().all(|s| s.is_empty());
         let mut edits: Vec<(Range<usize>, String)> = Vec::with_capacity(self.selections.len());
         for s in &self.selections {
@@ -308,47 +355,72 @@ impl Document {
 
     /// Where the unit before `at` starts.
     pub fn before(&self, at: usize, unit: Unit) -> usize {
-        let line = self.text.line_of(at);
-        let start = self.text.line_start(line);
-        if at == start {
-            return if line == 0 { 0 } else { self.text.line_end(line - 1) };
+        self.step_back(&mut Around::default(), at, unit)
+    }
+
+    /// `count` units forward or back from `at`.
+    pub(crate) fn steps(&self, line: &mut Around, mut at: usize, forward: bool, unit: Unit, count: usize) -> usize {
+        for _ in 0..count {
+            let next = if forward { self.step_on(line, at, unit) } else { self.step_back(line, at, unit) };
+            if next == at {
+                break;
+            }
+            at = next;
         }
-        let text = self.text.line(line);
-        // Between the parts of a \r\n the cursor counts as at the line's end.
-        let local = (at - start).min(text.len());
-        start
+        at
+    }
+
+    fn read_around(&self, line: &mut Around, at: usize) {
+        if !line.read || at < line.start || at > line.start + line.text.len() {
+            line.number = self.text.line_of(at);
+            line.start = self.text.line_start(line.number);
+            line.text = self.text.line(line.number);
+            line.read = true;
+        }
+    }
+
+    fn step_back(&self, line: &mut Around, at: usize, unit: Unit) -> usize {
+        self.read_around(line, at);
+        if at == line.start {
+            return if line.number == 0 { 0 } else { self.text.line_end(line.number - 1) };
+        }
+        let local = (at - line.start).min(line.text.len());
+        line.start
             + match unit {
-                Unit::Character => cluster::previous(&text, local),
-                Unit::Word => word_before(&text, local),
+                Unit::Character => cluster::previous(&line.text, local),
+                Unit::Word => word_before(&line.text, local),
                 Unit::Line => 0,
             }
     }
 
     /// Where the unit after `at` ends.
     pub fn after(&self, at: usize, unit: Unit) -> usize {
-        let line = self.text.line_of(at);
-        let start = self.text.line_start(line);
-        let text = self.text.line(line);
-        let local = at - start;
-        if local >= text.len() {
-            return self.text.line_start(line + 1);
+        self.step_on(&mut Around::default(), at, unit)
+    }
+
+    fn step_on(&self, line: &mut Around, at: usize, unit: Unit) -> usize {
+        self.read_around(line, at);
+        let local = at - line.start;
+        if local >= line.text.len() {
+            return self.text.line_start(line.number + 1);
         }
-        start
+        line.start
             + match unit {
-                Unit::Character => cluster::next(&text, local),
-                Unit::Word => word_after(&text, local),
-                Unit::Line => text.len(),
+                Unit::Character => cluster::next(&line.text, local),
+                Unit::Word => word_after(&line.text, local),
+                Unit::Line => line.text.len(),
             }
     }
 
-    fn with_line_breaks(&self, text: &str) -> String {
+    /// `text` with the document's own line breaks.
+    pub fn with_line_breaks(&self, text: &str) -> String {
         if !text.contains(['\n', '\r']) {
             return text.to_owned();
         }
         text.replace("\r\n", "\n").replace('\r', "\n").replace('\n', self.line_break)
     }
 
-    fn apply(&mut self, edits: Vec<(Range<usize>, String)>, kind: Kind, now_ms: u64) -> Vec<LineEdit> {
+    pub(crate) fn apply(&mut self, edits: Vec<(Range<usize>, String)>, kind: Kind, now_ms: u64) -> Vec<LineEdit> {
         let mut changes = Vec::with_capacity(edits.len());
         let mut after = Vec::with_capacity(edits.len());
         let (mut end, mut added, mut removed) = (0, 0, 0);
@@ -365,11 +437,17 @@ impl Document {
         }
         let before = self.selections.clone();
         self.settle(after, self.primary);
+        follow(&mut self.pairs, &changes, &self.selections);
         if changes.is_empty() {
             return Vec::new();
         }
-        let transaction = Transaction { changes, before, after: self.selections.clone() };
-        let lines = run(&mut self.text, &transaction, true);
+        let mut transaction = Transaction { changes, packed: Packed::default(), before, after: Vec::new() };
+        let lines = self.make(&transaction, true);
+        // Erasing what stands between a `\r` and a `\n` makes one break of them.
+        for s in &mut self.selections {
+            *s = Selection { anchor: self.text.clamp(s.anchor), head: self.text.clamp(s.head) };
+        }
+        transaction.after.clone_from(&self.selections);
         self.record(transaction, kind, now_ms);
         lines
     }
@@ -393,14 +471,56 @@ impl Document {
             self.text.clamp((self.text.line_start(line) + column).min(self.text.line_end(line)))
         };
         let after = after.into_iter().map(|(anchor, head)| Selection { anchor: at(anchor), head: at(head) }).collect();
-        self.settle(after, primary);
         // Two equal lines may trade places: the selections move, and there is no step to undo.
-        if !lines.is_empty()
-            && let Some(last) = self.undo.back_mut().and_then(|step| step.transactions.last_mut())
-        {
+        self.land(after, primary, !lines.is_empty());
+        lines
+    }
+
+    /// Puts the selections where an edit wants them; when it `changed` the text, redoing it puts them there too.
+    pub(crate) fn land(&mut self, selections: Vec<Selection>, primary: usize, changed: bool) {
+        self.settle(selections, primary);
+        if changed && let Some(last) = self.undo.back_mut().and_then(|step| step.transactions.last_mut()) {
             last.after.clone_from(&self.selections);
         }
+    }
+
+    /// A keystroke that moved the cursors and changed no text goes on with the typing before it.
+    pub(crate) fn go_on_typing(&mut self, now_ms: u64) {
+        if let Some(step) = self.undo.back_mut()
+            && step.kind == Kind::Typing
+            && now_ms.saturating_sub(step.time_ms) <= TYPING_GROUP_MS
+            && let Some(last) = step.transactions.last_mut()
+        {
+            step.time_ms = now_ms;
+            last.after.clone_from(&self.selections);
+        }
+    }
+
+    /// Makes many changes as one undo step. `after` gives each selection its place in the new text.
+    pub(crate) fn change(
+        &mut self,
+        packed: Packed,
+        after: impl FnOnce(&Text) -> Vec<Selection>,
+        now_ms: u64,
+    ) -> Vec<LineEdit> {
+        if packed.is_empty() {
+            return Vec::new();
+        }
+        let before = self.selections.clone();
+        let mut transaction = Transaction { changes: Vec::new(), packed, before, after: Vec::new() };
+        let lines = self.make(&transaction, true);
+        self.settle(after(&self.text), self.primary);
+        self.pairs.clear();
+        transaction.after.clone_from(&self.selections);
+        self.record(transaction, Kind::Other, now_ms);
         lines
+    }
+
+    fn make(&mut self, transaction: &Transaction, forward: bool) -> Vec<LineEdit> {
+        if !self.marks.is_empty() {
+            carry(&mut self.marks, &transaction.moves(forward));
+        }
+        run(&mut self.text, transaction, forward)
     }
 
     fn record(&mut self, transaction: Transaction, kind: Kind, now_ms: u64) {
@@ -445,13 +565,14 @@ impl Document {
         let Some(step) = self.undo.pop_back() else { return Vec::new() };
         let mut lines = Vec::new();
         for transaction in step.transactions.iter().rev() {
-            lines.extend(run(&mut self.text, transaction, false));
+            lines.extend(self.make(transaction, false));
             self.selections.clone_from(&transaction.before);
         }
         self.primary = self.selections.len() - 1;
         self.state = step.state_before;
         self.history_bytes -= step.bytes;
         self.group_open = false;
+        self.pairs.clear();
         self.redo.push(step);
         lines
     }
@@ -461,13 +582,14 @@ impl Document {
         let Some(step) = self.redo.pop() else { return Vec::new() };
         let mut lines = Vec::new();
         for transaction in &step.transactions {
-            lines.extend(run(&mut self.text, transaction, true));
+            lines.extend(self.make(transaction, true));
             self.selections.clone_from(&transaction.after);
         }
         self.primary = self.selections.len() - 1;
         self.state = step.state_after;
         self.history_bytes += step.bytes;
         self.group_open = false;
+        self.pairs.clear();
         self.undo.push_back(step);
         lines
     }
@@ -475,6 +597,9 @@ impl Document {
 
 /// Applies a transaction, or takes it back, from its last change to its first so that offsets stay right.
 fn run(text: &mut Text, transaction: &Transaction, forward: bool) -> Vec<LineEdit> {
+    if !transaction.packed.is_empty() {
+        return transaction.packed.run(text, forward);
+    }
     let mut shift = 0isize;
     let mut places = Vec::with_capacity(transaction.changes.len());
     for change in &transaction.changes {

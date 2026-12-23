@@ -1,21 +1,42 @@
 //! The open documents and what each request does to them.
 
+use crate::blocks::blocks;
 use crate::wire::{Fields, Frame};
+use incant_core::brackets::{Partner, bracket_at};
+use incant_core::changes::{Change, ChangeKind, changed_words, changes};
 use incant_core::document::{Document, LineEdit, OpenError, Selection, StateId, Unit};
+use incant_core::folds::{FoldKind, folds};
 use incant_core::lines::LineAction;
+use incant_core::marks::Mark;
 use incant_core::motion::{Motion, Pick};
 use incant_core::navigation::{Outline, Symbol, SymbolKind, name_at, uses};
+use incant_core::replace::{ReplaceError, Search, find_pattern};
 use incant_core::search::find;
-use incant_core::syntax::{Highlighter, Kind, for_file};
+use incant_core::syntax::{Highlighter, Kind, for_file, languages};
 use incant_core::text::Text;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
+/// Every operation there is.
+const OPERATIONS: [u8; 34] = [
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32,
+    33, 34, 35,
+];
 const MAX_ROW: usize = 20_000;
 const MAX_ROWS: usize = 2_000;
-const MAX_MATCHES: usize = 10_000;
+/// Places in one reply.
+const MAX_PLACES: usize = 10_000;
+/// The largest file that opens, and what one paste may add over all cursors.
+const MAX_FILE: usize = 256 * 1024 * 1024;
+const MAX_PASTE: usize = 64 * 1024 * 1024;
+/// The largest file whose declarations are read; that takes several times its size in memory.
+const MAX_OUTLINE: usize = 32 * 1024 * 1024;
+const BROKEN: &str = "the engine failed on this document; it can only be rescued or closed";
+const TOO_LARGE: &str = "the document would grow too large";
 const MAX_EXCERPT: usize = 400;
+/// Lines that are read one after another rather than looked for.
+const FAR: usize = 100;
 /// Lines read between looking for the next request.
 const SLICE: usize = 500;
 
@@ -50,13 +71,55 @@ impl Session {
             if let Some(open) = self.documents.get_mut(&number) {
                 open.broken = true;
             }
-            Err("the engine failed on this document; it can only be saved or closed".to_owned())
+            Err(BROKEN.to_owned())
         });
         Ok(failed.unwrap_or_else(|message| {
             let mut frame = Frame::new(request, 0);
             frame.text(&message);
             frame
         }))
+    }
+
+    /// What changed from another document to this one.
+    fn compare(&self, request: usize, operation: u8, number: usize, fields: &mut Fields) -> Result<Frame, String> {
+        let find = |number: usize| match self.documents.get(&number) {
+            None => Err("no such document".to_owned()),
+            Some(open) if open.broken => Err(BROKEN.to_owned()),
+            Some(open) => Ok(open.doc.text()),
+        };
+        let (new, old) = (find(number)?, find(fields.number()?)?);
+        if operation == 34 {
+            let ignore_blanks = fields.byte()? & 1 != 0;
+            let found = changes(old, new, ignore_blanks);
+            let mut frame = Frame::new(request, 13);
+            frame.number(found.len());
+            for change in found {
+                for value in [change.old.start, change.old.len(), change.new.start, change.new.len()] {
+                    frame.number(value);
+                }
+                frame.byte(match change.kind {
+                    ChangeKind::Text => 0,
+                    ChangeKind::Blanks => 1,
+                    ChangeKind::LineBreaks => 2,
+                });
+            }
+            return Ok(frame);
+        }
+        let mut lines = || -> Result<_, String> {
+            let (first, count) = (fields.number()?, fields.number()?);
+            Ok(first..first.saturating_add(count))
+        };
+        let change = Change { old: lines()?, new: lines()?, kind: ChangeKind::Text };
+        let words = changed_words(old, new, &change, fields.byte()? & 1 != 0);
+        let mut frame = Frame::new(request, 14);
+        for side in [words.0, words.1] {
+            frame.number(side.len());
+            for range in side {
+                frame.number(range.start);
+                frame.number(range.end);
+            }
+        }
+        Ok(frame)
     }
 
     fn run(
@@ -74,9 +137,15 @@ impl Session {
         if operation == 20 {
             return scan(request, fields.text()?, fields.text()?, fields.bytes()?);
         }
+        if operation == 30 {
+            return Ok(hello(request));
+        }
+        if matches!(operation, 34 | 35) {
+            return self.compare(request, operation, number, fields);
+        }
         let open = self.documents.get_mut(&number).ok_or("no such document")?;
-        if open.broken && !matches!(operation, 2 | 13) {
-            return Err("the engine failed on this document; it can only be saved or closed".to_owned());
+        if open.broken && !matches!(operation, 2 | 21) {
+            return Err(BROKEN.to_owned());
         }
         match operation {
             2 => {
@@ -97,10 +166,13 @@ impl Session {
                 if text.contains('\0') {
                     return Err("text cannot hold a zero byte".to_owned());
                 }
+                let added = open.doc.with_line_breaks(text).len().saturating_mul(open.doc.selections().len());
+                open.has_room(added)?;
                 let edits = open.doc.insert(text, now);
                 open.follow_edits(edits);
             }
             6 => {
+                open.has_room(0)?;
                 let edits = open.doc.insert_line_break(now);
                 open.follow_edits(edits);
             }
@@ -123,7 +195,17 @@ impl Session {
                 open.follow_edits(edits);
             }
             10 | 11 => return open.places(request, fields.number()?, operation == 10),
-            12 => return Ok(open.whole_outline(request)),
+            12 => {
+                open.can_outline()?;
+                return Ok(open.whole_outline(request));
+            }
+            21 => {
+                let mut frame = Frame::new(request, 4);
+                // No save has this number, so a rescued text never counts as saved.
+                frame.number(u32::MAX as usize);
+                frame.pieces(open.doc.file_pieces().map(str::len).sum(), open.doc.file_pieces());
+                return Ok(frame);
+            }
             13 => {
                 open.saves.push(open.doc.save_point());
                 let mut frame = Frame::new(request, 4);
@@ -166,7 +248,12 @@ impl Session {
             }
             18 => {
                 let (pattern, options) = (fields.text()?, fields.byte()?);
-                let found = find(open.doc.text(), pattern, options & 1 != 0, options & 2 != 0, MAX_MATCHES);
+                let search = search(pattern, options);
+                let found = if search.regex {
+                    find_pattern(open.doc.text(), search, MAX_PLACES).map_err(refusal)?
+                } else {
+                    find(open.doc.text(), pattern, search.match_case, search.whole_words, MAX_PLACES)
+                };
                 let mut frame = Frame::new(request, 3);
                 frame.byte(3);
                 frame.text(pattern);
@@ -188,9 +275,101 @@ impl Session {
                     6 => LineAction::Delete,
                     _ => return Err("no such action".to_owned()),
                 };
+                open.has_room(if action == LineAction::Duplicate { open.doc.text().len() } else { 0 })?;
                 let edits = open.doc.edit_touched_lines(action, now);
                 open.follow_edits(edits);
             }
+            22 => {
+                let edits = open.doc.format(open.highlighter.language().name, open.room(), now)?;
+                open.follow_edits(edits);
+            }
+            23 => {
+                let text = fields.text()?;
+                if text.contains('\0') {
+                    return Err("text cannot hold a zero byte".to_owned());
+                }
+                let edits = open.doc.replace_all(text, open.room(), now).ok_or(TOO_LARGE)?;
+                open.follow_edits(edits);
+            }
+            24 => {
+                let (first, count) = (fields.number()?, fields.number()?);
+                let lines = first..first.saturating_add(count);
+                return blocks(request, open.doc.text(), open.highlighter.language(), lines);
+            }
+            25 => return open.bracket(request, fields.number()?),
+            26 => {
+                let found = folds(open.doc.text(), &open.highlighter);
+                let mut frame = Frame::new(request, 9);
+                frame.number(found.len());
+                for fold in found {
+                    frame.number(fold.first);
+                    frame.number(fold.last);
+                    frame.byte(match fold.kind {
+                        FoldKind::Block => 0,
+                        FoldKind::Comment => 1,
+                        FoldKind::Imports => 2,
+                        FoldKind::Section => 3,
+                    });
+                }
+                return Ok(frame);
+            }
+            27 => {
+                let text = fields.text()?;
+                if text.contains('\0') {
+                    return Err("text cannot hold a zero byte".to_owned());
+                }
+                let added = open.doc.with_line_breaks(text).len().saturating_mul(open.doc.selections().len());
+                open.has_room(added)?;
+                open.read_to(open.doc.caret());
+                let edits = open.doc.type_text(text, &open.highlighter, now);
+                open.follow_edits(edits);
+            }
+            28 => {
+                let (pattern, options, with) = (fields.text()?, fields.byte()?, fields.text()?);
+                let inside = match fields.byte()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err("no such scope".to_owned()),
+                };
+                if with.contains('\0') {
+                    return Err("text cannot hold a zero byte".to_owned());
+                }
+                open.has_room(0)?;
+                let edits = open.doc.replace_matches(search(pattern, options), with, inside, now).map_err(refusal)?;
+                open.follow_edits(edits);
+            }
+            31 => {
+                let (layer, count) = (fields.number()?, fields.number()?);
+                let mut marks = Vec::new();
+                for _ in 0..count {
+                    let (start, end, id) = (fields.number()?, fields.number()?, fields.number()?);
+                    marks.push(Mark {
+                        start: start as u32,
+                        end: end as u32,
+                        id: id as u32,
+                        layer: layer as u32,
+                        changed: false,
+                    });
+                }
+                if !open.doc.set_marks(layer as u32, &marks) {
+                    return Err("the document has too many marks".to_owned());
+                }
+            }
+            32 => {
+                let layer = fields.number()? as u32;
+                let mut frame = Frame::new(request, 11);
+                write_marks(&mut frame, open.doc.marks().iter().filter(|m| m.layer == layer));
+                return Ok(frame);
+            }
+            33 => {
+                let mut parts = Vec::new();
+                for _ in 0..fields.number()? {
+                    parts.push((fields.number()?, fields.number()?));
+                }
+                return open.read(request, &parts);
+            }
+            // Tests see what a failure does.
+            255 if std::env::var_os("INCANT_FAULT").is_some() => panic!("asked to fail"),
             _ => return Err("no such operation".to_owned()),
         }
         Ok(open.rows(request, number))
@@ -225,10 +404,34 @@ impl Session {
 }
 
 fn read(content: &[u8]) -> Result<Document, String> {
+    if content.len() > MAX_FILE {
+        return Err("the file is too large".to_owned());
+    }
     Document::open(content).map_err(|e| match e {
         OpenError::NotUtf8(at) => format!("not UTF-8 text (byte {at})"),
         OpenError::Binary(at) => format!("not a text file (zero byte at {at})"),
     })
+}
+
+/// What this engine can do, so that a host can work with older and newer ones.
+fn hello(request: usize) -> Frame {
+    let mut frame = Frame::new(request, 10);
+    frame.text(env!("CARGO_PKG_VERSION"));
+    frame.number(OPERATIONS.len());
+    OPERATIONS.iter().for_each(|&operation| frame.byte(operation));
+    let names: Vec<_> = languages().iter().map(|language| language.name).collect();
+    frame.number(names.len());
+    names.iter().for_each(|name| frame.text(name));
+    frame
+}
+
+fn write_marks<'a>(frame: &mut Frame, marks: impl Iterator<Item = &'a Mark>) {
+    let marks: Vec<_> = marks.collect();
+    frame.number(marks.len());
+    for mark in marks {
+        [mark.layer, mark.start, mark.end, mark.id].iter().for_each(|&value| frame.number(value as usize));
+        frame.byte(u8::from(mark.changed));
+    }
 }
 
 /// The uses of `name` in a file that is not open. A use that declares the name has the kind of what it declares.
@@ -258,11 +461,29 @@ fn scan(request: usize, name: &str, file: &str, content: &[u8]) -> Result<Frame,
 }
 
 impl Open {
+    /// Whether `added` more bytes keep the document within its limits.
+    fn has_room(&self, added: usize) -> Result<(), String> {
+        if added > MAX_PASTE || self.doc.text().len() + added > MAX_FILE {
+            return Err(TOO_LARGE.to_owned());
+        }
+        Ok(())
+    }
+
+    /// The most one change may add.
+    fn room(&self) -> usize {
+        MAX_FILE.saturating_sub(self.doc.text().len()).min(MAX_PASTE)
+    }
+
+    fn can_outline(&self) -> Result<(), String> {
+        let small = self.doc.text().len() <= MAX_OUTLINE;
+        small.then_some(()).ok_or_else(|| "the file is too large to look for declarations".to_owned())
+    }
+
     fn follow_edits(&mut self, edits: Vec<LineEdit>) {
         if edits.is_empty() {
             return;
         }
-        edits.into_iter().for_each(|edit| self.highlighter.edited(edit));
+        self.highlighter.edited(&edits);
     }
 
     fn rows(&mut self, request: usize, number: usize) -> Frame {
@@ -285,13 +506,43 @@ impl Open {
         let line = text.line_of(caret);
         frame.number(line);
         frame.number(caret - text.line_start(line));
-        let first = self.first.min(text.line_count() - 1);
-        let last = (first + self.count).min(text.line_count());
+        self.guessed = self.write_rows(&mut frame, self.first, self.count);
+        if !self.doc.marks().is_empty() {
+            write_marks(&mut frame, self.marks_in(self.first, self.count));
+        }
+        frame
+    }
+
+    /// The rows of some parts of the text, with the marks in each.
+    fn read(&mut self, request: usize, parts: &[(usize, usize)]) -> Result<Frame, String> {
+        if parts.iter().fold(0usize, |all, part| all.saturating_add(part.1.max(1))) > MAX_ROWS {
+            return Err("too many lines at once".to_owned());
+        }
+        let count = self.doc.text().line_count();
+        let last = parts.iter().map(|part| part.0.saturating_add(part.1).min(count)).max().unwrap_or(0);
+        while last > 0 && !self.highlighter.is_known(last - 1) {
+            self.highlighter.advance(self.doc.text(), SLICE);
+        }
+        let mut frame = Frame::new(request, 12);
+        frame.number(count);
+        frame.number(parts.len());
+        for &(first, lines) in parts {
+            self.write_rows(&mut frame, first, lines);
+            write_marks(&mut frame, self.marks_in(first, lines));
+        }
+        Ok(frame)
+    }
+
+    /// Writes the first line and the rows from there, and gives whether colors in them are a guess.
+    fn write_rows(&self, frame: &mut Frame, first: usize, count: usize) -> bool {
+        let text = self.doc.text();
+        let first = first.min(text.line_count() - 1);
+        let last = first.saturating_add(count).min(text.line_count());
         frame.number(first);
         frame.number(last - first);
         let (mut line, mut tokens) = (String::new(), Vec::new());
         let mut lines = text.lines_from(first);
-        self.guessed = false;
+        let mut guessed = false;
         for at in first..last {
             let start = lines.offset();
             lines.next_into(&mut line);
@@ -300,7 +551,7 @@ impl Open {
                 line.truncate(line.floor_char_boundary(MAX_ROW));
             }
             let known = self.highlighter.is_known(at);
-            self.guessed |= !known;
+            guessed |= !known;
             self.highlighter.tokens(at, &line, &mut tokens);
             frame.number(start);
             frame.text(&line);
@@ -312,7 +563,17 @@ impl Open {
                 frame.byte(token_number(t.kind));
             }
         }
-        frame
+        guessed
+    }
+
+    /// The marks that touch a row.
+    fn marks_in(&self, first: usize, count: usize) -> impl Iterator<Item = &Mark> {
+        let text = self.doc.text();
+        let first = first.min(text.line_count() - 1);
+        let last = first.saturating_add(count).min(text.line_count());
+        let (start, end) = (text.line_start(first), text.line_end(last.saturating_sub(1).max(first)));
+        let shown = last > first;
+        self.doc.marks().iter().filter(move |m| shown && m.start as usize <= end && m.end as usize >= start)
     }
 
     /// Reads the outline, which is not kept: it takes more memory than the text.
@@ -330,6 +591,7 @@ impl Open {
         let name = name_at(text, &self.highlighter, text.clamp(at)).ok_or("there is no name here")?;
         let mut found = Vec::new();
         if follow {
+            self.can_outline()?;
             let outline = Outline::read(text, &self.highlighter);
             found.extend(outline.definitions(text, &name).into_iter().map(|i| outline.symbols()[i].clone()));
         }
@@ -349,6 +611,31 @@ impl Open {
         Ok(frame)
     }
 
+    /// Reads a slice more when the colors at `at` are still a guess.
+    fn read_to(&mut self, at: usize) {
+        if !self.highlighter.is_known(self.doc.text().line_of(at)) {
+            self.highlighter.advance(self.doc.text(), SLICE);
+        }
+    }
+
+    fn bracket(&mut self, request: usize, at: usize) -> Result<Frame, String> {
+        if at > self.doc.text().len() {
+            return Err("no such position".to_owned());
+        }
+        self.read_to(at);
+        let (what, at, partner) = match bracket_at(self.doc.text(), &self.highlighter, at) {
+            None => (0, 0, 0),
+            Some((at, Partner::At(partner))) => (1, at, partner),
+            Some((at, Partner::None)) => (2, at, 0),
+            Some((at, Partner::Unknown)) => (3, at, 0),
+        };
+        let mut frame = Frame::new(request, 8);
+        frame.byte(what);
+        frame.number(at);
+        frame.number(partner);
+        Ok(frame)
+    }
+
     fn whole_outline(&mut self, request: usize) -> Frame {
         let outline = self.outline();
         let mut frame = Frame::new(request, 3);
@@ -365,19 +652,36 @@ impl Open {
     }
 }
 
-fn write_places(frame: &mut Frame, text: &Text, places: Vec<Place>) {
+/// Writes places in the order of their lines, each with the start of its line.
+fn write_places(frame: &mut Frame, text: &Text, mut places: Vec<Place>) {
+    places.truncate(MAX_PLACES);
     frame.number(places.len());
-    // Many places may be on one long line, which is read once.
-    let (mut read, mut line) = (usize::MAX, String::new());
+    let (mut lines, mut next, mut line) = (text.lines_from(0), 0, String::new());
     for (start, end, number, depth, kind) in places {
-        if number != read {
-            line = text.line(number);
-            line.truncate(line.floor_char_boundary(MAX_EXCERPT));
-            read = number;
+        if number >= next + FAR || number + 1 < next {
+            lines = text.lines_from(number);
+            next = number;
+        }
+        while next <= number {
+            lines.next_into(&mut line);
+            next += 1;
         }
         [start, end, number, depth].into_iter().for_each(|n| frame.number(n));
         frame.byte(kind);
-        frame.text(&line);
+        frame.text(&line[..line.floor_char_boundary(MAX_EXCERPT)]);
+    }
+}
+
+fn search(pattern: &str, options: u8) -> Search<'_> {
+    Search { pattern, match_case: options & 1 != 0, whole_words: options & 2 != 0, regex: options & 4 != 0 }
+}
+
+fn refusal(error: ReplaceError) -> String {
+    match error {
+        ReplaceError::Pattern(e) => format!("the pattern is wrong at byte {}: {}", e.at, e.message),
+        ReplaceError::TooLong => "this pattern takes too long on this text".to_owned(),
+        ReplaceError::TooLarge => "the new text would be too large".to_owned(),
+        ReplaceError::NothingSelected => "nothing is selected".to_owned(),
     }
 }
 
@@ -388,7 +692,7 @@ fn symbol_place(s: &Symbol) -> Place {
     (s.start, s.end, s.line, s.depth, symbol_number(s.kind))
 }
 
-fn token_number(kind: Kind) -> u8 {
+pub fn token_number(kind: Kind) -> u8 {
     match kind {
         Kind::Comment => 0,
         Kind::String => 1,

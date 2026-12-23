@@ -139,3 +139,26 @@ fn erasing_until_cursors_meet_one_after_another_stays_small() {
     let after = engine.memory("VmRSS");
     assert!(after < before + 14 * 1024, "{before} KiB before erasing, {after} after");
 }
+
+#[test]
+fn a_host_that_does_not_read_is_held_up_and_nothing_is_lost() {
+    let mut engine = Engine::start();
+    engine.open(1, "a.txt", b"");
+    let mut input = engine.0.stdin.take().unwrap();
+    let body = [&7u32.to_le_bytes()[..], &[5], &1u32.to_le_bytes(), &string(&[b'x'; 50_000])].concat();
+    let request = string(&body);
+    let writer = std::thread::spawn(move || (0..600).for_each(|_| input.write_all(&request).unwrap()));
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert!(!writer.is_finished());
+    assert!(engine.memory("VmRSS") < 20 * 1024, "{} KiB while nobody reads", engine.memory("VmRSS"));
+    let mut replies = 0;
+    let output = engine.0.stdout.as_mut().unwrap();
+    let mut length = [0; 4];
+    while output.read_exact(&mut length).is_ok() {
+        let mut reply = vec![0; u32::from_le_bytes(length) as usize];
+        output.read_exact(&mut reply).unwrap();
+        replies += usize::from(reply[..4] == 7u32.to_le_bytes() && reply[4] == 2);
+    }
+    writer.join().unwrap();
+    assert_eq!(replies, 600);
+}

@@ -1,6 +1,6 @@
 What editing requests do. Each case is a file name, a title and the requests, then the text before and after. `|` is
 the head of a selection and `^` its anchor; a head without an anchor is a plain cursor. ␍ is a carriage return.
-Requests are written as in docs/protocol.md: move direction unit count extend, pick position unit add, lines action.
+Requests are written as in docs/protocol.md: move direction unit count extend, erase direction unit, break, pick position unit add, lines action.
 
 === a.txt a character forward and over the line break: move 1 0 2 0
 o|n
@@ -281,3 +281,70 @@ end
 x|
 x
 end
+
+=== a.txt erase the character before each cursor: erase 0 0
+ab|c
+d|e
+---
+a|c
+|e
+
+=== a.txt erase the character after each cursor: erase 1 0
+ab|cd
+|e
+---
+ab|d
+|
+
+=== a.txt erase a word back, then a word forward: erase 0 1, erase 1 1
+one two| three four
+---
+one |three four
+
+=== a.txt erase to the line's start and to its end: erase 0 2
+one
+two| three
+---
+one
+| three
+
+=== a.txt erase to the line's end: erase 1 2
+one| two
+end
+---
+one|
+end
+
+=== a.txt erasing at a line's start joins the lines, both parts of the break: erase 0 0
+one␍
+|two
+---
+one|two
+
+=== a.txt erasing takes what is selected and nothing else: erase 1 0
+a^bc|d
+---
+a|d
+
+=== a.txt a new line keeps the indent: break
+    one| two
+---
+    one
+    | two
+
+=== a.txt a new line gets the document's own break, and the indent only up to the cursor: break
+one␍
+two␍
+  |  three
+---
+one␍
+two␍
+  ␍
+  |  three
+
+=== a.txt a cursor inside a line break stands before it: pick 4 0 0, insert x
+|one␍
+two
+---
+onex|␍
+two

@@ -51,7 +51,7 @@ fn random_requests(seeds: std::ops::Range<u64>) {
                 _ if doc.text().len() > 4000 => doc.undo(),
                 _ => doc.edit_touched_lines(actions[random.below(7)], step * 400),
             };
-            edits.into_iter().for_each(|edit| colors.edited(edit));
+            colors.edited(&edits);
             colors.advance(doc.text(), usize::MAX);
             let selections = doc.selections();
             assert!(selections.windows(2).all(|w| w[0].range().end <= w[1].range().start), "seed {seed} step {step}");

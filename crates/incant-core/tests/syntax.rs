@@ -1,6 +1,7 @@
-use incant_core::document::{Document, Selection, Unit};
+use incant_core::document::{Document, LineEdit, Selection, Unit};
 use incant_core::syntax::{Grammar, Highlighter, Kind, Lexer, State, Token, for_file, languages};
 use incant_core::text::Text;
+use std::time::Instant;
 
 struct Random(u64);
 
@@ -180,7 +181,7 @@ fn edits_in(file: &str, pieces: &[&str], seeds: u64) {
                     3 => doc.erase_forward(Unit::Word, 0),
                     _ => doc.insert(pieces[random.below(pieces.len())], 0),
                 };
-                edits.into_iter().for_each(|e| highlighter.edited(e));
+                highlighter.edited(&edits);
                 // Often the reading has not finished when the next edit comes.
                 highlighter.advance(doc.text(), random.below(40));
             }
@@ -202,4 +203,66 @@ fn same_as_fresh(highlighter: &Highlighter, text: &Text) {
         fresh.tokens(line, &body, &mut b);
         assert_eq!(a, b, "line {line}: {body:?}");
     }
+}
+
+/// Each took seconds to minutes when it was read once for every mark. The limit is far above what a busy machine needs.
+#[test]
+fn a_long_line_of_opening_marks_is_read_once() {
+    let hostile = [
+        ("a.md", "["),
+        ("a.md", "<a"),
+        ("a.md", "> - "),
+        ("a.md", "*a `"),
+        ("a.md", "``` "),
+        ("a.js", "/["),
+        ("a.css", "#fff "),
+        ("a.css", "a:b"),
+        ("a.html", "<a &"),
+        ("a.html", "<script>"),
+        ("a.yaml", "[{\""),
+        ("a.sh", "\"$("),
+    ];
+    for (file, piece) in hostile {
+        let text = Text::new(&piece.repeat(300_000 / piece.len()));
+        let started = Instant::now();
+        let mut highlighter = Highlighter::new(for_file(file), &text);
+        assert!(highlighter.advance(&text, usize::MAX));
+        highlighter.tokens(0, &text.line(0), &mut Vec::new());
+        assert!(started.elapsed().as_secs() < 5, "{file} {piece}: {:?}", started.elapsed());
+    }
+}
+
+#[test]
+fn long_lines_count_as_many() {
+    let text = Text::new(&("x ".repeat(30_000) + "\n").repeat(20));
+    let mut highlighter = Highlighter::new(for_file("a.js"), &text);
+    assert!(!highlighter.advance(&text, 500));
+    assert!(highlighter.is_known(1) && !highlighter.is_known(3));
+}
+
+#[test]
+fn colors_follow_changes_that_overlap_when_they_come_together() {
+    let mut doc = Document::open("a\nb /*\nc */\nd\ne\nf\n".as_bytes()).unwrap();
+    let mut colors = Highlighter::new(for_file("a.c"), doc.text());
+    colors.advance(doc.text(), usize::MAX);
+    let mut edits = doc.replace(vec![(4..4, "1\n2 /*\n3\n4 */\n".to_owned())], 0);
+    let inside = doc.text().line_start(3);
+    edits.extend(doc.replace(vec![(inside..inside, "x\ny\n".to_owned())], 5000));
+    let mut check = |doc: &Document, edits: Vec<LineEdit>| {
+        colors.edited(&edits);
+        colors.advance(doc.text(), usize::MAX);
+        let mut fresh = Highlighter::new(for_file("a.c"), doc.text());
+        fresh.advance(doc.text(), usize::MAX);
+        for line in 0..doc.text().line_count() {
+            let (mut got, mut want) = (Vec::new(), Vec::new());
+            colors.tokens(line, &doc.text().line(line), &mut got);
+            fresh.tokens(line, &doc.text().line(line), &mut want);
+            assert_eq!(got, want, "line {line}");
+        }
+    };
+    check(&doc, edits);
+    // The later change is taken back first, and the one around it takes away the lines it was on.
+    let mut edits = doc.undo();
+    edits.extend(doc.undo());
+    check(&doc, edits);
 }

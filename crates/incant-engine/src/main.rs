@@ -1,12 +1,13 @@
 //! Reads requests from standard input and answers on standard output; see docs/protocol.md.
 
+mod blocks;
 mod session;
 mod wire;
 
 use session::Session;
 use std::io::{self, BufReader};
 use std::process::ExitCode;
-use std::sync::mpsc::{TryRecvError, channel};
+use std::sync::mpsc::{TryRecvError, sync_channel};
 
 fn main() -> ExitCode {
     match serve() {
@@ -21,7 +22,8 @@ fn main() -> ExitCode {
 }
 
 fn serve() -> io::Result<()> {
-    let (send, receive) = channel();
+    // One request waits; the rest stay with a host that sends faster than it reads the answers.
+    let (send, receive) = sync_channel(1);
     // Input has its own thread so that reading ahead stops as soon as a request comes.
     std::thread::spawn(move || {
         let mut input = BufReader::with_capacity(1 << 16, io::stdin());

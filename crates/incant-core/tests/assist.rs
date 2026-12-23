@@ -1,0 +1,469 @@
+use incant_core::brackets::{Partner, REACH, bracket_at};
+use incant_core::document::{Document, LineEdit, Selection, Unit};
+use incant_core::folds::folds;
+use incant_core::regex::{Matcher, Pattern};
+use incant_core::replace::{ReplaceError, Search, find_pattern};
+use incant_core::search::find;
+use incant_core::syntax::{Highlighter, for_file};
+use incant_core::text::Text;
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % limit.max(1) as u64) as usize
+    }
+
+    fn pick<'a>(&mut self, from: &[&'a str]) -> &'a str {
+        from[self.below(from.len())]
+    }
+}
+
+/// A pattern as a tree, for a matcher that simply tries everything in order.
+enum Node {
+    /// Characters it takes, in both cases when case does not matter.
+    One(Takes),
+    Start,
+    End,
+    Edge,
+    Group(usize, Vec<Vec<Node>>),
+    Repeat(Box<Node>, usize, usize, bool),
+}
+
+type Takes = fn(char) -> bool;
+
+const ENDLESS: usize = usize::MAX;
+
+fn grow(random: &mut Random, depth: usize, groups: &mut usize, written: &mut String) -> Vec<Vec<Node>> {
+    let mut branches = Vec::new();
+    for branch in 0..1 + random.below(3) / 2 {
+        if branch > 0 {
+            written.push('|');
+        }
+        let mut nodes = Vec::new();
+        for _ in 0..random.below(4) {
+            let from = written.len();
+            let ones: [(&str, Takes); 8] = [
+                ("a", |c| c == 'a'),
+                ("b", |c| c == 'b'),
+                ("é", |c| c == 'é'),
+                (".", |_| true),
+                ("[^a]", |c| c != 'a'),
+                ("[b-é]", |c| ('b'..='é').contains(&c)),
+                (r"\w", |c| c != ' '),
+                (r"[\Wa]", |c| c == ' ' || c == 'a'),
+            ];
+            let node = match random.below(if depth > 0 { 14 } else { 11 }) {
+                0 => {
+                    written.push('^');
+                    Node::Start
+                }
+                1 => {
+                    written.push('$');
+                    Node::End
+                }
+                2 => {
+                    written.push_str(r"\b");
+                    Node::Edge
+                }
+                i @ 3..11 => {
+                    written.push_str(ones[i - 3].0);
+                    Node::One(ones[i - 3].1)
+                }
+                _ => {
+                    *groups += 1;
+                    let number = *groups;
+                    written.push('(');
+                    let inner = grow(random, depth - 1, groups, written);
+                    written.push(')');
+                    Node::Group(number, inner)
+                }
+            };
+            let anchor = written[from..].starts_with(['^', '$']) || &written[from..] == r"\b";
+            if anchor || random.below(2) == 0 {
+                nodes.push(node);
+                continue;
+            }
+            let (mark, min, max) = [
+                ("*", 0, ENDLESS),
+                ("+", 1, ENDLESS),
+                ("?", 0, 1),
+                ("{2}", 2, 2),
+                ("{1,}", 1, ENDLESS),
+                ("{1,3}", 1, 3),
+            ][random.below(6)];
+            let greedy = random.below(3) > 0;
+            written.push_str(mark);
+            written.push_str(if greedy { "" } else { "?" });
+            nodes.push(Node::Repeat(Box::new(node), min, max, greedy));
+        }
+        branches.push(nodes);
+    }
+    branches
+}
+
+type Groups = Vec<Option<(usize, usize)>>;
+type Then<'a> = &'a mut dyn FnMut(usize, &mut Groups) -> bool;
+
+fn try_all(nodes: &[Node], text: &[char], at: usize, groups: &mut Groups, then: Then) -> bool {
+    match nodes.split_first() {
+        None => then(at, groups),
+        Some((node, rest)) => try_one(node, text, at, groups, &mut |at, groups| try_all(rest, text, at, groups, then)),
+    }
+}
+
+fn try_one(node: &Node, text: &[char], at: usize, groups: &mut Groups, then: Then) -> bool {
+    let word = |i: usize| text.get(i).is_some_and(|c| *c != ' ');
+    match node {
+        Node::One(takes) => at < text.len() && takes(text[at]) && then(at + 1, groups),
+        Node::Start => at == 0 && then(at, groups),
+        Node::End => at == text.len() && then(at, groups),
+        Node::Edge => (at > 0 && word(at - 1)) != word(at) && then(at, groups),
+        Node::Group(number, branches) => branches.iter().any(|branch| {
+            let old = groups[*number];
+            let found = try_all(branch, text, at, groups, &mut |end, groups| {
+                let old = groups[*number].replace((at, end));
+                let found = then(end, groups);
+                if !found {
+                    groups[*number] = old;
+                }
+                found
+            });
+            if !found {
+                groups[*number] = old;
+            }
+            found
+        }),
+        Node::Repeat(node, min, max, greedy) => repeat(node, (*min, *max, *greedy), text, at, groups, then),
+    }
+}
+
+fn repeat(
+    node: &Node,
+    (min, max, greedy): (usize, usize, bool),
+    text: &[char],
+    at: usize,
+    groups: &mut Groups,
+    then: Then,
+) -> bool {
+    let less = |n: usize| if n == ENDLESS { n } else { n.saturating_sub(1) };
+    if min == 0 && !greedy && then(at, groups) {
+        return true;
+    }
+    let more = max > 0
+        && try_one(node, text, at, groups, &mut |end, groups| {
+            // Going around a loop without reading anything leads nowhere new.
+            !(min == 0 && max == ENDLESS && end == at)
+                && repeat(node, (less(min), less(max), greedy), text, end, groups, then)
+        });
+    more || (min == 0 && greedy && then(at, groups))
+}
+
+#[test]
+fn patterns_match_as_a_search_that_tries_everything() {
+    let (mut matches, mut held) = (0, 0);
+    for seed in 1..=6000 {
+        let mut random = Random(u64::wrapping_mul(seed, 0x9E37_79B9_7F4A_7C15));
+        let (mut groups, mut written) = (0, String::new());
+        let tree = grow(&mut random, 2, &mut groups, &mut written);
+        let chars: Vec<char> = (0..random.below(9)).map(|_| ['a', 'b', 'é', ' '][random.below(4)]).collect();
+        let text: String = chars.iter().collect();
+        let byte = |i: usize| chars[..i].iter().map(|c| c.len_utf8()).sum::<usize>();
+        let whole = Node::Group(0, tree);
+        let mut expected = None;
+        for at in 0..=chars.len() {
+            let mut found = vec![None; groups + 1];
+            if try_one(&whole, &chars, at, &mut found, &mut |_, _| true) {
+                expected = Some(found.iter().map(|g| g.map(|(from, to)| byte(from)..byte(to))).collect::<Vec<_>>());
+                break;
+            }
+        }
+        let pattern = Pattern::new(&written, true, false).unwrap_or_else(|e| panic!("{written}: {e:?}"));
+        assert_eq!(pattern.groups(), groups);
+        let mut matcher = Matcher::new(&pattern, groups + 1, text.len());
+        let found = matcher.search(&text, 0, text.len()).unwrap();
+        let expected = expected.map(|groups| groups.into_iter().take(10).collect::<Vec<_>>());
+        let found = found.map(|_| (0..(groups + 1).min(10)).map(|n| matcher.group(n)).collect::<Vec<_>>());
+        assert_eq!(found, expected, "{written} in {text:?} (seed {seed})");
+        matches += usize::from(found.is_some());
+        held += usize::from(found.is_some_and(|f| f[1..].iter().any(Option::is_some)));
+    }
+    assert!(matches > 2000 && held > 500, "only {matches} matched, {held} with groups");
+}
+
+#[test]
+fn finding_by_pattern_and_as_written_agree() {
+    let text = Text::new(&"one two\r\nTwo three\ntwotwo É é two_\n".repeat(400));
+    for (literal, pattern) in [("two", "two"), ("é", "é"), ("Two", "T[w]o"), ("o", "o"), ("E t", r"E\x20t")] {
+        for options in 0..4 {
+            let (match_case, whole_words) = (options & 1 != 0, options & 2 != 0);
+            let search = Search { pattern, match_case, whole_words, regex: true };
+            let expected = incant_core::search::find(&text, literal, match_case, whole_words, 5000);
+            assert_eq!(find_pattern(&text, search, 5000).unwrap(), expected, "{literal} {options}");
+        }
+    }
+    let every = Search { pattern: "o", match_case: true, whole_words: false, regex: true };
+    assert_eq!(find_pattern(&text, every, 7).unwrap().len(), 7);
+}
+
+fn follow(highlighter: &mut Highlighter, doc: &Document, edits: Vec<LineEdit>) {
+    if !edits.is_empty() {
+        highlighter.edited(&edits);
+        highlighter.advance(doc.text(), usize::MAX);
+    }
+}
+
+fn written(doc: &Document) -> String {
+    doc.file_pieces().collect()
+}
+
+#[test]
+fn undo_takes_back_every_keystroke_and_replacement() {
+    let keys = ["(", ")", "[", "]", "{", "}", "\"", "'", "`", "\n", "a", " ", "\\", "é", "/*"];
+    let pieces = ["a", " ", "(", ")", "{", "}", "\"", "\n", "\r\n", "  ", "'", "/*", "*/", "é"];
+    for seed in 1..=60 {
+        let mut random = Random(u64::wrapping_mul(seed, 0xD134_2543_DE82_EF95));
+        let original: String = (0..200).map(|_| random.pick(&pieces)).collect();
+        let mut doc = Document::open(original.as_bytes()).unwrap();
+        let name = random.pick(&["a.js", "a.py", "a.html", "a.yaml", "a.md", "a.rs", "a.txt"]);
+        let mut highlighter = Highlighter::new(for_file(name), doc.text());
+        highlighter.advance(doc.text(), usize::MAX);
+        let mut now = 0;
+        for _ in 0..200 {
+            now += random.below(1500) as u64;
+            let len = doc.text().len() + 1;
+            if random.below(4) == 0 {
+                let cursors: Vec<_> = (0..1 + random.below(5))
+                    .map(|_| Selection { anchor: random.below(len), head: random.below(len) })
+                    .map(|s| if s.anchor % 3 > 0 { Selection::cursor(s.head) } else { s })
+                    .collect();
+                doc.select(&cursors);
+            }
+            let edits = match random.below(12) {
+                0 => doc.erase_backward(Unit::Character, now),
+                1 => {
+                    let pattern = random.pick(&["a|b", "^", "$", r"\(", "(a)(b)?", r"\n"]);
+                    let search = Search { pattern, match_case: false, whole_words: false, regex: true };
+                    let inside = random.below(2) == 0 && doc.selections().iter().any(|s| !s.is_empty());
+                    doc.replace_matches(search, random.pick(&["", "a", "$1b", "x\ny"]), inside, now).unwrap()
+                }
+                _ => doc.type_text(random.pick(&keys), &highlighter, now),
+            };
+            follow(&mut highlighter, &doc, edits);
+            for s in doc.selections() {
+                assert!(doc.text().is_char_boundary(s.anchor) && doc.text().is_char_boundary(s.head));
+            }
+        }
+        let (last, cursors) = (written(&doc), doc.selections().to_vec());
+        let mut steps = 0;
+        while !doc.undo().is_empty() {
+            steps += 1;
+        }
+        assert_eq!(written(&doc), original, "seed {seed}");
+        (0..steps).for_each(|_| assert!(!doc.redo().is_empty()));
+        assert_eq!(written(&doc), last, "seed {seed}");
+        assert_eq!(doc.selections().len(), cursors.len(), "seed {seed}");
+    }
+}
+
+#[test]
+fn code_typed_with_its_closing_marks_comes_out_as_typed() {
+    let code = "go(a[1], \"x\", {b: 'c'}); f(() => { return `t`; });";
+    let mut doc = Document::open(b"").unwrap();
+    let mut highlighter = Highlighter::new(for_file("a.js"), doc.text());
+    for (i, c) in code.char_indices() {
+        let edits = doc.type_text(&code[i..i + c.len_utf8()], &highlighter, i as u64);
+        follow(&mut highlighter, &doc, edits);
+    }
+    assert_eq!(written(&doc), code);
+    doc.undo();
+    assert_eq!(written(&doc), "");
+}
+
+/// With more cursors than this one key still answers in time, and those past a bound only get what was typed.
+#[test]
+fn partners_are_bounded() {
+    let type_all = |source: &str, step: usize, keys: &[&str]| {
+        let mut doc = Document::open(source.as_bytes()).unwrap();
+        let mut highlighter = Highlighter::new(for_file("a.js"), doc.text());
+        highlighter.advance(doc.text(), usize::MAX);
+        doc.select(&(1..=source.len() / step).map(|i| Selection::cursor(i * step - 1)).collect::<Vec<_>>());
+        for key in keys {
+            let edits = doc.type_text(key, &highlighter, 0);
+            follow(&mut highlighter, &doc, edits);
+        }
+        written(&doc).matches(')').count()
+    };
+    let long = format!("{}\n", "a ".repeat(500)).repeat(100);
+    let partners = type_all(&long, 1001, &["("]);
+    assert!((30..50).contains(&partners), "{partners} partners");
+    // The marks of 1,000 are remembered and stepped over.
+    assert_eq!(type_all(&"\n".repeat(1500), 1, &["(", ")"]), 2000);
+}
+
+#[test]
+fn typing_over_a_partner_after_a_pause_starts_a_new_step() {
+    let mut doc = Document::open(b"").unwrap();
+    let highlighter = Highlighter::new(for_file("a.js"), doc.text());
+    doc.type_text("(", &highlighter, 0);
+    doc.type_text(")", &highlighter, 5000);
+    doc.type_text("a", &highlighter, 5001);
+    doc.undo();
+    assert_eq!(written(&doc), "()");
+}
+
+#[test]
+fn brackets_agree_with_a_plain_count() {
+    let pieces = ["(", ")", "{", "}", "[", "]", "a", "\n", "\n\n", " // ( {\n", "\"(\"", "\r\n", "é"];
+    for seed in 1..=300 {
+        let mut random = Random(u64::wrapping_mul(seed, 0x2545_F491_4F6C_DD1D));
+        let source: String = (0..random.below(400)).map(|_| random.pick(&pieces)).collect();
+        // Brackets that do not count are blanked out for the count.
+        let plain = source.replace("// ( {", "//    ").replace("\"(\"", "\" \"");
+        let text = Text::new(&source);
+        let mut highlighter = Highlighter::new(for_file("a.js"), &text);
+        highlighter.advance(&text, usize::MAX);
+        for (at, open, close) in
+            plain.bytes().enumerate().filter_map(|(at, b)| "([{".find(b as char).map(|i| (at, b, b")]}"[i])))
+        {
+            let mut depth = 0;
+            let partner = plain.bytes().enumerate().skip(at).find(|&(_, b)| {
+                depth += i32::from(b == open) - i32::from(b == close);
+                depth == 0
+            });
+            let expected = partner.map_or(Partner::None, |(i, _)| Partner::At(i));
+            assert_eq!(bracket_at(&text, &highlighter, at), Some((at, expected)), "{source:?} (seed {seed})");
+            if let Some((end, _)) = partner {
+                assert_eq!(bracket_at(&text, &highlighter, end), Some((end, Partner::At(at))), "{source:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_bracket_out_of_reach_is_not_called_single() {
+    let known = |source: &str| {
+        let text = Text::new(source);
+        let mut highlighter = Highlighter::new(for_file("a.js"), &text);
+        highlighter.advance(&text, usize::MAX);
+        (text, highlighter)
+    };
+    let at = |source: &str, at: usize| {
+        let (text, highlighter) = known(source);
+        bracket_at(&text, &highlighter, at).map(|found| found.1)
+    };
+    let far = format!("{{{}}}", "{a}\n".repeat(REACH));
+    assert_eq!((at(&far, 0), at(&far, far.len() - 1)), (Some(Partner::Unknown), Some(Partner::Unknown)));
+    let long = format!("{{{}}}", "a".repeat(REACH * 4));
+    assert_eq!((at(&long, 0), at(&long, long.len() - 1)), (Some(Partner::Unknown), Some(Partner::Unknown)));
+    let long = format!("{{\n{}\n}}", "a".repeat(REACH * 4));
+    assert_eq!((at(&long, 0), at(&long, long.len() - 1)), (Some(Partner::Unknown), Some(Partner::Unknown)));
+    let blank = format!("{{{}", "\n".repeat(REACH));
+    assert_eq!(at(&blank, 0), Some(Partner::Unknown));
+    // Lines without the bracket cost little, so this one is found.
+    let sparse = format!("{{\n{}}}", "some(words);\n".repeat(1500));
+    assert_eq!(
+        (at(&sparse, 0), at(&sparse, sparse.len() - 1)),
+        (Some(Partner::At(sparse.len() - 1)), Some(Partner::At(0)))
+    );
+    // What is not colored yet is not guessed at.
+    let text = Text::new("/*\n(\n*/");
+    assert_eq!(bracket_at(&text, &Highlighter::new(for_file("a.js"), &text), 3), Some((3, Partner::Unknown)));
+}
+
+#[test]
+fn folds_are_apart_or_inside_each_other() {
+    let pieces = [
+        "(", ")", "{", "}", "\n", "\n", "\n  ", "\n    ", "a", "/*", "*/", "import a", "<b>", "</b>", "# a", "- ",
+        "\"", ": ",
+    ];
+    for seed in 1..=600 {
+        let mut random = Random(u64::wrapping_mul(seed, 0xA076_1D64_78BD_642F));
+        let source: String = (0..random.below(200)).map(|_| random.pick(&pieces)).collect();
+        let text = Text::new(&source);
+        let name = random.pick(&["a.js", "a.py", "a.html", "a.yaml", "a.md", "a.xml", "a.txt"]);
+        let found = folds(&text, &Highlighter::new(for_file(name), &text));
+        for (i, fold) in found.iter().enumerate() {
+            assert!(fold.first < fold.last && fold.last < text.line_count(), "{source:?}");
+            for later in &found[i + 1..] {
+                let apart = later.first > fold.last || later.last <= fold.last;
+                assert!(later.first > fold.first && apart, "{fold:?} {later:?} in {name} {source:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn many_replacements_come_out_as_in_a_plain_string() {
+    for (gap, count) in [(3, 30_000), (100, 9_000), (300, 6_000), (5_000, 300)] {
+        let source = format!("word{}\n", "-".repeat(gap)).repeat(count);
+        let mut doc = Document::open(source.as_bytes()).unwrap();
+        let at = source.len() / 2 / (gap + 5) * (gap + 5);
+        doc.select(&[Selection { anchor: at, head: at + 4 }]);
+        let search = Search { pattern: "w(or)d", match_case: true, whole_words: false, regex: true };
+        let edits = doc.replace_matches(search, "$1$1\n!", false, 0).unwrap();
+        assert!(edits.len() <= 2000, "{} edits", edits.len());
+        assert!(written(&doc) == source.replace("word", "oror\n!"), "{gap} apart");
+        let before = at / (gap + 5) * 2;
+        assert_eq!(doc.selections(), [Selection { anchor: at + before, head: at + before + 6 }]);
+        doc.undo();
+        assert!(written(&doc) == source, "{gap} apart, undone");
+    }
+}
+
+/// Nothing here may take long or fill the stack.
+#[test]
+fn hostile_input_is_survived() {
+    let known = |name: &str, source: &str| {
+        let text = Text::new(source);
+        let highlighter = Highlighter::new(for_file(name), &text);
+        folds(&text, &highlighter).len()
+    };
+    known("a.js", &"(\n".repeat(300_000));
+    assert_eq!(known("a.js", &format!("{}{}", "(\n".repeat(150_000), ")\n".repeat(150_000))), 10_000);
+    known("a.html", &format!("{}{}", "<a>\n".repeat(9_000), "</b>".repeat(100_000)));
+    let around = |unclosed: usize| known("a.html", &format!("<b>\n{}</b>", "<p>\n".repeat(unclosed)));
+    assert_eq!((around(900), around(1_100)), (1, 0));
+    known("a.py", &(0..1500).map(|i| " ".repeat(i) + "a\n").collect::<String>());
+    for pattern in
+        ["(".repeat(100_000), "(?:".repeat(3000) + &")".repeat(3000), "a|".repeat(100_000), "[a".repeat(9000)]
+    {
+        _ = Pattern::new(&pattern, false, false);
+    }
+    let nested = "(?:".repeat(12) + "a" + &"{9})".repeat(12);
+    assert!(Pattern::new(&nested, false, false).is_err());
+    assert!(Pattern::new(&"a".repeat(5000), false, false).is_err());
+    assert!(Pattern::new(&format!("[{}]", "a".repeat(20_000)), false, false).is_err());
+    let mut doc = Document::open("a".repeat(100_000).as_bytes()).unwrap();
+    let search = Search { pattern: "a", match_case: true, whole_words: false, regex: true };
+    assert_eq!(doc.replace_matches(search, &"b".repeat(1000), false, 0), Err(ReplaceError::TooLarge));
+    assert!(!doc.is_modified());
+    let slow = Pattern::new("(a*)*b", false, false).unwrap();
+    let text = "a".repeat(20_000);
+    assert_eq!(Matcher::new(&slow, 2, text.len()).search(&text, 0, text.len()), Ok(None));
+}
+
+#[test]
+fn replacing_text_over_lines_takes_what_finding_it_shows() {
+    let text = "one\r\ntwo\none\ntwo\r\nONE\r\ntwos\r\n";
+    for (case, whole, inside, count) in
+        [(true, false, false, 2), (false, false, false, 3), (false, true, false, 2), (true, false, true, 1)]
+    {
+        let found = find(&Text::new(text), "one\ntwo", case, whole, 100);
+        assert_eq!(found.len(), if inside { 2 } else { count });
+        let mut doc = Document::open(text.as_bytes()).unwrap();
+        doc.select(&[Selection { anchor: 9, head: text.len() }]);
+        let search = Search { pattern: "one\ntwo", match_case: case, whole_words: whole, regex: false };
+        doc.replace_matches(search, "x", inside, 0).unwrap();
+        let mut wanted = text.to_owned();
+        for range in found.into_iter().rev().filter(|range| !inside || range.start >= 9) {
+            wanted.replace_range(range, "x");
+        }
+        assert_eq!(doc.text().to_string(), wanted, "{case} {whole} {inside}");
+        doc.undo();
+        assert_eq!(doc.text().to_string(), text);
+    }
+}

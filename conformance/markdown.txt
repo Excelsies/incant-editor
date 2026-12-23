@@ -1,0 +1,429 @@
+What the blocks of a Markdown file are. Each case is a title, the source, a line that is only an arrow, and the
+expected blocks. A block is a line: two blanks for each quote or item around it, its first and last source line, what
+it is, and its text after a bar. A run with a style is written ⟦styles|text⟧, with the targets of links and images
+after the style, and a line break in a run as ⏎. A row of a table and a line of code follow on lines that start with
+a bar and with an angle bracket, and the tokens of a line of code after it as in syntax.txt, without punctuation and
+operators.
+
+=== headings
+# One
+##   Two **bold** ##
+###### Six \#
+####### Seven
+#No
+#
+
+Under
+line
+===
+Second
+---
+-->
+0-0 heading 1 | One
+1-1 heading 2 | Two ⟦strong|bold⟧
+2-2 heading 6 | Six #
+3-4 paragraph | ####### Seven #No
+5-5 heading 1 | 
+7-9 heading 1 | Under line
+10-11 heading 2 | Second
+
+=== paragraphs and line breaks
+one
+  two  
+three\
+four<br>five<BR />six
+
+<br>
+
+    code
+-->
+0-3 paragraph | one two⏎three⏎four⏎five⏎six
+5-5 paragraph | ⏎
+7-7 code from 7 | 
+> code
+
+=== emphasis
+*a* _b_ **c** __d__ ***e*** ~~f~~ ~g~ `h`
+snake_case_name 2*3*4 * no * **no ** a**b**c "*q*"
+*a **b** c* **a *b*** *a*b *(**x**)*
+**a*b** ~~~no~~~ \*no\* ****x**** ~~a~ ~b~~
+-->
+0-3 paragraph | ⟦emphasis|a⟧ ⟦emphasis|b⟧ ⟦strong|c⟧ ⟦strong|d⟧ ⟦strong emphasis|e⟧ ⟦strike|f⟧ ⟦strike|g⟧ ⟦code|h⟧ snake_case_name 2⟦emphasis|3⟧4 * no * ⟦strong|no ** a⟧b**c "⟦emphasis|q⟧" ⟦emphasis|a ⟧⟦strong emphasis|b⟧⟦emphasis| c⟧ ⟦strong|a ⟧⟦strong emphasis|b⟧ ⟦emphasis|a⟧b ⟦emphasis|(⟧⟦strong emphasis|x⟧⟦emphasis|)⟧ ⟦strong|a*b⟧ ~~~no~~~ *no* ⟦strong|x⟧ ⟦strike|a~ ~b⟧
+
+=== marks beside letters of other scripts and symbols
+**強調**です **「a」**b *é*x “*q*”
+-->
+0-0 paragraph | ⟦strong|強調⟧です **「a」**b ⟦emphasis|é⟧x “⟦emphasis|q⟧”
+
+=== code in text
+`` a`b `` ` `` ` `a
+b` `c **d**` *e`*`f* `open
+-->
+0-1 paragraph | ⟦code|a`b⟧ ⟦code|``⟧ ⟦code|a b⟧ ⟦code|c **d**⟧ ⟦emphasis|e⟧⟦code emphasis|*⟧⟦emphasis|f⟧ `open
+
+=== links
+[a](b) [c *d*](<e f> "title") [](g) [h](i(j)k 'l') [m]( n
+) [o] (p) [q](r s) [t](\)&amp;u) [[v](w)](x) [y](z)
+-->
+0-1 paragraph | ⟦link b|a⟧ ⟦link e f|c ⟧⟦emphasis link e f|d⟧  ⟦link i(j)k|h⟧ ⟦link n|m⟧ [o] (p) [q](r s) ⟦link )&u|t⟧ [⟦link w|v⟧](x) ⟦link z|y⟧
+
+=== links defined elsewhere
+[Full][the  REF] [ref][] [Ref] ![ref] [ref]: [none][no] [ref](x) [ẞ]
+
+[ref]: https://a.b/c 'title'
+[The ref]:
+  <d e>
+[ref]: second
+[ss]: s "t
+u"
+After [bad]: x
+[^1]: a footnote
+
+[^2]: word
+-->
+0-0 paragraph | ⟦link d e|Full⟧ ⟦link https://a.b/c|ref⟧ ⟦link https://a.b/c|Ref⟧ ⟦image https://a.b/c|ref⟧ ⟦link https://a.b/c|ref⟧: [none][no] ⟦link x|ref⟧ ⟦link s|ẞ⟧
+8-9 paragraph | After [bad]: x [^1]: a footnote
+11-11 paragraph | [^2]: word
+
+=== a definition may stand in a quote and before a heading
+[x]
+
+> [x]: y
+
+[z]: w
+===
+[z]: v
+Title [z]
+===
+-->
+0-0 paragraph | ⟦link y|x⟧
+2-2 quote
+5-8 heading 1 | === ⟦link w|z⟧: v Title ⟦link w|z⟧
+
+=== images
+![one](a.png)
+
+[![two *and*](b.png)](c)
+
+![a [three](x) ![four](z)](b.png)
+
+![four](d.png) text ![](e.png)![](e.png)
+
+![f [g](h)](i) j
+-->
+0-0 image | ⟦image a.png|one⟧
+2-2 image | ⟦link c image b.png|two and⟧
+4-4 image | ⟦image b.png|a three four⟧
+6-6 paragraph | ⟦image d.png|four⟧ text ⟦image e.png|⟧⟦image e.png|⟧
+8-8 paragraph | ⟦image i|f g⟧ j
+
+=== addresses in plain text
+https://a.b/c_d_(e)?f=1&g. (http://localhost:80/x) www.a.b, www.a xhttp://no.no
+<https://a.b/*c*> <me@a.b> me.too_x@a-b.co. a@b git@a.b:c/d **https://a.b/**
+"ftp://a.b/c" [see https://a.b](d) https://a.b&amp; www.a_b.c_d
+-->
+0-2 paragraph | ⟦link https://a.b/c_d_(e)?f=1&g|https://a.b/c_d_(e)?f=1&g⟧. (⟦link http://localhost:80/x|http://localhost:80/x⟧) ⟦link http://www.a.b|www.a.b⟧, www.a xhttp://no.no ⟦link https://a.b/*c*|https://a.b/*c*⟧ ⟦link mailto:me@a.b|me@a.b⟧ ⟦link mailto:me.too_x@a-b.co|me.too_x@a-b.co⟧. a@b ⟦link mailto:git@a.b|git@a.b⟧:c/d ⟦strong link https://a.b/|https://a.b/⟧ "⟦link ftp://a.b/c|ftp://a.b/c⟧" ⟦link d|see https://a.b⟧ ⟦link https://a.b|https://a.b⟧& www.a_b.c_d
+
+=== characters written by name or number
+&lt;b&gt; &amp;amp; &eacute; &#65;&#x42; &nope; &#0; a&#10;b &copy &AElig;
+-->
+0-0 paragraph | <b> &amp; é AB &nope; � a b &copy Æ
+
+=== html is text
+<div align="center">
+  **not bold** <img src="x">
+</div>
+
+a <b class="c">d</b> <!-- *e* --> <script>f</script> 1 < 2 <3 <a b=">">
+<!-- one
+
+two --> after
+<script>
+x
+
+y</script>
+<custom>
+
+z
+<custom>
+-->
+0-2 paragraph | ⟦html|<div align="center">⏎  **not bold** <img src="x">⏎</div>⟧
+4-4 paragraph | a ⟦html|<b class="c">⟧d⟦html|</b>⟧ ⟦html|<!-- *e* -->⟧ ⟦html|<script>⟧f⟦html|</script>⟧ 1 < 2 <3 ⟦html|<a b=">">⟧
+5-7 paragraph | ⟦html|<!-- one⏎⏎two --> after⟧
+8-11 paragraph | ⟦html|<script>⏎x⏎⏎y</script>⟧
+12-12 paragraph | ⟦html|<custom>⟧
+14-15 paragraph | z ⟦html|<custom>⟧
+
+=== quotes
+> a
+b
+> > c
+>
+> d
+# e
+> ```
+> f
+g
+-->
+0-4 quote
+  0-1 paragraph | a b
+  2-2 quote
+    2-2 paragraph | c
+  4-4 paragraph | d
+5-5 heading 1 | e
+6-7 quote
+  6-7 code from 7 | 
+  > f
+8-8 paragraph | g
+
+=== lists
+- a
+  b
+- c
+
+  d
+* e
++ - f
+    g
+
+  h
+i
+-->
+0-1 bullet
+  0-1 paragraph | a b
+2-4 bullet
+  2-2 paragraph | c
+  4-4 paragraph | d
+5-5 bullet
+  5-5 paragraph | e
+6-10 bullet
+  6-7 bullet
+    6-7 paragraph | f g
+  9-10 paragraph | h i
+
+=== numbered lists
+3. a
+3. b
+   1) c
+1. d
+1) e
+
+x
+2. not a list
+1. a list
+-->
+0-0 number 3
+  0-0 paragraph | a
+1-2 number 4
+  1-1 paragraph | b
+  2-2 number 1
+    2-2 paragraph | c
+3-3 number 5
+  3-3 paragraph | d
+4-4 number 1
+  4-4 paragraph | e
+6-7 paragraph | x 2. not a list
+8-8 number 1
+  8-8 paragraph | a list
+
+=== tasks
+- [ ] a
+- [x] **b**
+1. [X] c
+
+   [ ] d
+- [x]e
+- [ ]
+-->
+0-0 bullet open
+  0-0 paragraph | a
+1-1 bullet done
+  1-1 paragraph | ⟦strong|b⟧
+2-4 number 1 done
+  2-2 paragraph | c
+  4-4 paragraph | [ ] d
+5-5 bullet
+  5-5 paragraph | [x]e
+6-6 bullet
+  6-6 paragraph | [ ]
+
+=== empty items and code in items
+-
+  a
+-
+
+  b
+-     c
+- ```js
+  let d
+  ```
+10) e
+	f
+-->
+0-1 bullet
+  1-1 paragraph | a
+2-2 bullet
+4-4 paragraph | b
+5-5 bullet
+  5-5 code from 5 | 
+  > c
+6-8 bullet
+  6-8 code from 7 | JavaScript
+  > let d
+  Keyword let
+  Name d
+9-10 number 10
+  9-10 paragraph | e f
+
+=== rules
+***
+- - -
+a
+***
+_ _ _ b
+--
+-->
+0-0 rule
+1-1 rule
+2-2 paragraph | a
+3-3 rule
+4-5 heading 2 | _ _ _ b
+
+=== fenced code
+```rust
+fn a() {} // b
+```
+~~~
+```
+
+~~~~
+``` {.python .x}
+"""
+c
+"""
+```
+```mermaid
+graph TD
+```
+```yaml
+a: 1
+```
+``` no `fence`
+  ```
+   d
+ e
+-->
+0-2 code from 1 | Rust
+> fn a() {} // b
+Keyword fn
+Function a
+Comment // b
+3-6 code from 4 | 
+> ```
+> 
+7-11 code from 8 | Python
+> """
+String """
+> c
+String c
+> """
+String """
+12-14 code from 13 | mermaid
+> graph TD
+15-17 code from 16 | YAML
+> a: 1
+Property a
+Number 1
+18-18 paragraph | ``` no ⟦code|fence⟧
+19-21 code from 20 | 
+>  d
+> e
+
+=== indented code
+    a
+	b
+
+      c
+
+
+d
+    e
+-->
+0-3 code from 0 | 
+> a
+> b
+> 
+>   c
+6-7 paragraph | d e
+
+=== tables
+| a | *b* | c | d |
+|---|:--|:-:|--:|
+| 1 | `x\|y` | [z](w) |
+| 2 | a | b | c | d |
+no bars
+- end
+-->
+0-4 table none left center right
+| a | ⟦emphasis|b⟧ | c | d
+| 1 | ⟦code|x|y⟧ | ⟦link w|z⟧
+| 2 | a | b | c
+| no bars
+5-5 bullet
+  5-5 paragraph | end
+
+=== what is a table and what is not
+before
+a | b
+--|--
+1<br>2 | \\| x
+
+a | b
+--|--|--
+
+c
+:-:
+
+> | d |
+> | - |
+> | e |
+f
+-->
+0-0 paragraph | before
+1-3 table none none
+| a | b
+| 1⏎2 | \
+5-6 paragraph | a | b --|--|--
+8-9 table center
+| c
+11-13 quote
+  11-13 table none
+  | d
+  | e
+14-14 paragraph | f
+
+=== front matter
+---
+title: a
+# b
+---
+# c
+-->
+0-3 front matter from 1 | YAML
+> title: a
+Property title
+String a
+> # b
+Comment # b
+4-4 heading 1 | c
+
+=== two rules are no front matter
+---
+
+a
+
+---
+-->
+0-0 rule
+2-2 paragraph | a
+4-4 rule
