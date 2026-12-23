@@ -1,0 +1,265 @@
+What editing requests do. Each case is a file name, a title and the requests, then the text before and after. `|` is
+the head of a selection and `^` its anchor; a head without an anchor is a plain cursor. ␍ is a carriage return.
+Requests are written as in docs/protocol.md: move direction unit count extend, pick position unit add, lines action.
+
+=== a.txt a character forward and over the line break: move 1 0 2 0
+o|n
+e
+---
+on
+|e
+
+=== a.txt a character steps over a joined emoji: move 1 0 1 0
+a|👩‍💻b
+---
+a👩‍💻|b
+
+=== a.txt left leaves a selection at its left side: move 0 0 1 0
+a^bc|d
+---
+a|bcd
+
+=== a.txt right with extend grows it: move 1 0 1 1
+a^b|cd
+---
+a^bc|d
+
+=== a.txt a word forward: move 1 1 1 0
+|one two
+---
+one |two
+
+=== a.txt the line's end: move 1 2 1 0
+o|ne␍
+two
+---
+one|␍
+two
+
+=== a.txt home goes to the first letter: move 0 2 1 0
+    on|e
+---
+    |one
+
+=== a.txt home again goes to the line's start: move 0 2 1 0, move 0 2 1 0
+    on|e
+---
+|    one
+
+=== a.txt down keeps the column across a short line: move 1 3 1 0, move 1 3 1 0
+long|er
+ab
+longer
+---
+longer
+ab
+long|er
+
+=== a.txt a step sideways forgets the column: move 1 3 1 0, move 0 0 1 0, move 1 3 1 0
+long|er
+ab
+longer
+---
+longer
+ab
+l|onger
+
+=== a.txt the column counts characters: move 1 3 1 0
+éé|é
+abc
+---
+ééé
+ab|c
+
+=== a.txt up from the first line goes to the start: move 0 3 1 0
+ab|c
+---
+|abc
+
+=== a.txt down past the last line goes to the end: move 1 3 5 1
+a^|b
+cd
+---
+a^b
+cd|
+
+=== a.txt the end of the text: move 1 4 1 0
+|a
+b
+---
+a
+b|
+
+=== a.txt pick a word: pick 5 1 0
+|one two_3 x
+---
+one ^two_3| x
+
+=== a.txt pick a word at the line's end: pick 3 1 0
+|one
+---
+^one|
+
+=== a.txt pick a line: pick 5 2 0
+|one
+two
+end
+---
+one
+^two
+|end
+
+=== a.txt add a cursor, then type: pick 4 0 1, insert x
+o|ne
+two
+---
+ox|ne
+x|two
+
+=== a.txt pick everything: pick 0 4 0
+o|ne
+two
+---
+^one
+two|
+
+=== a.java indent the lines of a selection: lines 0
+class A {
+  i^nt a;
+
+  int b|;
+}
+---
+class A {
+    i^nt a;
+
+    int b|;
+}
+
+=== a.java indent at a plain cursor goes to the next stop: lines 0
+class A {
+    int a;
+ |x
+---
+class A {
+    int a;
+    |x
+
+=== a.go indent with the file's tabs: lines 0
+	a
+	^b
+|c
+---
+	a
+		^b
+|c
+
+=== a.java outdent stops at the text: lines 1
+    ^a
+  b
+c|
+---
+^a
+b
+c|
+
+=== a.java comment lines at their least indent: lines 2
+  ^a
+
+    b|
+---
+  // ^a
+
+  //   b|
+
+=== a.java take comments away: lines 2
+  // ^a
+    //b|
+---
+  ^a
+    b|
+
+=== a.py comment marks go by language: lines 2
+x|
+---
+# x|
+
+=== a.txt move a line up, the file's last without a break: lines 3
+one␍
+tw|o
+---
+tw|o␍
+one
+
+=== a.txt move lines down: lines 4
+^one
+two
+|three
+four
+---
+three
+^one
+two
+|four
+
+=== a.txt the first line cannot go up: lines 3
+o|ne
+two
+---
+o|ne
+two
+
+=== a.txt duplicate a line: lines 5
+o|ne
+two
+---
+one
+o|ne
+two
+
+=== a.txt duplicate the last line: lines 5
+one
+t|wo
+---
+one
+two
+t|wo
+
+=== a.txt duplicate at two cursors: lines 5
+|a
+b
+|c
+---
+a
+|a
+b
+c
+|c
+
+=== a.txt delete a line: lines 6
+one
+t|wo
+end
+---
+one
+e|nd
+
+=== a.txt delete the last line: lines 6
+one
+t|wo
+---
+o|ne
+
+=== a.txt undo puts text and selection back: lines 4, undo
+^one
+|two
+---
+^one
+|two
+
+=== a.txt redo does it again: lines 4, undo, redo
+^one
+|two
+---
+two
+^one|

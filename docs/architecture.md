@@ -24,6 +24,10 @@ second, a cursor move or a save. History keeps 64 MiB of text. `save_point` name
 
 Edits return `LineEdit`s, which the highlighter follows.
 
+`motion.rs` moves cursors and picks words and lines, `lines.rs` edits whole lines and keeps the selections on their
+text, and `search.rs` finds text. The step of an indent is read from the file's first 2,000 lines. The caret is the
+head of the selection that moved last.
+
 ## Syntax
 
 A `Language` is a table: comments, quotes, words and a few switches. One lexer reads all of them. The state at a
@@ -43,13 +47,14 @@ and strings.
 
 ## Conformance
 
-`conformance/` holds the expected colors and declarations as text, apart from the tests that read them. The tests of
+`conformance/` holds the expected colors, declarations and results of edits as text, apart from the tests that read them. The tests of
 `incant-engine` talk to the program named by `INCANT_ENGINE` when it is set. Together they are what another
 implementation of the engine has to pass.
 
 ## Limits
 
 - Navigation goes by names, not types: members of the same name in different classes are all offered.
+- Up and down keep the column in characters, so a tab or a wide character counts as one.
 - Rows are cut at 20,000 bytes, so the rest of a longer line is not shown.
 - HTML, XML, CSS, Markdown and YAML have no lexer.
 - Shell here-documents are read as code, and `$'...'` ignores escaped quotes. Nix `''$` and `'''` are read as quotes.

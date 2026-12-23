@@ -1,6 +1,8 @@
 //! An open file: its text, its cursors, and undo.
 
 use crate::cluster;
+use crate::lines::Place;
+use crate::motion::Goals;
 use crate::text::Text;
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -97,6 +99,9 @@ pub struct Document {
     bom: bool,
     line_break: &'static str,
     selections: Vec<Selection>,
+    // The selection that moved last.
+    primary: usize,
+    pub(crate) goals: Goals,
     undo: VecDeque<Step>,
     redo: Vec<Step>,
     history_bytes: usize,
@@ -123,6 +128,8 @@ impl Document {
             bom,
             line_break: if crlf * 2 > breaks { "\r\n" } else { "\n" },
             selections: vec![Selection::cursor(0)],
+            primary: 0,
+            goals: Goals::default(),
             undo: VecDeque::new(),
             redo: Vec::new(),
             history_bytes: 0,
@@ -152,15 +159,39 @@ impl Document {
         &self.selections
     }
 
-    /// Moves the cursors. Offsets go to the nearest character start, and selections that meet become one.
+    /// The index of the selection that moved last.
+    pub fn primary(&self) -> usize {
+        self.primary
+    }
+
+    /// The head of the selection that moved last.
+    pub fn caret(&self) -> usize {
+        self.selections[self.primary].head
+    }
+
+    /// Moves the cursors. Offsets go to the nearest character start, and selections that meet become one. The last one
+    /// given is the caret's.
     pub fn select(&mut self, selections: &[Selection]) {
+        self.place(selections.to_vec(), selections.len().saturating_sub(1));
+    }
+
+    pub(crate) fn place(&mut self, selections: Vec<Selection>, primary: usize) {
         let clamped =
             selections.iter().map(|s| Selection { anchor: self.text.clamp(s.anchor), head: self.text.clamp(s.head) });
-        let next = normalized(clamped.collect());
-        if next != self.selections {
+        let before = std::mem::take(&mut self.selections);
+        self.settle(clamped.collect(), primary);
+        if before != self.selections {
             self.group_open = false;
-            self.selections = next;
         }
+    }
+
+    /// Takes selections in any order, and finds the one at `primary` again among those that are left.
+    fn settle(&mut self, selections: Vec<Selection>, primary: usize) {
+        let head = selections.get(primary).map_or(0, |s| s.head);
+        self.selections = normalized(selections);
+        let holds = |s: &Selection| s.range().start <= head && head <= s.range().end;
+        let same = self.selections.iter().position(|s| s.head == head);
+        self.primary = same.or_else(|| self.selections.iter().position(holds)).unwrap_or(0);
     }
 
     /// The current state, to pass to [`Self::saved`] once it is written. Later edits start a new undo step.
@@ -287,13 +318,40 @@ impl Document {
                 changes.push(Change { at: range.start, removed: old, inserted });
             }
         }
-        let before = std::mem::replace(&mut self.selections, normalized(after));
+        let before = self.selections.clone();
+        self.settle(after, self.primary);
         if changes.is_empty() {
             return Vec::new();
         }
         let transaction = Transaction { changes, before, after: self.selections.clone() };
         let lines = run(&mut self.text, &transaction, true);
         self.record(transaction, kind, now_ms);
+        lines
+    }
+
+    /// Replaces text as one undo step and puts the selections, anchors and heads, at these places of the new text.
+    pub(crate) fn edit_lines(
+        &mut self,
+        edits: Vec<(Range<usize>, String)>,
+        after: Vec<(Place, Place)>,
+        now_ms: u64,
+    ) -> Vec<LineEdit> {
+        if edits.iter().all(|(range, text)| self.text.slice(range.clone()) == *text) {
+            return Vec::new();
+        }
+        let primary = self.primary;
+        let lines = self.apply(edits, Kind::Other, now_ms);
+        let at = |(line, column): Place| {
+            if line >= self.text.line_count() {
+                return self.text.len();
+            }
+            self.text.clamp((self.text.line_start(line) + column).min(self.text.line_end(line)))
+        };
+        let after = after.into_iter().map(|(anchor, head)| Selection { anchor: at(anchor), head: at(head) }).collect();
+        self.settle(after, primary);
+        if let Some(last) = self.undo.back_mut().and_then(|step| step.transactions.last_mut()) {
+            last.after.clone_from(&self.selections);
+        }
         lines
     }
 
@@ -335,6 +393,7 @@ impl Document {
             lines.extend(run(&mut self.text, transaction, false));
             self.selections.clone_from(&transaction.before);
         }
+        self.primary = self.selections.len() - 1;
         self.state = step.state_before;
         self.history_bytes -= step.bytes;
         self.group_open = false;
@@ -350,6 +409,7 @@ impl Document {
             lines.extend(run(&mut self.text, transaction, true));
             self.selections.clone_from(&transaction.after);
         }
+        self.primary = self.selections.len() - 1;
         self.state = step.state_after;
         self.history_bytes += step.bytes;
         self.group_open = false;
@@ -405,16 +465,20 @@ fn normalized(mut selections: Vec<Selection>) -> Vec<Selection> {
 }
 
 #[derive(PartialEq, Eq)]
-enum Class {
+pub(crate) enum Class {
     Blank,
     Word,
     Mark,
 }
 
-fn class(c: char) -> Class {
+pub(crate) fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+pub(crate) fn class(c: char) -> Class {
     if c.is_whitespace() {
         Class::Blank
-    } else if c.is_alphanumeric() || c == '_' {
+    } else if is_word(c) {
         Class::Word
     } else {
         Class::Mark

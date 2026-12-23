@@ -24,6 +24,7 @@ struct Rows {
     lines: usize,
     modified: bool,
     selections: Vec<(usize, usize)>,
+    caret: (usize, usize),
     rows: Vec<Row>,
 }
 
@@ -51,6 +52,7 @@ impl Reply {
         self.number();
         let (lines, modified) = (self.number(), self.byte() == 1);
         let selections = (0..self.number()).map(|_| (self.number(), self.number())).collect();
+        let caret = (self.number(), self.number());
         self.number();
         let rows = (0..self.number()).map(|_| Row {
             start: self.number(),
@@ -60,7 +62,7 @@ impl Reply {
         });
         let rows = rows.collect();
         assert_eq!(self.1, self.0.len(), "bytes are left over");
-        Rows { lines, modified, selections, rows }
+        Rows { lines, modified, selections, caret, rows }
     }
 
     fn error(mut self) -> String {
@@ -212,4 +214,118 @@ fn a_keystroke_in_a_large_file_is_answered_quickly() {
     times.sort_by(f64::total_cmp);
     println!("1.2 MB, 60 rows: p50 {:.2} ms, p99 {:.2} ms, max {:.2} ms", times[250], times[495], times[499]);
     assert!(times[250] < 4.0, "half of the keystrokes took over {:.2} ms", times[250]);
+}
+
+/// Takes the marks out of a text: `|` is a head and `^` the anchor of the head that comes next or came before.
+fn unmark(marked: &str) -> (String, Vec<(usize, usize)>) {
+    let (mut text, mut selections, mut head, mut anchor) = (String::new(), Vec::new(), None, None);
+    for c in marked.chars() {
+        match c {
+            '|' if anchor.is_some() => selections.push((anchor.take().unwrap(), text.len())),
+            '|' => {
+                selections.extend(head.replace(text.len()).map(|at| (at, at)));
+            }
+            '^' if head.is_some() => selections.push((text.len(), head.take().unwrap())),
+            '^' => anchor = Some(text.len()),
+            '␍' => text.push('\r'),
+            c => text.push(c),
+        }
+    }
+    selections.extend(head.map(|at| (at, at)));
+    (text, selections)
+}
+
+#[test]
+fn editing_conformance() {
+    let data = include_str!("../../../conformance/editing.txt");
+    let mut host = Host::start();
+    let (mut count, mut wrong) = (0, Vec::new());
+    for case in data.split("\n=== ").skip(1) {
+        let (head, body) = case.split_once('\n').unwrap();
+        let (before, after) = body.trim_end_matches('\n').split_once("\n---\n").unwrap();
+        let (file, title) = head.split_once(' ').unwrap();
+        let ((content, start), (expected, end)) = (unmark(before), unmark(after));
+        count += 1;
+        host.open(count, file, &content);
+        let mut fields = number(start.len()).to_vec();
+        start.iter().for_each(|s| fields.extend([number(s.0), number(s.1)].concat()));
+        let mut rows = host.ask(4, count, &[&fields]).rows();
+        for step in title.split_once(": ").unwrap().1.split(", ") {
+            let words: Vec<_> = step.split(' ').collect();
+            let n = |i: usize| words[i].parse::<usize>().unwrap();
+            let reply = match words[0] {
+                "insert" => host.ask(5, count, &[&text(words[1])]),
+                "undo" => host.ask(8, count, &[]),
+                "redo" => host.ask(9, count, &[]),
+                "move" => host.ask(15, count, &[&[n(1) as u8, n(2) as u8], &number(n(3)), &[n(4) as u8]]),
+                "pick" => host.ask(16, count, &[&number(n(1)), &[n(2) as u8, n(3) as u8]]),
+                "lines" => host.ask(19, count, &[&[n(1) as u8]]),
+                other => panic!("{other}"),
+            };
+            rows = reply.rows();
+        }
+        let mut saved = host.ask(13, count, &[]);
+        saved.byte();
+        saved.number();
+        let saved = saved.text();
+        if (saved.as_str(), &rows.selections) != (expected.as_str(), &end) {
+            wrong.push(format!("{head}\n  got  {saved:?} {:?}\n  want {expected:?} {end:?}", rows.selections));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    assert!(count >= 30, "only {count} cases were found");
+}
+
+#[test]
+fn rows_say_where_the_caret_is() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", "one\ntwo\nthree\nfour");
+    host.ask(3, 1, &[&number(0), &number(1)]).rows();
+    assert_eq!(host.ask(15, 1, &[&[1, 3], &number(2), &[0]]).rows().caret, (2, 0));
+    // Another cursor above: the caret is the one put there last, and an edit does not change which.
+    assert_eq!(host.ask(16, 1, &[&number(5), &[0, 1]]).rows().caret, (1, 1));
+    let rows = host.ask(5, 1, &[&text("xy")]).rows();
+    assert_eq!((rows.selections, rows.caret), (vec![(7, 7), (12, 12)], (1, 3)));
+}
+
+#[test]
+fn copy_gives_the_selections_or_whole_lines() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", "one\r\ntwo\r\nend");
+    let mut copied = |fields: &[usize]| {
+        let list: Vec<u8> = fields.iter().flat_map(|&n| number(n)).collect();
+        host.ask(4, 1, &[&number(fields.len() / 2), &list]).rows();
+        let mut reply = host.ask(17, 1, &[]);
+        assert_eq!(reply.byte(), 6);
+        (reply.byte(), reply.text())
+    };
+    assert_eq!(copied(&[1, 3, 5, 6]), (0, "ne\r\nt".to_owned()));
+    assert_eq!(copied(&[1, 1, 2, 2, 12, 12]), (1, "one\r\nend\r\n".to_owned()));
+}
+
+#[test]
+fn find_goes_by_case_and_whole_words() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", "Id id identity ID\nÉté été aaa");
+    let mut find = |pattern: &str, options: u8| {
+        let mut reply = host.ask(18, 1, &[&text(pattern), &[options]]);
+        assert_eq!((reply.byte(), reply.byte(), reply.text().as_str()), (3, 3, pattern));
+        let places = (0..reply.number()).map(|_| {
+            let start = reply.number();
+            (0..3).for_each(|_| _ = reply.number());
+            assert_eq!(reply.byte(), 254);
+            reply.text();
+            start
+        });
+        places.collect::<Vec<_>>()
+    };
+    assert_eq!(find("id", 0), [0, 3, 6, 15]);
+    assert_eq!(find("id", 1), [3, 6]);
+    assert_eq!(find("id", 2), [0, 3, 15]);
+    assert_eq!(find("id", 3), [3]);
+    assert_eq!(find("ÉTÉ", 0), [18, 24]);
+    assert_eq!(find("aa", 1), [30]);
+    assert_eq!(find("ID\né", 1), [] as [usize; 0]);
+    assert_eq!(find("ID\nÉ", 1), [15]);
+    assert_eq!(find("", 0), [] as [usize; 0]);
 }

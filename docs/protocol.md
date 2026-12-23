@@ -27,10 +27,23 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 12 outline | | places |
 | 13 save | | content |
 | 14 saved | save number | done |
+| 15 move | direction `u8` (0 backward or up, 1 forward or down), unit `u8` (0 character, 1 word, 2 line edge, 3 line, 4 document), count, extend `u8` | rows |
+| 16 pick | position, unit `u8` (0 cursor, 1 word, 2 line, 4 document), add `u8` | rows |
+| 17 copy | | copied |
+| 18 find | text, options `u8` (bit 0: match case, bit 1: whole words) | places |
+| 19 lines | action `u8` (0 indent, 1 outdent, 2 toggle comment, 3 move up, 4 move down, 5 duplicate, 6 delete) | rows |
 
 `view` sets the lines that every later reply of rows holds. `follow` answers with the declarations of the name at the
 position, or with its uses when it is a declaration itself or is declared elsewhere. After `save`, the host writes the
 content and sends `saved`; edits made meanwhile stay unsaved.
+
+`move` moves every head by `count` units, and the anchors with them unless it extends. Backward to the line edge goes
+to the first character that is not a blank, then to the line's start. Up and down keep the column, counted in
+characters, across shorter lines. `pick` selects the word or line at the position, or all of the text, or puts a
+plain cursor there; with `add` it keeps the other selections. `find` marks nothing: a host selects the
+places it wants, and an insert then replaces them all in one undo step. `lines` acts on every line a selection
+touches; with plain cursors only, indent goes in at the cursors, up to the next stop. By characters and words, `move`
+goes at most 1,000 at once.
 
 ## Replies
 
@@ -41,10 +54,15 @@ a guess are sent again once they are known.
 |---|---|
 | 0 error | message |
 | 1 opened | language name, line break `u8` (0 LF, 1 CRLF) |
-| 2 rows | document, line count, modified `u8`, list of anchor and head, first line, list of rows |
-| 3 places | what `u8` (0 declarations, 1 uses, 2 outline), name, list of places |
+| 2 rows | document, line count, modified `u8`, list of anchor and head, caret line, caret column, first line, list of rows |
+| 3 places | what `u8` (0 declarations, 1 uses, 2 outline, 3 matches), name, list of places |
 | 4 content | save number, content |
 | 5 done | |
+| 6 copied | whole lines `u8`, text |
+
+The caret is the head of the selection that moved last; its line and its column in bytes let a host scroll to it when
+it is outside the rows. `find` gives at most 10,000 places. `copied` holds the selected texts joined by line breaks, or
+the whole lines of plain cursors when nothing is selected.
 
 A row is its position, its text, a `u8` (bit 0: colors are known, bit 1: the text was cut at 20,000 bytes), and a list
 of tokens: start, end, kind `u8`, in bytes from the row's start. A place is start, end, line, depth, kind `u8`, and the
@@ -52,7 +70,7 @@ line's text.
 
 Token kinds: 0 comment, 1 string, 2 escape, 3 number, 4 keyword, 5 type, 6 function, 7 constant, 8 name, 9 property,
 10 annotation, 11 directive, 12 operator, 13 punctuation. Place kinds: 0 module, 1 type, 2 function, 3 variable,
-4 parameter, 5 member, 6 import, 255 use.
+4 parameter, 5 member, 6 import, 254 match, 255 use.
 
 ## Failure
 

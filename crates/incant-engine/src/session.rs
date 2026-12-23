@@ -2,7 +2,10 @@
 
 use crate::wire::{Fields, Frame};
 use incant_core::document::{Document, LineEdit, OpenError, Selection, StateId, Unit};
-use incant_core::navigation::{Outline, SymbolKind, name_at, uses};
+use incant_core::lines::LineAction;
+use incant_core::motion::{Motion, Pick};
+use incant_core::navigation::{Outline, Symbol, SymbolKind, name_at, uses};
+use incant_core::search::find;
 use incant_core::syntax::{Highlighter, Kind, for_file};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -10,6 +13,8 @@ use std::time::Instant;
 
 const MAX_ROW: usize = 20_000;
 const MAX_ROWS: usize = 2_000;
+const MAX_MATCHES: usize = 10_000;
+const MAX_EXCERPT: usize = 400;
 /// Lines read between looking for the next request.
 const SLICE: usize = 500;
 
@@ -129,6 +134,61 @@ impl Session {
                 open.doc.saved(state);
                 return Ok(Frame::new(request, 5));
             }
+            15 => {
+                let (direction, unit) = (fields.byte()?, fields.byte()?);
+                let (count, extend) = (fields.number()?, fields.byte()? != 0);
+                let units = [Motion::Character, Motion::Word, Motion::LineEdge, Motion::Line, Motion::Document];
+                let unit = *units.get(unit as usize).ok_or("no such unit")?;
+                if direction > 1 {
+                    return Err("no such direction".to_owned());
+                }
+                open.doc.move_heads(direction == 1, unit, count, extend);
+            }
+            16 => {
+                let (at, unit, add) = (fields.number()?, fields.byte()?, fields.byte()? != 0);
+                let unit = match unit {
+                    0 => Pick::Cursor,
+                    1 => Pick::Word,
+                    2 => Pick::Line,
+                    4 => Pick::Document,
+                    _ => return Err("no such unit".to_owned()),
+                };
+                open.doc.pick(at, unit, add);
+            }
+            17 => {
+                let (whole, text) = open.doc.copied();
+                let mut frame = Frame::new(request, 6);
+                frame.byte(u8::from(whole));
+                frame.text(&text);
+                return Ok(frame);
+            }
+            18 => {
+                let (pattern, options) = (fields.text()?, fields.byte()?);
+                let found = find(open.doc.text(), pattern, options & 1 != 0, options & 2 != 0, MAX_MATCHES);
+                let mut frame = Frame::new(request, 3);
+                frame.byte(3);
+                frame.text(pattern);
+                let places = found.into_iter().map(|r| (r.start, r.end, open.doc.text().line_of(r.start), 0, 254));
+                open.write_places(&mut frame, places.collect());
+                return Ok(frame);
+            }
+            19 => {
+                let action = match fields.byte()? {
+                    0 => LineAction::Indent,
+                    1 => LineAction::Outdent,
+                    2 => {
+                        let marks = open.highlighter.language().line_comments;
+                        LineAction::Comment(marks.first().ok_or("this language has no line comments")?)
+                    }
+                    3 => LineAction::MoveUp,
+                    4 => LineAction::MoveDown,
+                    5 => LineAction::Duplicate,
+                    6 => LineAction::Delete,
+                    _ => return Err("no such action".to_owned()),
+                };
+                let edits = open.doc.edit_touched_lines(action, now);
+                open.follow_edits(edits);
+            }
             _ => return Err("no such operation".to_owned()),
         }
         Ok(open.rows(request, number))
@@ -195,6 +255,10 @@ impl Open {
             frame.number(s.anchor);
             frame.number(s.head);
         }
+        let caret = self.doc.caret();
+        let line = text.line_of(caret);
+        frame.number(line);
+        frame.number(caret - text.line_start(line));
         let first = self.first.min(text.line_count() - 1);
         let last = (first + self.count).min(text.line_count());
         frame.number(first);
@@ -244,21 +308,15 @@ impl Open {
         if !found.is_empty() && !itself {
             frame.byte(0);
             frame.text(&text.slice(name));
-            frame.number(found.len());
-            for i in found {
-                let s = &outline.symbols()[i];
-                self.place(&mut frame, [s.start, s.end, s.line, s.depth], symbol_number(s.kind));
-            }
+            let symbols = found.into_iter().map(|i| &outline.symbols()[i]);
+            self.write_places(&mut frame, symbols.map(symbol_place).collect());
             return Ok(frame);
         }
         let name = text.slice(name);
         let found = uses(text, &self.highlighter, &name);
         frame.byte(1);
         frame.text(&name);
-        frame.number(found.len());
-        for u in found {
-            self.place(&mut frame, [u.start, u.end, u.line, 0], 255);
-        }
+        self.write_places(&mut frame, found.into_iter().map(|u| (u.start, u.end, u.line, 0, 255)).collect());
         Ok(frame)
     }
 
@@ -269,20 +327,32 @@ impl Open {
         frame.text("");
         let symbols = self.outline.as_ref().map_or(&[][..], Outline::symbols);
         let shown = |kind| !matches!(kind, SymbolKind::Parameter | SymbolKind::Import);
-        frame.number(symbols.iter().filter(|s| shown(s.kind)).count());
-        for s in symbols.iter().filter(|s| shown(s.kind)) {
-            self.place(&mut frame, [s.start, s.end, s.line, s.depth], symbol_number(s.kind));
-        }
+        self.write_places(&mut frame, symbols.iter().filter(|s| shown(s.kind)).map(symbol_place).collect());
         frame
     }
 
-    fn place(&self, frame: &mut Frame, numbers: [usize; 4], kind: u8) {
-        numbers.into_iter().for_each(|n| frame.number(n));
-        frame.byte(kind);
-        let mut line = self.doc.text().line(numbers[2]);
-        line.truncate(line.floor_char_boundary(400));
-        frame.text(&line);
+    fn write_places(&self, frame: &mut Frame, places: Vec<Place>) {
+        frame.number(places.len());
+        // Many places may be on one long line, which is read once.
+        let (mut read, mut line) = (usize::MAX, String::new());
+        for (start, end, number, depth, kind) in places {
+            if number != read {
+                line = self.doc.text().line(number);
+                line.truncate(line.floor_char_boundary(MAX_EXCERPT));
+                read = number;
+            }
+            [start, end, number, depth].into_iter().for_each(|n| frame.number(n));
+            frame.byte(kind);
+            frame.text(&line);
+        }
     }
+}
+
+/// Start, end, line, depth and kind.
+type Place = (usize, usize, usize, usize, u8);
+
+fn symbol_place(s: &Symbol) -> Place {
+    (s.start, s.end, s.line, s.depth, symbol_number(s.kind))
 }
 
 fn token_number(kind: Kind) -> u8 {

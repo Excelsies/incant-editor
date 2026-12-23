@@ -3,6 +3,9 @@
 
 pub mod cluster;
 pub mod document;
+pub mod lines;
+pub mod motion;
 pub mod navigation;
+pub mod search;
 pub mod syntax;
 pub mod text;

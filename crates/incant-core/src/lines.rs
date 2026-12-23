@@ -1,0 +1,237 @@
+//! Edits of whole lines. Each acts on every line a selection touches, and the selections stay on their text.
+
+use crate::document::{Document, LineEdit, Selection};
+use std::ops::Range;
+
+/// Lines read to find out how a file is indented.
+const SAMPLE: usize = 2000;
+
+/// A line and a byte in it.
+pub(crate) type Place = (usize, usize);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineAction {
+    Indent,
+    Outdent,
+    /// Takes away the mark in front of every line, or puts it there when one lacks it.
+    Comment(&'static str),
+    MoveUp,
+    MoveDown,
+    Duplicate,
+    Delete,
+}
+
+fn blanks(line: &str) -> usize {
+    line.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count()
+}
+
+impl Document {
+    pub fn edit_touched_lines(&mut self, action: LineAction, now_ms: u64) -> Vec<LineEdit> {
+        match action {
+            LineAction::Indent if self.selections().iter().all(|s| s.is_empty()) => {
+                let unit = self.indent_unit();
+                let edits = self.selections().iter().map(|s| {
+                    let start = self.text().line_start(self.text().line_of(s.head));
+                    let wide = self.text().slice(start..s.head).chars().count();
+                    let text = if unit == "\t" { unit.clone() } else { " ".repeat(unit.len() - wide % unit.len()) };
+                    (s.range(), text)
+                });
+                let edits = edits.collect();
+                self.replace(edits, now_ms)
+            }
+            LineAction::Indent => {
+                let unit = self.indent_unit();
+                self.edit_starts(now_ms, |line| (!line.is_empty()).then(|| (0..0, unit.clone())))
+            }
+            LineAction::Outdent => {
+                let unit = self.indent_unit().len().max(1);
+                self.edit_starts(now_ms, |line| {
+                    let spaces = line.bytes().take(unit).take_while(|&b| b == b' ').count();
+                    let width = if line.starts_with('\t') { 1 } else { spaces };
+                    (width > 0).then(|| (0..width, String::new()))
+                })
+            }
+            LineAction::Comment(mark) => self.toggle_comment(mark, now_ms),
+            LineAction::MoveUp => self.move_lines(false, now_ms),
+            LineAction::MoveDown => self.move_lines(true, now_ms),
+            LineAction::Duplicate => self.duplicate_lines(now_ms),
+            LineAction::Delete => self.delete_lines(now_ms),
+        }
+    }
+
+    /// The first and last line of each run of touched lines. A selection that ends at a line's start does not touch it.
+    fn touched(&self) -> Vec<(usize, usize)> {
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        for s in self.selections() {
+            let range = s.range();
+            let (first, mut last) = (self.text().line_of(range.start), self.text().line_of(range.end));
+            if last > first && self.text().line_start(last) == range.end {
+                last -= 1;
+            }
+            match runs.last_mut() {
+                Some(run) if first <= run.1 + 1 => run.1 = run.1.max(last),
+                _ => runs.push((first, last)),
+            }
+        }
+        runs
+    }
+
+    fn place_of(&self, at: usize) -> Place {
+        let line = self.text().line_of(at);
+        (line, at - self.text().line_start(line))
+    }
+
+    fn places(&self, moved: impl Fn(Place) -> Place) -> Vec<(Place, Place)> {
+        let place = |s: &Selection| (moved(self.place_of(s.anchor)), moved(self.place_of(s.head)));
+        self.selections().iter().map(place).collect()
+    }
+
+    /// What one step of indentation is in this file.
+    fn indent_unit(&self) -> String {
+        let (mut tabs, mut spaces, mut steps, mut previous) = (0, 0, [0usize; 9], 0usize);
+        let (mut lines, mut line) = (self.text().lines_from(0), String::new());
+        for _ in 0..SAMPLE {
+            if !lines.next_into(&mut line) {
+                break;
+            }
+            let width = blanks(&line);
+            if width == line.len() {
+                continue;
+            }
+            tabs += usize::from(line.starts_with('\t'));
+            spaces += usize::from(line.starts_with(' '));
+            // Going back out may leave several steps at once, so only the way in counts.
+            let step = width.saturating_sub(previous);
+            if (2..=8).contains(&step) {
+                steps[step] += 1;
+            }
+            previous = width;
+        }
+        if tabs > spaces {
+            return "\t".to_owned();
+        }
+        let most = steps.iter().copied().max().unwrap_or(0);
+        " ".repeat(if most == 0 { 4 } else { steps.iter().position(|&n| n == most).unwrap_or(4) })
+    }
+
+    /// Makes one edit in each touched line, given as a range of its bytes.
+    fn edit_starts(&mut self, now_ms: u64, edit: impl Fn(&str) -> Option<(Range<usize>, String)>) -> Vec<LineEdit> {
+        let mut edits = Vec::new();
+        let mut local: Vec<(usize, Range<usize>, usize)> = Vec::new();
+        for (first, last) in self.touched() {
+            for line in first..=last {
+                if let Some((range, text)) = edit(&self.text().line(line)) {
+                    let start = self.text().line_start(line);
+                    local.push((line, range.clone(), text.len()));
+                    edits.push((start + range.start..start + range.end, text));
+                }
+            }
+        }
+        let after = self.places(|(line, column)| {
+            let Ok(i) = local.binary_search_by_key(&line, |l| l.0) else { return (line, column) };
+            let (_, range, added) = &local[i];
+            let moved = if column >= range.end { column + added - range.len() } else { column.min(range.start) };
+            // A selection from the line's start keeps the whole line.
+            (line, if column == 0 { 0 } else { moved })
+        });
+        self.edit_lines(edits, after, now_ms)
+    }
+
+    fn toggle_comment(&mut self, mark: &'static str, now_ms: u64) -> Vec<LineEdit> {
+        let (mut indent, mut all) = (usize::MAX, true);
+        for (first, last) in self.touched() {
+            for line in first..=last {
+                let text = self.text().line(line);
+                let width = blanks(&text);
+                if width < text.len() {
+                    indent = indent.min(width);
+                    all &= text[width..].starts_with(mark);
+                }
+            }
+        }
+        if indent == usize::MAX {
+            return Vec::new();
+        }
+        self.edit_starts(now_ms, |line| {
+            let width = blanks(line);
+            if width == line.len() {
+                None
+            } else if all {
+                let end = width + mark.len();
+                Some((width..end + usize::from(line[end..].starts_with(' ')), String::new()))
+            } else {
+                Some((indent..indent, format!("{mark} ")))
+            }
+        })
+    }
+
+    fn move_lines(&mut self, down: bool, now_ms: u64) -> Vec<LineEdit> {
+        let last_line = self.text().line_count() - 1;
+        let runs = self.touched();
+        let can = |run: &(usize, usize)| if down { run.1 < last_line } else { run.0 > 0 };
+        let mut edits = Vec::new();
+        for &(first, last) in runs.iter().filter(|run| can(run)) {
+            let (from, to) = if down { (first, last + 1) } else { (first - 1, last) };
+            let mut texts: Vec<_> = (from..=to).map(|l| self.text().line(l)).collect();
+            if down {
+                texts.rotate_right(1)
+            } else {
+                texts.rotate_left(1)
+            }
+            let mut moved = String::new();
+            for (line, text) in (from..=to).zip(texts) {
+                moved.push_str(&text);
+                // The breaks stay where they are: the file's last line may have none.
+                moved.push_str(&self.text().slice(self.text().line_end(line)..self.line_after(line)));
+            }
+            edits.push((self.text().line_start(from)..self.line_after(to), moved));
+        }
+        let after = self.places(|(line, column)| {
+            // The end of a selection may be the start of the line below its run.
+            let run = runs.iter().find(|r| r.0 <= line && (line <= r.1 || (line == r.1 + 1 && column == 0)));
+            match run {
+                Some(run) if can(run) => (if down { line + 1 } else { line - 1 }, column),
+                _ => (line, column),
+            }
+        });
+        self.edit_lines(edits, after, now_ms)
+    }
+
+    fn duplicate_lines(&mut self, now_ms: u64) -> Vec<LineEdit> {
+        let runs = self.touched();
+        let mut edits = Vec::new();
+        for &(first, last) in &runs {
+            let (start, end) = (self.text().line_start(first), self.line_after(last));
+            let text = self.text().slice(start..end);
+            let ends = last + 1 == self.text().line_count();
+            edits.push((end..end, if ends { format!("{}{text}", self.line_break()) } else { text }));
+        }
+        let after = self.places(|(line, column)| {
+            let above = |r: &&(usize, usize)| r.0 <= line && !(line == r.0 && column == 0 && line > r.1);
+            let added: usize = runs.iter().filter(above).map(|r| r.1 - r.0 + 1).sum();
+            (line + added, column)
+        });
+        self.edit_lines(edits, after, now_ms)
+    }
+
+    fn delete_lines(&mut self, now_ms: u64) -> Vec<LineEdit> {
+        let runs = self.touched();
+        let mut edits = Vec::new();
+        for &(first, last) in &runs {
+            // The last line has no break of its own, so the one before it goes.
+            let ends = last + 1 == self.text().line_count() && first > 0;
+            let start = if ends { self.text().line_end(first - 1) } else { self.text().line_start(first) };
+            edits.push((start..self.line_after(last), String::new()));
+        }
+        let left = self.text().line_count() - runs.iter().map(|r| r.1 - r.0 + 1).sum::<usize>();
+        let after = self.places(|(line, column)| {
+            let gone: usize = runs.iter().filter(|r| r.1 < line).map(|r| r.1 - r.0 + 1).sum();
+            let first = runs.iter().find(|r| r.0 <= line && line <= r.1).map_or(line, |r| r.0);
+            // Below the last line that is left there is nothing.
+            ((first - gone).min(left.saturating_sub(1)), column)
+        });
+        // One cursor for each run is enough.
+        let after = after.into_iter().map(|(_, head)| (head, head)).collect();
+        self.edit_lines(edits, after, now_ms)
+    }
+}
