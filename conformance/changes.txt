@@ -1,0 +1,199 @@
+What the requests `compare` and `changed words` find. A case is a title, the old text, the new text and an inline view
+of the two: a line in both, a removed one after `-` and an added one after `+`, with the changed words between ⟦ and ⟧.
+A line in parentheses says what kind of change follows when only blanks or line breaks differ. ␍ is a carriage return
+and ␊ a line break at the end of the text. Titles that start with `blanks:` ignore blanks.
+
+=== a changed word
+let a = 1;
+let b = 2;
+let c = 3;
+---
+let a = 1;
+let b = 20;
+let c = 3;
+---
+ let a = 1;
+-let b = ⟦2⟧;
++let b = ⟦20⟧;
+ let c = 3;
+
+=== several words in one line, with only blanks between two of them joined
+if (first && second) return total(one, two);
+---
+if (first || second) return sum of(one, three);
+---
+-if (first ⟦&&⟧ second) return ⟦total⟧(one, ⟦two⟧);
++if (first ⟦||⟧ second) return ⟦sum of⟧(one, ⟦three⟧);
+
+=== lines with little in common have no changed words
+the quick brown fox
+---
+int main(void) { return 0; }
+---
+-the quick brown fox
++int main(void) { return 0; }
+
+=== a new function is shown from its first line to its end
+fn a() {
+    one();
+}
+
+fn c() {
+    three();
+}
+---
+fn a() {
+    one();
+}
+
+fn b() {
+    two();
+}
+
+fn c() {
+    three();
+}
+---
+ fn a() {
+     one();
+ }
+ 
++fn b() {
++    two();
++}
++
+ fn c() {
+     three();
+ }
+
+=== a removed block without blank lines around it
+class A {
+    void a() {
+        x();
+    }
+    void b() {
+        x();
+    }
+    void c() {
+        x();
+    }
+}
+---
+class A {
+    void a() {
+        x();
+    }
+    void c() {
+        x();
+    }
+}
+---
+ class A {
+     void a() {
+         x();
+     }
+-    void b() {
+-        x();
+-    }
+     void c() {
+         x();
+     }
+ }
+
+=== more lines than before
+a(one, two, three);
+---
+a(
+    one, two, three);
+---
+-a(one, two, three);
++a(⟦␊    ⟧one, two, three);
+
+=== only the indentation
+if (a)
+b();
+---
+if (a)
+    b();
+---
+ if (a)
+(blanks)
+-b();
++⟦    ⟧b();
+
+=== blanks: only the indentation
+if (a)
+b();
+---
+if (a)
+    b();
+---
+ if (a)
+     b();
+
+=== blanks: a change beside the indentation
+if (a)
+b(1);
+---
+if (a)
+    b(2);
+---
+ if (a)
+-b(⟦1⟧);
++    b(⟦2⟧);
+
+=== other line breaks
+a␍
+b
+---
+a
+b
+---
+(line breaks)
+-a
++a
+ b
+
+=== the last line lost its line break
+a
+b␊
+---
+a
+b
+---
+ a
+(line breaks)
+-b
++b
+
+=== everything is new
+---
+a
+b␊
+---
++a
++b
+
+=== everything is gone
+a
+---
+---
+-a
+
+=== nothing changed
+a
+b
+---
+a
+b
+---
+ a
+ b
+
+=== characters of several bytes
+größe = "für"; // 你好
+---
+größe = "vor"; // 你们好
+---
+-größe = "⟦für⟧"; // ⟦你好⟧
++größe = "⟦vor⟧"; // ⟦你们好⟧

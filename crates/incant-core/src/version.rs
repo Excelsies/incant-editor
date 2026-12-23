@@ -19,9 +19,9 @@ const MAX_REACH: usize = 1000;
 
 /// Lines or words from `a.0` to `a.1` that became those from `b.0` to `b.1`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Block {
-    a: (usize, usize),
-    b: (usize, usize),
+pub(crate) struct Block {
+    pub(crate) a: (usize, usize),
+    pub(crate) b: (usize, usize),
 }
 
 /// A block of lines with its bytes. When it holds the last line, `last` is set.
@@ -115,7 +115,7 @@ fn stretches(old: &mut Reader, new: &mut Reader, old_lines: usize) -> Vec<Stretc
         return vec![all];
     }
     let (a_hashes, b_hashes) = (line_hashes(old, a, a_count), line_hashes(new, b, b_count));
-    let Some(blocks) = compare(&a_hashes, &b_hashes) else { return vec![all] };
+    let Some(blocks) = compare(&mut Search::default(), &a_hashes, &b_hashes) else { return vec![all] };
     drop((a_hashes, b_hashes));
     let mut found = Vec::with_capacity(blocks.len());
     let (mut line, end) = (0, (a_count, b_count));
@@ -172,9 +172,8 @@ fn line_hashes(text: &mut Reader, mut at: usize, count: usize) -> Vec<u64> {
 
 /// The fewest removals and additions that turn `a` into `b`, by Myers' method in the form that keeps no trace; nothing
 /// when they are too many.
-fn compare(a: &[u64], b: &[u64]) -> Option<Vec<Block>> {
+pub(crate) fn compare(search: &mut Search, a: &[u64], b: &[u64]) -> Option<Vec<Block>> {
     let mut found: Vec<Block> = Vec::new();
-    let mut search = Search { ahead: Vec::new(), back: Vec::new(), steps: 0 };
     // Parts that are still to compare, the first one last.
     let mut parts = vec![Block { a: (0, a.len()), b: (0, b.len()) }];
     while let Some(Block { a: (mut a0, mut a1), b: (mut b0, mut b1) }) = parts.pop() {
@@ -199,7 +198,8 @@ fn compare(a: &[u64], b: &[u64]) -> Option<Vec<Block>> {
 }
 
 /// How far in `a` each diagonal, x - y, got from the start and from the end; -1 where no path leads inside.
-struct Search {
+#[derive(Default)]
+pub(crate) struct Search {
     ahead: Vec<i32>,
     back: Vec<i32>,
     steps: usize,
@@ -497,7 +497,7 @@ fn find_again(old: &mut Reader, new: &mut Reader, s: &Stretch, targets: &[usize]
     if a_words.is_empty() {
         return found;
     }
-    let Some(blocks) = compare(&a_words, &b_words) else { return found };
+    let Some(blocks) = compare(&mut Search::default(), &a_words, &b_words) else { return found };
     for (target, place) in targets[first..last].iter().zip(&mut found[first..last]) {
         let word = a_starts.partition_point(|start| start <= target).saturating_sub(1);
         let passed = blocks.partition_point(|block| block.a.1 <= word);
@@ -566,7 +566,7 @@ mod tests {
             let kinds = 1 + below(6);
             let mut list = || (0..below(20)).map(|_| below(kinds)).collect::<Vec<_>>();
             let (a, b) = (list(), list());
-            let blocks = compare(&a, &b).unwrap();
+            let blocks = compare(&mut Search::default(), &a, &b).unwrap();
             let (mut x, mut y, mut changed) = (0, 0, 0);
             for block in blocks.iter().chain([&Block { a: (a.len(), a.len()), b: (b.len(), b.len()) }]) {
                 assert_eq!(a[x..block.a.0], b[y..block.b.0], "{a:?} {b:?} {blocks:?}");
@@ -581,7 +581,10 @@ mod tests {
     fn texts_with_little_in_common_are_given_up_on() {
         let numbers = |from: u64, count: u64| (from..from + count).collect::<Vec<_>>();
         let half = MAX_EDITS as u64 / 2;
-        assert_eq!(compare(&numbers(0, half), &numbers(half, half)).map(|blocks| blocks.len()), Some(1));
-        assert_eq!(compare(&numbers(0, half + 1), &numbers(half + 1, half + 1)), None);
+        assert_eq!(
+            compare(&mut Search::default(), &numbers(0, half), &numbers(half, half)).map(|blocks| blocks.len()),
+            Some(1)
+        );
+        assert_eq!(compare(&mut Search::default(), &numbers(0, half + 1), &numbers(half + 1, half + 1)), None);
     }
 }

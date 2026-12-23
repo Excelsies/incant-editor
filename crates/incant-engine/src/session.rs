@@ -3,19 +3,26 @@
 use crate::blocks::blocks;
 use crate::wire::{Fields, Frame};
 use incant_core::brackets::{Partner, bracket_at};
+use incant_core::changes::{Change, ChangeKind, changed_words, changes};
 use incant_core::document::{Document, LineEdit, OpenError, Selection, StateId, Unit};
 use incant_core::folds::{FoldKind, folds};
 use incant_core::lines::LineAction;
+use incant_core::marks::Mark;
 use incant_core::motion::{Motion, Pick};
 use incant_core::navigation::{Outline, Symbol, SymbolKind, name_at, uses};
 use incant_core::replace::{ReplaceError, Search, find_pattern};
 use incant_core::search::find;
-use incant_core::syntax::{Highlighter, Kind, for_file};
+use incant_core::syntax::{Highlighter, Kind, for_file, languages};
 use incant_core::text::Text;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
+/// Every operation there is.
+const OPERATIONS: [u8; 34] = [
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32,
+    33, 34, 35,
+];
 const MAX_ROW: usize = 20_000;
 const MAX_ROWS: usize = 2_000;
 /// Places in one reply.
@@ -73,6 +80,48 @@ impl Session {
         }))
     }
 
+    /// What changed from another document to this one.
+    fn compare(&self, request: usize, operation: u8, number: usize, fields: &mut Fields) -> Result<Frame, String> {
+        let find = |number: usize| match self.documents.get(&number) {
+            None => Err("no such document".to_owned()),
+            Some(open) if open.broken => Err(BROKEN.to_owned()),
+            Some(open) => Ok(open.doc.text()),
+        };
+        let (new, old) = (find(number)?, find(fields.number()?)?);
+        if operation == 34 {
+            let ignore_blanks = fields.byte()? & 1 != 0;
+            let found = changes(old, new, ignore_blanks);
+            let mut frame = Frame::new(request, 13);
+            frame.number(found.len());
+            for change in found {
+                for value in [change.old.start, change.old.len(), change.new.start, change.new.len()] {
+                    frame.number(value);
+                }
+                frame.byte(match change.kind {
+                    ChangeKind::Text => 0,
+                    ChangeKind::Blanks => 1,
+                    ChangeKind::LineBreaks => 2,
+                });
+            }
+            return Ok(frame);
+        }
+        let mut lines = || -> Result<_, String> {
+            let (first, count) = (fields.number()?, fields.number()?);
+            Ok(first..first.saturating_add(count))
+        };
+        let change = Change { old: lines()?, new: lines()?, kind: ChangeKind::Text };
+        let words = changed_words(old, new, &change);
+        let mut frame = Frame::new(request, 14);
+        for side in [words.0, words.1] {
+            frame.number(side.len());
+            for range in side {
+                frame.number(range.start);
+                frame.number(range.end);
+            }
+        }
+        Ok(frame)
+    }
+
     fn run(
         &mut self,
         request: usize,
@@ -87,6 +136,12 @@ impl Session {
         }
         if operation == 20 {
             return scan(request, fields.text()?, fields.text()?, fields.bytes()?);
+        }
+        if operation == 30 {
+            return Ok(hello(request));
+        }
+        if matches!(operation, 34 | 35) {
+            return self.compare(request, operation, number, fields);
         }
         let open = self.documents.get_mut(&number).ok_or("no such document")?;
         if open.broken && !matches!(operation, 2 | 21) {
@@ -283,6 +338,36 @@ impl Session {
                 let edits = open.doc.replace_matches(search(pattern, options), with, inside, now).map_err(refusal)?;
                 open.follow_edits(edits);
             }
+            31 => {
+                let (layer, count) = (fields.number()?, fields.number()?);
+                let mut marks = Vec::new();
+                for _ in 0..count {
+                    let (start, end, id) = (fields.number()?, fields.number()?, fields.number()?);
+                    marks.push(Mark {
+                        start: start as u32,
+                        end: end as u32,
+                        id: id as u32,
+                        layer: layer as u32,
+                        changed: false,
+                    });
+                }
+                if !open.doc.set_marks(layer as u32, &marks) {
+                    return Err("the document has too many marks".to_owned());
+                }
+            }
+            32 => {
+                let layer = fields.number()? as u32;
+                let mut frame = Frame::new(request, 11);
+                write_marks(&mut frame, open.doc.marks().iter().filter(|m| m.layer == layer));
+                return Ok(frame);
+            }
+            33 => {
+                let mut parts = Vec::new();
+                for _ in 0..fields.number()? {
+                    parts.push((fields.number()?, fields.number()?));
+                }
+                return open.read(request, &parts);
+            }
             // Tests see what a failure does.
             255 if std::env::var_os("INCANT_FAULT").is_some() => panic!("asked to fail"),
             _ => return Err("no such operation".to_owned()),
@@ -326,6 +411,27 @@ fn read(content: &[u8]) -> Result<Document, String> {
         OpenError::NotUtf8(at) => format!("not UTF-8 text (byte {at})"),
         OpenError::Binary(at) => format!("not a text file (zero byte at {at})"),
     })
+}
+
+/// What this engine can do, so that a host can work with older and newer ones.
+fn hello(request: usize) -> Frame {
+    let mut frame = Frame::new(request, 10);
+    frame.text(env!("CARGO_PKG_VERSION"));
+    frame.number(OPERATIONS.len());
+    OPERATIONS.iter().for_each(|&operation| frame.byte(operation));
+    let names: Vec<_> = languages().iter().map(|language| language.name).collect();
+    frame.number(names.len());
+    names.iter().for_each(|name| frame.text(name));
+    frame
+}
+
+fn write_marks<'a>(frame: &mut Frame, marks: impl Iterator<Item = &'a Mark>) {
+    let marks: Vec<_> = marks.collect();
+    frame.number(marks.len());
+    for mark in marks {
+        [mark.layer, mark.start, mark.end, mark.id].iter().for_each(|&value| frame.number(value as usize));
+        frame.byte(u8::from(mark.changed));
+    }
 }
 
 /// The uses of `name` in a file that is not open. A use that declares the name has the kind of what it declares.
@@ -400,13 +506,43 @@ impl Open {
         let line = text.line_of(caret);
         frame.number(line);
         frame.number(caret - text.line_start(line));
-        let first = self.first.min(text.line_count() - 1);
-        let last = (first + self.count).min(text.line_count());
+        self.guessed = self.write_rows(&mut frame, self.first, self.count);
+        if !self.doc.marks().is_empty() {
+            write_marks(&mut frame, self.marks_in(self.first, self.count));
+        }
+        frame
+    }
+
+    /// The rows of some parts of the text, with the marks in each.
+    fn read(&mut self, request: usize, parts: &[(usize, usize)]) -> Result<Frame, String> {
+        if parts.iter().fold(0usize, |all, part| all.saturating_add(part.1.max(1))) > MAX_ROWS {
+            return Err("too many lines at once".to_owned());
+        }
+        let count = self.doc.text().line_count();
+        let last = parts.iter().map(|part| part.0.saturating_add(part.1).min(count)).max().unwrap_or(0);
+        while last > 0 && !self.highlighter.is_known(last - 1) {
+            self.highlighter.advance(self.doc.text(), SLICE);
+        }
+        let mut frame = Frame::new(request, 12);
+        frame.number(count);
+        frame.number(parts.len());
+        for &(first, lines) in parts {
+            self.write_rows(&mut frame, first, lines);
+            write_marks(&mut frame, self.marks_in(first, lines));
+        }
+        Ok(frame)
+    }
+
+    /// Writes the first line and the rows from there, and gives whether colors in them are a guess.
+    fn write_rows(&self, frame: &mut Frame, first: usize, count: usize) -> bool {
+        let text = self.doc.text();
+        let first = first.min(text.line_count() - 1);
+        let last = first.saturating_add(count).min(text.line_count());
         frame.number(first);
         frame.number(last - first);
         let (mut line, mut tokens) = (String::new(), Vec::new());
         let mut lines = text.lines_from(first);
-        self.guessed = false;
+        let mut guessed = false;
         for at in first..last {
             let start = lines.offset();
             lines.next_into(&mut line);
@@ -415,7 +551,7 @@ impl Open {
                 line.truncate(line.floor_char_boundary(MAX_ROW));
             }
             let known = self.highlighter.is_known(at);
-            self.guessed |= !known;
+            guessed |= !known;
             self.highlighter.tokens(at, &line, &mut tokens);
             frame.number(start);
             frame.text(&line);
@@ -427,7 +563,17 @@ impl Open {
                 frame.byte(token_number(t.kind));
             }
         }
-        frame
+        guessed
+    }
+
+    /// The marks that touch a row.
+    fn marks_in(&self, first: usize, count: usize) -> impl Iterator<Item = &Mark> {
+        let text = self.doc.text();
+        let first = first.min(text.line_count() - 1);
+        let last = first.saturating_add(count).min(text.line_count());
+        let (start, end) = (text.line_start(first), text.line_end(last.saturating_sub(1).max(first)));
+        let shown = last > first;
+        self.doc.marks().iter().filter(move |m| shown && m.start as usize <= end && m.end as usize >= start)
     }
 
     /// Reads the outline, which is not kept: it takes more memory than the text.

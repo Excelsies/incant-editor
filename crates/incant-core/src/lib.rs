@@ -2,12 +2,14 @@
 //! nothing; a frontend opens files, passes input in and paints what the engine describes.
 
 pub mod brackets;
+pub mod changes;
 pub mod cluster;
 pub mod document;
 pub mod folds;
 pub mod format;
 pub mod lines;
 pub mod markdown;
+pub mod marks;
 pub mod motion;
 pub mod navigation;
 mod packed;

@@ -2,6 +2,7 @@
 
 use crate::cluster;
 use crate::lines::Place;
+use crate::marks::{Mark, Moved, carry};
 use crate::motion::Goals;
 use crate::packed::Packed;
 use crate::text::Text;
@@ -104,6 +105,21 @@ struct Transaction {
 }
 
 impl Transaction {
+    /// The changes it makes, or takes back, with their places in the text before that.
+    fn moves(&self, forward: bool) -> Vec<Moved> {
+        let own = self.changes.iter().map(|c| Moved { at: c.at, removed: c.removed.len(), inserted: c.inserted.len() });
+        let mut moves: Vec<Moved> = own.chain(self.packed.moves()).collect();
+        if !forward {
+            let mut longer = 0isize;
+            for change in &mut moves {
+                change.at = change.at.wrapping_add_signed(longer);
+                longer += change.inserted as isize - change.removed as isize;
+                (change.removed, change.inserted) = (change.inserted, change.removed);
+            }
+        }
+        moves
+    }
+
     /// The memory it takes, about.
     fn bytes(&self) -> usize {
         let text: usize = self.changes.iter().map(|c| c.removed.len() + c.inserted.len()).sum();
@@ -169,6 +185,7 @@ pub struct Document {
     pub(crate) goals: Goals,
     // Opening marks and the closing ones typing added for them, ascending, while a cursor is between the two.
     pub(crate) pairs: Vec<(usize, usize)>,
+    pub(crate) marks: Vec<Mark>,
     undo: VecDeque<Step>,
     redo: Vec<Step>,
     history_bytes: usize,
@@ -198,6 +215,7 @@ impl Document {
             primary: 0,
             goals: Goals::default(),
             pairs: Vec::new(),
+            marks: Vec::new(),
             undo: VecDeque::new(),
             redo: Vec::new(),
             history_bytes: 0,
@@ -424,7 +442,7 @@ impl Document {
             return Vec::new();
         }
         let mut transaction = Transaction { changes, packed: Packed::default(), before, after: Vec::new() };
-        let lines = run(&mut self.text, &transaction, true);
+        let lines = self.make(&transaction, true);
         // Erasing what stands between a `\r` and a `\n` makes one break of them.
         for s in &mut self.selections {
             *s = Selection { anchor: self.text.clamp(s.anchor), head: self.text.clamp(s.head) };
@@ -490,12 +508,19 @@ impl Document {
         }
         let before = self.selections.clone();
         let mut transaction = Transaction { changes: Vec::new(), packed, before, after: Vec::new() };
-        let lines = run(&mut self.text, &transaction, true);
+        let lines = self.make(&transaction, true);
         self.settle(after(&self.text), self.primary);
         self.pairs.clear();
         transaction.after.clone_from(&self.selections);
         self.record(transaction, Kind::Other, now_ms);
         lines
+    }
+
+    fn make(&mut self, transaction: &Transaction, forward: bool) -> Vec<LineEdit> {
+        if !self.marks.is_empty() {
+            carry(&mut self.marks, &transaction.moves(forward));
+        }
+        run(&mut self.text, transaction, forward)
     }
 
     fn record(&mut self, transaction: Transaction, kind: Kind, now_ms: u64) {
@@ -540,7 +565,7 @@ impl Document {
         let Some(step) = self.undo.pop_back() else { return Vec::new() };
         let mut lines = Vec::new();
         for transaction in step.transactions.iter().rev() {
-            lines.extend(run(&mut self.text, transaction, false));
+            lines.extend(self.make(transaction, false));
             self.selections.clone_from(&transaction.before);
         }
         self.primary = self.selections.len() - 1;
@@ -557,7 +582,7 @@ impl Document {
         let Some(step) = self.redo.pop() else { return Vec::new() };
         let mut lines = Vec::new();
         for transaction in &step.transactions {
-            lines.extend(run(&mut self.text, transaction, true));
+            lines.extend(self.make(transaction, true));
             self.selections.clone_from(&transaction.after);
         }
         self.primary = self.selections.len() - 1;

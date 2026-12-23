@@ -2,6 +2,7 @@
 //! than the blanks that changed.
 
 use crate::document::LineEdit;
+use crate::marks::Moved;
 use crate::text::Text;
 
 /// Text that one edit replaces at most, unless a single change is larger.
@@ -54,6 +55,12 @@ impl Packed {
         self.text.push_str(inserted);
         let (removed, inserted) = (removed.len() as u32, inserted.len() as u32);
         self.spans.push(Span { at: at as u32, removed, inserted });
+    }
+
+    /// Each change with its place in the text before all of them.
+    pub(crate) fn moves(&self) -> impl Iterator<Item = Moved> {
+        let moved = |s: &Span| Moved { at: s.at as usize, removed: s.removed as usize, inserted: s.inserted as usize };
+        self.spans.iter().map(moved)
     }
 
     pub(crate) fn finish(&mut self) {
