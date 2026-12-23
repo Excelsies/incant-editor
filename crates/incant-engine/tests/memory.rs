@@ -66,6 +66,8 @@ fn an_outline_takes_a_few_times_the_file_and_nothing_stays_behind() {
     let (open, kib) = (engine.memory("VmRSS"), file.len() / 1024);
     assert!(open < kib * 3 / 2 + 4096, "{open} KiB for an open file of {kib}");
     engine.ask(12, 1, &[]);
+    // A reply is freed after it is sent; the next answer comes later than that.
+    engine.ask(3, 1, &[0; 8]);
     let (peak, after) = (engine.memory("VmHWM"), engine.memory("VmRSS"));
     assert!(peak < open + kib * 11, "{peak} KiB at most for a file of {kib}");
     assert!(after < open + 1024, "{after} KiB after the outline, {open} before");
@@ -105,4 +107,35 @@ fn small_documents_are_cheap() {
     }
     let each = (engine.memory("VmRSS") - before) / 20;
     assert!(each < 110, "{each} KiB for each small Markdown document");
+}
+
+fn cursors(places: impl Iterator<Item = u32>) -> Vec<u8> {
+    let places: Vec<u8> = places.flat_map(|at| [at; 2]).flat_map(u32::to_le_bytes).collect();
+    [&(places.len() as u32 / 8).to_le_bytes()[..], &places].concat()
+}
+
+#[test]
+fn a_long_run_of_typing_with_many_cursors_is_one_small_step() {
+    let mut engine = Engine::start();
+    engine.open(1, "a.txt", "some text on a line\n".repeat(1000).as_bytes());
+    engine.ask(4, 1, &cursors((0..1000).map(|i| i * 20)));
+    let before = engine.memory("VmRSS");
+    for _ in 0..200 {
+        engine.ask(5, 1, &string(b"k"));
+    }
+    let after = engine.memory("VmRSS");
+    assert!(after < before + 3 * 1024, "{before} KiB before typing, {after} after");
+}
+
+#[test]
+fn erasing_until_cursors_meet_one_after_another_stays_small() {
+    let mut engine = Engine::start();
+    engine.open(1, "a.txt", ("x".repeat(99) + "\n").repeat(5100).as_bytes());
+    engine.ask(4, 1, &cursors((1..1000).map(|i| i * (i + 1) / 2)));
+    let before = engine.memory("VmRSS");
+    for _ in 0..700 {
+        engine.ask(7, 1, &[0, 0]);
+    }
+    let after = engine.memory("VmRSS");
+    assert!(after < before + 14 * 1024, "{before} KiB before erasing, {after} after");
 }
