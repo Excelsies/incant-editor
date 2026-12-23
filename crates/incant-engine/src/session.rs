@@ -1,5 +1,6 @@
 //! The open documents and what each request does to them.
 
+use crate::blocks::blocks;
 use crate::wire::{Fields, Frame};
 use incant_core::document::{Document, LineEdit, OpenError, Selection, StateId, Unit};
 use incant_core::lines::LineAction;
@@ -189,6 +190,11 @@ impl Session {
                 let edits = open.doc.edit_touched_lines(action, now);
                 open.follow_edits(edits);
             }
+            24 => {
+                let (first, count) = (fields.number()?, fields.number()?);
+                let lines = first..first.saturating_add(count);
+                return blocks(request, open.doc.text(), open.highlighter.language(), lines);
+            }
             _ => return Err("no such operation".to_owned()),
         }
         Ok(open.rows(request, number))
@@ -355,7 +361,7 @@ fn symbol_place(s: &Symbol) -> Place {
     (s.start, s.end, s.line, s.depth, symbol_number(s.kind))
 }
 
-fn token_number(kind: Kind) -> u8 {
+pub fn token_number(kind: Kind) -> u8 {
     match kind {
         Kind::Comment => 0,
         Kind::String => 1,

@@ -32,6 +32,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 17 copy | | copied |
 | 18 find | text, options `u8` (bit 0: match case, bit 1: whole words) | places |
 | 19 lines | action `u8` (0 indent, 1 outdent, 2 toggle comment, 3 move up, 4 move down, 5 duplicate, 6 delete) | rows |
+| 24 blocks | first line, line count | blocks |
 
 `view` sets the lines that every later reply of rows holds. `follow` answers with the declarations of the name at the
 position, or with its uses when it is a declaration itself or is declared elsewhere. After `save`, the host writes the
@@ -59,6 +60,7 @@ a guess are sent again once they are known.
 | 4 content | save number, content |
 | 5 done | |
 | 6 copied | whole lines `u8`, text |
+| 7 blocks | list of targets, list of blocks |
 
 The caret is the head of the selection that moved last; its line and its column in bytes let a host scroll to it when
 it is outside the rows. `find` gives at most 10,000 places. `copied` holds the selected texts joined by line breaks, or
@@ -71,6 +73,45 @@ line's text.
 Token kinds: 0 comment, 1 string, 2 escape, 3 number, 4 keyword, 5 type, 6 function, 7 constant, 8 name, 9 property,
 10 annotation, 11 directive, 12 operator, 13 punctuation. Place kinds: 0 module, 1 type, 2 function, 3 variable,
 4 parameter, 5 member, 6 import, 254 match, 255 use.
+
+## Blocks
+
+`blocks` describes a Markdown document for a host that draws a rendered view of it. It gives every block that has a
+line among those asked for, each one whole, together with the quotes and list items around it. A host asks for the
+lines it shows and asks again when they or the text change; a count of 4294967295 asks for all of them. Other
+documents, and text over 32 MiB, get an error.
+
+A block is its kind `u8`, its depth `u8`, its first and its last source line, then the fields of its kind. Quotes and
+list items come before the blocks they hold, which are one deeper; the next block that is not deeper ends them. The
+lines let a host scroll the source and the view together: blocks come in the order of their first lines.
+
+| Kind | Fields |
+|---|---|
+| 0 paragraph | text |
+| 1 heading | level `u8` (1 to 6), text |
+| 2 quote | |
+| 3 list item | numbered `u8`, number (0 without one), task `u8` (0 none, 1 open, 2 done) |
+| 4 code | language name, source line of the first line of code, list of lines of code |
+| 5 table | list of alignments, each `u8` (0 none, 1 left, 2 center, 3 right), list of rows; the first is the head |
+| 6 rule | |
+| 7 image | text, which is one run that is an image |
+| 8 front matter | as code |
+
+A text is a list of runs. A run is its style `u8`, its string, the number of its link's target when the style has
+bit 4, and the number of its image's target when it has bit 5. Numbers count from 0 in the list of targets. The bits
+of a style are 0 strong, 1 emphasis, 2 strikethrough, 3 code, 4 link, 5 image and 6 HTML. The string of an image is
+its description and may be empty. A line break in a string is a break to draw; other breaks of the source are blanks.
+
+A line of code is its string and a list of tokens as in a row. The language is the engine's name for it, or the word
+in the source when the engine does not know it. A row of a table is a list of texts, one for each cell; it may have
+fewer cells than there are columns, and the rest are empty.
+
+Nothing in the reply is HTML. Tags and comments of the source, and paragraphs that start with
+one, are strings with bit 6, which a host shows as text or
+leaves out, and never hands to anything that interprets them; only `<br>` becomes a line break. Targets are data from
+the document, as it writes them once Markdown's own escapes are read, with `mailto:` or `http://` before a plain mail
+or `www.` address. They may name any scheme, such as `javascript:` or `file:`, or any path. The host decides what may
+be opened, and it loads nothing, images included, unless its user or its settings allow that.
 
 ## Failure
 

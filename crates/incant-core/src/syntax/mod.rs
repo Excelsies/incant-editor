@@ -4,7 +4,7 @@ mod documents;
 mod languages;
 mod lexer;
 
-pub use languages::{Grammar, Language, Shape, all as languages, for_file};
+pub use languages::{Grammar, Language, Shape, all as languages, fenced, for_fence, for_file};
 pub use lexer::{Lexer, State};
 
 use crate::document::LineEdit;

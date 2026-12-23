@@ -47,9 +47,21 @@ scopes around a name; after a dot it gives every member of that name, or only th
 `this` or `self`. Imports count only when nothing else declares the name. `uses` finds a name in code, not in comments
 and strings.
 
+## Markdown
+
+`markdown/` reads a Markdown document into a flat list of blocks for a rendered view, on request only.
+`blocks.rs` goes through all lines once and finds which quotes and items each goes on, and what starts or ends on it.
+A block outside the lines asked for is dropped as soon as it ends; only link definitions are kept from it.
+`inline.rs` then reads the text of the blocks that stayed, and a block of code gets the lexer of its language, made
+for the first block that needs one. Nothing is kept once the answer is written.
+
+Marks and brackets are matched on stacks, and what was looked for in vain is noted, so the time stays in proportion
+to the text. Link targets are given once and referred to by number, and the empty cells of a table are left out, so
+the answer does too.
+
 ## Conformance
 
-`conformance/` holds the expected colors, declarations and results of edits as text, apart from the tests that read them. The tests of
+`conformance/` holds the expected colors, declarations, Markdown blocks and results of edits as text, apart from the tests that read them. The tests of
 `incant-engine` talk to the program named by `INCANT_ENGINE` when it is set. Together they are what another
 implementation of the engine has to pass.
 
@@ -60,6 +72,12 @@ implementation of the engine has to pass.
 - Rows are cut at 20,000 bytes, so the rest of a longer line is not shown.
 - HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text.
 - Emphasis, links and code in Markdown are found within one line, and blocks made by indentation are read as text.
+- The rendered view of Markdown differs from CommonMark and GitHub in these ways: footnotes, alerts, math and emoji
+  names stay text, titles of links are left out, and Markdown inside HTML blocks is not read. Of the named characters,
+  those of HTML 4 and some punctuation are known.
+- In the rendered view, quotes and items are at most 32 deep, a paragraph over 4 MiB is plain text, code in Markdown
+  has no colors, and other code has them in the first 4,000 bytes of a line.
+- A change anywhere in a Markdown document means reading its blocks again from the start.
 - Shell here-documents are read as code, and `$'...'` ignores escaped quotes. Nix `''$` and `'''` are read as quotes.
 - JSX text is read as code.
 - Sigil words that are special in one place only, such as `send` and `body`, are colored as names.
