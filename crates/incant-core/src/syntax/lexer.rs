@@ -1,0 +1,548 @@
+//! One lexer for every language described by a table.
+
+use super::languages::{Interpolation, Language};
+use super::{Kind, Token};
+
+const DEPTH: usize = 6;
+
+/// What a line leaves open for the next one: comments, strings, and code inside strings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    frames: [(u8, u8); DEPTH],
+    len: u8,
+}
+
+// Frame tags; a smaller tag is an index into the language's quotes.
+const COMMENT: u8 = 255; // value: nesting depth
+const CODE: u8 = 254; // value: open braces of code inside a string
+const RAW: u8 = 253; // C++ raw string; value: a hash of its delimiter
+
+impl State {
+    fn top(&self) -> Option<(u8, u8)> {
+        self.len.checked_sub(1).map(|i| self.frames[i as usize])
+    }
+
+    fn push(&mut self, tag: u8, value: u8) -> bool {
+        let fits = (self.len as usize) < DEPTH;
+        if fits {
+            self.frames[self.len as usize] = (tag, value);
+            self.len += 1;
+        }
+        fits
+    }
+
+    fn pop(&mut self) {
+        self.len -= 1;
+        // Equal states must compare equal, so nothing stays behind.
+        self.frames[self.len as usize] = (0, 0);
+    }
+
+    fn set(&mut self, value: u8) {
+        self.frames[self.len as usize - 1].1 = value;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Other,
+    Blank,
+    Name,
+    Digit,
+}
+
+struct Word {
+    hash: u32,
+    text: &'static str,
+    kind: Kind,
+}
+
+pub struct Lexer {
+    language: &'static Language,
+    classes: [Class; 256],
+    // First bytes that may open a comment or a string.
+    opens: [bool; 256],
+    words: Vec<Option<Word>>,
+}
+
+fn hash(text: &[u8], fold: bool) -> u32 {
+    text.iter().fold(0x811C_9DC5, |h, &b| {
+        let b = if fold { b.to_ascii_lowercase() } else { b };
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// Tokens go here. Skimming keeps only the last one, which decides whether a slash divides.
+struct Sink<'a> {
+    out: Option<&'a mut Vec<Token>>,
+    // The last token that was not a comment: its kind and last byte.
+    previous: Option<(Kind, u8)>,
+}
+
+impl Sink<'_> {
+    fn add(&mut self, line: &[u8], start: usize, end: usize, kind: Kind) {
+        if start == end {
+            return;
+        }
+        if kind != Kind::Comment {
+            self.previous = Some((kind, line[end - 1]));
+        }
+        if let Some(out) = &mut self.out {
+            out.push(Token { start: start as u32, end: end as u32, kind });
+        }
+    }
+}
+
+impl Lexer {
+    pub fn new(language: &'static Language) -> Self {
+        let mut classes = [Class::Other; 256];
+        for b in 0..=255u8 {
+            classes[b as usize] = match b {
+                b' ' | b'\t' | 0x0B | 0x0C | b'\r' => Class::Blank,
+                b'0'..=b'9' => Class::Digit,
+                b'a'..=b'z' | b'A'..=b'Z' | b'_' | 0x80.. => Class::Name,
+                _ if language.name_marks.contains(b as char) => Class::Name,
+                _ => Class::Other,
+            };
+        }
+        let mut opens = [false; 256];
+        let marks = language.line_comments.iter().copied().chain(language.block_comment.map(|c| c.open));
+        for mark in marks.chain(language.quotes.iter().map(|q| q.open)) {
+            opens[mark.as_bytes()[0] as usize] = true;
+        }
+        let lists =
+            [(language.keywords, Kind::Keyword), (language.types, Kind::Type), (language.constants, Kind::Constant)];
+        let count: usize = lists.iter().map(|(list, _)| list.split_whitespace().count()).sum();
+        let mut words: Vec<Option<Word>> = Vec::new();
+        words.resize_with((count * 4).next_power_of_two(), || None);
+        for (list, kind) in lists {
+            for text in list.split_whitespace() {
+                let hash = hash(text.as_bytes(), language.ignores_case);
+                let mut at = hash as usize & (words.len() - 1);
+                while words[at].is_some() {
+                    at = (at + 1) & (words.len() - 1);
+                }
+                words[at] = Some(Word { hash, text, kind });
+            }
+        }
+        Self { language, classes, opens, words }
+    }
+
+    pub fn language(&self) -> &'static Language {
+        self.language
+    }
+
+    /// Puts the tokens of `line` in `out` and returns how the next line starts.
+    pub fn line(&self, line: &str, state: State, out: &mut Vec<Token>) -> State {
+        out.clear();
+        self.read(line, state, Sink { out: Some(out), previous: None })
+    }
+
+    /// Only how the next line starts.
+    pub fn skim(&self, line: &str, state: State) -> State {
+        self.read(line, state, Sink { out: None, previous: None })
+    }
+
+    fn word(&self, text: &str) -> Option<Kind> {
+        if self.words.is_empty() {
+            return None;
+        }
+        let fold = self.language.ignores_case;
+        let hash = hash(text.as_bytes(), fold);
+        let mut at = hash as usize & (self.words.len() - 1);
+        while let Some(word) = &self.words[at] {
+            if word.hash == hash && (word.text == text || (fold && word.text.eq_ignore_ascii_case(text))) {
+                return Some(word.kind);
+            }
+            at = (at + 1) & (self.words.len() - 1);
+        }
+        None
+    }
+
+    fn class(&self, line: &[u8], at: usize) -> Class {
+        line.get(at).map_or(Class::Blank, |&b| self.classes[b as usize])
+    }
+
+    fn name_end(&self, line: &[u8], mut at: usize) -> usize {
+        while at < line.len() && matches!(self.classes[line[at] as usize], Class::Name | Class::Digit) {
+            at += 1;
+        }
+        at
+    }
+
+    fn read(&self, text: &str, mut state: State, mut sink: Sink) -> State {
+        let line = text.as_bytes();
+        let mut at = 0;
+        // Every pass moves `at` forward, or changes the state in a way that makes the next one do so.
+        while at < line.len() {
+            at = match state.top() {
+                Some((COMMENT, depth)) => self.in_comment(line, at, at, depth, &mut state, &mut sink),
+                Some((RAW, delimiter)) => in_raw(line, at, at, delimiter, &mut state, &mut sink),
+                Some((tag, value)) if tag != CODE => self.in_quote(line, at, at, tag, value, &mut state, &mut sink),
+                _ => self.in_code(text, at, &mut state, &mut sink),
+            };
+        }
+        // A string that may not span lines ends here, and the code inside it with it.
+        while let Some(open) = (0..state.len as usize).find(|&i| self.ends_with_line(state.frames[i].0, line)) {
+            while state.len as usize > open {
+                state.pop();
+            }
+        }
+        state
+    }
+
+    fn ends_with_line(&self, tag: u8, line: &[u8]) -> bool {
+        self.language.quotes.get(tag as usize).is_some_and(|quote| {
+            let continues =
+                quote.escape == Some(b'\\') && line.iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 1;
+            !quote.multiline && !continues
+        })
+    }
+
+    fn in_comment(
+        &self,
+        line: &[u8],
+        from: usize,
+        mut at: usize,
+        mut depth: u8,
+        state: &mut State,
+        sink: &mut Sink,
+    ) -> usize {
+        let Some(comment) = self.language.block_comment else {
+            state.pop();
+            return at;
+        };
+        let (close, open) = (comment.close.as_bytes()[0], comment.open.as_bytes()[0]);
+        while at < line.len() {
+            if line[at] != close && line[at] != open {
+                at += 1;
+                continue;
+            }
+            let rest = &line[at..];
+            if rest.starts_with(comment.close.as_bytes()) {
+                at += comment.close.len();
+                depth -= 1;
+                if depth == 0 {
+                    state.pop();
+                    sink.add(line, from, at, Kind::Comment);
+                    return at;
+                }
+            } else if comment.nests && rest.starts_with(comment.open.as_bytes()) {
+                at += comment.open.len();
+                depth = depth.saturating_add(1);
+            } else {
+                at += 1;
+            }
+        }
+        state.set(depth);
+        sink.add(line, from, at, Kind::Comment);
+        at
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn in_quote(
+        &self,
+        line: &[u8],
+        mut from: usize,
+        mut at: usize,
+        tag: u8,
+        value: u8,
+        state: &mut State,
+        sink: &mut Sink,
+    ) -> usize {
+        let quote = &self.language.quotes[tag as usize];
+        let (raw, code, hashes) = (value & 0x80 != 0, value & 0x40 != 0, (value & 0x3F) as usize);
+        let close = quote.close.as_bytes();
+        while at < line.len() {
+            // Most bytes of a string are none of the marks that mean something in it.
+            if line[at] != close[0] && Some(line[at]) != quote.escape && !matches!(line[at], b'$' | b'{') {
+                at += 1;
+                continue;
+            }
+            let rest = &line[at..];
+            if !raw && Some(rest[0]) == quote.escape && hashes == 0 {
+                let mut end = (at + 2).min(line.len());
+                while end < line.len() && line[end] & 0xC0 == 0x80 {
+                    end += 1;
+                }
+                sink.add(line, from, at, Kind::String);
+                sink.add(line, at, end, Kind::Escape);
+                at = end;
+                from = end;
+            } else if rest.starts_with(close)
+                && rest[close.len()..].iter().take(hashes).filter(|&&b| b == b'#').count() == hashes
+            {
+                if quote.doubles && rest[close.len()..].starts_with(close) {
+                    at += close.len() * 2;
+                    continue;
+                }
+                at += close.len() + hashes;
+                state.pop();
+                sink.add(line, from, at, Kind::String);
+                return at;
+            } else if let Some(open) = interpolation(quote.interpolation, code, rest) {
+                if !state.push(CODE, 0) {
+                    at += open;
+                    continue;
+                }
+                sink.add(line, from, at, Kind::String);
+                sink.add(line, at, at + open, Kind::Punctuation);
+                return at + open;
+            } else {
+                at += 1;
+            }
+        }
+        sink.add(line, from, at, Kind::String);
+        at
+    }
+
+    fn in_code(&self, text: &str, at: usize, state: &mut State, sink: &mut Sink) -> usize {
+        let line = text.as_bytes();
+        let byte = line[at];
+        let class = self.classes[byte as usize];
+        if class == Class::Blank {
+            return at + 1;
+        }
+        if self.opens[byte as usize]
+            && let Some(end) = self.opening(line, at, state, sink)
+        {
+            return end;
+        }
+        match class {
+            Class::Name => self.name(text, at, state, sink),
+            Class::Digit => self.number(line, at, sink),
+            _ => self.mark(line, at, state, sink),
+        }
+    }
+
+    /// Reads a comment or string that starts at `at`, if one does.
+    fn opening(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
+        let rest = &line[at..];
+        let spaced = at == 0 || self.class(line, at - 1) == Class::Blank || matches!(line[at - 1], b';' | b'(' | b')');
+        // `/*` before `//`, and `--[[` before `--`: the longer mark wins.
+        if let Some(comment) = self.language.block_comment
+            && rest.starts_with(comment.open.as_bytes())
+            && state.push(COMMENT, 1)
+        {
+            return Some(self.in_comment(line, at, at + comment.open.len(), 1, state, sink));
+        }
+        for mark in self.language.line_comments {
+            if rest.starts_with(mark.as_bytes()) && (spaced || !self.language.spaced_comments) {
+                sink.add(line, at, line.len(), Kind::Comment);
+                return Some(line.len());
+            }
+        }
+        for (tag, quote) in self.language.quotes.iter().enumerate() {
+            if rest.starts_with(quote.open.as_bytes()) && !(self.language.lifetimes && self.is_lifetime(line, at)) {
+                let code = quote.interpolation == Interpolation::Braces;
+                return Some(self.open_quote(line, at, at + quote.open.len(), tag, u8::from(code) << 6, state, sink));
+            }
+        }
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_quote(
+        &self,
+        line: &[u8],
+        from: usize,
+        at: usize,
+        tag: usize,
+        value: u8,
+        state: &mut State,
+        sink: &mut Sink,
+    ) -> usize {
+        if !state.push(tag as u8, value) {
+            sink.add(line, from, line.len(), Kind::String);
+            return line.len();
+        }
+        self.in_quote(line, from, at, tag as u8, value, state, sink)
+    }
+
+    fn is_lifetime(&self, line: &[u8], at: usize) -> bool {
+        line[at] == b'\'' && self.class(line, at + 1) == Class::Name && {
+            let end = self.name_end(line, at + 1);
+            line.get(end) != Some(&b'\'')
+        }
+    }
+
+    fn name(&self, text: &str, at: usize, state: &mut State, sink: &mut Sink) -> usize {
+        let line = text.as_bytes();
+        let end = self.name_end(line, at);
+        if matches!(line.get(end), Some(b'"' | b'\'' | b'#'))
+            && let Some(end) = self.prefixed(line, at, end, state, sink)
+        {
+            return end;
+        }
+        let name = &text[at..end];
+        let after_dot = matches!(sink.previous, Some((Kind::Operator, b'.')));
+        let called = line[end..].iter().find(|b| !matches!(b, b' ' | b'\t')) == Some(&b'(');
+        let kind = match self.word(name) {
+            // `x.type` and `map.get` are members, whatever the word means elsewhere.
+            Some(kind) if !after_dot => kind,
+            _ if called => Kind::Function,
+            _ if self.language.capital_types && name.starts_with(char::is_uppercase) => {
+                let shouts = name.len() > 1 && !name.contains(char::is_lowercase);
+                if shouts { Kind::Constant } else { Kind::Type }
+            }
+            _ if after_dot => Kind::Property,
+            _ => Kind::Name,
+        };
+        sink.add(line, at, end, kind);
+        end
+    }
+
+    /// Reads a string with letters before its quote, as in `f"..."` and `r#"..."#`.
+    fn prefixed(&self, line: &[u8], at: usize, end: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
+        let prefix = std::str::from_utf8(&line[at..end]).ok()?;
+        let lower = prefix.to_ascii_lowercase();
+        if !self.language.prefixes.split_whitespace().any(|p| p == lower) {
+            return None;
+        }
+        let raw = lower.contains('r');
+        if self.language.raw_delimiters && raw {
+            let open = line[end + 1..].iter().take(17).position(|&b| b == b'(')? + end + 1;
+            let delimiter = hash(&line[end + 1..open], false) as u8;
+            if line[end] != b'"' || !state.push(RAW, delimiter) {
+                return None;
+            }
+            return Some(in_raw(line, at, open + 1, delimiter, state, sink));
+        }
+        let hashes =
+            if self.language.hashed_strings { line[end..].iter().take_while(|&&b| b == b'#').count() } else { 0 };
+        let rest = &line[end + hashes..];
+        let tag = self.language.quotes.iter().position(|q| rest.starts_with(q.open.as_bytes()))?;
+        if hashes > 0x3F {
+            return None;
+        }
+        let code = lower.contains('f') && self.language.quotes[tag].interpolation == Interpolation::PrefixedBraces;
+        let value = u8::from(raw) << 7 | u8::from(code) << 6 | hashes as u8;
+        let open = end + hashes + self.language.quotes[tag].open.len();
+        Some(self.open_quote(line, at, open, tag, value, state, sink))
+    }
+
+    fn number(&self, line: &[u8], at: usize, sink: &mut Sink) -> usize {
+        let mut end = at + 1;
+        while end < line.len() {
+            let (byte, next) = (line[end], self.class(line, end + 1));
+            let sign = matches!(byte, b'+' | b'-') && matches!(line[end - 1], b'e' | b'E') && next == Class::Digit;
+            let hex = line[at..].starts_with(b"0x") || line[at..].starts_with(b"0X");
+            let joined = matches!(byte, b'.' | b'\'') && next == Class::Digit;
+            let inside = matches!(self.classes[byte as usize], Class::Digit | Class::Name) && byte < 0x80;
+            if !(inside || joined || (sign && !hex)) {
+                break;
+            }
+            end += 1;
+        }
+        sink.add(line, at, end, Kind::Number);
+        end
+    }
+
+    fn mark(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> usize {
+        let byte = line[at];
+        let next = self.class(line, at + 1);
+        match byte {
+            b'{' | b'}' => {
+                if let Some((CODE, depth)) = state.top() {
+                    if byte == b'}' && depth == 0 {
+                        state.pop();
+                    } else {
+                        state.set(if byte == b'{' { depth.saturating_add(1) } else { depth - 1 });
+                    }
+                }
+                sink.add(line, at, at + 1, Kind::Punctuation);
+                at + 1
+            }
+            b'(' | b')' | b'[' | b']' | b',' | b';' => {
+                sink.add(line, at, at + 1, Kind::Punctuation);
+                at + 1
+            }
+            b'@' if self.language.annotations && next == Class::Name => {
+                let end = self.name_end(line, at + 1);
+                sink.add(line, at, end, Kind::Annotation);
+                end
+            }
+            b'#' if self.language.directives && line[..at].iter().all(|b| matches!(b, b' ' | b'\t')) => {
+                let word = at + 1 + line[at + 1..].iter().take_while(|b| matches!(b, b' ' | b'\t')).count();
+                let end = self.name_end(line, word);
+                sink.add(line, at, end, Kind::Directive);
+                end
+            }
+            b'\'' if self.language.lifetimes && next == Class::Name => {
+                let end = self.name_end(line, at + 1);
+                sink.add(line, at, end, Kind::Annotation);
+                end
+            }
+            b'/' if self.language.regexes && starts_value(sink.previous) => match regex_end(line, at) {
+                Some(end) => {
+                    let end = self.name_end(line, end);
+                    sink.add(line, at, end, Kind::String);
+                    end
+                }
+                None => {
+                    sink.add(line, at, at + 1, Kind::Operator);
+                    at + 1
+                }
+            },
+            b'$' if next == Class::Name => {
+                let end = self.name_end(line, at + 1);
+                sink.add(line, at, end, Kind::Name);
+                end
+            }
+            _ => {
+                sink.add(line, at, at + 1, Kind::Operator);
+                at + 1
+            }
+        }
+    }
+}
+
+/// Bytes of the mark that opens code inside a string, when `rest` starts with one.
+fn interpolation(style: Interpolation, enabled: bool, rest: &[u8]) -> Option<usize> {
+    match style {
+        Interpolation::DollarBraces => rest.starts_with(b"${").then_some(2),
+        Interpolation::Braces | Interpolation::PrefixedBraces if enabled => {
+            (rest[0] == b'{' && rest.get(1) != Some(&b'{')).then_some(1)
+        }
+        _ => None,
+    }
+}
+
+fn in_raw(line: &[u8], from: usize, mut at: usize, delimiter: u8, state: &mut State, sink: &mut Sink) -> usize {
+    while let Some(close) = line[at..].iter().position(|&b| b == b')') {
+        at += close + 1;
+        let end = line[at..].iter().take(17).position(|&b| b == b'"');
+        if let Some(end) = end
+            && hash(&line[at..at + end], false) as u8 == delimiter
+        {
+            state.pop();
+            sink.add(line, from, at + end + 1, Kind::String);
+            return at + end + 1;
+        }
+    }
+    sink.add(line, from, line.len(), Kind::String);
+    line.len()
+}
+
+/// Whether a value may start after `previous`, so that a slash opens a regular expression and does not divide.
+fn starts_value(previous: Option<(Kind, u8)>) -> bool {
+    match previous {
+        None | Some((Kind::Operator | Kind::Keyword, _)) => true,
+        Some((Kind::Punctuation, byte)) => !matches!(byte, b')' | b']' | b'}'),
+        _ => false,
+    }
+}
+
+fn regex_end(line: &[u8], at: usize) -> Option<usize> {
+    let (mut i, mut set) = (at + 1, false);
+    while i < line.len() {
+        match line[i] {
+            b'\\' => i += 1,
+            b'[' => set = true,
+            b']' => set = false,
+            b'/' if !set => return Some(i + 1),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}

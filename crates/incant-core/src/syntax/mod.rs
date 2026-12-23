@@ -1,0 +1,110 @@
+//! Coloring: what each stretch of a line is, kept up to date as the text changes.
+
+mod languages;
+mod lexer;
+
+pub use languages::{Language, all as languages, for_file};
+pub use lexer::{Lexer, State};
+
+use crate::document::LineEdit;
+use crate::text::Text;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Comment,
+    String,
+    Escape,
+    Number,
+    Keyword,
+    Type,
+    Function,
+    Constant,
+    Name,
+    Property,
+    Annotation,
+    Directive,
+    Operator,
+    Punctuation,
+}
+
+/// A stretch of one line, in bytes from the line's start. Blanks belong to no token unless they are inside one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Token {
+    pub start: u32,
+    pub end: u32,
+    pub kind: Kind,
+}
+
+/// Remembers how each line begins (inside a comment, a string), so a line is read without the ones before it.
+pub struct Highlighter {
+    lexer: Lexer,
+    // The state each line starts in. Lines from `known` on hold an earlier state, or none.
+    states: Vec<State>,
+    known: usize,
+    // Lines in here, past the ones the last edits replaced, still hold the state they had before those edits.
+    // Once a line read again starts as it did, all of them are right.
+    old: std::ops::Range<usize>,
+}
+
+impl Highlighter {
+    pub fn new(language: &'static Language, text: &Text) -> Self {
+        Self { lexer: Lexer::new(language), states: vec![State::default(); text.line_count()], known: 1, old: 0..0 }
+    }
+
+    pub fn language(&self) -> &'static Language {
+        self.lexer.language()
+    }
+
+    /// Follows an edit, with the text already changed. Pass every edit of a change in the order it returned them.
+    pub fn edited(&mut self, edit: LineEdit) {
+        let next = edit.first + 1;
+        let state = self.states[edit.first];
+        self.states.splice(next..next + edit.removed, std::iter::repeat_n(state, edit.inserted));
+        let moved = |line: usize| line.max(next + edit.removed) - edit.removed + edit.inserted;
+        // While older lines wait past `known`, only those stay old: what was read since does not lead up to them.
+        let waiting = self.old.end > self.known;
+        let old = if waiting { self.old.start.max(self.known)..self.old.end } else { 0..self.known };
+        if old.end > next {
+            self.old = moved(old.start.max(next))..moved(old.end);
+        }
+        self.known = self.known.min(next);
+    }
+
+    /// Reads up to `lines` more lines; true when every line is known.
+    pub fn advance(&mut self, text: &Text, lines: usize) -> bool {
+        let count = self.states.len();
+        debug_assert_eq!(count, text.line_count());
+        if self.known >= count {
+            return true;
+        }
+        let mut reader = text.lines_from(self.known - 1);
+        let mut line = String::new();
+        for _ in 0..lines {
+            reader.next_into(&mut line);
+            let next = self.lexer.skim(&line, self.states[self.known - 1]);
+            let same = self.old.contains(&self.known) && self.states[self.known] == next;
+            self.states[self.known] = next;
+            self.known += 1;
+            if same {
+                self.known = self.old.end;
+                if self.known < count {
+                    reader = text.lines_from(self.known - 1);
+                }
+            }
+            if self.known >= count {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether the start of `line` is known. Tokens of other lines are a guess until [`Self::advance`] reaches them.
+    pub fn is_known(&self, line: usize) -> bool {
+        line < self.known
+    }
+
+    /// Puts the tokens of `line`, whose text is `text`, in `out`.
+    pub fn tokens(&self, line: usize, text: &str, out: &mut Vec<Token>) {
+        self.lexer.line(text, self.states[line], out);
+    }
+}

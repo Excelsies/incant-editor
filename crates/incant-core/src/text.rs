@@ -1,0 +1,253 @@
+//! UTF-8 text in chunks of a few KiB, so an edit costs the same in a small file and a large one.
+
+use std::ops::Range;
+
+/// The most bytes a chunk holds.
+const MAX_CHUNK: usize = 8192;
+/// Chunk size when text is split, leaving room to type before the next split.
+const SPLIT_CHUNK: usize = 6144;
+/// A chunk rebuilt smaller than this joins its neighbor.
+const MIN_CHUNK: usize = 1024;
+
+#[derive(Clone, Copy)]
+struct Size {
+    bytes: usize,
+    breaks: usize,
+}
+
+/// Text addressed by byte offset. Lines end at `\n`; a `\r` before it is stored and is not part of the line's text.
+#[derive(Clone)]
+pub struct Text {
+    chunks: Vec<String>,
+    // One entry per chunk, apart from the text so that a search over all of them stays in cache.
+    sizes: Vec<Size>,
+    len: usize,
+    breaks: usize,
+}
+
+fn count_breaks(text: &str) -> usize {
+    text.bytes().filter(|&b| b == b'\n').count()
+}
+
+fn split(text: &str, chunks: &mut Vec<String>, sizes: &mut Vec<Size>) {
+    let mut rest = text;
+    while !rest.is_empty() {
+        let mut at = rest.len();
+        if at > MAX_CHUNK {
+            at = SPLIT_CHUNK;
+            while !rest.is_char_boundary(at) {
+                at -= 1;
+            }
+        }
+        let (head, tail) = rest.split_at(at);
+        chunks.push(head.to_owned());
+        sizes.push(Size { bytes: head.len(), breaks: count_breaks(head) });
+        rest = tail;
+    }
+}
+
+impl Text {
+    pub fn new(text: &str) -> Self {
+        let (mut chunks, mut sizes) = (Vec::new(), Vec::new());
+        split(text, &mut chunks, &mut sizes);
+        if chunks.is_empty() {
+            chunks.push(String::new());
+            sizes.push(Size { bytes: 0, breaks: 0 });
+        }
+        let breaks = sizes.iter().map(|s| s.breaks).sum();
+        Self { chunks, sizes, len: text.len(), breaks }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// One more than the number of line breaks.
+    pub fn line_count(&self) -> usize {
+        self.breaks + 1
+    }
+
+    /// The pieces that, joined, are the text.
+    pub fn chunks(&self) -> impl Iterator<Item = &str> {
+        self.chunks.iter().map(String::as_str)
+    }
+
+    /// The chunk holding `offset` and the offset in it; between two chunks, the end of the first.
+    fn locate(&self, offset: usize) -> (usize, usize) {
+        assert!(offset <= self.len, "offset {offset} is past the end {}", self.len);
+        let mut rest = offset;
+        for (i, size) in self.sizes.iter().enumerate() {
+            if rest <= size.bytes {
+                return (i, rest);
+            }
+            rest -= size.bytes;
+        }
+        unreachable!("chunk sizes add up to the length")
+    }
+
+    pub fn is_char_boundary(&self, offset: usize) -> bool {
+        if offset > self.len {
+            return false;
+        }
+        let (chunk, local) = self.locate(offset);
+        self.chunks[chunk].is_char_boundary(local)
+    }
+
+    /// The nearest character boundary at or before `offset`.
+    pub fn clamp(&self, offset: usize) -> usize {
+        let mut at = offset.min(self.len);
+        while !self.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    }
+
+    pub fn slice(&self, range: Range<usize>) -> String {
+        assert!(range.start <= range.end, "range runs backward");
+        let mut out = String::with_capacity(range.len());
+        let (mut chunk, mut local) = self.locate(range.start);
+        while out.len() < range.len() {
+            let piece = &self.chunks[chunk][local..];
+            out.push_str(&piece[..piece.len().min(range.len() - out.len())]);
+            chunk += 1;
+            local = 0;
+        }
+        out
+    }
+
+    /// Replaces `range`, whose ends are character boundaries, with `with`.
+    pub fn replace(&mut self, range: Range<usize>, with: &str) {
+        assert!(range.start <= range.end, "range runs backward");
+        let (first, from) = self.locate(range.start);
+        let (mut last, to) = self.locate(range.end);
+        let inserted = count_breaks(with);
+        self.len = self.len - range.len() + with.len();
+        if first == last && self.sizes[first].bytes - range.len() + with.len() <= MAX_CHUNK {
+            let removed = count_breaks(&self.chunks[first][from..to]);
+            self.chunks[first].replace_range(from..to, with);
+            let size = &mut self.sizes[first];
+            size.bytes = size.bytes - range.len() + with.len();
+            size.breaks = size.breaks - removed + inserted;
+            self.breaks = self.breaks - removed + inserted;
+            return;
+        }
+        let mut merged = String::with_capacity(from + with.len() + self.sizes[last].bytes - to);
+        merged.push_str(&self.chunks[first][..from]);
+        merged.push_str(with);
+        merged.push_str(&self.chunks[last][to..]);
+        if merged.len() < MIN_CHUNK && last + 1 < self.chunks.len() {
+            last += 1;
+            merged.push_str(&self.chunks[last]);
+        }
+        let before: usize = self.sizes[first..=last].iter().map(|s| s.breaks).sum();
+        let (mut chunks, mut sizes) = (Vec::new(), Vec::new());
+        split(&merged, &mut chunks, &mut sizes);
+        let after: usize = sizes.iter().map(|s| s.breaks).sum();
+        self.chunks.splice(first..=last, chunks);
+        self.sizes.splice(first..=last, sizes);
+        self.breaks = self.breaks - before + after;
+        if self.chunks.is_empty() {
+            self.chunks.push(String::new());
+            self.sizes.push(Size { bytes: 0, breaks: 0 });
+        }
+    }
+
+    /// The offset where `line` starts; the end of the text for a line past the last.
+    pub fn line_start(&self, line: usize) -> usize {
+        let (chunk, local, before) = self.locate_line(line);
+        before + local.min(self.chunks[chunk].len())
+    }
+
+    /// The chunk where `line` starts, the offset in it, and the bytes before that chunk.
+    fn locate_line(&self, line: usize) -> (usize, usize, usize) {
+        if line == 0 {
+            return (0, 0, 0);
+        }
+        let (mut rest, mut before) = (line, 0);
+        for (i, size) in self.sizes.iter().enumerate() {
+            if rest <= size.breaks {
+                let (at, _) = self.chunks[i].match_indices('\n').nth(rest - 1).expect("the chunk has this many breaks");
+                return (i, at + 1, before);
+            }
+            rest -= size.breaks;
+            before += size.bytes;
+        }
+        let last = self.chunks.len() - 1;
+        (last, self.sizes[last].bytes, before - self.sizes[last].bytes)
+    }
+
+    pub fn line_of(&self, offset: usize) -> usize {
+        let (chunk, local) = self.locate(offset);
+        let before: usize = self.sizes[..chunk].iter().map(|s| s.breaks).sum();
+        before + count_breaks(&self.chunks[chunk][..local])
+    }
+
+    /// The offset where the text of `line` ends, before its line break.
+    pub fn line_end(&self, line: usize) -> usize {
+        let start = self.line_start(line);
+        let mut text = String::new();
+        self.lines_from(line).next_into(&mut text);
+        start + text.len()
+    }
+
+    /// The text of `line` without its line break; empty past the last line.
+    pub fn line(&self, line: usize) -> String {
+        let mut out = String::new();
+        self.lines_from(line).next_into(&mut out);
+        out
+    }
+
+    /// Reads lines in order from `line`, without searching for each one.
+    pub fn lines_from(&self, line: usize) -> Lines<'_> {
+        if line > self.breaks {
+            return Lines { text: self, chunk: 0, local: 0, done: true };
+        }
+        let (chunk, local, _) = self.locate_line(line);
+        Lines { text: self, chunk, local, done: false }
+    }
+}
+
+impl std::fmt::Display for Text {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.chunks().try_for_each(|chunk| f.write_str(chunk))
+    }
+}
+
+pub struct Lines<'a> {
+    text: &'a Text,
+    chunk: usize,
+    local: usize,
+    done: bool,
+}
+
+impl Lines<'_> {
+    /// Puts the next line, without its line break, in `out`; false when there is none.
+    pub fn next_into(&mut self, out: &mut String) -> bool {
+        out.clear();
+        if self.done {
+            return false;
+        }
+        loop {
+            let rest = &self.text.chunks[self.chunk][self.local..];
+            if let Some(at) = rest.find('\n') {
+                out.push_str(&rest[..at]);
+                self.local += at + 1;
+                if out.ends_with('\r') {
+                    out.pop();
+                }
+                return true;
+            }
+            out.push_str(rest);
+            if self.chunk + 1 == self.text.chunks.len() {
+                self.done = true;
+                return true;
+            }
+            self.chunk += 1;
+            self.local = 0;
+        }
+    }
+}

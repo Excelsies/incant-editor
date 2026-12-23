@@ -1,0 +1,438 @@
+//! An open file: its text, its cursors, and undo.
+
+use crate::cluster;
+use crate::text::Text;
+use std::collections::VecDeque;
+use std::ops::Range;
+
+/// Bytes of removed and inserted text undo keeps before it forgets the oldest steps.
+pub const HISTORY_BYTES: usize = 64 * 1024 * 1024;
+/// Typing within this many milliseconds of the last keystroke is undone with it.
+pub const TYPING_GROUP_MS: u64 = 1000;
+
+const BOM: &str = "\u{FEFF}";
+
+/// A stretch of text with the end that moves, the head, on either side. Empty when it is a plain cursor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub anchor: usize,
+    pub head: usize,
+}
+
+impl Selection {
+    pub fn cursor(at: usize) -> Self {
+        Self { anchor: at, head: at }
+    }
+
+    pub fn range(self) -> Range<usize> {
+        self.anchor.min(self.head)..self.anchor.max(self.head)
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.anchor == self.head
+    }
+}
+
+/// `removed` line breaks after line `first` were replaced by `inserted` ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineEdit {
+    pub first: usize,
+    pub removed: usize,
+    pub inserted: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unit {
+    Character,
+    Word,
+    /// To the line's edge, or over the line break when already there.
+    Line,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenError {
+    /// The first byte that is not valid UTF-8.
+    NotUtf8(usize),
+    /// The first zero byte, which text files do not hold.
+    Binary(usize),
+}
+
+/// Names one state of the text, so a save that ends later can say what it wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StateId(u64);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Typing,
+    EraseBackward,
+    EraseForward,
+    Other,
+}
+
+struct Change {
+    // Offset in the text before the whole transaction.
+    at: usize,
+    removed: String,
+    inserted: String,
+}
+
+struct Transaction {
+    // Ascending and apart from each other.
+    changes: Vec<Change>,
+    before: Vec<Selection>,
+    after: Vec<Selection>,
+}
+
+struct Step {
+    transactions: Vec<Transaction>,
+    kind: Kind,
+    time_ms: u64,
+    bytes: usize,
+    state_before: StateId,
+    state_after: StateId,
+}
+
+pub struct Document {
+    text: Text,
+    bom: bool,
+    line_break: &'static str,
+    selections: Vec<Selection>,
+    undo: VecDeque<Step>,
+    redo: Vec<Step>,
+    history_bytes: usize,
+    group_open: bool,
+    state: StateId,
+    next_state: u64,
+    saved: StateId,
+}
+
+impl Document {
+    /// Opens the bytes of a file. Every byte is kept: a byte order mark and mixed line breaks are saved as they were.
+    pub fn open(bytes: &[u8]) -> Result<Self, OpenError> {
+        let text = std::str::from_utf8(bytes).map_err(|e| OpenError::NotUtf8(e.valid_up_to()))?;
+        if let Some(at) = bytes.iter().position(|&b| b == 0) {
+            return Err(OpenError::Binary(at));
+        }
+        let body = text.strip_prefix(BOM);
+        let bom = body.is_some();
+        let body = body.unwrap_or(text);
+        let breaks = body.bytes().filter(|&b| b == b'\n').count();
+        let crlf = body.matches("\r\n").count();
+        Ok(Self {
+            text: Text::new(body),
+            bom,
+            line_break: if crlf * 2 > breaks { "\r\n" } else { "\n" },
+            selections: vec![Selection::cursor(0)],
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+            history_bytes: 0,
+            group_open: false,
+            state: StateId(0),
+            next_state: 1,
+            saved: StateId(0),
+        })
+    }
+
+    pub fn text(&self) -> &Text {
+        &self.text
+    }
+
+    /// The pieces to write to the file, in order.
+    pub fn file_pieces(&self) -> impl Iterator<Item = &str> {
+        self.bom.then_some(BOM).into_iter().chain(self.text.chunks())
+    }
+
+    /// The line break most lines use, which new lines get.
+    pub fn line_break(&self) -> &'static str {
+        self.line_break
+    }
+
+    /// Ascending, never touching. There is always at least one.
+    pub fn selections(&self) -> &[Selection] {
+        &self.selections
+    }
+
+    /// Moves the cursors. Offsets go to the nearest character start, and selections that meet become one.
+    pub fn select(&mut self, selections: &[Selection]) {
+        let clamped =
+            selections.iter().map(|s| Selection { anchor: self.text.clamp(s.anchor), head: self.text.clamp(s.head) });
+        let next = normalized(clamped.collect());
+        if next != self.selections {
+            self.group_open = false;
+            self.selections = next;
+        }
+    }
+
+    /// The current state, to pass to [`Self::saved`] once it is written. Later edits start a new undo step.
+    pub fn save_point(&mut self) -> StateId {
+        self.group_open = false;
+        self.state
+    }
+
+    pub fn saved(&mut self, state: StateId) {
+        self.saved = state;
+    }
+
+    pub fn is_modified(&self) -> bool {
+        self.state != self.saved
+    }
+
+    /// Types or pastes `text` at every cursor, over any selected text. Line breaks become the document's own.
+    pub fn insert(&mut self, text: &str, now_ms: u64) -> Vec<LineEdit> {
+        let text = self.with_line_breaks(text);
+        let one = !text.is_empty() && !text.contains('\n') && cluster::next(&text, 0) == text.len();
+        let typing = one && self.selections.iter().all(|s| s.is_empty());
+        let edits = self.selections.iter().map(|s| (s.range(), text.clone())).collect();
+        self.apply(edits, if typing { Kind::Typing } else { Kind::Other }, now_ms)
+    }
+
+    /// Breaks the line at every cursor and repeats the blanks the line starts with.
+    pub fn insert_line_break(&mut self, now_ms: u64) -> Vec<LineEdit> {
+        let edits = self.selections.iter().map(|s| {
+            let range = s.range();
+            let line = self.text.line_of(range.start);
+            let before = range.start - self.text.line_start(line);
+            let text = self.text.line(line);
+            let blanks = text.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count().min(before);
+            (range, format!("{}{}", self.line_break, &text[..blanks]))
+        });
+        let edits = edits.collect();
+        self.apply(edits, Kind::Other, now_ms)
+    }
+
+    /// Erases what is selected, or one unit before each plain cursor.
+    pub fn erase_backward(&mut self, unit: Unit, now_ms: u64) -> Vec<LineEdit> {
+        self.erase(Kind::EraseBackward, now_ms, |doc, at| doc.before(at, unit)..at)
+    }
+
+    /// Erases what is selected, or one unit after each plain cursor.
+    pub fn erase_forward(&mut self, unit: Unit, now_ms: u64) -> Vec<LineEdit> {
+        self.erase(Kind::EraseForward, now_ms, |doc, at| at..doc.after(at, unit))
+    }
+
+    /// Replaces several stretches of text as one undo step. They must be ascending and must not overlap.
+    pub fn replace(&mut self, edits: Vec<(Range<usize>, String)>, now_ms: u64) -> Vec<LineEdit> {
+        self.apply(edits, Kind::Other, now_ms)
+    }
+
+    fn erase(&mut self, kind: Kind, now_ms: u64, reach: impl Fn(&Self, usize) -> Range<usize>) -> Vec<LineEdit> {
+        let plain = self.selections.iter().all(|s| s.is_empty());
+        let mut edits: Vec<(Range<usize>, String)> = Vec::with_capacity(self.selections.len());
+        for s in &self.selections {
+            let mut range = if s.is_empty() { reach(self, s.head) } else { s.range() };
+            // Two cursors in one word reach for the same text.
+            if let Some((last, _)) = edits.last_mut() {
+                range.start = range.start.max(last.end);
+                range.end = range.end.max(range.start);
+            }
+            edits.push((range, String::new()));
+        }
+        self.apply(edits, if plain { kind } else { Kind::Other }, now_ms)
+    }
+
+    /// Where the unit before `at` starts.
+    pub fn before(&self, at: usize, unit: Unit) -> usize {
+        let line = self.text.line_of(at);
+        let start = self.text.line_start(line);
+        if at == start {
+            return if line == 0 { 0 } else { self.text.line_end(line - 1) };
+        }
+        let text = self.text.line(line);
+        // Between the parts of a \r\n the cursor counts as at the line's end.
+        let local = (at - start).min(text.len());
+        start
+            + match unit {
+                Unit::Character => cluster::previous(&text, local),
+                Unit::Word => word_before(&text, local),
+                Unit::Line => 0,
+            }
+    }
+
+    /// Where the unit after `at` ends.
+    pub fn after(&self, at: usize, unit: Unit) -> usize {
+        let line = self.text.line_of(at);
+        let start = self.text.line_start(line);
+        let text = self.text.line(line);
+        let local = at - start;
+        if local >= text.len() {
+            return self.text.line_start(line + 1);
+        }
+        start
+            + match unit {
+                Unit::Character => cluster::next(&text, local),
+                Unit::Word => word_after(&text, local),
+                Unit::Line => text.len(),
+            }
+    }
+
+    fn with_line_breaks(&self, text: &str) -> String {
+        if !text.contains(['\n', '\r']) {
+            return text.to_owned();
+        }
+        text.replace("\r\n", "\n").replace('\r', "\n").replace('\n', self.line_break)
+    }
+
+    fn apply(&mut self, edits: Vec<(Range<usize>, String)>, kind: Kind, now_ms: u64) -> Vec<LineEdit> {
+        let mut changes = Vec::with_capacity(edits.len());
+        let mut after = Vec::with_capacity(edits.len());
+        let (mut end, mut added, mut removed) = (0, 0, 0);
+        for (range, inserted) in edits {
+            assert!(range.start >= end && range.end >= range.start, "edits overlap or are out of order");
+            end = range.end;
+            added += inserted.len();
+            after.push(Selection::cursor(range.start + added - removed));
+            removed += range.len();
+            let old = self.text.slice(range.clone());
+            if old != inserted {
+                changes.push(Change { at: range.start, removed: old, inserted });
+            }
+        }
+        let before = std::mem::replace(&mut self.selections, normalized(after));
+        if changes.is_empty() {
+            return Vec::new();
+        }
+        let transaction = Transaction { changes, before, after: self.selections.clone() };
+        let lines = run(&mut self.text, &transaction, true);
+        self.record(transaction, kind, now_ms);
+        lines
+    }
+
+    fn record(&mut self, transaction: Transaction, kind: Kind, now_ms: u64) {
+        let bytes = transaction.changes.iter().map(|c| c.removed.len() + c.inserted.len()).sum();
+        let state_before = self.state;
+        self.state = StateId(self.next_state);
+        self.next_state += 1;
+        self.redo.clear();
+        self.history_bytes += bytes;
+        let joins = self.group_open && kind != Kind::Other;
+        match self.undo.back_mut() {
+            Some(last) if joins && last.kind == kind && now_ms.saturating_sub(last.time_ms) <= TYPING_GROUP_MS => {
+                last.transactions.push(transaction);
+                last.time_ms = now_ms;
+                last.bytes += bytes;
+                last.state_after = self.state;
+            }
+            _ => self.undo.push_back(Step {
+                transactions: vec![transaction],
+                kind,
+                time_ms: now_ms,
+                bytes,
+                state_before,
+                state_after: self.state,
+            }),
+        }
+        self.group_open = true;
+        while self.history_bytes > HISTORY_BYTES && self.undo.len() > 1 {
+            self.history_bytes -= self.undo.pop_front().map_or(0, |step| step.bytes);
+        }
+    }
+
+    /// Takes back the last step; nothing when there is none.
+    pub fn undo(&mut self) -> Vec<LineEdit> {
+        let Some(step) = self.undo.pop_back() else { return Vec::new() };
+        let mut lines = Vec::new();
+        for transaction in step.transactions.iter().rev() {
+            lines.extend(run(&mut self.text, transaction, false));
+            self.selections.clone_from(&transaction.before);
+        }
+        self.state = step.state_before;
+        self.history_bytes -= step.bytes;
+        self.group_open = false;
+        self.redo.push(step);
+        lines
+    }
+
+    /// Does the last undone step again; nothing when there is none.
+    pub fn redo(&mut self) -> Vec<LineEdit> {
+        let Some(step) = self.redo.pop() else { return Vec::new() };
+        let mut lines = Vec::new();
+        for transaction in &step.transactions {
+            lines.extend(run(&mut self.text, transaction, true));
+            self.selections.clone_from(&transaction.after);
+        }
+        self.state = step.state_after;
+        self.history_bytes += step.bytes;
+        self.group_open = false;
+        self.undo.push_back(step);
+        lines
+    }
+}
+
+/// Applies a transaction, or takes it back, from its last change to its first so that offsets stay right.
+fn run(text: &mut Text, transaction: &Transaction, forward: bool) -> Vec<LineEdit> {
+    let mut shift = 0isize;
+    let mut places = Vec::with_capacity(transaction.changes.len());
+    for change in &transaction.changes {
+        places.push(change.at.wrapping_add_signed(if forward { 0 } else { shift }));
+        shift += change.inserted.len() as isize - change.removed.len() as isize;
+    }
+    let mut lines = Vec::with_capacity(places.len());
+    for (change, at) in transaction.changes.iter().zip(places).rev() {
+        let (old, new) =
+            if forward { (&change.removed, &change.inserted) } else { (&change.inserted, &change.removed) };
+        let breaks = |s: &str| s.bytes().filter(|&b| b == b'\n').count();
+        lines.push(LineEdit { first: text.line_of(at), removed: breaks(old), inserted: breaks(new) });
+        text.replace(at..at + old.len(), new);
+    }
+    lines
+}
+
+fn normalized(mut selections: Vec<Selection>) -> Vec<Selection> {
+    if selections.is_empty() {
+        return vec![Selection::cursor(0)];
+    }
+    selections.sort_by_key(|s| (s.range().start, s.range().end));
+    let mut out: Vec<Selection> = Vec::with_capacity(selections.len());
+    for s in selections {
+        let range = s.range();
+        match out.last_mut() {
+            Some(last)
+                if range.start < last.range().end
+                    || (range.start == last.range().end && (s.is_empty() || last.is_empty())) =>
+            {
+                let joined = last.range().start..last.range().end.max(range.end);
+                let backward = if last.is_empty() { s.head < s.anchor } else { last.head < last.anchor };
+                *last = if backward {
+                    Selection { anchor: joined.end, head: joined.start }
+                } else {
+                    Selection { anchor: joined.start, head: joined.end }
+                };
+            }
+            _ => out.push(s),
+        }
+    }
+    out
+}
+
+#[derive(PartialEq, Eq)]
+enum Class {
+    Blank,
+    Word,
+    Mark,
+}
+
+fn class(c: char) -> Class {
+    if c.is_whitespace() {
+        Class::Blank
+    } else if c.is_alphanumeric() || c == '_' {
+        Class::Word
+    } else {
+        Class::Mark
+    }
+}
+
+fn word_before(line: &str, at: usize) -> usize {
+    let body = line[..at].trim_end();
+    let Some(last) = body.chars().next_back() else { return 0 };
+    let kind = class(last);
+    body.char_indices().rev().take_while(|(_, c)| class(*c) == kind).last().map_or(0, |(i, _)| i)
+}
+
+fn word_after(line: &str, at: usize) -> usize {
+    let rest = &line[at..];
+    let Some(first) = rest.chars().next() else { return line.len() };
+    let kind = class(first);
+    let word = rest.find(|c| class(c) != kind).unwrap_or(rest.len());
+    let tail = &rest[word..];
+    at + word + (tail.len() - tail.trim_start().len())
+}

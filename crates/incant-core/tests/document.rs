@@ -1,0 +1,190 @@
+use incant_core::cluster;
+use incant_core::document::{Document, OpenError, Selection, Unit};
+use incant_core::text::Text;
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % limit.max(1) as u64) as usize
+    }
+}
+
+const PIECES: [&str; 9] = ["a", "word ", "\n", "\r\n", "é", "日本", "👩‍💻", "\t", "x\ny\nz"];
+
+fn sample(random: &mut Random, pieces: usize) -> String {
+    (0..pieces).map(|_| PIECES[random.below(PIECES.len())]).collect()
+}
+
+fn written(doc: &Document) -> String {
+    doc.file_pieces().collect()
+}
+
+fn boundary(text: &str, mut at: usize) -> usize {
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+#[test]
+fn random_edits_match_a_plain_string() {
+    for seed in 1..=12 {
+        let mut random = Random(seed * 0x9E37_79B9);
+        let mut plain = sample(&mut random, 9000);
+        let mut text = Text::new(&plain);
+        for round in 0..300 {
+            let a = boundary(&plain, random.below(plain.len() + 1));
+            // Now and then a long cut or paste, so that chunks merge and split.
+            let reach = if round % 9 == 0 { 20_000 } else { 12 };
+            let b = boundary(&plain, (a + random.below(reach)).min(plain.len())).max(a);
+            let pieces = if round % 7 == 0 { 4000 } else { random.below(4) };
+            let with = sample(&mut random, pieces);
+            plain.replace_range(a..b, &with);
+            text.replace(a..b, &with);
+            assert_eq!(text.len(), plain.len());
+            assert_eq!(text.line_count(), plain.matches('\n').count() + 1);
+            let at = boundary(&plain, random.below(plain.len() + 1));
+            assert_eq!(text.line_of(at), plain[..at].matches('\n').count());
+            let line = random.below(text.line_count());
+            let start = if line == 0 { 0 } else { plain.match_indices('\n').nth(line - 1).unwrap().0 + 1 };
+            assert_eq!(text.line_start(line), start);
+            let body = plain[start..].split('\n').next().unwrap();
+            let has_break = start + body.len() < plain.len();
+            let body = if has_break { body.strip_suffix('\r').unwrap_or(body) } else { body };
+            assert_eq!(text.line(line), body);
+        }
+        assert_eq!(text.to_string(), plain);
+    }
+}
+
+#[test]
+fn undo_returns_every_state_and_redo_repeats_it() {
+    for seed in 1..=20 {
+        let mut random = Random(seed * 0xD134_2543);
+        let original = sample(&mut random, 400);
+        let mut doc = Document::open(original.as_bytes()).unwrap();
+        let mut now = 0;
+        for _ in 0..200 {
+            now += random.below(3000) as u64;
+            let len = doc.text().len() + 1;
+            if random.below(3) == 0 {
+                let cursors: Vec<_> = (0..1 + random.below(4))
+                    .map(|_| Selection { anchor: random.below(len), head: random.below(len) })
+                    .collect();
+                doc.select(&cursors);
+            }
+            match random.below(6) {
+                0 => doc.insert_line_break(now),
+                1 => doc.erase_backward([Unit::Character, Unit::Word, Unit::Line][random.below(3)], now),
+                2 => doc.erase_forward([Unit::Character, Unit::Word, Unit::Line][random.below(3)], now),
+                3 => doc.insert("pasted\ntext", now),
+                _ => doc.insert("k", now),
+            };
+        }
+        let last = written(&doc);
+        let cursors = doc.selections().to_vec();
+        let mut steps = 0;
+        while !doc.undo().is_empty() {
+            steps += 1;
+        }
+        assert_eq!(written(&doc), original);
+        assert!(!doc.is_modified());
+        for _ in 0..steps {
+            assert!(!doc.redo().is_empty());
+        }
+        assert_eq!(written(&doc), last);
+        assert_eq!(doc.selections(), cursors);
+    }
+}
+
+#[test]
+fn untouched_bytes_are_saved_as_they_were() {
+    let bytes = "\u{FEFF}one\r\ntwo\nthree\r\nfour\r\n".as_bytes();
+    let mut doc = Document::open(bytes).unwrap();
+    assert_eq!(written(&doc).as_bytes(), bytes);
+    doc.select(&[Selection::cursor(3)]);
+    doc.insert("\n", 0);
+    assert_eq!(written(&doc), "\u{FEFF}one\r\n\r\ntwo\nthree\r\nfour\r\n");
+}
+
+#[test]
+fn files_that_are_not_text_are_refused() {
+    assert_eq!(Document::open(b"ab\xFFc").err(), Some(OpenError::NotUtf8(2)));
+    assert_eq!(Document::open(b"ab\0c").err(), Some(OpenError::Binary(2)));
+}
+
+#[test]
+fn typing_is_one_step_until_a_pause_a_move_or_a_save() {
+    let mut doc = Document::open(b"").unwrap();
+    doc.insert("a", 0);
+    doc.insert("b", 1000);
+    doc.insert("c", 2001);
+    doc.undo();
+    assert_eq!(written(&doc), "ab");
+    doc.insert("d", 2002);
+    doc.select(&[Selection::cursor(0)]);
+    doc.insert("e", 2003);
+    doc.undo();
+    assert_eq!(written(&doc), "abd");
+    doc.select(&[Selection::cursor(3)]);
+    doc.insert("f", 2004);
+    let state = doc.save_point();
+    doc.insert("g", 2005);
+    doc.saved(state);
+    assert!(doc.is_modified());
+    doc.undo();
+    assert_eq!(written(&doc), "abdf");
+    assert!(!doc.is_modified());
+}
+
+#[test]
+fn several_cursors_edit_together() {
+    let mut doc = Document::open(b"foo bar\nfoo baz\n").unwrap();
+    doc.select(&[Selection { anchor: 8, head: 11 }, Selection { anchor: 0, head: 3 }]);
+    doc.insert("x", 0);
+    assert_eq!(written(&doc), "x bar\nx baz\n");
+    assert_eq!(doc.selections(), [Selection::cursor(1), Selection::cursor(7)]);
+    doc.select(&[Selection::cursor(3), Selection::cursor(5)]);
+    doc.erase_backward(Unit::Word, 0);
+    assert_eq!(written(&doc), "x \nx baz\n");
+    assert_eq!(doc.selections(), [Selection::cursor(2)]);
+}
+
+#[test]
+fn a_new_line_keeps_the_indent_up_to_the_cursor() {
+    let mut doc = Document::open(b"    ab").unwrap();
+    doc.select(&[Selection::cursor(6)]);
+    doc.insert_line_break(0);
+    assert_eq!(written(&doc), "    ab\n    ");
+    doc.select(&[Selection::cursor(2)]);
+    doc.insert_line_break(0);
+    assert_eq!(written(&doc), "  \n    ab\n    ");
+}
+
+#[test]
+fn a_cursor_never_lands_inside_a_character() {
+    let line = "e\u{301}👩‍💻🇫🇷🇩🇪👍🏽z";
+    let mut ends = vec![0];
+    while *ends.last().unwrap() < line.len() {
+        ends.push(cluster::next(line, *ends.last().unwrap()));
+    }
+    assert_eq!(ends.len(), 7);
+    for pair in ends.windows(2) {
+        assert_eq!(cluster::previous(line, pair[1]), pair[0]);
+    }
+}
+
+#[test]
+fn erasing_at_a_line_edge_takes_the_whole_break() {
+    let mut doc = Document::open(b"a\r\nb\r\n").unwrap();
+    doc.select(&[Selection::cursor(3)]);
+    doc.erase_backward(Unit::Character, 0);
+    assert_eq!(written(&doc), "ab\r\n");
+    doc.select(&[Selection::cursor(2)]);
+    doc.erase_forward(Unit::Line, 0);
+    assert_eq!(written(&doc), "ab");
+}

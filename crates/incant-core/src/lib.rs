@@ -1,0 +1,7 @@
+//! The engine of the Incant editor: text, edits, undo and syntax. It does no I/O, starts no threads and draws
+//! nothing; a frontend opens files, passes input in and paints what the engine describes.
+
+pub mod cluster;
+pub mod document;
+pub mod syntax;
+pub mod text;

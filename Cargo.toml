@@ -1,0 +1,18 @@
+[workspace]
+members = ["crates/incant-core"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+debug = 1
+
+# The random-edit tests compare whole texts many times.
+[profile.test]
+opt-level = 2
