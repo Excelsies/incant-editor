@@ -19,7 +19,8 @@ order without searching for each.
 line breaks are kept, so saving writes back every byte that was not edited; new lines get the break most lines use.
 
 Every edit is a transaction over all cursors. Typing and erasing join the previous undo step until a pause of one
-second, a cursor move or a save. History keeps 64 MiB of text. `save_point` names the state a save writes, and
+second, a cursor move or a save, and are stored as one change per cursor. History takes at most 8 MiB, and always
+keeps the last step. `save_point` names the state a save writes, and
 `saved` marks it once written, so edits made during the save still count as unsaved.
 
 Edits return `LineEdit`s, which the highlighter follows.
@@ -32,12 +33,11 @@ head of the selection that moved last.
 
 A `Language` is a table: comments, quotes, words and a few switches. One lexer reads all code. `documents.rs` reads
 markup, Markdown, YAML, style details and diffs with the same states, and hands the code inside them to the lexer of
-its language. The state at a
-line's start says which comments, strings and code inside strings are open, at most six deep.
+its language. The state at a line's start says which comments, strings and code inside strings are open, at most six deep.
 
 `Highlighter` keeps that state for every line. After an edit it reads on from the changed line and stops at the first
 line that starts as it did before. `advance` takes a number of lines, so a frontend spreads a large file over several
-frames; until a line is reached its tokens are a guess.
+frames; until a line is reached its tokens are a guess. The engine reads only as far as the rows a host shows.
 
 ## Navigation
 
@@ -46,6 +46,16 @@ language's `Shape` says whether the type or a keyword comes before a name. `defi
 scopes around a name; after a dot it gives every member of that name, or only those of the class around it after
 `this` or `self`. Imports count only when nothing else declares the name. `uses` finds a name in code, not in comments
 and strings.
+
+`scan` in the engine reads one file that is not open for the uses of a name. A project is searched by a second engine
+process, which reads one file at a time and never holds up typing.
+
+## Memory
+
+An open file takes its own size plus about 1 MiB for the program and 13 bytes per line. Nothing that can be computed
+again on request is kept: an outline is read anew each time, and takes about five times the file while it is read.
+Opening takes twice the file for a moment, as the request holds it too. The blocks of a screen of Markdown take about
+100 KiB while they are read, and those of a whole document about five times the file, the reply included.
 
 ## Markdown
 
@@ -77,7 +87,8 @@ implementation of the engine has to pass.
   those of HTML 4 and some punctuation are known.
 - In the rendered view, quotes and items are at most 32 deep, a paragraph over 4 MiB is plain text, code in Markdown
   has no colors, and other code has them in the first 4,000 bytes of a line.
-- A change anywhere in a Markdown document means reading its blocks again from the start.
+- A change anywhere in a Markdown document means going through its lines again from the start, and a long table or
+  block of code is sent whole when any line of it is asked for.
 - Shell here-documents are read as code, and `$'...'` ignores escaped quotes. Nix `''$` and `'''` are read as quotes.
 - JSX text is read as code.
 - Sigil words that are special in one place only, such as `send` and `body`, are colored as names.

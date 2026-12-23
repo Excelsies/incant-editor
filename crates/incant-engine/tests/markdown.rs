@@ -132,6 +132,9 @@ impl Host {
     fn start() -> Self {
         let own = env!("CARGO_BIN_EXE_incant-engine").to_owned();
         let mut command = Command::new(std::env::var("INCANT_ENGINE").unwrap_or(own));
+        // As docs/protocol.md asks of a host.
+        let release = "glibc.malloc.mmap_threshold=131072:glibc.malloc.trim_threshold=131072:glibc.malloc.arena_max=1";
+        command.env("GLIBC_TUNABLES", release);
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let (input, output) = (child.stdin.take(), child.stdout.take().unwrap());
         Self { child, input, output }
@@ -154,6 +157,14 @@ impl Host {
 
     fn open(&mut self, document: usize, name: &str, content: &str) {
         assert_eq!(self.ask(1, document, &[&text(name), &text(content)]).byte(), 1);
+    }
+
+    /// KiB in use: at the moment (`VmRSS`), or the most so far (`VmHWM`).
+    #[cfg(target_os = "linux")]
+    fn memory(&self, which: &str) -> usize {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.child.id())).unwrap();
+        let line = status.lines().find(|l| l.starts_with(which)).unwrap();
+        line.split_whitespace().nth(1).unwrap().parse().unwrap()
     }
 
     fn blocks(&mut self, document: usize, first: usize, count: usize) -> Vec<String> {
@@ -205,6 +216,29 @@ fn a_host_asks_for_the_lines_it_shows() {
     host.ask(4, 1, &[&number(1), &number(2), &number(3)]);
     host.ask(5, 1, &[&text("Z")]);
     assert_eq!(host.blocks(1, 0, 1), ["0-0 heading 1 | Z ⟦link y|x⟧"]);
+}
+
+/// The document is large enough for what reading it takes to stand out from what opening it did.
+#[cfg(target_os = "linux")]
+#[test]
+fn blocks_take_little_memory_and_leave_none_behind() {
+    let part = "## Title\n\nSome *text* with a [link](a.md) and `code`.\n\n- one\n- two\n\n```js\nlet a = 1;\n```\n\n";
+    let source = part.repeat((8 << 20) / part.len());
+    let (lines, kib) = (source.lines().count(), source.len() / 1024);
+    let mut host = Host::start();
+    host.open(1, "a.md", &source);
+    host.ask(3, 1, &[&number(0), &number(60)]);
+    let open = host.memory("VmRSS");
+    // The peak of opening is over the limit for a few blocks, so it is cleared first.
+    std::fs::write(format!("/proc/{}/clear_refs", host.child.id()), "5").unwrap();
+    assert!(host.blocks(1, lines / 2, 60).len() > 30);
+    let peak = host.memory("VmHWM");
+    assert!(peak < open + 1024, "{open} KiB before a few blocks, {peak} at most");
+    host.ask(24, 1, &[&number(0), &number(lines)]);
+    host.ask(3, 1, &[&number(0), &number(60)]);
+    let (peak, after) = (host.memory("VmHWM"), host.memory("VmRSS"));
+    assert!(peak < open + kib * 12, "{open} KiB before all blocks of {kib} KiB, {peak} at most");
+    assert!(after < open + 1024, "{open} KiB before all blocks, {after} after");
 }
 
 #[test]

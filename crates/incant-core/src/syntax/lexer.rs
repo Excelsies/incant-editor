@@ -76,12 +76,6 @@ pub(super) enum Class {
     Digit,
 }
 
-struct Word {
-    hash: u32,
-    text: &'static str,
-    kind: Kind,
-}
-
 pub struct Lexer {
     pub(super) language: &'static Language,
     // Lexers of the languages this one may hold.
@@ -89,7 +83,9 @@ pub struct Lexer {
     pub(super) classes: [Class; 256],
     // First bytes that may open a comment or a string.
     opens: [bool; 256],
-    words: Vec<Option<Word>>,
+    words: Vec<(&'static str, Kind)>,
+    // Where the hash of a word leads: its place in `words` and one, or zero for none.
+    slots: Vec<u16>,
 }
 
 fn hash(text: &[u8], fold: bool) -> u32 {
@@ -141,17 +137,17 @@ impl Lexer {
         }
         let lists =
             [(language.keywords, Kind::Keyword), (language.types, Kind::Type), (language.constants, Kind::Constant)];
-        let count: usize = lists.iter().map(|(list, _)| list.split_whitespace().count()).sum();
-        let mut words: Vec<Option<Word>> = Vec::new();
-        words.resize_with((count * 4).next_power_of_two(), || None);
+        let count = lists.iter().map(|(list, _)| list.split_whitespace().count()).sum();
+        let mut words = Vec::with_capacity(count);
+        let mut slots = vec![0u16; (count * 2).next_power_of_two()];
         for (list, kind) in lists {
             for text in list.split_whitespace() {
-                let hash = hash(text.as_bytes(), language.ignores_case);
-                let mut at = hash as usize & (words.len() - 1);
-                while words[at].is_some() {
-                    at = (at + 1) & (words.len() - 1);
+                let mut at = hash(text.as_bytes(), language.ignores_case) as usize & (slots.len() - 1);
+                while slots[at] != 0 {
+                    at = (at + 1) & (slots.len() - 1);
                 }
-                words[at] = Some(Word { hash, text, kind });
+                words.push((text, kind));
+                slots[at] = words.len() as u16;
             }
         }
         let inner = match language.grammar {
@@ -161,7 +157,7 @@ impl Lexer {
             Grammar::Markdown => fenced().map(Self::new).collect(),
             _ => Vec::new(),
         };
-        Self { language, inner, classes, opens, words }
+        Self { language, inner, classes, opens, words, slots }
     }
 
     pub fn language(&self) -> &'static Language {
@@ -184,13 +180,13 @@ impl Lexer {
             return None;
         }
         let fold = self.language.ignores_case;
-        let hash = hash(text.as_bytes(), fold);
-        let mut at = hash as usize & (self.words.len() - 1);
-        while let Some(word) = &self.words[at] {
-            if word.hash == hash && (word.text == text || (fold && word.text.eq_ignore_ascii_case(text))) {
-                return Some(word.kind);
+        let mut at = hash(text.as_bytes(), fold) as usize & (self.slots.len() - 1);
+        while self.slots[at] != 0 {
+            let (word, kind) = self.words[self.slots[at] as usize - 1];
+            if word == text || (fold && word.eq_ignore_ascii_case(text)) {
+                return Some(kind);
             }
-            at = (at + 1) & (self.words.len() - 1);
+            at = (at + 1) & (self.slots.len() - 1);
         }
         None
     }

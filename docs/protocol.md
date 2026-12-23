@@ -3,6 +3,11 @@
 A host starts `incant-engine` and talks to it over standard input and output. The engine opens no files, so what it
 may read stays the host's decision. It ends when its input closes.
 
+To keep memory low, a host starts the engine when the first document opens, ends it when the last one closes, and sets
+this in its environment, so that memory goes back to the system as soon as a request is done with it:
+
+    GLIBC_TUNABLES=glibc.malloc.mmap_threshold=131072:glibc.malloc.trim_threshold=131072:glibc.malloc.arena_max=1
+
 A frame is its length, then that many bytes. Numbers are 32-bit little-endian unless marked `u8`. A string is its
 length in bytes, then UTF-8. A list is its count, then its items. Positions are byte offsets in the text after any
 byte order mark; lines count from 0.
@@ -32,6 +37,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 17 copy | | copied |
 | 18 find | text, options `u8` (bit 0: match case, bit 1: whole words) | places |
 | 19 lines | action `u8` (0 indent, 1 outdent, 2 toggle comment, 3 move up, 4 move down, 5 duplicate, 6 delete) | rows |
+| 20 scan | name, file name, content as a string | places |
 | 24 blocks | first line, line count | blocks |
 
 `view` sets the lines that every later reply of rows holds. `follow` answers with the declarations of the name at the
@@ -45,6 +51,10 @@ plain cursor there; with `add` it keeps the other selections. `find` marks nothi
 places it wants, and an insert then replaces them all in one undo step. `lines` acts on every line a selection
 touches; with plain cursors only, indent goes in at the cursors, up to the next stop. By characters and words, `move`
 goes at most 1,000 at once.
+
+`scan` finds the uses of a name in a file that is not open; its document number means nothing. A use that declares the
+name has the kind of what it declares. To find all uses in a project, a host starts a second engine, so that typing
+does not wait, and sends it the files whose bytes hold the name, a few at a time. The host ends that engine to cancel.
 
 ## Replies
 

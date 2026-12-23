@@ -8,6 +8,7 @@ use incant_core::motion::{Motion, Pick};
 use incant_core::navigation::{Outline, Symbol, SymbolKind, name_at, uses};
 use incant_core::search::find;
 use incant_core::syntax::{Highlighter, Kind, for_file};
+use incant_core::text::Text;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
@@ -27,8 +28,6 @@ struct Open {
     // The rows last sent held guessed colors.
     guessed: bool,
     saves: Vec<StateId>,
-    // The outline of the text as it stands.
-    outline: Option<Outline>,
     broken: bool,
 }
 
@@ -72,6 +71,9 @@ impl Session {
         if operation == 1 {
             let (name, content) = (fields.text()?, fields.bytes()?);
             return self.open(request, number, name, content);
+        }
+        if operation == 20 {
+            return scan(request, fields.text()?, fields.text()?, fields.bytes()?);
         }
         let open = self.documents.get_mut(&number).ok_or("no such document")?;
         if open.broken && !matches!(operation, 2 | 13) {
@@ -204,39 +206,61 @@ impl Session {
         if self.documents.contains_key(&number) {
             return Err("this document number is in use".to_owned());
         }
-        let doc = Document::open(content).map_err(|e| match e {
-            OpenError::NotUtf8(at) => format!("not UTF-8 text (byte {at})"),
-            OpenError::Binary(at) => format!("not a text file (zero byte at {at})"),
-        })?;
+        let doc = read(content)?;
         let highlighter = Highlighter::new(for_file(name), doc.text());
         let mut frame = Frame::new(request, 1);
         frame.text(highlighter.language().name);
         frame.byte(u8::from(doc.line_break() == "\r\n"));
-        let open = Open {
-            doc,
-            highlighter,
-            first: 0,
-            count: 0,
-            guessed: false,
-            saves: Vec::new(),
-            outline: None,
-            broken: false,
-        };
+        let open = Open { doc, highlighter, first: 0, count: 0, guessed: false, saves: Vec::new(), broken: false };
         self.documents.insert(number, open);
         Ok(frame)
     }
 
-    /// Reads on in one document that has unread lines. Gives the rows to send again when guessed colors became known,
+    /// Reads on in one document that shows lines with guessed colors. Gives the rows to send again when guessed colors became known,
     /// and whether there is more to read.
     pub fn read_on(&mut self) -> (Option<Frame>, bool) {
-        let unread = |o: &Open| !o.broken && !o.highlighter.is_known(o.doc.text().line_count() - 1);
+        let unread = |o: &Open| !o.broken && o.guessed;
         let Some((&number, open)) = self.documents.iter_mut().find(|(_, o)| unread(o)) else { return (None, false) };
         let read = catch_unwind(AssertUnwindSafe(|| open.highlighter.advance(open.doc.text(), SLICE)));
         open.broken = read.is_err();
         let last = (open.first + open.count).min(open.doc.text().line_count());
         let known = open.guessed && !open.broken && open.highlighter.is_known(last.saturating_sub(1));
-        (known.then(|| open.rows(0, number)), true)
+        let rows = known.then(|| open.rows(0, number));
+        (rows, true)
     }
+}
+
+fn read(content: &[u8]) -> Result<Document, String> {
+    Document::open(content).map_err(|e| match e {
+        OpenError::NotUtf8(at) => format!("not UTF-8 text (byte {at})"),
+        OpenError::Binary(at) => format!("not a text file (zero byte at {at})"),
+    })
+}
+
+/// The uses of `name` in a file that is not open. A use that declares the name has the kind of what it declares.
+fn scan(request: usize, name: &str, file: &str, content: &[u8]) -> Result<Frame, String> {
+    let mut frame = Frame::new(request, 3);
+    frame.byte(1);
+    frame.text(name);
+    let doc = read(content)?;
+    let text = doc.text();
+    // Most files of a project do not hold the name, and coloring costs far more than looking.
+    if name.is_empty() || !std::str::from_utf8(content).is_ok_and(|all| all.contains(name)) {
+        frame.number(0);
+        return Ok(frame);
+    }
+    let mut highlighter = Highlighter::new(for_file(file), text);
+    highlighter.advance(text, usize::MAX);
+    let found = uses(text, &highlighter, name);
+    let outline = if found.is_empty() { None } else { Some(Outline::read(text, &highlighter)) };
+    let symbols = outline.as_ref().map_or(&[][..], Outline::symbols);
+    let kind = |start: usize| {
+        let declared = symbols.binary_search_by_key(&start, |s| s.start);
+        declared.map_or(255, |i| symbol_number(symbols[i].kind))
+    };
+    let places = found.into_iter().map(|u| (u.start, u.end, u.line, 0, kind(u.start)));
+    write_places(&mut frame, text, places.collect());
+    Ok(frame)
 }
 
 impl Open {
@@ -245,13 +269,15 @@ impl Open {
             return;
         }
         edits.into_iter().for_each(|edit| self.highlighter.edited(edit));
-        self.outline = None;
-        // Usually enough to know the rows in view again.
-        self.highlighter.advance(self.doc.text(), SLICE);
     }
 
     fn rows(&mut self, request: usize, number: usize) -> Frame {
         let text = self.doc.text();
+        let end = (self.first + self.count).min(text.line_count());
+        if end > 0 && !self.highlighter.is_known(end - 1) {
+            // Usually enough to know them all, so that they are sent and drawn once.
+            self.highlighter.advance(text, SLICE);
+        }
         let mut frame = Frame::new(request, 2);
         frame.number(number);
         frame.number(text.line_count());
@@ -295,27 +321,30 @@ impl Open {
         frame
     }
 
-    fn outline(&mut self) -> &Outline {
-        while !self.highlighter.advance(self.doc.text(), usize::MAX) {}
-        self.outline.get_or_insert_with(|| Outline::read(self.doc.text(), &self.highlighter))
+    /// Reads the outline, which is not kept: it takes more memory than the text.
+    fn outline(&mut self) -> Outline {
+        self.highlighter.advance(self.doc.text(), usize::MAX);
+        Outline::read(self.doc.text(), &self.highlighter)
     }
 
     fn places(&mut self, request: usize, at: usize, follow: bool) -> Result<Frame, String> {
         if at > self.doc.text().len() {
             return Err("no such position".to_owned());
         }
-        self.outline();
+        self.highlighter.advance(self.doc.text(), usize::MAX);
         let text = self.doc.text();
-        let outline = self.outline.as_ref().ok_or("no outline")?;
         let name = name_at(text, &self.highlighter, text.clamp(at)).ok_or("there is no name here")?;
-        let found = if follow { outline.definitions(text, &name) } else { Vec::new() };
+        let mut found = Vec::new();
+        if follow {
+            let outline = Outline::read(text, &self.highlighter);
+            found.extend(outline.definitions(text, &name).into_iter().map(|i| outline.symbols()[i].clone()));
+        }
         let mut frame = Frame::new(request, 3);
-        let itself = found.iter().any(|&i| outline.symbols()[i].start == name.start);
+        let itself = found.iter().any(|s| s.start == name.start);
         if !found.is_empty() && !itself {
             frame.byte(0);
             frame.text(&text.slice(name));
-            let symbols = found.into_iter().map(|i| &outline.symbols()[i]);
-            self.write_places(&mut frame, symbols.map(symbol_place).collect());
+            self.write_places(&mut frame, found.iter().map(symbol_place).collect());
             return Ok(frame);
         }
         let name = text.slice(name);
@@ -327,30 +356,34 @@ impl Open {
     }
 
     fn whole_outline(&mut self, request: usize) -> Frame {
-        self.outline();
+        let outline = self.outline();
         let mut frame = Frame::new(request, 3);
         frame.byte(2);
         frame.text("");
-        let symbols = self.outline.as_ref().map_or(&[][..], Outline::symbols);
+        let symbols = outline.symbols();
         let shown = |kind| !matches!(kind, SymbolKind::Parameter | SymbolKind::Import);
         self.write_places(&mut frame, symbols.iter().filter(|s| shown(s.kind)).map(symbol_place).collect());
         frame
     }
 
     fn write_places(&self, frame: &mut Frame, places: Vec<Place>) {
-        frame.number(places.len());
-        // Many places may be on one long line, which is read once.
-        let (mut read, mut line) = (usize::MAX, String::new());
-        for (start, end, number, depth, kind) in places {
-            if number != read {
-                line = self.doc.text().line(number);
-                line.truncate(line.floor_char_boundary(MAX_EXCERPT));
-                read = number;
-            }
-            [start, end, number, depth].into_iter().for_each(|n| frame.number(n));
-            frame.byte(kind);
-            frame.text(&line);
+        write_places(frame, self.doc.text(), places);
+    }
+}
+
+fn write_places(frame: &mut Frame, text: &Text, places: Vec<Place>) {
+    frame.number(places.len());
+    // Many places may be on one long line, which is read once.
+    let (mut read, mut line) = (usize::MAX, String::new());
+    for (start, end, number, depth, kind) in places {
+        if number != read {
+            line = text.line(number);
+            line.truncate(line.floor_char_boundary(MAX_EXCERPT));
+            read = number;
         }
+        [start, end, number, depth].into_iter().for_each(|n| frame.number(n));
+        frame.byte(kind);
+        frame.text(&line);
     }
 }
 
