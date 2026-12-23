@@ -16,6 +16,7 @@ pub struct State {
 const COMMENT: u8 = 255; // value: nesting depth
 const CODE: u8 = 254; // value: open braces of code inside a string
 const RAW: u8 = 253; // C++ raw string; value: a hash of its delimiter
+const TAGGED: u8 = 248; // code between tags in markup; the numbers between are those of `documents.rs`
 
 impl State {
     pub(super) fn depth(&self) -> usize {
@@ -208,7 +209,10 @@ impl Lexer {
         // Every pass moves `at` forward, or changes the state in a way that makes the next one do so.
         while at < line.len() {
             at = match state.top() {
-                Some((tag, value)) if tag != CODE => self.in_open(line, at, tag, value, &mut state, sink),
+                None if self.language.tagged => in_markup(line, at, &mut state, sink),
+                Some((tag, value)) if !matches!(tag, CODE | TAGGED) => {
+                    self.in_open(line, at, tag, value, &mut state, sink)
+                }
                 _ => self.in_code(text, at, &mut state, sink),
             };
         }
@@ -335,6 +339,17 @@ impl Lexer {
                 sink.add(line, from, at, Kind::String);
                 sink.add(line, at, at + open, Kind::Punctuation);
                 return at + open;
+            } else if quote.interpolation == Interpolation::Dollar
+                && rest[0] == b'$'
+                && let Some(end) = self.variable_end(line, at + 1)
+            {
+                // The dollar is part of the name in PHP.
+                let name = at + usize::from(self.classes[b'$' as usize] != Class::Name);
+                sink.add(line, from, at, Kind::String);
+                sink.add(line, at, name, Kind::Punctuation);
+                sink.add(line, name, end, Kind::Name);
+                at = end;
+                from = end;
             } else {
                 at += 1;
             }
@@ -343,12 +358,24 @@ impl Lexer {
         at
     }
 
+    /// Where the name at `at` ends, after a dollar in a string.
+    fn variable_end(&self, line: &[u8], at: usize) -> Option<usize> {
+        let part = |b: &&u8| **b != b'$' && matches!(self.classes[**b as usize], Class::Name | Class::Digit);
+        let length = line[at..].iter().take_while(part).count();
+        (length > 0 && self.class(line, at) == Class::Name).then_some(at + length)
+    }
+
     fn in_code(&self, text: &str, at: usize, state: &mut State, sink: &mut Sink) -> usize {
         let line = text.as_bytes();
         let byte = line[at];
         let class = self.classes[byte as usize];
         if class == Class::Blank {
             return at + 1;
+        }
+        if self.language.tagged && line[at..].starts_with(b"?>") {
+            *state = State::default();
+            sink.add(line, at, at + 2, Kind::Directive);
+            return at + 2;
         }
         if self.opens[byte as usize]
             && let Some(end) = self.opening(line, at, state, sink)
@@ -380,8 +407,14 @@ impl Lexer {
         }
         for mark in self.language.line_comments {
             if rest.starts_with(mark.as_bytes()) && (spaced || !self.language.spaced_comments) {
-                sink.add(line, at, line.len(), Kind::Comment);
-                return Some(line.len());
+                if self.language.attributes && rest.starts_with(b"#[") {
+                    continue;
+                }
+                // The end of the code ends a comment too.
+                let tag = if self.language.tagged { rest.windows(2).position(|w| w == b"?>") } else { None };
+                let end = tag.map_or(line.len(), |length| at + length);
+                sink.add(line, at, end, Kind::Comment);
+                return Some(end);
             }
         }
         for (tag, quote) in self.language.quotes.iter().enumerate() {
@@ -530,6 +563,11 @@ impl Lexer {
                 sink.add(line, at, end, Kind::Directive);
                 end
             }
+            b'\\' if self.language.escapes && at + 1 < line.len() => {
+                let end = at + 2 + line[at + 2..].iter().take_while(|&&b| b & 0xC0 == 0x80).count();
+                sink.add(line, at, end, Kind::Escape);
+                end
+            }
             b'\'' if self.language.lifetimes && next == Class::Name => {
                 let end = self.name_end(line, at + 1);
                 sink.add(line, at, end, Kind::Annotation);
@@ -554,10 +592,28 @@ impl Lexer {
     }
 }
 
+/// Passes markup up to the next tag that starts code.
+fn in_markup(line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> usize {
+    let mut from = at;
+    while let Some(tag) = line[from..].windows(2).position(|w| w == b"<?").map(|i| from + i) {
+        let word = &line[tag + 2..];
+        let letters = word.iter().take_while(|b| b.is_ascii_alphabetic()).count();
+        let length = if word.starts_with(b"=") { 1 } else { letters };
+        // `<?xml` is markup.
+        if letters == 0 || word[..letters].eq_ignore_ascii_case(b"php") {
+            state.push(TAGGED, 0);
+            sink.add(line, tag, tag + 2 + length, Kind::Directive);
+            return tag + 2 + length;
+        }
+        from = tag + 2;
+    }
+    line.len()
+}
+
 /// Bytes of the mark that opens code inside a string, when `rest` starts with one.
 fn interpolation(style: Interpolation, enabled: bool, rest: &[u8]) -> Option<usize> {
     match style {
-        Interpolation::DollarBraces => rest.starts_with(b"${").then_some(2),
+        Interpolation::DollarBraces | Interpolation::Dollar => rest.starts_with(b"${").then_some(2),
         Interpolation::Braces | Interpolation::PrefixedBraces if enabled => {
             (rest[0] == b'{' && rest.get(1) != Some(&b'{')).then_some(1)
         }

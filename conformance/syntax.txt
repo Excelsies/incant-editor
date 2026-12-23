@@ -406,3 +406,89 @@ Constant **b**
 Directive ~~~
 Annotation js
 Comment /* c
+
+=== a.sh a backslash outside of quotes takes the next character
+echo 'it'\''s' don\'t "a\"" \# b \é \
+# c
+---
+Name echo
+String 'it'
+Escape \'
+String 's'
+Name don
+Escape \'
+Name t
+String "a
+Escape \"
+String "
+Escape \#
+Name b
+Escape \é
+Comment # c
+
+=== a.sh names in double quotes are code
+"$a ${b}c $1 $" '$d'
+---
+String "
+Name a
+String  
+Name b
+String c $1 $"
+String '$d'
+
+=== a.kt names in double quotes are code
+"$a.b $this \$c" """$d
+$"""
+---
+String "
+Name a
+String .b 
+Name this
+String  
+Escape \$
+String c"
+String """
+Name d
+String $"""
+
+=== a.php markup around the code opens no strings
+Don't <?xml ?> <b class="x">it's</b> <?= $a ?> isn't
+<?php #[A('b')] # it's ?> don't <?php
+f("$a$b {$c->d} \$e", '$f'); /* ?>
+' */ ?>
+'
+---
+Directive <?=
+Name $a
+Directive ?>
+Directive <?php
+Function A
+String 'b'
+Comment # it's 
+Directive ?>
+Directive <?php
+Function f
+String "
+Name $a
+Name $b
+String  {
+Name $c
+String ->d} 
+Escape \$
+String e"
+String '$f'
+Comment /* ?>
+Comment ' */
+Directive ?>
+
+=== a.md code blocks of PHP need no tag
+```php
+$a = 'b'; #[C]
+```
+---
+Directive ```
+Annotation php
+Name $a
+String 'b'
+Type C
+Directive ```

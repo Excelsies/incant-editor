@@ -86,6 +86,10 @@ fn every_language_covers_any_text() {
         "$$",
         "@\"",
         "/",
+        "<?php ",
+        "?>",
+        "$a",
+        "#[",
         "é",
         "日",
         "word",
@@ -119,7 +123,8 @@ fn every_language_covers_any_text() {
     let mut random = Random(77);
     for language in languages() {
         // Running text has no token.
-        let document = matches!(language.grammar, Grammar::Markup | Grammar::Markdown | Grammar::Diff);
+        let document =
+            matches!(language.grammar, Grammar::Markup | Grammar::Markdown | Grammar::Diff) || language.tagged;
         let lexer = Lexer::new(language);
         let (mut state, mut tokens) = (State::default(), Vec::<Token>::new());
         for _ in 0..4000 {

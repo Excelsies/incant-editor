@@ -1,0 +1,409 @@
+//! The words of a file as the outline reads them: names, keywords and marks, with each bracket joined to its partner.
+
+use super::is_name;
+use crate::syntax::{Highlighter, Kind, Token};
+use crate::text::Text;
+
+/// A token of the file; comments, strings and numbers are left out. There are millions of them in a large file, so it
+/// is small: a file is under 4 GiB, as its size on the wire is.
+#[derive(Clone, Copy)]
+struct Word {
+    start: u32,
+    /// Where it ends. A bracket needs no end, so this is the index of its partner, or its own when it has none.
+    end: u32,
+    kind: Kind,
+    /// Whether it is the first of its line.
+    first: bool,
+    /// Whether a string or a number is right before it.
+    literal: bool,
+    /// The byte of a word of one byte; `$` for the `${` that opens code in a string.
+    mark: u8,
+}
+
+/// How far a closing bracket looks for its opening one past others that are not closed.
+const UNCLOSED: usize = 8;
+/// Tokens that count as one line of work, and the bytes of a line that cost as much to read as one token.
+const TOKENS: usize = 20;
+const BYTES: usize = 6;
+
+fn is_bracket(kind: Kind, mark: u8) -> bool {
+    kind == Kind::Punctuation && matches!(mark, b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'$')
+}
+
+#[derive(Default)]
+pub(super) struct Words {
+    // The text up to the end of the last line read, in one piece.
+    all: String,
+    list: Vec<Word>,
+    // Brackets that are open where reading stopped, and how many of them are braces.
+    open: Vec<u32>,
+    braces: usize,
+    next_line: usize,
+    // The line being read, where it starts, its tokens, and the next of them.
+    line: String,
+    start: usize,
+    tokens: Vec<Token>,
+    token: usize,
+    first: bool,
+    literal: bool,
+    in_string: bool,
+}
+
+impl Words {
+    pub(super) fn new(text: &Text) -> Self {
+        Self { all: String::with_capacity(text.len()), ..Self::default() }
+    }
+
+    /// Reads about `amount` lines more; true at the end of the text. The tokens of a line are read as a whole.
+    pub(super) fn read(&mut self, text: &Text, highlighter: &Highlighter, amount: usize) -> bool {
+        let mut lines = text.lines_from(self.next_line);
+        let mut left = amount.saturating_mul(TOKENS);
+        while left > 0 {
+            if self.token < self.tokens.len() {
+                let end = self.token.saturating_add(left).min(self.tokens.len());
+                left -= end - self.token;
+                while self.token < end {
+                    soften(highlighter.language().name, &self.line, &mut self.tokens, self.token);
+                    self.add(self.tokens[self.token]);
+                    self.token += 1;
+                }
+                continue;
+            }
+            if self.next_line >= text.line_count() {
+                (self.open, self.line, self.tokens, self.token) = Default::default();
+                return true;
+            }
+            self.start = self.all.len();
+            lines.next_into(&mut self.line);
+            highlighter.tokens(self.next_line, &self.line, &mut self.tokens);
+            self.all.push_str(&self.line);
+            self.all.push_str(match lines.offset() - self.all.len() {
+                0 => "",
+                1 => "\n",
+                _ => "\r\n",
+            });
+            (self.token, self.first, self.in_string) = (0, true, false);
+            self.next_line += 1;
+            left = left.saturating_sub(1 + self.line.len() / BYTES);
+        }
+        false
+    }
+
+    fn add(&mut self, t: Token) {
+        // A name in a string, as in `"$name"`, never declares.
+        let skipped = std::mem::replace(&mut self.in_string, false);
+        let bytes = &self.line.as_bytes()[t.start as usize..t.end as usize];
+        let tag = t.kind == Kind::Directive && (bytes.starts_with(b"<?") || bytes == b"?>");
+        self.literal |= matches!(t.kind, Kind::String | Kind::Number);
+        if skipped || tag || matches!(t.kind, Kind::Comment | Kind::String | Kind::Escape | Kind::Number) {
+            return;
+        }
+        if t.kind == Kind::Punctuation && bytes == b"$" {
+            self.in_string = true;
+            return;
+        }
+        let mark = if bytes.len() == 1 || bytes == b"${" { bytes[0] } else { 0 };
+        let start = self.start as u32;
+        let end = if is_bracket(t.kind, mark) { self.join(mark) } else { start + t.end };
+        let (first, literal) = (self.first, self.literal);
+        self.list.push(Word { start: start + t.start, end, kind: t.kind, first, literal, mark });
+        (self.first, self.literal) = (false, false);
+    }
+
+    /// Opens or closes the bracket that comes next; returns the index of its partner, or its own.
+    fn join(&mut self, mark: u8) -> u32 {
+        let own = self.list.len() as u32;
+        let opening = match mark {
+            b')' => b'(',
+            b']' => b'[',
+            b'}' => b'{',
+            _ => {
+                self.braces += usize::from(matches!(mark, b'{' | b'$'));
+                self.open.push(own);
+                return own;
+            }
+        };
+        let is_brace = |mark: u8| matches!(mark, b'{' | b'$');
+        // A brace closes over any other bracket; those do not close over a brace.
+        if opening == b'{' && self.braces > 0 {
+            while let Some(at) = self.open.pop() {
+                if is_brace(self.list[at as usize].mark) {
+                    self.braces -= 1;
+                    self.list[at as usize].end = own;
+                    return at;
+                }
+            }
+        } else if opening != b'{' {
+            let near = self.open.iter().rev().take(UNCLOSED).map(|&at| self.list[at as usize].mark);
+            if let Some(back) = near.take_while(|&m| !is_brace(m)).position(|m| m == opening) {
+                self.open.truncate(self.open.len() - back);
+                let at = self.open.pop().unwrap_or(own);
+                self.list[at as usize].end = own;
+                return at;
+            }
+        }
+        own
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    /// The text of a word; empty when there is none.
+    pub(super) fn text(&self, at: usize) -> &str {
+        if at < self.list.len() { &self.all[self.start(at)..self.end(at)] } else { "" }
+    }
+
+    pub(super) fn start(&self, at: usize) -> usize {
+        self.list[at].start as usize
+    }
+
+    pub(super) fn end(&self, at: usize) -> usize {
+        let word = &self.list[at];
+        if is_bracket(word.kind, word.mark) {
+            return word.start as usize + 1 + usize::from(word.mark == b'$');
+        }
+        word.end as usize
+    }
+
+    pub(super) fn is(&self, at: usize, text: &str) -> bool {
+        self.text(at) == text
+    }
+
+    /// The byte of a word of one byte; zero for other words and when there is none.
+    pub(super) fn mark(&self, at: usize) -> u8 {
+        self.list.get(at).map_or(0, |w| w.mark)
+    }
+
+    pub(super) fn kind(&self, at: usize) -> Option<Kind> {
+        self.list.get(at).map(|w| w.kind)
+    }
+
+    pub(super) fn is_first(&self, at: usize) -> bool {
+        self.list.get(at).is_none_or(|w| w.first)
+    }
+
+    /// The bracket that closes or opens the one at `at`.
+    pub(super) fn partner(&self, at: usize) -> Option<usize> {
+        let word = self.list.get(at)?;
+        (is_bracket(word.kind, word.mark) && word.end as usize != at).then_some(word.end as usize)
+    }
+
+    /// Whether two words touch.
+    pub(super) fn touch(&self, at: usize) -> bool {
+        at + 1 < self.list.len() && self.end(at) == self.start(at + 1)
+    }
+
+    /// Whether the two bytes of `mark` stand at `at`.
+    pub(super) fn is_pair(&self, at: usize, mark: &str) -> bool {
+        let mark = mark.as_bytes();
+        self.mark(at) == mark[0] && self.mark(at + 1) == mark[1] && self.touch(at)
+    }
+
+    /// Whether `text` stands at the offset `start`.
+    pub(super) fn starts_with(&self, start: usize, text: &str) -> bool {
+        self.all.as_bytes()[start..].starts_with(text.as_bytes())
+    }
+
+    /// Where the line of the first word of a line starts.
+    pub(super) fn line_start(&self, at: usize) -> usize {
+        self.all.as_bytes()[..self.start(at)].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1)
+    }
+
+    /// Whether a string or a number is right before a word, which is not among the words.
+    pub(super) fn follows_literal(&self, at: usize) -> bool {
+        self.list.get(at).is_some_and(|w| w.literal)
+    }
+
+    /// The bytes right before and after a word; blanks where the text ends.
+    pub(super) fn around(&self, at: usize) -> (u8, u8) {
+        let all = self.all.as_bytes();
+        let before = self.start(at).checked_sub(1).map_or(b' ', |i| all[i]);
+        (before, all.get(self.end(at)).copied().unwrap_or(b' '))
+    }
+
+    /// Lets go of up to `amount` words; true when none are left.
+    pub(super) fn release(&mut self, amount: usize) -> bool {
+        self.list.truncate(self.list.len().saturating_sub(amount));
+        self.list.shrink_to_fit();
+        self.list.is_empty()
+    }
+
+    /// Lets go of the text from `at` on, and returns the line breaks in it.
+    pub(super) fn release_text(&mut self, at: usize) -> usize {
+        let breaks = self.all.as_bytes()[at..].iter().filter(|&&b| b == b'\n').count();
+        self.all.truncate(at);
+        if self.all.capacity() - at > 1 << 20 {
+            self.all.shrink_to_fit();
+        }
+        breaks
+    }
+
+    pub(super) fn text_len(&self) -> usize {
+        self.all.len()
+    }
+
+    pub(super) fn boundary(&self, at: usize) -> usize {
+        self.all.floor_char_boundary(at)
+    }
+}
+
+/// The tokens of a line, with the kind of a name where they stand for one.
+pub(super) fn tokens_of(highlighter: &Highlighter, number: usize, line: &str, tokens: &mut Vec<Token>) {
+    highlighter.tokens(number, line, tokens);
+    (0..tokens.len()).for_each(|at| soften(highlighter.language().name, line, tokens, at));
+}
+
+/// Gives the token at `at` the kind of a name when it is a keyword that stands for one here.
+fn soften(language: &str, line: &str, tokens: &mut [Token], at: usize) {
+    let is_dot = |t: &Token| &line[t.start as usize..t.end as usize] == ".";
+    let name = match tokens[at].kind {
+        Kind::Keyword => (Neighbors { line, tokens, at }).show_a_name(language),
+        // `...rest` is a name after dots, not a member.
+        Kind::Property => at > 1 && is_dot(&tokens[at - 1]) && is_dot(&tokens[at - 2]),
+        _ => false,
+    };
+    if name {
+        tokens[at].kind = Kind::Name;
+    }
+}
+
+/// A keyword and what stands around it on its line.
+struct Neighbors<'a> {
+    line: &'a str,
+    tokens: &'a [Token],
+    at: usize,
+}
+
+impl<'a> Neighbors<'a> {
+    fn token(&self, at: usize) -> &'a str {
+        self.tokens.get(at).map_or("", |t| &self.line[t.start as usize..t.end as usize])
+    }
+
+    fn kind(&self, at: usize) -> Option<Kind> {
+        self.tokens.get(at).map(|t| t.kind).filter(|&k| k != Kind::Comment)
+    }
+
+    fn before(&self, step: usize) -> &'a str {
+        self.at.checked_sub(step).map_or("", |at| self.token(at))
+    }
+
+    /// The last mark of the line, comments aside.
+    fn last(&self) -> &'a str {
+        let last = self.tokens.iter().rposition(|t| t.kind != Kind::Comment);
+        last.map_or("", |at| self.token(at))
+    }
+
+    /// Whether the word before the keyword is one a value ends with.
+    fn after_value(&self) -> bool {
+        self.at.checked_sub(1).is_some_and(|at| {
+            self.kind(at).is_some_and(|k| is_name(k) || matches!(k, Kind::String | Kind::Number))
+                || matches!(self.token(at), ")" | "]" | "}" | ">")
+        })
+    }
+
+    /// Whether the keyword is a name in this place. Only words that are common names are looked at.
+    fn show_a_name(&self, language: &str) -> bool {
+        let (word, next) = (self.token(self.at), self.token(self.at + 1));
+        let kind = self.kind(self.at + 1);
+        let first = self.at == 0;
+        // Nothing that a keyword leads to follows.
+        let ends = match next {
+            "" => true,
+            "=" | "." | "," | ")" | "]" | "}" | ":" | ";" | "?" | "!" | "+" | "-" | "/" | "%" | "&" | "|" | ">" => true,
+            _ => kind.is_none(),
+        };
+        let name_follows = kind.is_some_and(|k| is_name(k) || k == Kind::Keyword);
+        match language {
+            "Python" => match word {
+                "match" | "case" if first => match next {
+                    "(" | "[" | "{" | "-" | "+" | "*" => self.last() != ":",
+                    _ => ends,
+                },
+                "match" | "case" => true,
+                "type" => !(first && name_follows),
+                _ => false,
+            },
+            "Kotlin" => match word {
+                "abstract" | "actual" | "annotation" | "companion" | "data" | "enum" | "expect" | "external"
+                | "final" | "infix" | "inline" | "inner" | "lateinit" | "open" | "operator" | "sealed" | "tailrec"
+                | "value" => {
+                    let leads = kind == Some(Kind::Keyword) && !matches!(next, "as" | "in" | "is" | "else");
+                    !(leads || (first && kind.is_none())) && kind != Some(Kind::Annotation)
+                }
+                "out" | "where" => !name_follows || matches!(next, "as" | "in" | "is" | "else"),
+                _ => false,
+            },
+            "JavaScript" | "TypeScript" => self.shows_a_script_name(word, next, kind, ends),
+            "Java" => matches!(word, "record" | "sealed" | "permits" | "with") && !name_follows,
+            "C#" => match word {
+                "value" => true,
+                "get" | "set" | "init" => ends && next != ";" && !(next == "=" && self.token(self.at + 2) == ">"),
+                "record" | "partial" | "required" | "async" | "when" | "where" | "yield" => ends,
+                _ => false,
+            },
+            "C++" => matches!(word, "import" | "module") && ends,
+            "Swift" => matches!(word, "open" | "actor" | "lazy" | "required") && (ends || next == "("),
+            "PHP" => {
+                let pair = (self.before(2), self.before(1));
+                pair == ("-", ">") || (pair == (":", ":") && word != "class") || pair.1 == "function"
+            }
+            "Shell" => {
+                let assigned = next == "=" && self.tokens[self.at].end == self.tokens[self.at + 1].start;
+                assigned || matches!(self.before(1), "$" | "${") || (self.before(1) == "{" && self.before(2) == "$")
+            }
+            _ => false,
+        }
+    }
+
+    fn shows_a_script_name(&self, word: &str, next: &str, kind: Option<Kind>, ends: bool) -> bool {
+        let first = self.at == 0;
+        // `{ delete: f }` and a method named `delete`.
+        if next == ":" && !matches!(word, "default" | "case") && (first || matches!(self.before(1), "{" | ",")) {
+            return true;
+        }
+        if word == "delete" {
+            return next == "(" && self.last() == "{" && (first || self.before(1) == "async");
+        }
+        let soft = matches!(
+            word,
+            "abstract"
+                | "accessor"
+                | "as"
+                | "asserts"
+                | "async"
+                | "declare"
+                | "from"
+                | "get"
+                | "infer"
+                | "is"
+                | "keyof"
+                | "module"
+                | "namespace"
+                | "of"
+                | "out"
+                | "override"
+                | "readonly"
+                | "satisfies"
+                | "set"
+                | "static"
+                | "type"
+        );
+        if !soft {
+            return false;
+        }
+        match next {
+            "" => !first && self.before(1) != "}",
+            "(" => {
+                let leads = matches!(word, "async" | "asserts" | "infer" | "keyof" | "readonly" | "satisfies");
+                !(leads || (matches!(word, "as" | "is" | "of") && self.after_value()))
+            }
+            "<" => matches!(word, "get" | "set" | "type" | "from" | "of"),
+            "[" => matches!(word, "type" | "from" | "module"),
+            "in" | "instanceof" | "as" | "satisfies" if kind == Some(Kind::Keyword) => {
+                matches!(word, "from" | "module" | "namespace" | "out" | "type")
+            }
+            _ => ends,
+        }
+    }
+}

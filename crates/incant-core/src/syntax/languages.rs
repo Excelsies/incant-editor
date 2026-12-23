@@ -11,6 +11,8 @@ pub enum Interpolation {
     None,
     /// `${code}`
     DollarBraces,
+    /// `${code}` and `$name`
+    Dollar,
     /// `{code}`
     Braces,
     /// `{code}`, in strings with an `f` before the quote.
@@ -66,6 +68,12 @@ pub struct Language {
     /// Whole file names, separated by spaces, lowercase.
     pub file_names: &'static str,
     pub line_comments: &'static [&'static str],
+    /// The code stands between `<?php` or `<?=` and `?>`; around it is markup, which has no tokens.
+    pub tagged: bool,
+    /// `#[` starts an attribute and not a comment.
+    pub attributes: bool,
+    /// A backslash outside of strings takes the next character with it.
+    pub escapes: bool,
     /// A line comment starts only after a blank, a bracket or a semicolon.
     pub spaced_comments: bool,
     pub block_comment: Option<&'static Comment>,
@@ -129,6 +137,9 @@ const BASE: Language = Language {
     extensions: "txt text log",
     file_names: "license readme authors",
     line_comments: &[],
+    tagged: false,
+    attributes: false,
+    escapes: false,
     spaced_comments: false,
     block_comment: None,
     quotes: &[],
@@ -193,6 +204,23 @@ const STYLE: Language = Language {
     ..BRACES
 };
 
+/// PHP without its tags, as code blocks in Markdown hold it.
+const PHP: Language = Language {
+    name: "PHP",
+    name_marks: "$",
+    shape: Shape::Named,
+    attributes: true,
+    line_comments: &["//", "#"],
+    quotes: &[with(block("\""), Interpolation::Dollar), block("'"), literal("`")],
+    keywords: "abstract and as break callable case catch class clone const continue declare default do echo else \
+        elseif empty enum extends final finally fn for foreach function global goto if implements include \
+        include_once instanceof insteadof interface isset list match namespace new or print private protected \
+        public readonly require require_once return static switch throw trait try unset use var while xor yield",
+    types: "array bool float int iterable mixed never object string void",
+    constants: "true false null",
+    ..BRACES
+};
+
 static LANGUAGES: &[Language] = &[
     BASE,
     Language {
@@ -217,11 +245,7 @@ static LANGUAGES: &[Language] = &[
         arrow: "->",
         extensions: "kt kts",
         block_comment: Some(&NESTED),
-        quotes: &[
-            with(literal("\"\"\""), Interpolation::DollarBraces),
-            with(quote("\""), Interpolation::DollarBraces),
-            quote("'"),
-        ],
+        quotes: &[with(literal("\"\"\""), Interpolation::Dollar), with(quote("\""), Interpolation::Dollar), quote("'")],
         keywords: "abstract actual annotation as break by catch class companion const constructor continue crossinline \
             data do else enum expect external final finally for fun if import in infix init inline inner interface \
             internal is lateinit noinline object open operator out override package private protected public reified \
@@ -237,9 +261,9 @@ static LANGUAGES: &[Language] = &[
         extensions: "groovy gradle gvy",
         file_names: "jenkinsfile",
         quotes: &[
-            with(block("\"\"\""), Interpolation::DollarBraces),
+            with(block("\"\"\""), Interpolation::Dollar),
             block("'''"),
-            with(quote("\""), Interpolation::DollarBraces),
+            with(quote("\""), Interpolation::Dollar),
             quote("'"),
         ],
         keywords: "abstract as assert break case catch class continue def default do else enum extends final finally \
@@ -404,21 +428,8 @@ static LANGUAGES: &[Language] = &[
         hashed_strings: true,
         ..BRACES
     },
-    Language {
-        name: "PHP",
-        name_marks: "$",
-        shape: Shape::Named,
-        extensions: "php phtml",
-        line_comments: &["//", "#"],
-        quotes: &[block("\""), block("'"), literal("`")],
-        keywords: "abstract and as break callable case catch class clone const continue declare default do echo else \
-            elseif empty enum extends final finally fn for foreach function global goto if implements include \
-            include_once instanceof insteadof interface isset list match namespace new or print private protected \
-            public readonly require require_once return static switch throw trait try unset use var while xor yield",
-        types: "array bool float int iterable mixed never object string void",
-        constants: "true false null",
-        ..BRACES
-    },
+    PHP,
+    Language { extensions: "php phtml", tagged: true, ..PHP },
     Language {
         name: "Swift",
         shape: Shape::Named,
@@ -469,9 +480,10 @@ static LANGUAGES: &[Language] = &[
         name: "Shell",
         shape: Shape::Named,
         spaced_comments: true,
+        escapes: true,
         extensions: "sh bash zsh ksh",
         file_names: ".bashrc .bash_profile .profile .zshrc pkgbuild",
-        quotes: &[with(block("\""), Interpolation::DollarBraces), literal("'")],
+        quotes: &[with(block("\""), Interpolation::Dollar), literal("'")],
         keywords: "break case continue do done elif else esac eval exec exit export fi for function if in local \
             readonly return select set shift source then trap unset until while declare typeset",
         constants: "true false",
@@ -481,6 +493,7 @@ static LANGUAGES: &[Language] = &[
         name: "Fish",
         shape: Shape::Named,
         spaced_comments: true,
+        escapes: true,
         extensions: "fish",
         quotes: &[block("\""), block("'")],
         keywords: "and begin break case continue else end for function if in not or return set switch while",
@@ -626,7 +639,7 @@ pub fn for_file(name: &str) -> &'static Language {
 
 /// The languages of code blocks in Markdown.
 pub fn fenced() -> impl Iterator<Item = &'static Language> {
-    LANGUAGES.iter().filter(|l| matches!(l.grammar, Grammar::Code | Grammar::Style))
+    LANGUAGES.iter().filter(|l| matches!(l.grammar, Grammar::Code | Grammar::Style) && !l.tagged)
 }
 
 /// The place in [`fenced`] of the language a code block names, by name or extension.

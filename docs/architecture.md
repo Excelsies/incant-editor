@@ -41,11 +41,19 @@ frames; until a line is reached its tokens are a guess. The engine reads only as
 
 ## Navigation
 
-`Outline::read` finds the declarations of a file from its tokens and brackets, or its indentation in Python. A
-language's `Shape` says whether the type or a keyword comes before a name. `definitions` looks outward through the
-scopes around a name; after a dot it gives every member of that name, or only those of the class around it after
-`this` or `self`. Imports count only when nothing else declares the name. `uses` finds a name in code, not in comments
-and strings.
+`OutlineReader` finds the declarations of a file from its tokens and brackets, or its indentation in Python. `words.rs`
+reads the tokens and joins each bracket to its partner; `reader.rs` then goes over them once. `advance` takes a number
+of lines, as the highlighter does, so a frontend spreads a large file over several frames; `Outline::read` does it all
+at once. A language's `Shape` says whether the type or a keyword comes before a name. Words such as `type`, `match` and
+`data` are names where the tokens around them show that they are not keywords.
+
+Functions, types and modules are scopes, and so are lambdas, up to where their expression ends, and objects written out
+in JavaScript, which have members as types do. Names in `namespace {` and `extern "C" {` belong to what is around them.
+
+`definitions` looks outward through the scopes around a name; after a dot it gives every member of that name, or only
+those of the class around it after `this` or `self`. Imports count only when nothing else declares the name, and so do
+members in languages that reach them through a dot only. `uses` finds a name in code, not in comments and strings,
+except for code inside strings such as `"$name"`.
 
 `scan` in the engine reads one file that is not open for the uses of a name. A project is searched by a second engine
 process, which reads one file at a time and never holds up typing.
@@ -53,7 +61,8 @@ process, which reads one file at a time and never holds up typing.
 ## Memory
 
 An open file takes its own size plus about 1 MiB for the program and 13 bytes per line. Nothing that can be computed
-again on request is kept: an outline is read anew each time, and takes about five times the file while it is read.
+again on request is kept: an outline is read anew each time, and takes about five times the file while it is read. The
+reply holds the line of each declaration, which for minified JavaScript is thirty times the file.
 Opening takes twice the file for a moment, as the request holds it too.
 
 ## Conformance
@@ -65,11 +74,19 @@ implementation of the engine has to pass.
 ## Limits
 
 - Navigation goes by names, not types: members of the same name in different classes are all offered.
+- `.h` files are read as C++, so C names such as `new` and `class` are keywords in them. Raw names (`r#type` in Rust,
+  names in backticks in Kotlin) and `#private` members in JavaScript are not declared: the lexer splits them.
+- Columns in SQL, `read name` in shells and names declared by macros are not declared. Names in a Python comprehension
+  belong to the function around it.
+- In C and C++, `a * b;` alone on a line reads as a pointer named `b`, as only the types could tell.
+- `uses` of a PHP property finds `$name` or `->name`, not both.
+- Outline steps are short except on one very long line: its tokens are read at once, about 12 ms for 1 MB.
 - Up and down keep the column in characters, so a tab or a wide character counts as one.
 - Rows are cut at 20,000 bytes, so the rest of a longer line is not shown.
 - HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text.
 - Emphasis, links and code in Markdown are found within one line, and blocks made by indentation are read as text.
-- Shell here-documents are read as code, and `$'...'` ignores escaped quotes. Nix `''$` and `'''` are read as quotes.
+- Here-documents in shells and PHP are read as code, and `$'...'` ignores escaped quotes. Nix `''$` and `'''` are read
+  as quotes.
 - JSX text is read as code.
 - Sigil words that are special in one place only, such as `send` and `body`, are colored as names.
 - A character is a letter with its marks, a flag or a joined emoji; Indic conjuncts count as several.
