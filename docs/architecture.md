@@ -51,8 +51,8 @@ implementation of the engine has to pass.
 
 - Navigation goes by names, not types: members of the same name in different classes are all offered.
 - Rows are cut at 20,000 bytes, so the rest of a longer line is not shown.
-
 - HTML, XML, CSS, Markdown and YAML have no lexer.
 - Shell here-documents are read as code, and `$'...'` ignores escaped quotes. Nix `''$` and `'''` are read as quotes.
 - JSX text is read as code.
+- Sigil words that are special in one place only, such as `send` and `body`, are colored as names.
 - A character is a letter with its marks, a flag or a joined emoji; Indic conjuncts count as several.

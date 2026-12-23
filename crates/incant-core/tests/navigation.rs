@@ -64,7 +64,7 @@ fn conformance() {
         cases += 1;
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
-    assert!(cases >= 11, "only {cases} cases were found");
+    assert!(cases >= 12, "only {cases} cases were found");
 }
 
 #[test]

@@ -38,7 +38,7 @@ fn conformance() {
         assert_eq!(read(file, source), expected, "{head}: {source}");
         count += 1;
     }
-    assert!(count >= 14, "only {count} cases were found");
+    assert!(count >= 17, "only {count} cases were found");
 }
 
 #[test]
@@ -48,6 +48,7 @@ fn file_names_choose_the_language() {
         ("a.h", "C++"),
         ("Dockerfile", "Dockerfile"),
         ("a/meson.build", "Meson"),
+        ("src/main.sg", "Sigil"),
         ("x.tsx", "TypeScript"),
         ("noextension", "Plain Text"),
         ("CMakeLists.txt", "CMake"),

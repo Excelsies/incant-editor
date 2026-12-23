@@ -59,6 +59,8 @@ pub struct Language {
     pub keywords: &'static str,
     pub types: &'static str,
     pub constants: &'static str,
+    /// Names are ASCII and Greek letters; any other character is a mark by itself, and may be in the word lists.
+    pub glyphs: bool,
     /// Marks that are part of a name.
     pub name_marks: &'static str,
     pub ignores_case: bool,
@@ -115,6 +117,7 @@ const BASE: Language = Language {
     keywords: "",
     types: "",
     constants: "",
+    glyphs: false,
     name_marks: "",
     ignores_case: false,
     capital_types: false,
@@ -331,6 +334,29 @@ static LANGUAGES: &[Language] = &[
             move mut pub ref return self static struct super trait type unsafe use where while yield",
         types: "bool char f32 f64 i8 i16 i32 i64 i128 isize str u8 u16 u32 u64 u128 usize Self",
         constants: "true false",
+        lifetimes: true,
+        hashed_strings: true,
+        ..BRACES
+    },
+    Language {
+        name: "Sigil",
+        glyphs: true,
+        shape: Shape::Named,
+        arrow: "=>",
+        extensions: "sg sigil",
+        line_comments: &["//", "~~"],
+        quotes: &[block("\"\"\""), with(block("\""), Interpolation::PrefixedBraces), quote("'")],
+        prefixes: "r b f σ ρ",
+        // The language's own words and marks, then the Rust spellings its compiler still reads, then the stages of a
+        // pipe. Words that only mean something in one place, such as `send` and `body`, are mostly names.
+        keywords: "rite sigil aspect scroll invoke tome forever each of vary this as type super actor extern macro \
+            rune move unsafe static asm atomic await simd volatile naked packed no_grad yield affine linear relevant \
+            twin cede mundane sole glimpse tether ward conjure banish mortal sworn knell \
+            ≔ Δ ◆ ☉ Σ ᛈ Θ ⊢ ⎇ ⎉ ⌥ ⟳ ∀ ∃ ∈ ∉ ⊲ ⊗ ↻ ⊳ ⤺ ↩ ⌛ ∋ † \
+            async break const continue dyn let loop mut ref return self where while \
+            τ Τ φ Φ σ ρ Ρ Π λ Λ α ω Ω μ Μ χ Χ ν Ν ξ Ξ",
+        types: "bool char str f16 f32 f64 f128 i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize This Self ↯",
+        constants: "yea nay true false yay null ∅ ∞ ◯ ⊤ ⊥",
         lifetimes: true,
         hashed_strings: true,
         ..BRACES

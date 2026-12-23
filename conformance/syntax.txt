@@ -167,3 +167,58 @@ Name x
 String "abc
 Escape \
 String y"
+
+=== a.sg sigil marks and words without blanks between them
+☉ ᛈ Shape{Dot(Point)}⊢ Norm∀Point{⎇yea∧¬nay{⤺∅;}}~~ note
+---
+Keyword ☉
+Keyword ᛈ
+Type Shape
+Function Dot
+Type Point
+Keyword ⊢
+Type Norm
+Keyword ∀
+Type Point
+Keyword ⎇
+Constant yea
+Constant nay
+Keyword ⤺
+Constant ∅
+Comment ~~ note
+
+=== a.sg sigil Greek letters are names, words or stages
+≔ Δ i=0u8;f(&Δ xs,&Δxs);ψ_state=xs|τ{x=>x};
+---
+Keyword ≔
+Keyword Δ
+Name i
+Number 0u8
+Function f
+Keyword Δ
+Name xs
+Name Δxs
+Name ψ_state
+Name xs
+Keyword τ
+Name x
+Name x
+
+=== a.sg sigil strings, characters and paths
+σ"a {b}" f"a{n}" r#"a"b"# '⊢' 'τ' 'a: Vec·new() "x
+y" /* /* */ z
+---
+String σ"a {b}"
+String f"a
+Name n
+String "
+String r#"a"b"#
+String '⊢'
+String 'τ'
+Annotation 'a
+Type Vec
+Function new
+String "x
+String y"
+Comment /* /* */
+Name z

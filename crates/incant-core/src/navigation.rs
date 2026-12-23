@@ -96,10 +96,12 @@ fn is_name(kind: Kind) -> bool {
 fn declares(word: &str) -> Option<SymbolKind> {
     Some(match word {
         "class" | "interface" | "enum" | "struct" | "trait" | "record" | "object" | "union" | "protocol" | "actor"
-        | "type" | "typealias" | "concept" => SymbolKind::Type,
-        "fun" | "func" | "fn" | "def" | "function" => SymbolKind::Function,
-        "val" | "var" | "let" | "const" | "local" | "static" | "for" | "chan" => SymbolKind::Variable,
-        "namespace" | "module" | "mod" => SymbolKind::Module,
+        | "type" | "typealias" | "concept" | "sigil" | "Σ" | "ᛈ" | "aspect" | "Θ" => SymbolKind::Type,
+        "fun" | "func" | "fn" | "def" | "function" | "rite" => SymbolKind::Function,
+        "val" | "var" | "let" | "const" | "local" | "static" | "for" | "chan" | "≔" | "◆" | "∀" | "each" => {
+            SymbolKind::Variable
+        }
+        "namespace" | "module" | "mod" | "scroll" => SymbolKind::Module,
         _ => return None,
     })
 }
@@ -160,7 +162,7 @@ impl Outline {
         let owner = owner_before(text, word.start, self.language.arrow == "->");
         let members = || matching.iter().copied().filter(|&i| self.is_member(i));
         if let Some(owner) = &owner {
-            if matches!(owner.as_str(), "this" | "self" | "cls" | "Self") {
+            if matches!(owner.as_str(), "this" | "self" | "cls" | "Self" | "This") {
                 let own: Vec<_> = members()
                     .filter(|&i| self.type_around(self.symbols[i].start) == self.type_around(word.start))
                     .collect();
@@ -214,13 +216,13 @@ fn owner_before(text: &Text, at: usize, arrow_is_lambda: bool) -> Option<String>
     if arrow_is_lambda && body.ends_with("->") {
         return None;
     }
-    let body = ["?.", "!!.", "->", "::", "."].iter().find_map(|mark| body.strip_suffix(mark))?;
+    let body = ["?.", "!!.", "->", "::", ".", "·"].iter().find_map(|mark| body.strip_suffix(mark))?;
     // `..` and `...` are ranges and spreads.
     if body.ends_with('.') {
         return None;
     }
-    let from = body.rfind(|c: char| !c.is_alphanumeric() && c != '_' && c != '$').map_or(0, |i| i + 1);
-    Some(body.get(from..).unwrap_or("").to_owned())
+    let name = body.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '$').len();
+    Some(body[name..].to_owned())
 }
 
 /// The name at `at`, or just before it; nothing in comments, strings, numbers and marks.
@@ -403,7 +405,7 @@ impl Reader<'_> {
         let word = &self.words[at];
         if word.kind == Kind::Keyword {
             match word.text.to_ascii_lowercase().as_str() {
-                "import" | "use" | "using" => self.import(at),
+                "import" | "use" | "using" | "invoke" => self.import(at),
                 "create" if self.language.shape == Shape::Create => self.create(at),
                 keyword => {
                     // `x.class` and `class: "a"` are not declarations.
@@ -503,7 +505,12 @@ impl Reader<'_> {
                 }
                 let body = match kind {
                     SymbolKind::Module => ScopeKind::Module,
-                    _ if self.is(keyword, "enum") || (keyword > 0 && self.is(keyword - 1, "enum")) => ScopeKind::Enum,
+                    _ if self.is(keyword, "enum")
+                        || self.is(keyword, "ᛈ")
+                        || (keyword > 0 && self.is(keyword - 1, "enum")) =>
+                    {
+                        ScopeKind::Enum
+                    }
                     _ => ScopeKind::Type,
                 };
                 self.add_owner(at, kind, body, self.indent(text, keyword));
@@ -582,12 +589,15 @@ impl Reader<'_> {
     /// Declares the names between `let` and `=`: one name, or those in `(a, b)`, `{a, b: c}` and `Some(a)`.
     fn pattern(&mut self, from: usize) {
         let mut at = from;
-        while self.keyword(at).is_some_and(|k| matches!(k, "mut" | "ref" | "const" | "val" | "var" | "let")) {
+        while self
+            .keyword(at)
+            .is_some_and(|k| matches!(k, "mut" | "ref" | "const" | "val" | "var" | "let" | "vary" | "Δ"))
+        {
             at += 1;
         }
         // `for (const x of xs)` declares at its own keyword, and `static void f()` at its name.
         let grouped = ["(", "{", "["].iter().any(|t| self.is(at, t));
-        let is_for = self.keyword(from - 1) == Some("for");
+        let is_for = matches!(self.keyword(from - 1), Some("for" | "∀" | "each"));
         if is_for && self.language.shape == Shape::TypeFirst {
             return;
         }
@@ -600,17 +610,17 @@ impl Reader<'_> {
             return;
         }
         if !grouped && self.is_name(at) && !self.is(at + 1, "(") && !self.is(at + 1, ",") {
-            if ["in", "of", ":", "=", ";", "?", "!"].iter().any(|t| self.is(at + 1, t)) || !is_for {
+            if ["in", "of", "∈", ":", "=", ";", "?", "!"].iter().any(|t| self.is(at + 1, t)) || !is_for {
                 self.add_value(at);
             }
             return;
         }
         for i in at..self.words.len().min(at + 60) {
             let next = self.words.get(i + 1).map_or("", |w| w.text.as_str());
-            if matches!(self.words[i].text.as_str(), "=" | "in" | "of" | ";") {
+            if matches!(self.words[i].text.as_str(), "=" | "in" | "of" | "∈" | ";") {
                 break;
             }
-            let ends = matches!(next, "," | ")" | "}" | "]" | "=" | "in" | "of" | "|");
+            let ends = matches!(next, "," | ")" | "}" | "]" | "=" | "in" | "of" | "∈" | "|");
             if self.is_plain(i)
                 && self.words[i].text != "_"
                 && (ends || (next == ":" && self.language.name == "Kotlin"))

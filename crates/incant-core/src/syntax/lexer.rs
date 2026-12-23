@@ -99,6 +99,8 @@ impl Lexer {
             classes[b as usize] = match b {
                 b' ' | b'\t' | 0x0B | 0x0C | b'\r' => Class::Blank,
                 b'0'..=b'9' => Class::Digit,
+                // The first byte of any character but a Greek letter.
+                0xC0.. if language.glyphs && !matches!(b, 0xCE | 0xCF) => Class::Other,
                 b'a'..=b'z' | b'A'..=b'Z' | b'_' | 0x80.. => Class::Name,
                 _ if language.name_marks.contains(b as char) => Class::Name,
                 _ => Class::Other,
@@ -380,7 +382,11 @@ impl Lexer {
             // `x.type` and `map.get` are members, whatever the word means elsewhere.
             Some(kind) if !after_dot => kind,
             _ if called => Kind::Function,
-            _ if self.language.capital_types && name.starts_with(char::is_uppercase) => {
+            // `Δx` is a name like any other.
+            _ if self.language.capital_types
+                && name.starts_with(char::is_uppercase)
+                && !(self.language.glyphs && line[at] >= 0x80) =>
+            {
                 let shouts = name.len() > 1 && !name.contains(char::is_lowercase);
                 if shouts { Kind::Constant } else { Kind::Type }
             }
@@ -441,6 +447,12 @@ impl Lexer {
         let byte = line[at];
         let next = self.class(line, at + 1);
         match byte {
+            0x80.. => {
+                let end = at + 1 + line[at + 1..].iter().take_while(|&&b| b & 0xC0 == 0x80).count();
+                let word = std::str::from_utf8(&line[at..end]).ok().and_then(|mark| self.word(mark));
+                sink.add(line, at, end, word.unwrap_or(Kind::Operator));
+                end
+            }
             b'{' | b'}' => {
                 if let Some((CODE, depth)) = state.top() {
                     if byte == b'}' && depth == 0 {
