@@ -65,7 +65,7 @@ it is outside the rows. `find` gives at most 10,000 places. `copied` holds the s
 the whole lines of plain cursors when nothing is selected.
 
 A row is its position, its text, a `u8` (bit 0: colors are known, bit 1: the text was cut at 20,000 bytes), and a list
-of tokens: start, end, kind `u8`, in bytes from the row's start. A place is start, end, line, depth, kind `u8`, and the
+of tokens: start, end, kind `u8`, in bytes from the row's start. What no token covers is plain text. A place is start, end, line, depth, kind `u8`, and the
 line's text.
 
 Token kinds: 0 comment, 1 string, 2 escape, 3 number, 4 keyword, 5 type, 6 function, 7 constant, 8 name, 9 property,

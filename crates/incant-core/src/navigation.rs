@@ -121,7 +121,8 @@ struct Reader<'a> {
 impl Outline {
     /// Reads the whole text, so call it when typing pauses. Every line must be known to the highlighter.
     pub fn read(text: &Text, highlighter: &Highlighter) -> Self {
-        let words = read_words(text, highlighter);
+        let none = highlighter.language().shape == Shape::None;
+        let words = if none { Vec::new() } else { read_words(text, highlighter) };
         let file = Scope { start: 0, end: text.len(), parent: 0, kind: ScopeKind::File, indent: 0 };
         let mut reader = Reader {
             words: &words,
@@ -132,9 +133,7 @@ impl Outline {
             pending: None,
             brackets: 0,
         };
-        if reader.language.shape != Shape::None {
-            reader.read(text);
-        }
+        reader.read(text);
         let mut symbols = reader.symbols;
         symbols.sort_by_key(|s| s.start);
         symbols.dedup_by_key(|s| s.start);

@@ -1,9 +1,10 @@
 //! Coloring: what each stretch of a line is, kept up to date as the text changes.
 
+mod documents;
 mod languages;
 mod lexer;
 
-pub use languages::{Language, Shape, all as languages, for_file};
+pub use languages::{Grammar, Language, Shape, all as languages, for_file};
 pub use lexer::{Lexer, State};
 
 use crate::document::LineEdit;
@@ -27,7 +28,8 @@ pub enum Kind {
     Punctuation,
 }
 
-/// A stretch of one line, in bytes from the line's start. Blanks belong to no token unless they are inside one.
+/// A stretch of one line, in bytes from the line's start. Blanks belong to no token unless they are inside one, and
+/// neither does the running text of a document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Token {
     pub start: u32,

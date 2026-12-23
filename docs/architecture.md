@@ -30,7 +30,9 @@ head of the selection that moved last.
 
 ## Syntax
 
-A `Language` is a table: comments, quotes, words and a few switches. One lexer reads all of them. The state at a
+A `Language` is a table: comments, quotes, words and a few switches. One lexer reads all code. `documents.rs` reads
+markup, Markdown, YAML, style details and diffs with the same states, and hands the code inside them to the lexer of
+its language. The state at a
 line's start says which comments, strings and code inside strings are open, at most six deep.
 
 `Highlighter` keeps that state for every line. After an edit it reads on from the changed line and stops at the first
@@ -56,7 +58,8 @@ implementation of the engine has to pass.
 - Navigation goes by names, not types: members of the same name in different classes are all offered.
 - Up and down keep the column in characters, so a tab or a wide character counts as one.
 - Rows are cut at 20,000 bytes, so the rest of a longer line is not shown.
-- HTML, XML, CSS, Markdown and YAML have no lexer.
+- HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text.
+- Emphasis, links and code in Markdown are found within one line, and blocks made by indentation are read as text.
 - Shell here-documents are read as code, and `$'...'` ignores escaped quotes. Nix `''$` and `'''` are read as quotes.
 - JSX text is read as code.
 - Sigil words that are special in one place only, such as `send` and `body`, are colored as names.

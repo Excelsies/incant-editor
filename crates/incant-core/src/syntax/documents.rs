@@ -1,0 +1,500 @@
+//! Languages that are not made of words and marks: markup, Markdown, YAML, style sheets and diffs. They share the
+//! code lexer's states, and read the code inside them with its own lexer.
+
+use super::Kind;
+use super::languages::{Grammar, for_fence};
+use super::lexer::{Class, Lexer, Sink, State};
+
+// Frame tags, below those of the code lexer.
+const TAG: u8 = 252; // inside `<...>`; value: what follows it
+const EMBED: u8 = 251; // code of another language; value: an index into the lexer's inner ones
+const FENCE: u8 = 250; // a Markdown code block; value: length of its mark, with bits for `~` and a quote
+const BLOCK: u8 = 249; // YAML text; value: the indent its lines go beyond
+
+const SCRIPT: u8 = 0;
+const STYLE: u8 = 1;
+const NO_CODE: u8 = 255;
+
+const TILDE: u8 = 0x80;
+const QUOTED: u8 = 0x40;
+const LENGTH: u8 = 0x3F;
+
+fn blanks(line: &[u8]) -> usize {
+    line.iter().take_while(|b| matches!(b, b' ' | b'\t' | b'\r')).count()
+}
+
+fn is_blank(line: &[u8], at: usize) -> bool {
+    line.get(at).is_none_or(|b| matches!(b, b' ' | b'\t' | b'\r'))
+}
+
+/// The end of the character at `at`.
+fn after_character(line: &[u8], at: usize) -> usize {
+    at + 1 + line[at + 1..].iter().take_while(|&&b| b & 0xC0 == 0x80).count()
+}
+
+fn find(line: &[u8], from: usize, mark: &[u8]) -> Option<usize> {
+    line[from..].windows(mark.len()).position(|w| w.eq_ignore_ascii_case(mark)).map(|i| from + i)
+}
+
+/// `&amp;` or `&#160;` at `at`: where it ends.
+fn entity(line: &[u8], at: usize) -> Option<usize> {
+    let name = line[at + 1..].iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'#').count();
+    (name > 0 && line.get(at + 1 + name) == Some(&b';')).then_some(at + name + 2)
+}
+
+impl Lexer {
+    pub(super) fn read_document(&self, text: &str, state: State, sink: &mut Sink) -> State {
+        match self.language.grammar {
+            Grammar::Markup => self.markup(text, state, sink),
+            Grammar::Markdown => self.markdown(text, state, sink),
+            Grammar::Yaml => self.yaml(text, state, sink),
+            Grammar::Diff => diff(text.as_bytes(), state, sink),
+            Grammar::Code | Grammar::Style => self.read_code(text, 0, state, sink),
+        }
+    }
+
+    /// Reads `text` from `at` with the lexer the frame below `depth` names, and keeps its state above that depth.
+    fn embedded(&self, text: &str, at: usize, depth: usize, state: State, sink: &mut Sink) -> State {
+        let Some(lexer) = self.inner.get(state.frame(depth - 1).1 as usize) else {
+            sink.add(text.as_bytes(), at, text.len(), Kind::String);
+            return state;
+        };
+        state.with_above(depth, lexer.read_code(text, at, state.above(depth), sink))
+    }
+
+    fn markup(&self, text: &str, mut state: State, sink: &mut Sink) -> State {
+        let line = text.as_bytes();
+        let mut at = 0;
+        if line.is_empty() && state.depth() > 0 && state.frame(0).0 == EMBED {
+            return self.embedded(text, 0, 1, state, sink);
+        }
+        while at < line.len() {
+            if state.depth() > 0 && state.frame(0).0 == EMBED {
+                let close: &[u8] = if state.frame(0).1 == SCRIPT { b"</script" } else { b"</style" };
+                let end = find(line, at, close);
+                state = self.embedded(&text[..end.unwrap_or(line.len())], at, 1, state, sink);
+                let Some(end) = end else { return state };
+                (state, at) = (State::default(), end);
+            }
+            at = match state.top() {
+                None => self.markup_text(line, at, &mut state, sink),
+                Some((TAG, follows)) => self.markup_tag(line, at, follows, &mut state, sink),
+                Some((tag, value)) => self.in_open(line, at, tag, value, &mut state, sink),
+            };
+        }
+        state
+    }
+
+    fn markup_text(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> usize {
+        let Some(at) = line[at..].iter().position(|b| matches!(b, b'<' | b'&')).map(|i| at + i) else {
+            return line.len();
+        };
+        if line[at] == b'&' {
+            let end = entity(line, at);
+            sink.add(line, at, end.unwrap_or(at), Kind::Escape);
+            return end.unwrap_or(at + 1);
+        }
+        if let Some(end) = self.opening(line, at, state, sink) {
+            return end;
+        }
+        let name = at + 1 + usize::from(matches!(line.get(at + 1), Some(b'/' | b'!' | b'?')));
+        let end = self.name_end(line, name);
+        if end == name || line[name].is_ascii_digit() {
+            return at + 1;
+        }
+        let is = |tag: &[u8]| self.language.embeds && name == at + 1 && line[name..end].eq_ignore_ascii_case(tag);
+        let follows = if is(b"script") {
+            SCRIPT
+        } else if is(b"style") {
+            STYLE
+        } else {
+            NO_CODE
+        };
+        sink.add(line, at, name, Kind::Punctuation);
+        sink.add(line, name, end, Kind::Keyword);
+        state.push(TAG, follows);
+        end
+    }
+
+    fn markup_tag(&self, line: &[u8], at: usize, follows: u8, state: &mut State, sink: &mut Sink) -> usize {
+        let byte = line[at];
+        match byte {
+            b' ' | b'\t' | b'\r' | 0x0B | 0x0C => at + 1,
+            b'>' => {
+                state.pop();
+                if follows != NO_CODE && at.checked_sub(1).is_none_or(|i| line[i] != b'/') {
+                    state.push(EMBED, follows);
+                }
+                sink.add(line, at, at + 1, Kind::Punctuation);
+                at + 1
+            }
+            b'"' | b'\'' => self.opening(line, at, state, sink).unwrap_or(at + 1),
+            _ => {
+                let value = sink.previous == Some((Kind::Operator, b'='));
+                let end = if value {
+                    at + line[at..].iter().take_while(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'>')).count()
+                } else {
+                    self.name_end(line, at)
+                };
+                let kind = if value { Kind::String } else { Kind::Property };
+                if end > at {
+                    sink.add(line, at, end, kind);
+                    return end;
+                }
+                let mark = if matches!(byte, b'/' | b'?') { Kind::Punctuation } else { Kind::Operator };
+                let end = after_character(line, at);
+                sink.add(line, at, end, mark);
+                end
+            }
+        }
+    }
+
+    fn markdown(&self, text: &str, mut state: State, sink: &mut Sink) -> State {
+        let line = text.as_bytes();
+        let mut at = blanks(line);
+        // A code block in a quote ends with it, and its lines start with the quote's mark.
+        let quoted = state.depth() > 0 && state.frame(0).0 == FENCE && state.frame(0).1 & QUOTED != 0;
+        if quoted && line.get(at) != Some(&b'>') {
+            state = State::default();
+        }
+        if state.depth() > 0 && state.frame(0).0 == FENCE {
+            let mark = state.frame(0).1;
+            let sign = if mark & TILDE != 0 { b'~' } else { b'`' };
+            let mut code = 0;
+            while quoted && line.get(at) == Some(&b'>') {
+                sink.add(line, at, at + 1, Kind::Punctuation);
+                code = at + 1;
+                at = code + blanks(&line[code..]);
+            }
+            let run = line[at..].iter().take_while(|&&b| b == sign).count();
+            if run >= (mark & LENGTH) as usize && line[at + run..].iter().all(|b| matches!(b, b' ' | b'\t' | b'\r')) {
+                sink.add(line, at, at + run, Kind::Directive);
+                return State::default();
+            }
+            return self.embedded(text, code, 2, state, sink);
+        }
+        if state.top().is_none() {
+            // Quotes and list marks may stand before anything else.
+            let mut quote = 0;
+            while let Some(end) = list_mark(line, at) {
+                sink.add(line, at, end, Kind::Punctuation);
+                quote |= if line[at] == b'>' { QUOTED } else { 0 };
+                at = end + blanks(&line[end..]);
+                if matches!(line.get(at..at + 3), Some(b"[ ]" | b"[x]" | b"[X]")) && is_blank(line, at + 3) {
+                    sink.add(line, at, at + 3, Kind::Constant);
+                    at += 3;
+                }
+            }
+            if let Some(next) = fence(line, at) {
+                sink.add(line, at, at + next.0, Kind::Directive);
+                let info = at + next.0 + blanks(&line[at + next.0..]);
+                sink.add(line, info, info + line[info..].trim_ascii_end().len(), Kind::Annotation);
+                let word = text[info..].trim_start_matches('{').split([' ', ',', '}', '\r']).next().unwrap_or("");
+                state.push(FENCE, next.1 | quote);
+                state.push(EMBED, for_fence(word).map_or(NO_CODE, |i| i as u8));
+                return state;
+            }
+            let level = line[at..].iter().take_while(|&&b| b == b'#').count();
+            if (1..=6).contains(&level) && is_blank(line, at + level) {
+                sink.add(line, at, at + line[at..].trim_ascii_end().len(), Kind::Keyword);
+                return state;
+            }
+            if is_rule(&line[at..]) {
+                sink.add(line, at, at + line[at..].trim_ascii_end().len(), Kind::Directive);
+                return state;
+            }
+        }
+        while at < line.len() {
+            at = match state.top() {
+                Some((tag, value)) => self.in_open(line, at, tag, value, &mut state, sink),
+                None => self.inline(line, at, &mut state, sink),
+            };
+        }
+        state
+    }
+
+    /// Reads one piece of Markdown text: emphasis, code, a link or a run of plain characters.
+    fn inline(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> usize {
+        let byte = line[at];
+        let run = line[at..].iter().take_while(|&&b| b == byte).count();
+        let mut add = |start: usize, end: usize, kind: Kind| {
+            sink.add(line, start, end, kind);
+            end
+        };
+        match byte {
+            b'\\' if line.get(at + 1).is_some_and(u8::is_ascii_punctuation) => return add(at, at + 2, Kind::Escape),
+            b'&' => {
+                if let Some(end) = entity(line, at) {
+                    return add(at, end, Kind::Escape);
+                }
+            }
+            b'`' => {
+                let mut from = at + run;
+                while let Some(next) = line[from..].iter().position(|&b| b == b'`').map(|i| from + i) {
+                    let close = line[next..].iter().take_while(|&&b| b == b'`').count();
+                    if close == run {
+                        return add(at, next + close, Kind::String);
+                    }
+                    from = next + close;
+                }
+                return at + run;
+            }
+            b'*' | b'_' | b'~' => {
+                let inside = byte == b'_' && at > 0 && self.classes[line[at - 1] as usize] == Class::Name;
+                let mark = &line[at..at + run];
+                let close = find(line, at + run, mark).filter(|&end| !is_blank(line, end - 1) && end > at + run);
+                if let (Some(end), false, false) = (close, inside || run > 3, is_blank(line, at + run)) {
+                    let kind = match (byte, run) {
+                        (b'~', 1) => return at + run,
+                        (b'~', _) => Kind::Comment,
+                        (_, 1) => Kind::Annotation,
+                        _ => Kind::Constant,
+                    };
+                    return add(at, end + run, kind);
+                }
+                return at + run;
+            }
+            b'|' => return add(at, at + 1, Kind::Punctuation),
+            b'<' => {
+                if let Some(end) = self.opening(line, at, state, sink) {
+                    return end;
+                }
+                let tag = line.get(at + 1).is_some_and(|b| b.is_ascii_alphabetic() || *b == b'/');
+                if let (true, Some(end)) = (tag, line[at..].iter().position(|&b| b == b'>')) {
+                    let link = line[at..at + end].windows(3).any(|w| w == b"://") || line[at..at + end].contains(&b'@');
+                    let kind = if link { Kind::String } else { Kind::Keyword };
+                    sink.add(line, at, at + end + 1, kind);
+                    return at + end + 1;
+                }
+            }
+            b'[' => {
+                if let Some(close) = closing(line, at, b'[', b']') {
+                    let target = match line.get(close + 1) {
+                        Some(b'(') => closing(line, close + 1, b'(', b')'),
+                        Some(b'[') => closing(line, close + 1, b'[', b']'),
+                        Some(b':') if blanks(line) == at => Some(line.trim_ascii_end().len() - 1),
+                        _ => None,
+                    };
+                    if let Some(target) = target {
+                        add(at, close + 1, Kind::Function);
+                        return add(close + 1, target + 1, Kind::String);
+                    }
+                }
+            }
+            b'h' if line[at..].starts_with(b"http://") || line[at..].starts_with(b"https://") => {
+                let ends = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b')' | b'>' | b'"');
+                let end = at + line[at..].iter().position(ends).unwrap_or(line.len() - at);
+                return add(at, end, Kind::String);
+            }
+            _ => {}
+        }
+        // On to the next character that may start something; a word is passed as a whole.
+        let end = self.name_end(line, at);
+        if end > at { end } else { after_character(line, at) }
+    }
+
+    fn yaml(&self, text: &str, mut state: State, sink: &mut Sink) -> State {
+        let line = text.as_bytes();
+        let mut at = blanks(line);
+        if let Some((BLOCK, indent)) = state.top() {
+            if at == line.len() || at > indent as usize {
+                sink.add(line, at, line.len(), Kind::String);
+                return state;
+            }
+            state.pop();
+        }
+        if state.top().is_none() && matches!(line.trim_ascii_end(), b"---" | b"...") {
+            sink.add(line, 0, 3, Kind::Directive);
+            return state;
+        }
+        // Where the innermost list item or key of the line stands, and brackets open on the line.
+        let (mut indent, mut depth, mut value) = (0, 0usize, true);
+        while at < line.len() {
+            if let Some((tag, frame)) = state.top() {
+                at = self.in_open(line, at, tag, frame, &mut state, sink);
+                value = false;
+                continue;
+            }
+            let byte = line[at];
+            let end = match byte {
+                b' ' | b'\t' | b'\r' => at + 1,
+                b'#' if at == 0 || is_blank(line, at - 1) => {
+                    sink.add(line, at, line.len(), Kind::Comment);
+                    line.len()
+                }
+                b'-' | b'?' if value && is_blank(line, at + 1) => {
+                    indent = at;
+                    sink.add(line, at, at + 1, Kind::Punctuation);
+                    at + 1
+                }
+                b'[' | b'{' if value => {
+                    depth += 1;
+                    sink.add(line, at, at + 1, Kind::Punctuation);
+                    at + 1
+                }
+                b']' | b'}' | b',' if depth > 0 => {
+                    depth -= usize::from(byte != b',');
+                    value = byte == b',';
+                    sink.add(line, at, at + 1, Kind::Punctuation);
+                    at + 1
+                }
+                b':' if !value => {
+                    value = true;
+                    sink.add(line, at, at + 1, Kind::Punctuation);
+                    at + 1
+                }
+                b'"' | b'\'' if value => {
+                    value = false;
+                    self.opening(line, at, &mut state, sink).unwrap_or(at + 1)
+                }
+                b'&' | b'*' | b'!' if value => {
+                    let end = at + line[at..].iter().take_while(|b| !matches!(b, b' ' | b'\t' | b'\r' | b',')).count();
+                    sink.add(line, at, end, Kind::Annotation);
+                    end
+                }
+                b'|' | b'>' if value && depth == 0 => {
+                    let end = at + line[at..].iter().take_while(|b| !b.is_ascii_whitespace()).count();
+                    sink.add(line, at, end, Kind::Operator);
+                    // At the top of the file, text may start at the line's start.
+                    state.push(BLOCK, indent.min(255) as u8);
+                    let comment = end + blanks(&line[end..]);
+                    sink.add(line, comment, line.len(), Kind::Comment);
+                    return state;
+                }
+                _ => {
+                    let end = plain_end(line, at, depth > 0);
+                    let word = &text[at..end];
+                    let kind = if line.get(end) == Some(&b':') {
+                        indent = at;
+                        Kind::Property
+                    } else if self.word(word).is_some() {
+                        Kind::Constant
+                    } else if word.parse::<f64>().is_ok() && word.bytes().any(|b| b.is_ascii_digit()) {
+                        Kind::Number
+                    } else {
+                        Kind::String
+                    };
+                    value = false;
+                    sink.add(line, at, end, kind);
+                    end
+                }
+            };
+            at = end;
+        }
+        state
+    }
+
+    /// Reads what style sheets write in their own way; nothing for the rest.
+    pub(super) fn style(&self, line: &[u8], at: usize, sink: &mut Sink) -> Option<usize> {
+        let byte = line[at];
+        let next = line.get(at + 1).copied().unwrap_or(b' ');
+        let mut add = |end: usize, kind: Kind| {
+            sink.add(line, at, end, kind);
+            Some(end)
+        };
+        if matches!(byte, b'-' | b'+') && (next.is_ascii_digit() || next == b'.') {
+            return add(at + 1, Kind::Operator);
+        }
+        let class = self.classes[byte as usize];
+        if matches!(byte, b'#' | b'.') && matches!(self.classes[next as usize], Class::Name | Class::Digit) {
+            let end = self.name_end(line, at + 1);
+            let hex = matches!(end - at, 4 | 5 | 7 | 9) && line[at + 1..end].iter().all(u8::is_ascii_hexdigit);
+            if byte == b'#' && hex && line[..at].contains(&b':') {
+                return add(end, Kind::Number);
+            }
+            return if next.is_ascii_digit() { None } else { add(end, Kind::Type) };
+        }
+        if class != Class::Name {
+            return None;
+        }
+        let end = self.name_end(line, at);
+        let before = line[..at].trim_ascii_end().last();
+        let colon = end + blanks(&line[end..]);
+        if line.get(colon) != Some(&b':') || !before.is_none_or(|b| matches!(b, b'{' | b';' | b'(' | b'/')) {
+            return None;
+        }
+        // `a:hover {` chooses elements; `color: red;` sets a property.
+        let value = &line[colon + 1..];
+        let value = &value[..value.iter().position(|&b| b == b';').unwrap_or(value.len())];
+        let selects = value.contains(&b'{') || (!is_blank(line, colon + 1) && value.trim_ascii_end().ends_with(b","));
+        if selects && before != Some(&b'(') { None } else { add(end, Kind::Property) }
+    }
+}
+
+/// Where a plain YAML word ends: before `: `, before ` #`, and in brackets before a comma or bracket.
+fn plain_end(line: &[u8], at: usize, inside: bool) -> usize {
+    let mut end = at;
+    while end < line.len() {
+        let stops = match line[end] {
+            b':' => is_blank(line, end + 1) && end > at,
+            b'#' => end > at && is_blank(line, end - 1),
+            b',' | b'[' | b']' | b'{' | b'}' => inside && end > at,
+            _ => false,
+        };
+        if stops {
+            break;
+        }
+        end += 1;
+    }
+    at + line[at..end].trim_ascii_end().len().max(1)
+}
+
+/// `>`, `-`, `*`, `+` or `1.` in front of a Markdown line: where it ends.
+fn list_mark(line: &[u8], at: usize) -> Option<usize> {
+    match line.get(at)? {
+        b'>' => Some(at + 1),
+        b'-' | b'*' | b'+' if is_blank(line, at + 1) && at + 1 < line.len() && !is_rule(&line[at..]) => Some(at + 1),
+        b'0'..=b'9' => {
+            let end = at + line[at..].iter().take_while(|b| b.is_ascii_digit()).count();
+            (end - at < 10 && matches!(line.get(end), Some(b'.' | b')')) && is_blank(line, end + 1)).then_some(end + 1)
+        }
+        _ => None,
+    }
+}
+
+/// Three or more of one mark and nothing else.
+fn is_rule(line: &[u8]) -> bool {
+    let mark = line.first().copied().unwrap_or(0);
+    let marks = line.iter().filter(|&&b| b == mark).count();
+    matches!(mark, b'-' | b'*' | b'_') && marks >= 3 && line.iter().all(|&b| b == mark || b.is_ascii_whitespace())
+}
+
+/// The length of a mark that opens a code block, and its value for the frame.
+fn fence(line: &[u8], at: usize) -> Option<(usize, u8)> {
+    let mark = *line.get(at)?;
+    let run = line[at..].iter().take_while(|&&b| b == mark).count();
+    let opens = run >= 3 && (mark == b'~' || (mark == b'`' && !line[at + run..].contains(&b'`')));
+    opens.then(|| (run, run.min(LENGTH as usize) as u8 | if mark == b'~' { TILDE } else { 0 }))
+}
+
+/// The bracket that closes the one at `at`, on the same line.
+fn closing(line: &[u8], at: usize, open: u8, close: u8) -> Option<usize> {
+    let (mut depth, mut i) = (0usize, at);
+    while i < line.len() {
+        if line[i] == b'\\' {
+            i += 1;
+        } else if line[i] == open {
+            depth += 1;
+        } else if line[i] == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn diff(line: &[u8], state: State, sink: &mut Sink) -> State {
+    let headers: [&[u8]; 6] = [b"+++", b"---", b"diff ", b"index ", b"new file", b"deleted file"];
+    let kind = match line.first() {
+        _ if headers.iter().any(|h| line.starts_with(h)) => Kind::Directive,
+        Some(b'+') => Kind::String,
+        Some(b'-') => Kind::Constant,
+        Some(b'@') => Kind::Annotation,
+        _ => return state,
+    };
+    sink.add(line, 0, line.len(), kind);
+    state
+}

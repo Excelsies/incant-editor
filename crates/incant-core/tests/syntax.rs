@@ -1,5 +1,5 @@
 use incant_core::document::{Document, Selection, Unit};
-use incant_core::syntax::{Highlighter, Kind, Lexer, State, Token, for_file, languages};
+use incant_core::syntax::{Grammar, Highlighter, Kind, Lexer, State, Token, for_file, languages};
 use incant_core::text::Text;
 
 struct Random(u64);
@@ -38,7 +38,7 @@ fn conformance() {
         assert_eq!(read(file, source), expected, "{head}: {source}");
         count += 1;
     }
-    assert!(count >= 17, "only {count} cases were found");
+    assert!(count >= 25, "only {count} cases were found");
 }
 
 #[test]
@@ -62,12 +62,64 @@ fn file_names_choose_the_language() {
 #[test]
 fn every_language_covers_any_text() {
     let pieces = [
-        "\"", "'", "`", "\"\"\"", "'''", "/*", "*/", "//", "#", "--", "--[[", "]]", "${", "{", "}", "\\", "R\"x(",
-        ")x\"", "r#\"", "\"#", "f'", "$$", "@\"", "/", "é", "日", "word", "Type", "12.5e-3", " ", "\t", "(", ")", "'a",
-        "@x", "=",
+        "\"",
+        "'",
+        "`",
+        "\"\"\"",
+        "'''",
+        "/*",
+        "*/",
+        "//",
+        "#",
+        "--",
+        "--[[",
+        "]]",
+        "${",
+        "{",
+        "}",
+        "\\",
+        "R\"x(",
+        ")x\"",
+        "r#\"",
+        "\"#",
+        "f'",
+        "$$",
+        "@\"",
+        "/",
+        "é",
+        "日",
+        "word",
+        "Type",
+        "12.5e-3",
+        " ",
+        "\t",
+        "(",
+        ")",
+        "'a",
+        "@x",
+        "=",
+        "<",
+        "</a",
+        "<script>",
+        "</script>",
+        "<style ",
+        ">",
+        "<!--",
+        "-->",
+        "&amp;",
+        "```",
+        "```js",
+        "- ",
+        "a: ",
+        "|",
+        "[a](b)",
+        "**",
+        "+",
     ];
     let mut random = Random(77);
     for language in languages() {
+        // Running text has no token.
+        let document = matches!(language.grammar, Grammar::Markup | Grammar::Markdown | Grammar::Diff);
         let lexer = Lexer::new(language);
         let (mut state, mut tokens) = (State::default(), Vec::<Token>::new());
         for _ in 0..4000 {
@@ -79,23 +131,37 @@ fn every_language_covers_any_text() {
             for t in &tokens {
                 let (from, to) = (t.start as usize, t.end as usize);
                 assert!(from >= end && to > from && to <= line.len(), "{} {line:?} {tokens:?}", language.name);
-                assert!(line[end..from].trim().is_empty(), "{} skipped text in {line:?}", language.name);
+                assert!(document || line[end..from].trim().is_empty(), "{} skipped text in {line:?}", language.name);
                 assert!(line.is_char_boundary(from) && line.is_char_boundary(to), "{} {line:?}", language.name);
                 end = to;
             }
-            assert!(line[end..].trim().is_empty(), "{} skipped the end of {line:?}", language.name);
+            assert!(document || line[end..].trim().is_empty(), "{} skipped the end of {line:?}", language.name);
         }
     }
 }
 
 #[test]
 fn colors_after_edits_equal_colors_from_scratch() {
-    let pieces = ["/*", "*/", "`", "${", "}", "\"", "\n", "\n", "a ", "x\ny\n", "// c\n", "'", "\r\n"];
-    for seed in 1..=60 {
+    edits_in("a.ts", &["/*", "*/", "`", "${", "}", "\"", "\n", "\n", "a ", "x\ny\n", "// c\n", "'", "\r\n"], 60);
+}
+
+#[test]
+fn colors_of_documents_after_edits_equal_colors_from_scratch() {
+    edits_in(
+        "a.html",
+        &["<script>", "</script>\n", "<b ", ">", "\"", "/*", "*/", "`", "\n", "\n", "<!--", "-->", "x "],
+        20,
+    );
+    edits_in("a.md", &["```js\n", "```\n", "~~~\n", "/*", "*/", "`", "\n", "\n", "<!--", "-->", "- x ", "> "], 20);
+    edits_in("a.yaml", &["a: |\n", "  ", "\n", "\n", "b: ", "- ", "\"", "'", "x"], 20);
+}
+
+fn edits_in(file: &str, pieces: &[&str], seeds: u64) {
+    for seed in 1..=seeds {
         let mut random = Random(seed * 0x1234_5677);
         let source: String = (0..400).map(|_| pieces[random.below(pieces.len())]).collect();
         let mut doc = Document::open(source.as_bytes()).unwrap();
-        let language = for_file("a.ts");
+        let language = for_file(file);
         let mut highlighter = Highlighter::new(language, doc.text());
         for _ in 0..80 {
             for _ in 0..1 + random.below(3) {

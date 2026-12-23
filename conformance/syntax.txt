@@ -222,3 +222,187 @@ String "x
 String y"
 Comment /* /* */
 Name z
+
+=== a.html tags, attributes and the languages inside
+<!DOCTYPE html><!-- a
+b --><p class="x" hidden data-n=5>5 &lt; <b>6</b></p>
+<script>let a = "</b>"; /* x
+*/ f()</script><style>
+a { color: red }</style><i>
+---
+Keyword DOCTYPE
+Property html
+Comment <!-- a
+Comment b -->
+Keyword p
+Property class
+String "x"
+Property hidden
+Property data-n
+String 5
+Escape &lt;
+Keyword b
+Keyword b
+Keyword p
+Keyword script
+Keyword let
+Name a
+String "</b>"
+Comment /* x
+Comment */
+Function f
+Keyword script
+Keyword style
+Name a
+Property color
+Name red
+Keyword style
+Keyword i
+
+=== a.xml names with marks, values over lines and raw text
+<a:b x.y='1
+2'/><![CDATA[<c>]]><d/>
+---
+Keyword a:b
+Property x.y
+String '1
+String 2'
+String <![CDATA[<c>]]>
+Keyword d
+
+=== a.css selectors, properties and values
+@media (min-width: 10px) { a:hover, .big-one #id { margin: -5px 1.5em; --x: #fff; } }
+b:not(.c),
+i { transition: all 1s,
+  top 2s; content: "é" !important }
+---
+Annotation @media
+Property min-width
+Number 10px
+Name a
+Name hover
+Type .big-one
+Type #id
+Property margin
+Number 5px
+Number 1.5em
+Property --x
+Number #fff
+Name b
+Function not
+Type .c
+Name i
+Property transition
+Name all
+Number 1s
+Name top
+Number 2s
+Property content
+String "é"
+Constant important
+
+=== a.yaml keys, values and blocks of text
+---
+a: &x yes # note
+"b c": 'it''s'
+- d: don't, really
+  e: [1, two, {f: -2.5}]
+  g: |
+    # text
+
+    h: 1
+  i: http://x/y#z
+---
+Directive ---
+Property a
+Annotation &x
+Constant yes
+Comment # note
+String "b c"
+String 'it''s'
+Property d
+String don't, really
+Property e
+Number 1
+String two
+Property f
+Number -2.5
+Property g
+String # text
+String h: 1
+Property i
+String http://x/y#z
+
+=== a.md headings, lists, emphasis and links
+# One *two*
+> - [x] a **b c** and *d* snake_case_x `e ``f`
+1. [g](h(i)) ~~j~~ \* 2 * 3 * <br> &amp;
+***
+---
+Keyword # One *two*
+Constant [x]
+Constant **b c**
+Annotation *d*
+String `e ``f`
+Function [g]
+String (h(i))
+Comment ~~j~~
+Escape \*
+Keyword <br>
+Escape &amp;
+Directive ***
+
+=== a.md code blocks are read in their language
+````js title
+let a /* x
+```
+y */;
+````
+text
+~~~ unknown
+let b
+~~~
+---
+Directive ````
+Annotation js title
+Keyword let
+Name a
+Comment /* x
+Comment ```
+Comment y */
+Directive ````
+Directive ~~~
+Annotation unknown
+String let b
+Directive ~~~
+
+=== a.diff added and removed lines
+--- a/x
+@@ -1 +1 @@
+-old
++new
+ same
+---
+Directive --- a/x
+Annotation @@ -1 +1 @@
+Constant -old
+String +new
+
+=== a.md a code block in a quote ends with the quote
+> ```sh
+> if a
+> ```
+> **b**
+> ~~~js
+> /* c
+let
+---
+Directive ```
+Annotation sh
+Keyword if
+Name a
+Directive ```
+Constant **b**
+Directive ~~~
+Annotation js
+Comment /* c

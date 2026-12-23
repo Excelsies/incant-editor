@@ -1,6 +1,6 @@
 //! One lexer for every language described by a table.
 
-use super::languages::{Interpolation, Language};
+use super::languages::{Grammar, Interpolation, Language, fenced};
 use super::{Kind, Token};
 
 const DEPTH: usize = 6;
@@ -18,11 +18,37 @@ const CODE: u8 = 254; // value: open braces of code inside a string
 const RAW: u8 = 253; // C++ raw string; value: a hash of its delimiter
 
 impl State {
-    fn top(&self) -> Option<(u8, u8)> {
+    pub(super) fn depth(&self) -> usize {
+        self.len as usize
+    }
+
+    pub(super) fn frame(&self, at: usize) -> (u8, u8) {
+        self.frames[at]
+    }
+
+    /// The frames above the first `depth`.
+    pub(super) fn above(&self, depth: usize) -> Self {
+        let mut above = Self::default();
+        for i in depth..self.len as usize {
+            above.push(self.frames[i].0, self.frames[i].1);
+        }
+        above
+    }
+
+    /// The first `depth` frames with those of `above` on them, as far as they fit.
+    pub(super) fn with_above(&self, depth: usize, above: Self) -> Self {
+        let mut all = Self::default();
+        for frame in self.frames[..depth].iter().chain(&above.frames[..above.len as usize]) {
+            all.push(frame.0, frame.1);
+        }
+        all
+    }
+
+    pub(super) fn top(&self) -> Option<(u8, u8)> {
         self.len.checked_sub(1).map(|i| self.frames[i as usize])
     }
 
-    fn push(&mut self, tag: u8, value: u8) -> bool {
+    pub(super) fn push(&mut self, tag: u8, value: u8) -> bool {
         let fits = (self.len as usize) < DEPTH;
         if fits {
             self.frames[self.len as usize] = (tag, value);
@@ -31,7 +57,7 @@ impl State {
         fits
     }
 
-    fn pop(&mut self) {
+    pub(super) fn pop(&mut self) {
         self.len -= 1;
         // Equal states must compare equal, so nothing stays behind.
         self.frames[self.len as usize] = (0, 0);
@@ -43,7 +69,7 @@ impl State {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Class {
+pub(super) enum Class {
     Other,
     Blank,
     Name,
@@ -57,8 +83,10 @@ struct Word {
 }
 
 pub struct Lexer {
-    language: &'static Language,
-    classes: [Class; 256],
+    pub(super) language: &'static Language,
+    // Lexers of the languages this one may hold.
+    pub(super) inner: Vec<Lexer>,
+    pub(super) classes: [Class; 256],
     // First bytes that may open a comment or a string.
     opens: [bool; 256],
     words: Vec<Option<Word>>,
@@ -72,14 +100,14 @@ fn hash(text: &[u8], fold: bool) -> u32 {
 }
 
 /// Tokens go here. Skimming keeps only the last one, which decides whether a slash divides.
-struct Sink<'a> {
+pub(super) struct Sink<'a> {
     out: Option<&'a mut Vec<Token>>,
     // The last token that was not a comment: its kind and last byte.
-    previous: Option<(Kind, u8)>,
+    pub(super) previous: Option<(Kind, u8)>,
 }
 
 impl Sink<'_> {
-    fn add(&mut self, line: &[u8], start: usize, end: usize, kind: Kind) {
+    pub(super) fn add(&mut self, line: &[u8], start: usize, end: usize, kind: Kind) {
         if start == end {
             return;
         }
@@ -126,7 +154,14 @@ impl Lexer {
                 words[at] = Some(Word { hash, text, kind });
             }
         }
-        Self { language, classes, opens, words }
+        let inner = match language.grammar {
+            Grammar::Markup if language.embeds => {
+                ["js", "css"].iter().map(|word| Self::new(super::for_file(&format!("a.{word}")))).collect()
+            }
+            Grammar::Markdown => fenced().map(Self::new).collect(),
+            _ => Vec::new(),
+        };
+        Self { language, inner, classes, opens, words }
     }
 
     pub fn language(&self) -> &'static Language {
@@ -136,15 +171,15 @@ impl Lexer {
     /// Puts the tokens of `line` in `out` and returns how the next line starts.
     pub fn line(&self, line: &str, state: State, out: &mut Vec<Token>) -> State {
         out.clear();
-        self.read(line, state, Sink { out: Some(out), previous: None })
+        self.read_document(line, state, &mut Sink { out: Some(out), previous: None })
     }
 
     /// Only how the next line starts.
     pub fn skim(&self, line: &str, state: State) -> State {
-        self.read(line, state, Sink { out: None, previous: None })
+        self.read_document(line, state, &mut Sink { out: None, previous: None })
     }
 
-    fn word(&self, text: &str) -> Option<Kind> {
+    pub(super) fn word(&self, text: &str) -> Option<Kind> {
         if self.words.is_empty() {
             return None;
         }
@@ -164,23 +199,21 @@ impl Lexer {
         line.get(at).map_or(Class::Blank, |&b| self.classes[b as usize])
     }
 
-    fn name_end(&self, line: &[u8], mut at: usize) -> usize {
+    pub(super) fn name_end(&self, line: &[u8], mut at: usize) -> usize {
         while at < line.len() && matches!(self.classes[line[at] as usize], Class::Name | Class::Digit) {
             at += 1;
         }
         at
     }
 
-    fn read(&self, text: &str, mut state: State, mut sink: Sink) -> State {
+    /// Reads `text` from `at` to its end.
+    pub(super) fn read_code(&self, text: &str, mut at: usize, mut state: State, sink: &mut Sink) -> State {
         let line = text.as_bytes();
-        let mut at = 0;
         // Every pass moves `at` forward, or changes the state in a way that makes the next one do so.
         while at < line.len() {
             at = match state.top() {
-                Some((COMMENT, depth)) => self.in_comment(line, at, at, depth, &mut state, &mut sink),
-                Some((RAW, delimiter)) => in_raw(line, at, at, delimiter, &mut state, &mut sink),
-                Some((tag, value)) if tag != CODE => self.in_quote(line, at, at, tag, value, &mut state, &mut sink),
-                _ => self.in_code(text, at, &mut state, &mut sink),
+                Some((tag, value)) if tag != CODE => self.in_open(line, at, tag, value, &mut state, sink),
+                _ => self.in_code(text, at, &mut state, sink),
             };
         }
         // A string that may not span lines ends here, and the code inside it with it.
@@ -190,6 +223,23 @@ impl Lexer {
             }
         }
         state
+    }
+
+    /// Reads on in the comment or string that is open.
+    pub(super) fn in_open(
+        &self,
+        line: &[u8],
+        at: usize,
+        tag: u8,
+        value: u8,
+        state: &mut State,
+        sink: &mut Sink,
+    ) -> usize {
+        match tag {
+            COMMENT => self.in_comment(line, at, at, value, state, sink),
+            RAW => in_raw(line, at, at, value, state, sink),
+            _ => self.in_quote(line, at, at, tag, value, state, sink),
+        }
     }
 
     fn ends_with_line(&self, tag: u8, line: &[u8]) -> bool {
@@ -309,6 +359,11 @@ impl Lexer {
         {
             return end;
         }
+        if self.language.grammar == Grammar::Style
+            && let Some(end) = self.style(line, at, sink)
+        {
+            return end;
+        }
         match class {
             Class::Name => self.name(text, at, state, sink),
             Class::Digit => self.number(line, at, sink),
@@ -317,7 +372,7 @@ impl Lexer {
     }
 
     /// Reads a comment or string that starts at `at`, if one does.
-    fn opening(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
+    pub(super) fn opening(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
         let rest = &line[at..];
         let spaced = at == 0 || self.class(line, at - 1) == Class::Blank || matches!(line[at - 1], b';' | b'(' | b')');
         // `/*` before `//`, and `--[[` before `--`: the longer mark wins.

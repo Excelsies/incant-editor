@@ -272,3 +272,12 @@ end
 aa
 a|a
 end
+
+=== a.txt a move that changes no text leaves the step before it alone: insert x, lines 4, undo, redo
+|
+x
+end
+---
+x|
+x
+end

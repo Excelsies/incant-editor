@@ -42,8 +42,25 @@ pub enum Shape {
     Create,
 }
 
+/// How the lines of a language are read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grammar {
+    /// Words, strings, comments and marks.
+    Code,
+    /// Code with selectors and properties.
+    Style,
+    /// Tags in running text.
+    Markup,
+    Markdown,
+    Yaml,
+    Diff,
+}
+
 pub struct Language {
     pub name: &'static str,
+    pub grammar: Grammar,
+    /// Scripts and style sheets stand in it as they are.
+    pub embeds: bool,
     /// Separated by spaces, lowercase.
     pub extensions: &'static str,
     /// Whole file names, separated by spaces, lowercase.
@@ -107,6 +124,8 @@ const PLAIN_QUOTES: &[Quote] = &[quote("\""), quote("'")];
 
 const BASE: Language = Language {
     name: "Plain Text",
+    grammar: Grammar::Code,
+    embeds: false,
     extensions: "txt text log",
     file_names: "license readme authors",
     line_comments: &[],
@@ -149,6 +168,30 @@ const TEMPLATE: Quote = with(block("`"), Interpolation::DollarBraces);
 const JAVASCRIPT_WORDS: &str = "async await break case catch class const continue debugger default delete do else export \
     extends finally for from function get if import in instanceof let new of return set static super switch this throw \
     try typeof var void while with yield";
+
+const TAGS: Comment = Comment { open: "<!--", close: "-->", nests: false };
+
+const MARKUP: Language = Language {
+    extensions: "",
+    file_names: "",
+    grammar: Grammar::Markup,
+    block_comment: Some(&TAGS),
+    quotes: &[literal("\""), literal("'"), Quote { open: "<![CDATA[", close: "]]>", ..literal("") }],
+    name_marks: "-:.",
+    ..BASE
+};
+
+const STYLE: Language = Language {
+    name: "CSS",
+    grammar: Grammar::Style,
+    extensions: "css",
+    line_comments: &[],
+    name_marks: "-$",
+    constants: "inherit initial unset revert none auto important",
+    annotations: true,
+    capital_types: false,
+    ..BRACES
+};
 
 static LANGUAGES: &[Language] = &[
     BASE,
@@ -537,6 +580,33 @@ static LANGUAGES: &[Language] = &[
         constants: "true false",
         ..HASH
     },
+    Language { name: "HTML", extensions: "html htm xhtml vue svelte", embeds: true, ..MARKUP },
+    Language {
+        name: "XML",
+        extensions: "xml svg xsd xsl xslt wsdl plist pom csproj props targets resx xaml ui qrc jrxml kml rss iml",
+        ..MARKUP
+    },
+    STYLE,
+    Language { name: "SCSS", extensions: "scss less", line_comments: &["//"], ..STYLE },
+    Language {
+        name: "YAML",
+        grammar: Grammar::Yaml,
+        extensions: "yaml yml",
+        file_names: ".clang-format .clang-tidy pnpm-lock.yaml",
+        quotes: &[block("\""), Quote { doubles: true, ..literal("'") }],
+        constants: "true false null yes no on off ~",
+        ignores_case: true,
+        ..BASE
+    },
+    Language {
+        name: "Markdown",
+        grammar: Grammar::Markdown,
+        extensions: "md markdown mdx mdc",
+        file_names: "",
+        block_comment: Some(&TAGS),
+        ..BASE
+    },
+    Language { name: "Diff", grammar: Grammar::Diff, extensions: "diff patch", file_names: "", ..BASE },
 ];
 
 pub fn all() -> &'static [Language] {
@@ -552,4 +622,23 @@ pub fn for_file(name: &str) -> &'static Language {
     by_name
         .or_else(|| LANGUAGES.iter().find(|l| extension.is_some_and(|e| has(l.extensions, e))))
         .unwrap_or(&LANGUAGES[0])
+}
+
+/// The languages of code blocks in Markdown.
+pub fn fenced() -> impl Iterator<Item = &'static Language> {
+    LANGUAGES.iter().filter(|l| matches!(l.grammar, Grammar::Code | Grammar::Style))
+}
+
+/// The place in [`fenced`] of the language a code block names, by name or extension.
+pub fn for_fence(word: &str) -> Option<usize> {
+    let word = word.to_ascii_lowercase();
+    let known = match word.as_str() {
+        "" => return None,
+        "console" | "shell" | "zsh" => "sh",
+        "golang" => "go",
+        "c++" => "cpp",
+        "csharp" => "cs",
+        word => word,
+    };
+    fenced().position(|l| l.name.eq_ignore_ascii_case(known) || l.extensions.split_whitespace().any(|e| e == known))
 }
