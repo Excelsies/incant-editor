@@ -5,6 +5,7 @@ use std::ops::Range;
 
 /// Lines read to find out how a file is indented.
 const SAMPLE: usize = 2000;
+const SAMPLE_BYTES: usize = 100_000;
 
 /// A line and a byte in it.
 pub(crate) type Place = (usize, usize);
@@ -96,11 +97,11 @@ impl Document {
     }
 
     /// What one step of indentation is in this file.
-    fn indent_unit(&self) -> String {
+    pub(crate) fn indent_unit(&self) -> String {
         let (mut tabs, mut spaces, mut steps, mut previous) = (0, 0, [0usize; 9], 0usize);
         let (mut lines, mut line) = (self.text().lines_from(0), String::new());
         for _ in 0..SAMPLE {
-            if !lines.next_into(&mut line) {
+            if lines.offset() > SAMPLE_BYTES || !lines.next_into(&mut line) {
                 break;
             }
             let width = blanks(&line);

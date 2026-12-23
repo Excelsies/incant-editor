@@ -1,10 +1,13 @@
 //! The open documents and what each request does to them.
 
 use crate::wire::{Fields, Frame};
+use incant_core::brackets::{Partner, bracket_at};
 use incant_core::document::{Document, LineEdit, OpenError, Selection, StateId, Unit};
+use incant_core::folds::{FoldKind, folds};
 use incant_core::lines::LineAction;
 use incant_core::motion::{Motion, Pick};
 use incant_core::navigation::{Outline, Symbol, SymbolKind, name_at, uses};
+use incant_core::replace::{ReplaceError, Search, find_pattern};
 use incant_core::search::find;
 use incant_core::syntax::{Highlighter, Kind, for_file};
 use incant_core::text::Text;
@@ -188,7 +191,12 @@ impl Session {
             }
             18 => {
                 let (pattern, options) = (fields.text()?, fields.byte()?);
-                let found = find(open.doc.text(), pattern, options & 1 != 0, options & 2 != 0, MAX_PLACES);
+                let search = search(pattern, options);
+                let found = if search.regex {
+                    find_pattern(open.doc.text(), search, MAX_PLACES).map_err(refusal)?
+                } else {
+                    find(open.doc.text(), pattern, search.match_case, search.whole_words, MAX_PLACES)
+                };
                 let mut frame = Frame::new(request, 3);
                 frame.byte(3);
                 frame.text(pattern);
@@ -212,6 +220,48 @@ impl Session {
                 };
                 open.has_room(if action == LineAction::Duplicate { open.doc.text().len() } else { 0 })?;
                 let edits = open.doc.edit_touched_lines(action, now);
+                open.follow_edits(edits);
+            }
+            25 => return open.bracket(request, fields.number()?),
+            26 => {
+                let found = folds(open.doc.text(), &open.highlighter);
+                let mut frame = Frame::new(request, 9);
+                frame.number(found.len());
+                for fold in found {
+                    frame.number(fold.first);
+                    frame.number(fold.last);
+                    frame.byte(match fold.kind {
+                        FoldKind::Block => 0,
+                        FoldKind::Comment => 1,
+                        FoldKind::Imports => 2,
+                        FoldKind::Section => 3,
+                    });
+                }
+                return Ok(frame);
+            }
+            27 => {
+                let text = fields.text()?;
+                if text.contains('\0') {
+                    return Err("text cannot hold a zero byte".to_owned());
+                }
+                let added = open.doc.with_line_breaks(text).len().saturating_mul(open.doc.selections().len());
+                open.has_room(added)?;
+                open.read_to(open.doc.caret());
+                let edits = open.doc.type_text(text, &open.highlighter, now);
+                open.follow_edits(edits);
+            }
+            28 => {
+                let (pattern, options, with) = (fields.text()?, fields.byte()?, fields.text()?);
+                let inside = match fields.byte()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err("no such scope".to_owned()),
+                };
+                if with.contains('\0') {
+                    return Err("text cannot hold a zero byte".to_owned());
+                }
+                open.has_room(0)?;
+                let edits = open.doc.replace_matches(search(pattern, options), with, inside, now).map_err(refusal)?;
                 open.follow_edits(edits);
             }
             // Tests see what a failure does.
@@ -391,6 +441,31 @@ impl Open {
         Ok(frame)
     }
 
+    /// Reads a slice more when the colors at `at` are still a guess.
+    fn read_to(&mut self, at: usize) {
+        if !self.highlighter.is_known(self.doc.text().line_of(at)) {
+            self.highlighter.advance(self.doc.text(), SLICE);
+        }
+    }
+
+    fn bracket(&mut self, request: usize, at: usize) -> Result<Frame, String> {
+        if at > self.doc.text().len() {
+            return Err("no such position".to_owned());
+        }
+        self.read_to(at);
+        let (what, at, partner) = match bracket_at(self.doc.text(), &self.highlighter, at) {
+            None => (0, 0, 0),
+            Some((at, Partner::At(partner))) => (1, at, partner),
+            Some((at, Partner::None)) => (2, at, 0),
+            Some((at, Partner::Unknown)) => (3, at, 0),
+        };
+        let mut frame = Frame::new(request, 8);
+        frame.byte(what);
+        frame.number(at);
+        frame.number(partner);
+        Ok(frame)
+    }
+
     fn whole_outline(&mut self, request: usize) -> Frame {
         let outline = self.outline();
         let mut frame = Frame::new(request, 3);
@@ -424,6 +499,19 @@ fn write_places(frame: &mut Frame, text: &Text, mut places: Vec<Place>) {
         [start, end, number, depth].into_iter().for_each(|n| frame.number(n));
         frame.byte(kind);
         frame.text(&line[..line.floor_char_boundary(MAX_EXCERPT)]);
+    }
+}
+
+fn search(pattern: &str, options: u8) -> Search<'_> {
+    Search { pattern, match_case: options & 1 != 0, whole_words: options & 2 != 0, regex: options & 4 != 0 }
+}
+
+fn refusal(error: ReplaceError) -> String {
+    match error {
+        ReplaceError::Pattern(e) => format!("the pattern is wrong at byte {}: {}", e.at, e.message),
+        ReplaceError::TooLong => "this pattern takes too long on this text".to_owned(),
+        ReplaceError::TooLarge => "the new text would be too large".to_owned(),
+        ReplaceError::NothingSelected => "nothing is selected".to_owned(),
     }
 }
 

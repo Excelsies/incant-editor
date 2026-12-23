@@ -1,11 +1,16 @@
 //! The engine of the Incant editor: text, edits, undo and syntax. It does no I/O, starts no threads and draws
 //! nothing; a frontend opens files, passes input in and paints what the engine describes.
 
+pub mod brackets;
 pub mod cluster;
 pub mod document;
+pub mod folds;
 pub mod lines;
 pub mod motion;
 pub mod navigation;
+pub mod regex;
+pub mod replace;
 pub mod search;
 pub mod syntax;
 pub mod text;
+pub mod typing;

@@ -140,6 +140,16 @@ impl Highlighter {
         line < self.known
     }
 
+    /// How `line` starts; a guess for lines that are not known.
+    pub fn start(&self, line: usize) -> State {
+        self.states[line]
+    }
+
+    /// Puts the tokens of a line that starts as `state` in `out` and returns how the next line starts.
+    pub fn read(&self, text: &str, state: State, out: &mut Vec<Token>) -> State {
+        self.lexer.line(text, state, out)
+    }
+
     /// Puts the tokens of `line`, whose text is `text`, in `out`.
     pub fn tokens(&self, line: usize, text: &str, out: &mut Vec<Token>) {
         self.lexer.line(text, self.states[line], out);
