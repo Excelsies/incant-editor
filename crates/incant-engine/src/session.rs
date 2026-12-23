@@ -26,6 +26,7 @@ const MAX_PASTE: usize = 64 * 1024 * 1024;
 /// The largest file whose declarations are read; that takes several times its size in memory.
 const MAX_OUTLINE: usize = 32 * 1024 * 1024;
 const BROKEN: &str = "the engine failed on this document; it can only be rescued or closed";
+const TOO_LARGE: &str = "the document would grow too large";
 const MAX_EXCERPT: usize = 400;
 /// Lines that are read one after another rather than looked for.
 const FAR: usize = 100;
@@ -223,6 +224,18 @@ impl Session {
                 let edits = open.doc.edit_touched_lines(action, now);
                 open.follow_edits(edits);
             }
+            22 => {
+                let edits = open.doc.format(open.highlighter.language().name, open.room(), now)?;
+                open.follow_edits(edits);
+            }
+            23 => {
+                let text = fields.text()?;
+                if text.contains('\0') {
+                    return Err("text cannot hold a zero byte".to_owned());
+                }
+                let edits = open.doc.replace_all(text, open.room(), now).ok_or(TOO_LARGE)?;
+                open.follow_edits(edits);
+            }
             24 => {
                 let (first, count) = (fields.number()?, fields.number()?);
                 let lines = first..first.saturating_add(count);
@@ -345,9 +358,14 @@ impl Open {
     /// Whether `added` more bytes keep the document within its limits.
     fn has_room(&self, added: usize) -> Result<(), String> {
         if added > MAX_PASTE || self.doc.text().len() + added > MAX_FILE {
-            return Err("the document would grow too large".to_owned());
+            return Err(TOO_LARGE.to_owned());
         }
         Ok(())
+    }
+
+    /// The most one change may add.
+    fn room(&self) -> usize {
+        MAX_FILE.saturating_sub(self.doc.text().len()).min(MAX_PASTE)
     }
 
     fn can_outline(&self) -> Result<(), String> {

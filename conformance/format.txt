@@ -1,0 +1,598 @@
+What the requests `format` and `replace all` do. A case is a file name and a title, the text before, and the text
+after, or a line that starts with `error:` and the message when nothing changes. A case with three texts replaces the
+first by the second and expects the third. `|` is the head of a selection and `^` its anchor. ␍ is a carriage return and
+␊ a line break at the end of the text. Every case is also undone, and formatted a second time without a change.
+
+=== a.json one item on each line, with the file's own step
+{"a":1,
+  "b":[true,
+ null], "c" : {}, "d": [ ]}
+---
+{
+  "a": 1,
+  "b": [
+    true,
+    null
+  ],
+  "c": {},
+  "d": []
+}
+
+=== a.json a list on one line stays there while it fits
+{
+    "a": [1,2 , "x"], "b": {"c":1,"d":[]},
+    "e": [[1], 2]
+}
+---
+{
+    "a": [1, 2, "x"],
+    "b": { "c": 1, "d": [] },
+    "e": [
+        [1],
+        2
+    ]
+}
+
+=== a.json up to a hundred columns with the comma
+{
+  "a": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 45],
+  "b": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 456]
+}
+---
+{
+  "a": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 45],
+  "b": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    456
+  ]
+}
+
+=== a.jsonc comments and last commas stay
+// head
+{ // open
+"a":1, // one
+/* two */ "b" :2,
+
+
+  /* own
+ line */
+"c": [1, 2,],
+"d" // why
+:3,
+// last
+}
+---
+// head
+{ // open
+  "a": 1, // one
+  /* two */ "b": 2,
+
+  /* own
+ line */
+  "c": [1, 2,],
+  "d" // why
+  : 3,
+  // last
+}
+
+=== a.json numbers and strings stay as they are written
+[1.0e+10,-0.50 , "\u00e9\/ a  b", 1E5]
+---
+[
+    1.0e+10,
+    -0.50,
+    "\u00e9\/ a  b",
+    1E5
+]
+
+=== a.json tabs stay tabs
+{
+	"a": {
+	"b": 1
+	}
+}
+---
+{
+	"a": {
+		"b": 1
+	}
+}
+
+=== a.json one empty line between items stays, not at the edges
+[
+
+  1,
+
+
+  2
+
+]
+---
+[
+  1,
+
+  2
+]
+
+=== a.json changed lines get the breaks most lines use, a last break stays
+{␍
+  "a": 1,␍
+"b": 2␍
+}␍
+␊
+---
+{␍
+  "a": 1,␍
+  "b": 2␍
+}␍␊
+
+=== a.json an error names the line and changes nothing
+{
+  "a": 1
+  "b": 2
+}
+---
+error: line 3: a comma or the closing bracket belongs here
+
+=== a.json an open bracket is named by its own line
+{
+  "a": [
+    1
+---
+error: line 2: the [ is not closed
+
+=== a.json words that are not JSON
+{ "a": True }
+---
+error: line 1: a value belongs here
+
+=== a.json numbers that are not JSON
+[1, 01]
+---
+error: line 1: a value belongs here
+
+=== a.json a string that does not end
+["a
+b"]
+---
+error: line 1: the string is not closed
+
+=== a.json text after the value
+{}
+{}
+---
+error: line 2: there is text after the end of the value
+
+=== a.json an empty file
+
+---
+error: line 1: there is no value
+
+=== a.jsonl lines of JSON have no formatter
+{"a":1}
+---
+error: there is no formatter for JSON Lines
+
+=== a.html HTML is not formatted
+<p>a
+---
+error: there is no formatter for HTML
+
+=== a.json cursors stay on their text
+{"a|b":1,^"c"|:[|2],"d":3
+  |  }
+---
+{
+    "a|b": 1,
+    ^"c"|: [|2],
+    "d": 3
+|}
+
+=== a.json a cursor after the last word of a line stays there
+[
+  1,  |  
+  | 2|
+]
+---
+[
+  1,|
+  |2|
+]
+
+=== a.xml every element on its own line, text as it is
+<?xml version="1.0"?><a><b>one  two </b><c/>
+    <d>
+ <e x = "1"   y='2  3' /></d></a >
+---
+<?xml version="1.0"?>
+<a>
+    <b>one  two </b>
+    <c/>
+    <d>
+        <e x="1" y='2  3' />
+    </d>
+</a>
+
+=== a.xml mixed content is left as it is, with all in it
+<a>
+<p>some <b> <i/>
+</b> text</p>
+</a>
+---
+<a>
+    <p>some <b> <i/>
+</b> text</p>
+</a>
+
+=== a.xml a blank between two elements on one line may be text
+<a>
+  <p><b>x</b> <i>y</i></p>
+    <q><b>x</b><i>y</i></q>
+</a>
+---
+<a>
+  <p><b>x</b> <i>y</i></p>
+  <q>
+    <b>x</b>
+    <i>y</i>
+  </q>
+</a>
+
+=== a.xml text late in an element keeps all of it
+<a>
+  <b>
+ <c/>
+      <d/>
+ late</b>
+</a>
+---
+<a>
+  <b>
+ <c/>
+      <d/>
+ late</b>
+</a>
+
+=== a.xml CDATA, blanks alone, and what asks for its blanks
+<a>
+  <b> </b>
+<c><![CDATA[ x
+ ]]></c>
+<d xml:space="preserve">
+ <e/>
+ </d>
+<x:pre>
+ <e/>
+ </x:pre>
+</a>
+---
+<a>
+  <b> </b>
+  <c><![CDATA[ x
+ ]]></c>
+  <d xml:space="preserve">
+ <e/>
+ </d>
+  <x:pre>
+ <e/>
+ </x:pre>
+</a>
+
+=== a.xml comments, a declaration and empty lines
+<!DOCTYPE a [ <!ENTITY x "a>b"> ]>
+<!-- head --><a>
+
+
+  <b/> <!-- same line -->
+      <!-- own
+ line -->
+
+
+  <c/>
+
+</a>
+---
+<!DOCTYPE a [ <!ENTITY x "a>b"> ]>
+<!-- head -->
+<a>
+  <b/> <!-- same line -->
+  <!-- own
+ line -->
+
+  <c/>
+</a>
+
+=== a.xml lines inside a tag move with it
+<a>
+      <b x="1"
+         y="2
+
+3"
+
+         z="4"
+      />
+</a>
+---
+<a>
+   <b x="1"
+      y="2
+
+3"
+      z="4"
+   />
+</a>
+
+=== a.xml lines inside a tag move with it, other steps
+<a>
+  <c>
+  <b x="1"
+     y="2"/>
+  </c>
+</a>
+---
+<a>
+  <c>
+    <b x="1"
+       y="2"/>
+  </c>
+</a>
+
+=== a.xml a wrong end tag
+<a>
+  <b>
+</a>
+---
+error: line 3: this does not close <b>
+
+=== a.xml an open element is named by its own line
+<a>
+  <b>
+---
+error: line 2: this element is not closed
+
+=== a.xml attributes need quotes
+<a b=1/>
+---
+error: line 1: the attribute's value is not in quotes
+
+=== a.xml an HTML page in XML is not formatted either
+<html><body/></html>
+---
+error: line 1: HTML is not formatted
+
+=== a.css statements on lines, blanks where they mean nothing
+@charset "utf-8";
+a{color:red;margin :0  auto}b , c>d{ }
+@media (min-width:1px){a :hover,b:hover{width:calc( 1px + 2px )}}
+---
+@charset "utf-8";
+a {
+    color: red;
+    margin: 0 auto
+}
+b, c > d {}
+@media (min-width:1px) {
+    a :hover, b:hover {
+        width: calc(1px + 2px)
+    }
+}
+
+=== a.css line breaks inside statements stay
+a,
+  b {
+  grid-template-areas:
+      "x  x"
+      "y y";
+  transition: a 1s,
+              b 2s;
+  background: image-set(
+  "a" 1x,
+      "b" 2x
+        );
+}
+---
+a,
+b {
+  grid-template-areas:
+    "x  x"
+    "y y";
+  transition: a 1s,
+    b 2s;
+  background: image-set(
+    "a" 1x,
+    "b" 2x
+  );
+}
+
+=== a.css custom properties, addresses and old filters are left as they are
+a{--x:  {a:b;  c}  ;--y:;--z: ;background:url( data:a;b,c//d  );filter:progid:X(a=1,b=2)}
+---
+a {
+    --x:  {a:b;  c}  ;
+    --y:;
+    --z: ;
+    background: url( data:a;b,c//d  );
+    filter: progid:X(a=1,b=2)
+}
+
+=== a.css comments
+/* head */
+a{/* open */
+color:red;/* same line */
+   /* own
+ line */
+
+
+/* before */ margin:0/* in */1px
+}
+---
+/* head */
+a { /* open */
+   color: red; /* same line */
+   /* own
+ line */
+
+   /* before */ margin: 0/* in */1px
+}
+
+=== a.scss nesting, line comments and maps
+$map:(a:1,b:(c:2)); // map
+.a{&:hover{color:red}
+  // own
+  &-b+.c{ @include x($y,$z){top:0} }
+  width:calc(#{$a+1} - 1px);
+  @if $a==1{b:c}
+  @else{d:e}
+  font:{family:x}
+  color: red // why
+  ;
+}
+---
+$map: (a:1, b:(c:2)); // map
+.a {
+  &:hover {
+    color: red
+  }
+  // own
+  &-b + .c {
+    @include x($y, $z) {
+      top: 0
+    }
+  }
+  width: calc(#{$a+1} - 1px);
+  @if $a==1 {
+    b: c
+  } @else {
+    d: e
+  }
+  font: {
+    family: x
+  }
+  color: red // why
+    ;
+}
+
+=== a.scss a blank after the last comma stays, and none is put there
+a{@include b($c ,$d, );@include b($c,$d,)}
+---
+a {
+    @include b($c, $d, );
+    @include b($c, $d,)
+}
+
+=== a.css two slashes are no comment in CSS
+a{b:c//d;e:f}
+---
+a {
+    b: c//d;
+    e: f
+}
+
+=== a.css an open block
+a {
+  b: c;
+---
+error: line 1: this block is not closed
+
+=== a.css a template is not CSS
+a { color: {{ x }}; }
+---
+error: line 1: a { without a selector before it
+
+=== a.css text that is no statement
+a {
+  color red;
+}
+---
+error: line 2: this is neither a property nor a rule
+
+=== a.css a closing bracket too many
+a {}
+}
+---
+error: line 2: this } closes nothing
+
+=== a.txt only lines that differ change, and keep the cursors
+one|
+two t^wo| two
+three
+f|our
+---
+zero
+one
+two  TWO two
+three
+f our;
+---
+zero
+one|
+two  |TWO two
+three
+f| our;
+
+=== a.txt lines that stay keep their breaks
+one␍
+two
+three␍
+four␍
+---
+one
+two
+3
+four
+5
+---
+one␍
+two
+3␍
+four␍
+5
+
+=== a.txt a last line break that was missing stays missing
+one
+two|
+---
+one
+2
+two
+␊
+---
+one
+2
+two|
+
+=== a.txt a last line break that was there may go
+one
+two|␊
+---
+one
+two
+---
+one
+two|
+
+=== a.txt lines go from the end
+one
+two
+th|ree
+---
+one
+---
+one|
+
+=== a.txt an empty text is filled
+|
+---
+one
+␊
+---
+one␊|
+
+=== a.txt a text is emptied
+one
+t|wo
+---
+
+---
+|

@@ -39,6 +39,8 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 19 lines | action `u8` (0 indent, 1 outdent, 2 toggle comment, 3 move up, 4 move down, 5 duplicate, 6 delete) | rows |
 | 20 scan | name, file name, content as a string | places |
 | 21 rescue | | content |
+| 22 format | | rows |
+| 23 replace all | text | rows |
 | 24 blocks | first line, line count | blocks |
 | 25 bracket | position | bracket |
 | 26 folds | | folds |
@@ -67,8 +69,8 @@ file. Its save number names no save.
 A host reads replies while it sends: the engine takes no more requests while an answer waits to be read.
 
 A position inside a character or a line break counts as the one before it. A reply holds at most 10,000 places. A file
-over 256 MiB does not open, one paste adds at most 64 MiB over all cursors, and `follow` and `outline` refuse a file
-over 32 MiB.
+over 256 MiB does not open, one paste adds at most 64 MiB over all cursors, and so do `format` and `replace all`.
+`follow` and `outline` refuse a file over 32 MiB.
 
 `scan` finds the uses of a name in a file that is not open; its document number means nothing. A use that declares the
 name has the kind of what it declares. To find all uses in a project, a host starts a second engine, so that typing
@@ -88,6 +90,12 @@ one. All of it is undone like other typing.
 `bracket` is meant for every move of the caret: it finds the bracket at the position, else the one just before it, and
 its partner, looking no further than about 32 KiB of colored lines. `folds` reads the whole text, so a host asks some
 time after typing stops.
+
+`format` lays out JSON, XML, CSS, SCSS and Less by the engine's own rules; other languages get an error, and so does a
+text that does not follow its language, with the line where it stops doing so. For a project's own formatter, a host
+saves the content, runs the formatter and sends the result as `replace all`. Both change only what differs, as one undo
+step, and leave the cursors on their text. New lines get the document's line break, and a text that did not end in one
+still does not.
 
 ### Regular expressions
 

@@ -50,6 +50,31 @@ its language. The state at a line's start says which comments, strings and code 
 line that starts as it did before. `advance` takes a number of lines, so a frontend spreads a large file over several
 frames; until a line is reached its tokens are a guess. The engine reads only as far as the rows a host shows.
 
+## Formatting
+
+`format/` holds one formatter per language. Each reads the text once where it is stored and asks for blanks to be
+changed; it has no way to change anything else. The step of an indent is the file's own. Line breaks inside a
+statement and one empty line between items stay.
+
+- JSON: every item gets a line. An array or object on one line that holds no filled one stays there up to 100 columns,
+  except the outermost. Comments and commas before a closing bracket are kept.
+- XML: every element gets a line. The content of an element is left as it is when it holds text, CDATA or no element,
+  when a blank without a line break stands between two elements, under `xml:space="preserve"`, and in `pre`,
+  `textarea`, `script`, `style`, `text` and `tspan`. Lines inside a tag move along with it.
+- CSS, SCSS, Less: every statement gets a line. Blanks come or go only around commas, brackets, a property's colon,
+  `{`, `;` and the marks between selectors. Custom properties, `url()` without quotes and `progid:` filters are left as
+  they are.
+
+A formatted text is formatted again without a change: when the step read from the file differs from the one its first
+indented line shows, a text that is right by the latter is left alone.
+
+`version.rs` compares another version of the text line by line, by Myers' method without a trace, and gives up past
+2,000 lines removed or added; then everything between the first and the last difference is replaced. Where only blanks
+differ, only those are stored. A cursor in a changed stretch is found again by the text around it. `packed.rs` holds
+the changes of both in one undo step, 12 bytes each besides their text, and makes those near each other in one edit.
+
+A pass over 1 MB takes 10 to 60 ms on a busy machine for either.
+
 ## Navigation
 
 `Outline::read` finds the declarations of a file from its tokens and brackets, or its indentation in Python. A
@@ -84,6 +109,11 @@ Compiled patterns, matches and folds are not kept either. A regular expression t
 about 1 MiB at its limits, plus a copy of the file when it matches line breaks. A replacement keeps the text from its
 first match to its last twice in undo when matches are close to each other.
 
+Formatting needs no copy of the file. It takes 12 bytes and the blanks for each place that changes, which stay as the
+undo step: nothing for a formatted file, half its size when every line changes. `replace all` holds the request and
+16 bytes per line while it compares, and keeps the blanks or lines that differ. As the last undo step is always kept, replacing a
+large file by an unrelated one keeps both until the next edit.
+
 ## Conformance
 
 `conformance/` holds the expected colors, declarations, Markdown blocks and results of edits as text, apart from the tests that read them. The tests of
@@ -109,6 +139,10 @@ implementation of the engine has to pass.
   block of code is sent whole when any line of it is asked for.
 - Shell here-documents are read as code, and `$'...'` ignores escaped quotes. Nix `''$` and `'''` are read as quotes.
 - JSX text is read as code.
+- Formatting checks brackets, quotes and tags, not all of a language: an unknown property or a repeated attribute passes.
+  JSON5's own syntax and JSON Lines are refused, as are XML files with several outermost elements.
+- Formatting does not join lines, wrap long ones or line up values, and leaves HTML alone.
+- XML elements that hold only elements are laid out even if a document type declares their blanks to matter.
 - Sigil words that are special in one place only, such as `send` and `body`, are colored as names.
 - A pattern has no lookaround, no references back and no names for groups. `\d` is 0 to 9.
 - Folds of YAML and Markdown do not follow brackets. Markdown headings underlined with `=` or `-` make no section.

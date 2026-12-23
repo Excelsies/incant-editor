@@ -3,6 +3,7 @@
 use crate::cluster;
 use crate::lines::Place;
 use crate::motion::Goals;
+use crate::packed::Packed;
 use crate::text::Text;
 use crate::typing::follow;
 use std::collections::VecDeque;
@@ -96,6 +97,8 @@ pub(crate) struct Change {
 struct Transaction {
     // Ascending and apart from each other.
     changes: Vec<Change>,
+    // Used in place of those for a change of the whole text.
+    packed: Packed,
     before: Vec<Selection>,
     after: Vec<Selection>,
 }
@@ -104,7 +107,8 @@ impl Transaction {
     /// The memory it takes, about.
     fn bytes(&self) -> usize {
         let text: usize = self.changes.iter().map(|c| c.removed.len() + c.inserted.len()).sum();
-        text + self.changes.len() * size_of::<Change>()
+        text + self.packed.bytes()
+            + self.changes.len() * size_of::<Change>()
             + (self.before.len() + self.after.len()) * size_of::<Selection>()
             + size_of::<Self>()
     }
@@ -419,7 +423,7 @@ impl Document {
         if changes.is_empty() {
             return Vec::new();
         }
-        let mut transaction = Transaction { changes, before, after: Vec::new() };
+        let mut transaction = Transaction { changes, packed: Packed::default(), before, after: Vec::new() };
         let lines = run(&mut self.text, &transaction, true);
         // Erasing what stands between a `\r` and a `\n` makes one break of them.
         for s in &mut self.selections {
@@ -472,6 +476,26 @@ impl Document {
             step.time_ms = now_ms;
             last.after.clone_from(&self.selections);
         }
+    }
+
+    /// Makes many changes as one undo step. `after` gives each selection its place in the new text.
+    pub(crate) fn change(
+        &mut self,
+        packed: Packed,
+        after: impl FnOnce(&Text) -> Vec<Selection>,
+        now_ms: u64,
+    ) -> Vec<LineEdit> {
+        if packed.is_empty() {
+            return Vec::new();
+        }
+        let before = self.selections.clone();
+        let mut transaction = Transaction { changes: Vec::new(), packed, before, after: Vec::new() };
+        let lines = run(&mut self.text, &transaction, true);
+        self.settle(after(&self.text), self.primary);
+        self.pairs.clear();
+        transaction.after.clone_from(&self.selections);
+        self.record(transaction, Kind::Other, now_ms);
+        lines
     }
 
     fn record(&mut self, transaction: Transaction, kind: Kind, now_ms: u64) {
@@ -548,6 +572,9 @@ impl Document {
 
 /// Applies a transaction, or takes it back, from its last change to its first so that offsets stay right.
 fn run(text: &mut Text, transaction: &Transaction, forward: bool) -> Vec<LineEdit> {
+    if !transaction.packed.is_empty() {
+        return transaction.packed.run(text, forward);
+    }
     let mut shift = 0isize;
     let mut places = Vec::with_capacity(transaction.changes.len());
     for change in &transaction.changes {
