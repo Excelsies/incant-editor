@@ -404,3 +404,18 @@ fn words_between(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_that_only_seem_equal_are_changes() {
+        // As if every line of one had the number of the line beside it.
+        let (old, new) = (Text::new("a\nb\nc\nd\n"), Text::new("a\nB\nd\n"));
+        let blocks = [Block { a: (2, 3), b: (2, 2) }];
+        let found = verified(&old, &new, &blocks, (4, 3), false);
+        assert_eq!(found, [Block { a: (1, 3), b: (1, 2) }]);
+        assert_eq!(verified(&old, &old, &[], (4, 4), false), []);
+    }
+}

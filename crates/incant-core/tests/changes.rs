@@ -115,6 +115,22 @@ fn texts_without_a_common_line_do_not_take_long() {
 }
 
 #[test]
+fn many_stretches_with_nothing_in_common_do_not_take_long() {
+    // Every stretch between two lines that both have is too different for the fewest changes to be found.
+    let line = |i: usize, version: usize| match i % 2500 {
+        0 => format!("kept {i}\n"),
+        n => format!("{}\n", n * 2 + version),
+    };
+    let text = |version: usize| (0..1_000_000).map(|i| line(i, version)).collect::<String>();
+    let (old, new) = (Text::new(&text(0)), Text::new(&text(1)));
+    let start = std::time::Instant::now();
+    let found = changes(&old, &new, false);
+    println!("{:?}", start.elapsed());
+    assert_eq!(found.len(), 400);
+    assert!(start.elapsed().as_millis() < 1500, "{:?}", start.elapsed());
+}
+
+#[test]
 fn changed_words_refuse_lines_that_are_not_there() {
     let text = Text::new("a\nb\n");
     let ask = |old: std::ops::Range<usize>, new| {
