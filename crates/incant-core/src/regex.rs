@@ -5,6 +5,8 @@ use crate::document::is_word;
 
 /// Instructions of a program, after repetitions are written out.
 pub const MAX_PROGRAM: usize = 4_000;
+/// Bytes of a pattern.
+pub const MAX_PATTERN: usize = 10_000;
 /// The highest count of a bounded repetition.
 pub const MAX_REPEAT: usize = 1_000;
 /// Groups whose text is kept, the whole match among them.
@@ -160,6 +162,9 @@ fn split(first: usize, second: usize, greedy: bool) -> Op {
 
 impl Pattern {
     pub fn new(text: &str, match_case: bool, whole_words: bool) -> Result<Self, PatternError> {
+        if text.len() > MAX_PATTERN {
+            return wrong(MAX_PATTERN, "the pattern is too large");
+        }
         let pattern =
             Self { ops: Vec::new(), sets: Vec::new(), fold: !match_case, groups: 0, crosses_lines: false, first: None };
         let mut parser = Parser { text, at: 0, pattern };
@@ -394,7 +399,7 @@ impl Parser<'_> {
     ) -> Result<(), PatternError> {
         let ops = &mut self.pattern.ops;
         let length = ops.len() - atom.start;
-        if atom.start + max.unwrap_or(min + 1) * (length + 2) > MAX_PROGRAM {
+        if atom.start + max.unwrap_or(min + 1) * (length + 1) >= MAX_PROGRAM {
             return wrong(at, "the pattern is too large");
         }
         let code = ops.split_off(atom.start);

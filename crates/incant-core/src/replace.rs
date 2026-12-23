@@ -1,22 +1,24 @@
 //! Finding by regular expression, and replacing.
 
-use crate::document::{Document, HISTORY_BYTES, Kind, LineEdit, Selection};
+use crate::document::{Document, Kind, LineEdit, Selection};
 use crate::regex::{GROUPS, Matcher, Pattern, PatternError, TooLong};
 use crate::search::Literal;
 use crate::text::Text;
 use std::ops::Range;
 
-/// Edits made for one replacement of everything, about; matches close to each other share one.
-const EDITS: usize = 256;
-/// Matches closer than this always share an edit.
+/// Matches closer than this share an edit, which takes less memory than one for each.
 const NEAR: usize = 64;
+/// Edits one replacement makes; past them, matches further apart share one.
+const MAX_EDITS: usize = 2_000;
+/// Bytes one replacement may put in.
+const MAX_ADDED: usize = 64 * 1024 * 1024;
 const EVERYTHING: Range<usize> = 0..usize::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplaceError {
     Pattern(PatternError),
     TooLong,
-    /// The new text would be more than undo can keep.
+    /// The new text would be more than one step may put in.
     TooLarge,
     NothingSelected,
 }
@@ -176,6 +178,22 @@ impl Places {
     }
 }
 
+/// Makes one edit of those that have at most `near` bytes between them.
+fn joined(text: &Text, edits: Vec<(Range<usize>, String)>, near: usize) -> Vec<(Range<usize>, String)> {
+    let mut out: Vec<(Range<usize>, String)> = Vec::new();
+    for (range, new) in edits {
+        match out.last_mut() {
+            Some((last, all)) if range.start - last.end <= near => {
+                all.push_str(&text.slice(last.end..range.start));
+                all.push_str(&new);
+                last.end = range.end;
+            }
+            _ => out.push((range, new)),
+        }
+    }
+    out
+}
+
 impl Document {
     /// Puts `with` in place of every match, everywhere or `inside` the selections, as one undo step. The selections
     /// stay on their text.
@@ -217,21 +235,24 @@ impl Document {
         let mut places = Places { old: old.collect(), new: Vec::new(), grown: 0, gone: 0 };
 
         let text = self.text();
-        let near = (text.len() / EDITS).max(NEAR);
-        let (mut edits, mut added): (Vec<(Range<usize>, String)>, usize) = (Vec::new(), 0);
+        let (mut edits, mut added, mut near): (Vec<(Range<usize>, String)>, _, _) = (Vec::new(), 0, NEAR);
         finder.all(text, &ranges, whole, |finder, part, start, found| {
             let range = start + found.start..start + found.end;
             match edits.last_mut() {
                 Some((last, new)) if range.start - last.end <= near => {
-                    let before = new.len();
                     match last.end.checked_sub(start) {
                         Some(from) => new.push_str(&part[from..found.start]),
                         None => new.push_str(&text.slice(last.end..range.start)),
                     }
-                    added += new.len() - before;
                     last.end = range.end;
                 }
-                _ => edits.push((range.clone(), String::new())),
+                _ => {
+                    while edits.len() >= MAX_EDITS {
+                        near *= 4;
+                        edits = joined(text, std::mem::take(&mut edits), near);
+                    }
+                    edits.push((range.clone(), String::new()));
+                }
             }
             let Some((_, new)) = edits.last_mut() else { return false };
             let before = new.len();
@@ -246,15 +267,17 @@ impl Document {
             }
             places.pass(range, new.len() - before);
             added += new.len() - before;
-            added <= HISTORY_BYTES
+            added <= MAX_ADDED
         })?;
-        if added > HISTORY_BYTES {
+        if added > MAX_ADDED {
             return Err(ReplaceError::TooLarge);
         }
         if edits.is_empty() {
             return Ok(Vec::new());
         }
         places.pass(usize::MAX..usize::MAX, 0);
+        // Undo keeps these.
+        edits.iter_mut().for_each(|(_, new)| new.shrink_to_fit());
         let after = selections.iter().zip(places.new.chunks_exact(2)).map(|(s, p)| {
             let backward = s.head < s.anchor;
             Selection { anchor: p[usize::from(backward)], head: p[usize::from(!backward)] }

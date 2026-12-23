@@ -42,6 +42,9 @@ impl Host {
     fn start() -> Self {
         let own = env!("CARGO_BIN_EXE_incant-engine").to_owned();
         let mut command = Command::new(std::env::var("INCANT_ENGINE").unwrap_or(own));
+        // As docs/protocol.md asks of a host.
+        let release = "glibc.malloc.mmap_threshold=131072:glibc.malloc.trim_threshold=131072:glibc.malloc.arena_max=1";
+        command.env("GLIBC_TUNABLES", release);
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let (input, output) = (child.stdin.take(), child.stdout.take().unwrap());
         Self { child, input, output }
@@ -296,4 +299,41 @@ fn bad_requests_change_nothing() {
     assert_eq!(error(28, &[&text("e"), &[0], &text("a"), &[2]]), "no such scope");
     assert_eq!(error(28, &[&text("e"), &[0], &text("a")]), "the request ends early");
     assert_eq!(host.saved(1), "text");
+}
+
+/// KiB the engine takes at the moment (`VmRSS`), or the most since `clear_refs` was written (`VmHWM`).
+#[cfg(target_os = "linux")]
+fn memory(host: &Host, which: &str) -> usize {
+    let status = std::fs::read_to_string(format!("/proc/{}/status", host.child.id())).unwrap();
+    let line = status.lines().find(|l| l.starts_with(which)).unwrap();
+    line.split_whitespace().nth(1).unwrap().parse().unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn requests_take_little_memory_and_keep_none() {
+    let mut host = Host::start();
+    let block = "  int size(Foo foo) {\n    return foo.count(1);\n  }\n";
+    let content = format!("class A {{\n{}}}\n", block.repeat(1_200_000 / block.len()));
+    host.open(1, "A.java", &content);
+    host.ask(3, 1, &[&number(0), &number(60)]);
+    let mut run = |name: &str, most: usize, kept: usize, operation: u8, fields: &[&[u8]]| {
+        let before = memory(&host, "VmRSS");
+        std::fs::write(format!("/proc/{}/clear_refs", host.child.id()), "5").unwrap();
+        assert_ne!(host.ask(operation, 1, fields).byte(), 0, "{name}");
+        // A reply is freed after it is sent; the next answer comes later than that.
+        host.ask(3, 1, &[&number(0), &number(60)]);
+        let (peak, after) = (memory(&host, "VmHWM") - before, memory(&host, "VmRSS").saturating_sub(before));
+        println!("1.2 MB, {name}: {peak} KiB at most, {after} KiB stay");
+        assert!(peak < most && after < kept, "{name}: {peak} KiB at most, {after} KiB stay");
+    };
+    // The first request of a kind also loads its part of the program.
+    run("bracket", 512, 256, 25, &[&number(8)]);
+    run("folds", 1500, 256, 26, &[]);
+    run("find", 1500, 256, 18, &[&text(r"\w+\(\w+ \w+\)"), &[4]]);
+    run("find with a large program", 2500, 256, 18, &[&text(r"(\w{1,900}|\d{1,900})!"), &[4]]);
+    run("find over line breaks", 3000, 256, 18, &[&text(r"\}\n\}"), &[4]]);
+    run("a pair", 256, 256, 27, &[&text("(")]);
+    // Undo keeps what a replacement took out and put in.
+    run("replace", 9000, 3500, 28, &[&text(r"(\w+)\.(\w+)"), &[4], &text("$2.$1"), &[0]]);
 }

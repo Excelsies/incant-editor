@@ -29,6 +29,17 @@ Edits return `LineEdit`s, which the highlighter follows.
 text, and `search.rs` finds text. The step of an indent is read from the file's first 2,000 lines. The caret is the
 head of the selection that moved last.
 
+`typing.rs` does what one key does. To see whether a cursor is in a string it puts a mark there and colors the line. The
+document remembers the partners typing added until the cursor leaves them. `replace.rs` finds and replaces by regular
+expression; matches close to each other become one edit, which takes less memory than many.
+
+`regex.rs` turns a pattern into a program of at most 4,000 instructions and follows all ways to match side by side, so
+the time is at most the text times the program. A search that takes more than 50 million steps and 16 for each byte
+of the file ends with an error.
+
+`brackets.rs` finds partners line by line, and colors only lines that hold the bracket. `folds.rs` reads the folds in
+one pass with the colors, without keeping either.
+
 ## Syntax
 
 A `Language` is a table: comments, quotes, words and a few switches. One lexer reads all code. `documents.rs` reads
@@ -56,6 +67,10 @@ An open file takes its own size plus about 1 MiB for the program and 13 bytes pe
 again on request is kept: an outline is read anew each time, and takes about five times the file while it is read.
 Opening takes twice the file for a moment, as the request holds it too.
 
+Compiled patterns, matches and folds are not kept either. A regular expression takes a few KiB while it runs and
+about 1 MiB at its limits, plus a copy of the file when it matches line breaks. A replacement keeps the text from its
+first match to its last twice in undo when matches are close to each other.
+
 ## Conformance
 
 `conformance/` holds the expected colors, declarations and results of edits as text, apart from the tests that read them. The tests of
@@ -72,4 +87,9 @@ implementation of the engine has to pass.
 - Shell here-documents are read as code, and `$'...'` ignores escaped quotes. Nix `''$` and `'''` are read as quotes.
 - JSX text is read as code.
 - Sigil words that are special in one place only, such as `send` and `body`, are colored as names.
+- A pattern has no lookaround, no references back and no names for groups. `\d` is 0 to 9.
+- Folds of YAML and Markdown do not follow brackets. Markdown headings underlined with `=` or `-` make no section.
+- In the code blocks of Markdown and the scripts of HTML, quotes get partners by the rules of the document around them.
+- A key gets no partner past the first 20,000 bytes of a line, and none at cursors after the first 40 KiB of lines read.
+- A line break indents after brackets only, not after the colon of Python or YAML.
 - A character is a letter with its marks, a flag or a joined emoji; Indic conjuncts count as several.

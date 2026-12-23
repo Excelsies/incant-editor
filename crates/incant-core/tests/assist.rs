@@ -372,6 +372,23 @@ fn folds_are_apart_or_inside_each_other() {
     }
 }
 
+#[test]
+fn many_replacements_come_out_as_in_a_plain_string() {
+    for (gap, count) in [(3, 30_000), (100, 9_000), (300, 6_000), (5_000, 300)] {
+        let source = format!("word{}\n", "-".repeat(gap)).repeat(count);
+        let mut doc = Document::open(source.as_bytes()).unwrap();
+        let at = source.len() / 2 / (gap + 5) * (gap + 5);
+        doc.select(&[Selection { anchor: at, head: at + 4 }]);
+        let search = Search { pattern: "w(or)d", match_case: true, whole_words: false, regex: true };
+        doc.replace_matches(search, "$1$1\n!", false, 0).unwrap();
+        assert!(written(&doc) == source.replace("word", "oror\n!"), "{gap} apart");
+        let before = at / (gap + 5) * 2;
+        assert_eq!(doc.selections(), [Selection { anchor: at + before, head: at + before + 6 }]);
+        doc.undo();
+        assert!(written(&doc) == source, "{gap} apart, undone");
+    }
+}
+
 /// Nothing here may take long or fill the stack.
 #[test]
 fn hostile_input_is_survived() {

@@ -107,7 +107,8 @@ impl Transaction {
         for (own, new) in self.changes.iter().zip(&next.changes) {
             // Where the new change is in the text before this transaction, past what this one inserted.
             let at = new.at.wrapping_add_signed(-shift);
-            let types = new.removed.is_empty() && at == own.at + own.inserted.len();
+            // Between a bracket and its partner typing goes on inside of what was inserted.
+            let types = new.removed.is_empty() && at >= own.at && at - own.at <= own.inserted.len();
             let erases = own.inserted.is_empty()
                 && new.inserted.is_empty()
                 && (at == own.at || at + new.removed.len() == own.at);
@@ -118,7 +119,9 @@ impl Transaction {
             shift += own.inserted.len() as isize - own.removed.len() as isize;
         }
         for ((own, new), at) in self.changes.iter_mut().zip(&next.changes).zip(places) {
-            own.inserted.push_str(&new.inserted);
+            if new.removed.is_empty() {
+                own.inserted.insert_str(at - own.at, &new.inserted);
+            }
             if at < own.at {
                 own.removed.insert_str(0, &new.removed);
                 own.at = at;
