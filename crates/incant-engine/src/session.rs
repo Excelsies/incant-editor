@@ -27,8 +27,6 @@ struct Open {
     // The rows last sent held guessed colors.
     guessed: bool,
     saves: Vec<StateId>,
-    // The outline of the text as it stands.
-    outline: Option<Outline>,
     broken: bool,
 }
 
@@ -207,30 +205,22 @@ impl Session {
         let mut frame = Frame::new(request, 1);
         frame.text(highlighter.language().name);
         frame.byte(u8::from(doc.line_break() == "\r\n"));
-        let open = Open {
-            doc,
-            highlighter,
-            first: 0,
-            count: 0,
-            guessed: false,
-            saves: Vec::new(),
-            outline: None,
-            broken: false,
-        };
+        let open = Open { doc, highlighter, first: 0, count: 0, guessed: false, saves: Vec::new(), broken: false };
         self.documents.insert(number, open);
         Ok(frame)
     }
 
-    /// Reads on in one document that has unread lines. Gives the rows to send again when guessed colors became known,
+    /// Reads on in one document that shows lines with guessed colors. Gives the rows to send again when guessed colors became known,
     /// and whether there is more to read.
     pub fn read_on(&mut self) -> (Option<Frame>, bool) {
-        let unread = |o: &Open| !o.broken && !o.highlighter.is_known(o.doc.text().line_count() - 1);
+        let unread = |o: &Open| !o.broken && o.guessed;
         let Some((&number, open)) = self.documents.iter_mut().find(|(_, o)| unread(o)) else { return (None, false) };
         let read = catch_unwind(AssertUnwindSafe(|| open.highlighter.advance(open.doc.text(), SLICE)));
         open.broken = read.is_err();
         let last = (open.first + open.count).min(open.doc.text().line_count());
         let known = open.guessed && !open.broken && open.highlighter.is_known(last.saturating_sub(1));
-        (known.then(|| open.rows(0, number)), true)
+        let rows = known.then(|| open.rows(0, number));
+        (rows, true)
     }
 }
 
@@ -273,13 +263,15 @@ impl Open {
             return;
         }
         edits.into_iter().for_each(|edit| self.highlighter.edited(edit));
-        self.outline = None;
-        // Usually enough to know the rows in view again.
-        self.highlighter.advance(self.doc.text(), SLICE);
     }
 
     fn rows(&mut self, request: usize, number: usize) -> Frame {
         let text = self.doc.text();
+        let end = (self.first + self.count).min(text.line_count());
+        if end > 0 && !self.highlighter.is_known(end - 1) {
+            // Usually enough to know them all, so that they are sent and drawn once.
+            self.highlighter.advance(text, SLICE);
+        }
         let mut frame = Frame::new(request, 2);
         frame.number(number);
         frame.number(text.line_count());
@@ -323,27 +315,30 @@ impl Open {
         frame
     }
 
-    fn outline(&mut self) -> &Outline {
-        while !self.highlighter.advance(self.doc.text(), usize::MAX) {}
-        self.outline.get_or_insert_with(|| Outline::read(self.doc.text(), &self.highlighter))
+    /// Reads the outline, which is not kept: it takes more memory than the text.
+    fn outline(&mut self) -> Outline {
+        self.highlighter.advance(self.doc.text(), usize::MAX);
+        Outline::read(self.doc.text(), &self.highlighter)
     }
 
     fn places(&mut self, request: usize, at: usize, follow: bool) -> Result<Frame, String> {
         if at > self.doc.text().len() {
             return Err("no such position".to_owned());
         }
-        self.outline();
+        self.highlighter.advance(self.doc.text(), usize::MAX);
         let text = self.doc.text();
-        let outline = self.outline.as_ref().ok_or("no outline")?;
         let name = name_at(text, &self.highlighter, text.clamp(at)).ok_or("there is no name here")?;
-        let found = if follow { outline.definitions(text, &name) } else { Vec::new() };
+        let mut found = Vec::new();
+        if follow {
+            let outline = Outline::read(text, &self.highlighter);
+            found.extend(outline.definitions(text, &name).into_iter().map(|i| outline.symbols()[i].clone()));
+        }
         let mut frame = Frame::new(request, 3);
-        let itself = found.iter().any(|&i| outline.symbols()[i].start == name.start);
+        let itself = found.iter().any(|s| s.start == name.start);
         if !found.is_empty() && !itself {
             frame.byte(0);
             frame.text(&text.slice(name));
-            let symbols = found.into_iter().map(|i| &outline.symbols()[i]);
-            self.write_places(&mut frame, symbols.map(symbol_place).collect());
+            self.write_places(&mut frame, found.iter().map(symbol_place).collect());
             return Ok(frame);
         }
         let name = text.slice(name);
@@ -355,11 +350,11 @@ impl Open {
     }
 
     fn whole_outline(&mut self, request: usize) -> Frame {
-        self.outline();
+        let outline = self.outline();
         let mut frame = Frame::new(request, 3);
         frame.byte(2);
         frame.text("");
-        let symbols = self.outline.as_ref().map_or(&[][..], Outline::symbols);
+        let symbols = outline.symbols();
         let shown = |kind| !matches!(kind, SymbolKind::Parameter | SymbolKind::Import);
         self.write_places(&mut frame, symbols.iter().filter(|s| shown(s.kind)).map(symbol_place).collect());
         frame

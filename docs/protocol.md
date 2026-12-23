@@ -3,6 +3,11 @@
 A host starts `incant-engine` and talks to it over standard input and output. The engine opens no files, so what it
 may read stays the host's decision. It ends when its input closes.
 
+To keep memory low, a host starts the engine when the first document opens, ends it when the last one closes, and sets
+this in its environment, so that memory goes back to the system as soon as a request is done with it:
+
+    GLIBC_TUNABLES=glibc.malloc.mmap_threshold=131072:glibc.malloc.trim_threshold=131072:glibc.malloc.arena_max=1
+
 A frame is its length, then that many bytes. Numbers are 32-bit little-endian unless marked `u8`. A string is its
 length in bytes, then UTF-8. A list is its count, then its items. Positions are byte offsets in the text after any
 byte order mark; lines count from 0.

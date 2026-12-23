@@ -56,17 +56,18 @@ struct Scope {
 pub struct Outline {
     language: &'static Language,
     symbols: Vec<Symbol>,
-    names: Vec<String>,
     scopes: Vec<Scope>,
 }
 
-/// A token of the file with its text; comments and strings are left out.
+/// A token of the file; comments and strings are left out. There are millions of them in a large file, so it is small:
+/// a file is under 4 GiB, as its size on the wire is.
+#[derive(Clone, Copy)]
 struct Word {
-    start: usize,
-    end: usize,
-    line: usize,
+    start: u32,
+    end: u32,
     kind: Kind,
-    text: String,
+    /// Whether it is the first of its line.
+    first: bool,
 }
 
 fn read_words(text: &Text, highlighter: &Highlighter) -> Vec<Word> {
@@ -76,11 +77,11 @@ fn read_words(text: &Text, highlighter: &Highlighter) -> Vec<Word> {
     for number in 0..text.line_count() {
         lines.next_into(&mut line);
         highlighter.tokens(number, &line, &mut tokens);
+        let mut first = true;
         for t in &tokens {
             if !matches!(t.kind, Kind::Comment | Kind::String | Kind::Escape | Kind::Number) {
-                let (from, to) = (t.start as usize, t.end as usize);
-                let word = line[from..to].to_owned();
-                words.push(Word { start: start + from, end: start + to, line: number, kind: t.kind, text: word });
+                words.push(Word { start: start as u32 + t.start, end: start as u32 + t.end, kind: t.kind, first });
+                first = false;
             }
         }
         start = lines.offset();
@@ -107,6 +108,8 @@ fn declares(word: &str) -> Option<SymbolKind> {
 }
 
 struct Reader<'a> {
+    // The whole text in one piece.
+    all: &'a str,
     words: &'a [Word],
     language: &'static Language,
     symbols: Vec<Symbol>,
@@ -124,7 +127,9 @@ impl Outline {
         let none = highlighter.language().shape == Shape::None;
         let words = if none { Vec::new() } else { read_words(text, highlighter) };
         let file = Scope { start: 0, end: text.len(), parent: 0, kind: ScopeKind::File, indent: 0 };
+        let all = if none { String::new() } else { text.slice(0..text.len()) };
         let mut reader = Reader {
+            all: &all,
             words: &words,
             language: highlighter.language(),
             symbols: Vec::new(),
@@ -137,8 +142,8 @@ impl Outline {
         let mut symbols = reader.symbols;
         symbols.sort_by_key(|s| s.start);
         symbols.dedup_by_key(|s| s.start);
-        let names = symbols.iter().map(|s| text.slice(s.start..s.end)).collect();
-        Self { language: highlighter.language(), symbols, names, scopes: reader.scopes }
+        symbols.iter_mut().for_each(|s| s.line = text.line_of(s.start));
+        Self { language: highlighter.language(), symbols, scopes: reader.scopes }
     }
 
     /// In the order they appear.
@@ -146,15 +151,12 @@ impl Outline {
         &self.symbols
     }
 
-    pub fn name(&self, symbol: usize) -> &str {
-        &self.names[symbol]
-    }
-
     /// The declarations the name at `word` may refer to, as indexes into [`Self::symbols`]: the nearest one around it,
     /// or every member of that name after a dot. Empty when this file does not declare it.
     pub fn definitions(&self, text: &Text, word: &Range<usize>) -> Vec<usize> {
         let name = text.slice(word.clone());
-        let matching: Vec<usize> = (0..self.symbols.len()).filter(|&i| self.names[i] == name).collect();
+        let named = |s: &Symbol| s.end - s.start == name.len() && text.slice(s.start..s.end) == name;
+        let matching: Vec<usize> = (0..self.symbols.len()).filter(|&i| named(&self.symbols[i])).collect();
         if let Some(own) = matching.iter().find(|&&i| self.symbols[i].start == word.start) {
             return vec![*own];
         }
@@ -258,8 +260,21 @@ pub fn uses(text: &Text, highlighter: &Highlighter, name: &str) -> Vec<Use> {
 }
 
 impl Reader<'_> {
+    /// The text of a word; empty when there is none.
+    fn text(&self, at: usize) -> &str {
+        self.words.get(at).map_or("", |w| &self.all[w.start as usize..w.end as usize])
+    }
+
+    fn start(&self, at: usize) -> usize {
+        self.words[at].start as usize
+    }
+
+    fn end(&self, at: usize) -> usize {
+        self.words[at].end as usize
+    }
+
     fn is(&self, at: usize, text: &str) -> bool {
-        self.words.get(at).is_some_and(|w| w.text == text)
+        at < self.words.len() && self.text(at) == text
     }
 
     fn is_name(&self, at: usize) -> bool {
@@ -271,7 +286,7 @@ impl Reader<'_> {
     }
 
     fn keyword(&self, at: usize) -> Option<&str> {
-        self.words.get(at).filter(|w| w.kind == Kind::Keyword).map(|w| w.text.as_str())
+        self.words.get(at).filter(|w| w.kind == Kind::Keyword).map(|_| self.text(at))
     }
 
     fn scope(&self) -> usize {
@@ -291,17 +306,16 @@ impl Reader<'_> {
     }
 
     fn starts_line(&self, at: usize) -> bool {
-        at == 0 || self.words[at - 1].line != self.words[at].line
+        self.words[at].first
     }
 
     fn add(&mut self, at: usize, kind: SymbolKind, scope: usize) {
-        let w = &self.words[at];
         let depth = self
             .open
             .iter()
             .filter(|(s, _)| !matches!(self.scopes[*s].kind, ScopeKind::File | ScopeKind::Block))
             .count();
-        self.symbols.push(Symbol { start: w.start, end: w.end, line: w.line, kind, depth, scope });
+        self.symbols.push(Symbol { start: self.start(at), end: self.end(at), line: 0, kind, depth, scope });
     }
 
     /// A value declared in the current scope: a member of a type, or a variable.
@@ -321,8 +335,8 @@ impl Reader<'_> {
     /// Declares something with a body, which starts at the next brace or is what is indented below.
     fn add_owner(&mut self, at: usize, kind: SymbolKind, body: ScopeKind, indent: usize) {
         self.add(at, kind, self.scope());
-        self.end_pending(self.words[at].start);
-        let (start, parent) = (self.words[at].start, self.scope());
+        self.end_pending(self.start(at));
+        let (start, parent) = (self.start(at), self.scope());
         self.scopes.push(Scope { start, end: usize::MAX, parent, kind: body, indent });
         let scope = self.scopes.len() - 1;
         if self.language.shape == Shape::Indented {
@@ -359,7 +373,8 @@ impl Reader<'_> {
     }
 
     fn leave_indented(&mut self, text: &Text, at: usize) {
-        let (start, line) = (self.words[at].start, self.words[at].line);
+        let start = self.start(at);
+        let line = text.line_of(start);
         let indent = start - text.line_start(line);
         while self.open.len() > 1 && self.scopes[self.scope()].indent >= indent {
             let scope = self.scope();
@@ -369,9 +384,8 @@ impl Reader<'_> {
     }
 
     fn bracket(&mut self, at: usize) {
-        let word = &self.words[at];
-        let (start, end) = (word.start, word.end);
-        match word.text.as_str() {
+        let (start, end) = (self.start(at), self.end(at));
+        match self.text(at) {
             "(" | "[" => self.brackets += 1,
             ")" | "]" => self.brackets = self.brackets.saturating_sub(1),
             "{" if self.language.shape != Shape::Indented => {
@@ -401,9 +415,9 @@ impl Reader<'_> {
     }
 
     fn word(&mut self, text: &Text, at: usize) {
-        let word = &self.words[at];
+        let word = self.words[at];
         if word.kind == Kind::Keyword {
-            match word.text.to_ascii_lowercase().as_str() {
+            match self.text(at).to_ascii_lowercase().as_str() {
                 "import" | "use" | "using" | "invoke" => self.import(at),
                 "create" if self.language.shape == Shape::Create => self.create(at),
                 keyword => {
@@ -429,7 +443,7 @@ impl Reader<'_> {
             Shape::Indented => self.assignment(at),
             Shape::Create | Shape::None => {}
         }
-        let first = matches!(self.words.get(at.wrapping_sub(1)).map(|w| w.text.as_str()), Some("{" | "," | ";"));
+        let first = at > 0 && matches!(self.text(at - 1), "{" | "," | ";");
         let ends = [",", "}", "(", "=", ";", "{"].iter().any(|t| self.is(at + 1, t));
         if self.scope_kind() == ScopeKind::Enum && self.at_bracket_depth() && first && ends {
             self.add(at, SymbolKind::Member, self.scope());
@@ -438,7 +452,7 @@ impl Reader<'_> {
 
     /// Whether the two marks of `mark` start at `at`.
     fn is_mark(&self, at: usize, mark: &str) -> bool {
-        self.is(at, &mark[..1]) && self.is(at + 1, &mark[1..]) && self.words[at].end == self.words[at + 1].start
+        self.is(at, &mark[..1]) && self.is(at + 1, &mark[1..]) && self.end(at) == self.start(at + 1)
     }
 
     /// The index after the bracket that closes the one at `at`.
@@ -467,7 +481,7 @@ impl Reader<'_> {
                     let receiver = (at + 1..end).find(|&i| self.is_plain(i));
                     self.function(text, keyword, end);
                     if let (Some(receiver), Some((scope, _))) = (receiver, self.pending) {
-                        self.scopes[scope].start = self.words[receiver].start;
+                        self.scopes[scope].start = self.start(receiver);
                         self.add(receiver, SymbolKind::Parameter, scope);
                     }
                     return;
@@ -522,7 +536,7 @@ impl Reader<'_> {
     }
 
     fn indent(&self, text: &Text, at: usize) -> usize {
-        let line = self.words[at].line;
+        let line = text.line_of(self.start(at));
         let body = text.line(line);
         body.len() - body.trim_start().len()
     }
@@ -533,8 +547,8 @@ impl Reader<'_> {
         if named {
             self.add_owner(name, SymbolKind::Function, ScopeKind::Function, self.indent(text, keyword));
         } else if self.is(name, "(") && self.language.shape == Shape::Named {
-            self.end_pending(self.words[name].start);
-            let (start, parent) = (self.words[name].start, self.scope());
+            self.end_pending(self.start(name));
+            let (start, parent) = (self.start(name), self.scope());
             self.scopes.push(Scope { start, end: usize::MAX, parent, kind: ScopeKind::Function, indent: 0 });
             self.pending = Some((self.scopes.len() - 1, self.brackets));
         } else {
@@ -561,9 +575,9 @@ impl Reader<'_> {
         let type_first = self.language.shape == Shape::TypeFirst;
         let (mut depth, mut found) = (0usize, None);
         for at in open + 1..=end.min(self.words.len() - 1) {
-            let word = &self.words[at];
-            let done = at == end || (depth == 0 && word.text == ",");
-            match word.text.as_str() {
+            let word = self.text(at);
+            let done = at == end || (depth == 0 && word == ",");
+            match word {
                 "(" | "[" | "{" | "<" => depth += 1,
                 ")" | "]" | "}" | ">" => depth = depth.saturating_sub(1),
                 _ => {}
@@ -572,13 +586,13 @@ impl Reader<'_> {
                 if let Some(at) = found.take() {
                     self.add(at, SymbolKind::Parameter, scope);
                 }
-            } else if depth == 0 && self.is_plain(at) && word.text != "_" {
+            } else if depth == 0 && self.is_plain(at) && word != "_" {
                 let value = (open + 1..at)
                     .rev()
                     .take_while(|&i| !self.is(i, ","))
                     .any(|i| self.is(i, "=") || (!type_first && self.is(i, ":")));
                 // The name is last after a type, and first before one. PHP writes `Type $name`.
-                if !value && (found.is_none() || type_first || word.text.starts_with('$')) {
+                if !value && (found.is_none() || type_first || word.starts_with('$')) {
                     found = Some(at);
                 }
             }
@@ -615,15 +629,12 @@ impl Reader<'_> {
             return;
         }
         for i in at..self.words.len().min(at + 60) {
-            let next = self.words.get(i + 1).map_or("", |w| w.text.as_str());
-            if matches!(self.words[i].text.as_str(), "=" | "in" | "of" | "∈" | ";") {
+            let next = self.text(i + 1);
+            if matches!(self.text(i), "=" | "in" | "of" | "∈" | ";") {
                 break;
             }
             let ends = matches!(next, "," | ")" | "}" | "]" | "=" | "in" | "of" | "∈" | "|");
-            if self.is_plain(i)
-                && self.words[i].text != "_"
-                && (ends || (next == ":" && self.language.name == "Kotlin"))
-            {
+            if self.is_plain(i) && self.text(i) != "_" && (ends || (next == ":" && self.language.name == "Kotlin")) {
                 self.add_value(i);
             }
         }
@@ -632,17 +643,17 @@ impl Reader<'_> {
     fn import(&mut self, keyword: usize) {
         let mut depth = 0usize;
         for at in keyword + 1..self.words.len() {
-            let word = &self.words[at];
-            if word.text == ";" || (depth == 0 && word.line != self.words[at - 1].line) {
+            let word = self.words[at];
+            if self.is(at, ";") || (depth == 0 && word.first) {
                 return;
             }
-            match word.text.as_str() {
+            match self.text(at) {
                 "{" | "(" => depth += 1,
                 "}" | ")" => depth = depth.saturating_sub(1),
                 _ => {}
             }
             let last = self.words.get(at + 1).is_none_or(|next| {
-                matches!(next.text.as_str(), "," | "}" | ")" | ";" | "from") || (depth == 0 && next.line != word.line)
+                matches!(self.text(at + 1), "," | "}" | ")" | ";" | "from") || (depth == 0 && next.first)
             });
             if is_name(word.kind) && last {
                 self.add(at, SymbolKind::Import, self.scope());
@@ -652,7 +663,7 @@ impl Reader<'_> {
 
     fn create(&mut self, keyword: usize) {
         let what = ["table", "view", "function", "procedure", "type", "trigger", "index", "sequence", "package"];
-        let same = |at: usize, word: &str| self.words.get(at).is_some_and(|w| w.text.eq_ignore_ascii_case(word));
+        let same = |at: usize, word: &str| self.text(at).eq_ignore_ascii_case(word);
         let Some(kind) = (keyword + 1..keyword + 6).find(|&i| what.iter().any(|w| same(i, w))) else { return };
         let mut name = kind + 1;
         while ["if", "not", "exists", "body", "concurrently"].iter().any(|w| same(name, w)) {
@@ -687,7 +698,7 @@ impl Reader<'_> {
             }
         }
         for at in first..=last {
-            let next = self.words.get(at + 1).map_or("", |w| w.text.as_str());
+            let next = self.text(at + 1);
             let typed = next == ":" || next == "?";
             if self.is_plain(at) && (at == last || typed || matches!(next, "," | ")" | "=" | "}")) {
                 let after_colon = at > 0 && self.is(at - 1, ":") && self.language.name == "TypeScript";
@@ -703,7 +714,7 @@ impl Reader<'_> {
         let Some(before) = at.checked_sub(1) else { return };
         let called = self.is(at + 1, "(");
         let in_code = matches!(self.scope_kind(), ScopeKind::Function | ScopeKind::Block);
-        let own = self.in_type() && self.owner_name() == Some(self.words[at].text.as_str());
+        let own = self.in_type() && self.owner_name() == Some(self.text(at));
         let after_scope = before > 0 && self.is(before, ":") && self.is(before - 1, ":");
         let constructs = own && !self.is(before, ".") && self.keyword(before) != Some("new");
         if called && !in_code && self.at_bracket_depth() && (constructs || after_scope) {
@@ -737,37 +748,33 @@ impl Reader<'_> {
 
     fn owner_name(&self) -> Option<&str> {
         let start = self.scopes[self.scope()].start;
-        self.words.binary_search_by_key(&start, |w| w.start).ok().map(|i| self.words[i].text.as_str())
+        self.words.binary_search_by_key(&start, |w| w.start as usize).ok().map(|i| self.text(i))
     }
 
     /// Whether a type may end at `at`: `Foo`, `int`, `List<Foo>`, `int[]`, `Foo*`.
     fn is_type_end(&self, at: usize) -> bool {
-        let previous = |step: usize| at.checked_sub(step).map(|i| &self.words[i]);
-        let typed = |w: &Word| matches!(w.kind, Kind::Type | Kind::Constant);
-        let word = &self.words[at];
-        match word.text.as_str() {
-            ">" => previous(1).is_some_and(|w| typed(w) || matches!(w.text.as_str(), ">" | "?" | "]" | "*")),
-            "]" => previous(1).is_some_and(|w| w.text == "["),
-            "?" => previous(1).is_some_and(typed),
-            "*" | "&" => {
-                previous(1).is_some_and(|w| typed(w) || matches!(w.text.as_str(), "*" | "&" | ">"))
-                    || self.starts_statement(at)
-            }
-            _ => is_name(word.kind) && !matches!(word.text.as_str(), "null" | "true" | "false" | "NULL" | "nullptr"),
+        let before = if at > 0 { self.text(at - 1) } else { "" };
+        let typed = at > 0 && matches!(self.words[at - 1].kind, Kind::Type | Kind::Constant);
+        match self.text(at) {
+            ">" => typed || matches!(before, ">" | "?" | "]" | "*"),
+            "]" => before == "[",
+            "?" => typed,
+            "*" | "&" => typed || matches!(before, "*" | "&" | ">") || self.starts_statement(at),
+            word => is_name(self.words[at].kind) && !matches!(word, "null" | "true" | "false" | "NULL" | "nullptr"),
         }
     }
 
     /// `point *p` at the start of a statement or parameter declares; `a * b` elsewhere multiplies.
     fn starts_statement(&self, mark: usize) -> bool {
         let Some(name) = mark.checked_sub(1) else { return false };
-        let before = name.checked_sub(1).map_or(";", |i| self.words[i].text.as_str());
+        let before = name.checked_sub(1).map_or(";", |i| self.text(i));
         is_name(self.words[name].kind) && matches!(before, ";" | "{" | "}" | "const" | "struct" | "static" | "enum")
     }
 
     /// `name(...) {` and `name: Type` inside a type, `name := value`, and shell's `name()` and `name=value`.
     fn member_or_assignment(&mut self, at: usize) {
         let first = self.starts_line(at);
-        let before = at.checked_sub(1).map_or("", |i| self.words[i].text.as_str());
+        let before = at.checked_sub(1).map_or("", |i| self.text(i));
         if self.in_type() && self.at_bracket_depth() {
             let (called, generic) = (self.is(at + 1, "("), self.is(at + 1, "<"));
             let script = matches!(self.language.name, "JavaScript" | "TypeScript");
@@ -805,7 +812,7 @@ impl Reader<'_> {
         if self.language.name == "Shell" && first {
             if self.is(at + 1, "(") && self.is(at + 2, ")") {
                 self.add_owner(at, SymbolKind::Function, ScopeKind::Function, 0);
-            } else if self.is(at + 1, "=") && self.words[at + 1].start == self.words[at].end {
+            } else if self.is(at + 1, "=") && self.start(at + 1) == self.end(at) {
                 self.add(at, SymbolKind::Variable, 0);
             }
         }
@@ -818,14 +825,14 @@ impl Reader<'_> {
     fn assignment(&mut self, at: usize) {
         let assigns = self.brackets == 0 && self.is(at + 1, "=") && !self.is(at + 2, "=");
         let noted = self.brackets == 0 && self.is(at + 1, ":");
-        let before = |step: usize| at.checked_sub(step).map_or("", |i| self.words[i].text.as_str());
+        let before = |step: usize| at.checked_sub(step).map_or("", |i| self.text(i));
         if self.starts_line(at) && (assigns || noted) {
             self.add_value(at);
         } else if assigns && before(1) == "." && before(2) == "self" && self.starts_line(at - 2) {
             let owner = self.open.iter().rev().find(|(s, _)| self.scopes[*s].kind == ScopeKind::Type);
             let scope = owner.map_or_else(|| self.scope(), |(s, _)| *s);
             self.add(at, SymbolKind::Member, scope);
-        } else if before(1) == "as" && self.symbols.last().is_none_or(|s| s.start != self.words[at].start) {
+        } else if before(1) == "as" && self.symbols.last().is_none_or(|s| s.start != self.start(at)) {
             self.add_value(at);
         }
     }

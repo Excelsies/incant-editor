@@ -11,8 +11,10 @@ license = "MIT"
 unsafe_code = "forbid"
 
 [profile.release]
-debug = 1
+lto = true
+codegen-units = 1
+strip = true
 
-# The random-edit tests compare whole texts many times.
-[profile.test]
+# The random-edit tests compare whole texts many times, and the engine's tests run its program.
+[profile.dev]
 opt-level = 2
