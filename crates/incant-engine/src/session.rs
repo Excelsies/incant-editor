@@ -7,6 +7,7 @@ use incant_core::motion::{Motion, Pick};
 use incant_core::navigation::{Outline, Symbol, SymbolKind, name_at, uses};
 use incant_core::search::find;
 use incant_core::syntax::{Highlighter, Kind, for_file};
+use incant_core::text::Text;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
@@ -71,6 +72,9 @@ impl Session {
         if operation == 1 {
             let (name, content) = (fields.text()?, fields.bytes()?);
             return self.open(request, number, name, content);
+        }
+        if operation == 20 {
+            return scan(request, fields.text()?, fields.text()?, fields.bytes()?);
         }
         let open = self.documents.get_mut(&number).ok_or("no such document")?;
         if open.broken && !matches!(operation, 2 | 13) {
@@ -198,10 +202,7 @@ impl Session {
         if self.documents.contains_key(&number) {
             return Err("this document number is in use".to_owned());
         }
-        let doc = Document::open(content).map_err(|e| match e {
-            OpenError::NotUtf8(at) => format!("not UTF-8 text (byte {at})"),
-            OpenError::Binary(at) => format!("not a text file (zero byte at {at})"),
-        })?;
+        let doc = read(content)?;
         let highlighter = Highlighter::new(for_file(name), doc.text());
         let mut frame = Frame::new(request, 1);
         frame.text(highlighter.language().name);
@@ -231,6 +232,39 @@ impl Session {
         let known = open.guessed && !open.broken && open.highlighter.is_known(last.saturating_sub(1));
         (known.then(|| open.rows(0, number)), true)
     }
+}
+
+fn read(content: &[u8]) -> Result<Document, String> {
+    Document::open(content).map_err(|e| match e {
+        OpenError::NotUtf8(at) => format!("not UTF-8 text (byte {at})"),
+        OpenError::Binary(at) => format!("not a text file (zero byte at {at})"),
+    })
+}
+
+/// The uses of `name` in a file that is not open. A use that declares the name has the kind of what it declares.
+fn scan(request: usize, name: &str, file: &str, content: &[u8]) -> Result<Frame, String> {
+    let mut frame = Frame::new(request, 3);
+    frame.byte(1);
+    frame.text(name);
+    let doc = read(content)?;
+    let text = doc.text();
+    // Most files of a project do not hold the name, and coloring costs far more than looking.
+    if name.is_empty() || !std::str::from_utf8(content).is_ok_and(|all| all.contains(name)) {
+        frame.number(0);
+        return Ok(frame);
+    }
+    let mut highlighter = Highlighter::new(for_file(file), text);
+    highlighter.advance(text, usize::MAX);
+    let found = uses(text, &highlighter, name);
+    let outline = if found.is_empty() { None } else { Some(Outline::read(text, &highlighter)) };
+    let symbols = outline.as_ref().map_or(&[][..], Outline::symbols);
+    let kind = |start: usize| {
+        let declared = symbols.binary_search_by_key(&start, |s| s.start);
+        declared.map_or(255, |i| symbol_number(symbols[i].kind))
+    };
+    let places = found.into_iter().map(|u| (u.start, u.end, u.line, 0, kind(u.start)));
+    write_places(&mut frame, text, places.collect());
+    Ok(frame)
 }
 
 impl Open {
@@ -332,19 +366,23 @@ impl Open {
     }
 
     fn write_places(&self, frame: &mut Frame, places: Vec<Place>) {
-        frame.number(places.len());
-        // Many places may be on one long line, which is read once.
-        let (mut read, mut line) = (usize::MAX, String::new());
-        for (start, end, number, depth, kind) in places {
-            if number != read {
-                line = self.doc.text().line(number);
-                line.truncate(line.floor_char_boundary(MAX_EXCERPT));
-                read = number;
-            }
-            [start, end, number, depth].into_iter().for_each(|n| frame.number(n));
-            frame.byte(kind);
-            frame.text(&line);
+        write_places(frame, self.doc.text(), places);
+    }
+}
+
+fn write_places(frame: &mut Frame, text: &Text, places: Vec<Place>) {
+    frame.number(places.len());
+    // Many places may be on one long line, which is read once.
+    let (mut read, mut line) = (usize::MAX, String::new());
+    for (start, end, number, depth, kind) in places {
+        if number != read {
+            line = text.line(number);
+            line.truncate(line.floor_char_boundary(MAX_EXCERPT));
+            read = number;
         }
+        [start, end, number, depth].into_iter().for_each(|n| frame.number(n));
+        frame.byte(kind);
+        frame.text(&line);
     }
 }
 

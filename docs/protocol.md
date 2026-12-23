@@ -32,6 +32,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 17 copy | | copied |
 | 18 find | text, options `u8` (bit 0: match case, bit 1: whole words) | places |
 | 19 lines | action `u8` (0 indent, 1 outdent, 2 toggle comment, 3 move up, 4 move down, 5 duplicate, 6 delete) | rows |
+| 20 scan | name, file name, content as a string | places |
 
 `view` sets the lines that every later reply of rows holds. `follow` answers with the declarations of the name at the
 position, or with its uses when it is a declaration itself or is declared elsewhere. After `save`, the host writes the
@@ -44,6 +45,10 @@ plain cursor there; with `add` it keeps the other selections. `find` marks nothi
 places it wants, and an insert then replaces them all in one undo step. `lines` acts on every line a selection
 touches; with plain cursors only, indent goes in at the cursors, up to the next stop. By characters and words, `move`
 goes at most 1,000 at once.
+
+`scan` finds the uses of a name in a file that is not open; its document number means nothing. A use that declares the
+name has the kind of what it declares. To find all uses in a project, a host starts a second engine, so that typing
+does not wait, and sends it the files whose bytes hold the name, a few at a time. The host ends that engine to cancel.
 
 ## Replies
 

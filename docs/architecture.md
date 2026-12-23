@@ -47,6 +47,9 @@ scopes around a name; after a dot it gives every member of that name, or only th
 `this` or `self`. Imports count only when nothing else declares the name. `uses` finds a name in code, not in comments
 and strings.
 
+`scan` in the engine reads one file that is not open for the uses of a name. A project is searched by a second engine
+process, which reads one file at a time and never holds up typing.
+
 ## Conformance
 
 `conformance/` holds the expected colors, declarations and results of edits as text, apart from the tests that read them. The tests of
