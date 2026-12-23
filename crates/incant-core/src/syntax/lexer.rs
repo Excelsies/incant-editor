@@ -483,11 +483,6 @@ impl Lexer {
                     at + 1
                 }
             },
-            b'$' if next == Class::Name => {
-                let end = self.name_end(line, at + 1);
-                sink.add(line, at, end, Kind::Name);
-                end
-            }
             _ => {
                 sink.add(line, at, at + 1, Kind::Operator);
                 at + 1

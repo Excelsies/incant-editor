@@ -1,0 +1,68 @@
+//! Reads requests from standard input and answers on standard output; see docs/protocol.md.
+
+mod session;
+mod wire;
+
+use session::Session;
+use std::io::{self, BufReader};
+use std::process::ExitCode;
+use std::sync::mpsc::{TryRecvError, channel};
+
+fn main() -> ExitCode {
+    match serve() {
+        Ok(()) => ExitCode::SUCCESS,
+        // The host closed its end; there is nobody to tell.
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("incant-engine: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn serve() -> io::Result<()> {
+    let (send, receive) = channel();
+    // Input has its own thread so that reading ahead stops as soon as a request comes.
+    std::thread::spawn(move || {
+        let mut input = BufReader::with_capacity(1 << 16, io::stdin());
+        loop {
+            let frame = wire::read_frame(&mut input);
+            let last = !matches!(frame, Ok(Some(_)));
+            if send.send(frame).is_err() || last {
+                return;
+            }
+        }
+    });
+    let mut output = io::stdout().lock();
+    let mut session = Session::new();
+    let mut busy = false;
+    loop {
+        let frame = if busy {
+            match receive.try_recv() {
+                Ok(frame) => Some(frame),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => return Ok(()),
+            }
+        } else {
+            match receive.recv() {
+                Ok(frame) => Some(frame),
+                Err(_) => return Ok(()),
+            }
+        };
+        match frame {
+            Some(frame) => {
+                let Some(frame) = frame? else { return Ok(()) };
+                let reply = session.answer(&frame).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                reply.send(&mut output)?;
+                busy = true;
+            }
+            None => {
+                let (rows, more) = session.read_on();
+                if let Some(rows) = rows {
+                    rows.send(&mut output)?;
+                }
+                busy = more;
+            }
+        }
+    }
+}

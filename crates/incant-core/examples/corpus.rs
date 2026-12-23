@@ -2,6 +2,7 @@
 //! a string or comment. Usage: corpus FOLDER
 
 use incant_core::document::Document;
+use incant_core::navigation::Outline;
 use incant_core::syntax::{Highlighter, Lexer, State, for_file};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -12,6 +13,9 @@ struct Total {
     files: usize,
     bytes: usize,
     seconds: f64,
+    outline_seconds: f64,
+    symbols: usize,
+    slowest: (f64, String),
     open: Vec<String>,
 }
 
@@ -56,6 +60,16 @@ fn main() {
         total.seconds += start.elapsed().as_secs_f64();
         total.files += 1;
         total.bytes += bytes.len();
+        let mut highlighter = Highlighter::new(language, doc.text());
+        highlighter.advance(doc.text(), usize::MAX);
+        let start = Instant::now();
+        let outline = Outline::read(doc.text(), &highlighter);
+        let seconds = start.elapsed().as_secs_f64();
+        total.outline_seconds += seconds;
+        total.symbols += outline.symbols().len();
+        if seconds > total.slowest.0 {
+            total.slowest = (seconds, format!("{} ({} KiB)", name.trim_start_matches(&root), bytes.len() / 1024));
+        }
         if state != State::default() {
             total.open.push(name.trim_start_matches(&root).to_owned());
         }
@@ -63,12 +77,20 @@ fn main() {
             largest = Some((bytes.len(), name.into_owned()));
         }
     });
-    println!("{:<12} {:>7} {:>9} {:>8} {:>6}", "language", "files", "KiB", "ms/MB", "open");
+    println!("language       files       KiB  color  outline  symbols  open   slowest outline");
     for (name, t) in &totals {
-        let speed = t.seconds * 1e3 / (t.bytes as f64 / 1e6);
-        println!("{name:<12} {:>7} {:>9} {speed:>8.2} {:>6}", t.files, t.bytes / 1024, t.open.len());
-        t.open.iter().take(4).for_each(|f| println!("      {f}"));
+        let speed = |seconds: f64| seconds * 1e3 / (t.bytes as f64 / 1e6);
+        let (color, outline) = (speed(t.seconds), speed(t.outline_seconds));
+        let (slow, file) = (t.slowest.0 * 1e3, &t.slowest.1);
+        let kib = t.bytes / 1024;
+        println!(
+            "{name:<12} {:>7} {kib:>9} {color:>6.1} {outline:>8.1} {:>8} {:>5}   {slow:.1} ms {file}",
+            t.files,
+            t.symbols,
+            t.open.len()
+        );
     }
+    println!("speeds are in ms per MB");
     println!("not UTF-8 or binary: {refused}");
     if let Some((_, file)) = largest {
         keystrokes(&file);

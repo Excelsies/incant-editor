@@ -3,5 +3,6 @@
 
 pub mod cluster;
 pub mod document;
+pub mod navigation;
 pub mod syntax;
 pub mod text;

@@ -20,178 +20,32 @@ fn read(file: &str, source: &str) -> Vec<String> {
     for line in source.split('\n') {
         state = lexer.line(line, state, &mut tokens);
         let shown = tokens.iter().filter(|t| !matches!(t.kind, Kind::Punctuation | Kind::Operator));
-        out.extend(shown.map(|t| format!("{:?}:{}", t.kind, &line[t.start as usize..t.end as usize])));
+        out.extend(shown.map(|t| format!("{:?} {}", t.kind, &line[t.start as usize..t.end as usize])));
     }
     out
 }
 
-fn check(file: &str, source: &str, expected: &[&str]) {
-    assert_eq!(read(file, source), expected, "{file}: {source}");
-}
-
+/// The cases are data, so that any implementation of the engine can be held to them.
 #[test]
-fn java() {
-    check(
-        "A.java",
-        "@Override public int size(Foo f) { return f.count + MAX_N; } // end",
-        &[
-            "Annotation:@Override",
-            "Keyword:public",
-            "Type:int",
-            "Function:size",
-            "Type:Foo",
-            "Name:f",
-            "Keyword:return",
-            "Name:f",
-            "Property:count",
-            "Constant:MAX_N",
-            "Comment:// end",
-        ],
-    );
-    check(
-        "A.java",
-        "/* a\n b */ x = \"\"\"\n  \"q\" \\t\n\"\"\";",
-        &["Comment:/* a", "Comment: b */", "Name:x", "String:\"\"\"", "String:  \"q\" ", "Escape:\\t", "String:\"\"\""],
-    );
-}
-
-#[test]
-fn kotlin_code_inside_strings_and_nested_comments() {
-    check(
-        "A.kt",
-        "val s = \"a ${if (x) \"b\" else y} c\" /* /* */ still */ z",
-        &[
-            "Keyword:val",
-            "Name:s",
-            "String:\"a ",
-            "Keyword:if",
-            "Name:x",
-            "String:\"b\"",
-            "Keyword:else",
-            "Name:y",
-            "String: c\"",
-            "Comment:/* /* */ still */",
-            "Name:z",
-        ],
-    );
-}
-
-#[test]
-fn typescript_templates_and_regular_expressions() {
-    check(
-        "a.ts",
-        "const r = /[/\"]+/g; const q = a / b / c;",
-        &["Keyword:const", "Name:r", "String:/[/\"]+/g", "Keyword:const", "Name:q", "Name:a", "Name:b", "Name:c"],
-    );
-    check(
-        "a.ts",
-        "`a ${ {b: `${c}`}.b }\n d`; x.type = null",
-        &[
-            "String:`a ",
-            "Name:b",
-            "String:`",
-            "Name:c",
-            "String:`",
-            "Property:b",
-            "String: d`",
-            "Name:x",
-            "Property:type",
-            "Constant:null",
-        ],
-    );
-}
-
-#[test]
-fn python_prefixes_and_triple_quotes() {
-    check(
-        "a.py",
-        "def f(): return rf'\\d{n}' + b\"\\x\" + '{n}'",
-        &[
-            "Keyword:def",
-            "Function:f",
-            "Keyword:return",
-            "String:rf'\\d",
-            "Name:n",
-            "String:'",
-            "String:b\"",
-            "Escape:\\x",
-            "String:\"",
-            "String:'{n}'",
-        ],
-    );
-    check(
-        "a.py",
-        "\"\"\"doc\n# no\n\"\"\" # yes",
-        &["String:\"\"\"doc", "String:# no", "String:\"\"\"", "Comment:# yes"],
-    );
-}
-
-#[test]
-fn rust_lifetimes_and_raw_strings() {
-    check(
-        "a.rs",
-        "fn f<'a>(c: char) { c == 'a' || c == '\\''; r#\"a\"b\"# }",
-        &[
-            "Keyword:fn",
-            "Name:f",
-            "Annotation:'a",
-            "Name:c",
-            "Type:char",
-            "Name:c",
-            "String:'a'",
-            "Name:c",
-            "String:'",
-            "Escape:\\'",
-            "String:'",
-            "String:r#\"a\"b\"#",
-        ],
-    );
-}
-
-#[test]
-fn cpp_directives_and_raw_strings() {
-    check(
-        "a.cpp",
-        "  #include <map>\nauto s = R\"x(a)\" \n)x\"; int n = 1'000;",
-        &[
-            "Directive:#include",
-            "Name:map",
-            "Type:auto",
-            "Name:s",
-            "String:R\"x(a)\" ",
-            "String:)x\"",
-            "Type:int",
-            "Name:n",
-            "Number:1'000",
-        ],
-    );
-}
-
-#[test]
-fn sql_ignores_case_and_doubles_quotes() {
-    check(
-        "a.sql",
-        "Select 'it''s' FROM t -- c",
-        &["Keyword:Select", "String:'it''s'", "Keyword:FROM", "Name:t", "Comment:-- c"],
-    );
-}
-
-#[test]
-fn shell_comments_need_a_blank_before_them() {
-    check("a.sh", "echo ${#a} b#c # d", &["Name:echo", "Name:a", "Name:b", "Name:c", "Comment:# d"]);
-    check("a.py", "f()# c", &["Function:f", "Comment:# c"]);
-}
-
-#[test]
-fn a_string_left_open_ends_with_its_line() {
-    check("a.java", "x = \"abc\ny", &["Name:x", "String:\"abc", "Name:y"]);
-    check("a.c", "x = \"abc\\\ny\"", &["Name:x", "String:\"abc", "Escape:\\", "String:y\""]);
+fn conformance() {
+    let data = include_str!("../../../conformance/syntax.txt");
+    let mut count = 0;
+    for case in data.split("\n=== ").skip(1) {
+        let (head, body) = case.split_once('\n').unwrap();
+        let (source, expected) = body.split_once("\n---\n").unwrap();
+        let expected: Vec<_> = expected.trim_end_matches('\n').lines().collect();
+        let file = head.split(' ').next().unwrap();
+        assert_eq!(read(file, source), expected, "{head}: {source}");
+        count += 1;
+    }
+    assert!(count >= 14, "only {count} cases were found");
 }
 
 #[test]
 fn file_names_choose_the_language() {
     for (file, language) in [
         ("src/Main.KT", "Kotlin"),
+        ("a.h", "C++"),
         ("Dockerfile", "Dockerfile"),
         ("a/meson.build", "Meson"),
         ("x.tsx", "TypeScript"),

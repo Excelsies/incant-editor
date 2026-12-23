@@ -1,0 +1,12 @@
+[package]
+name = "incant-engine"
+description = "Runs the Incant editor engine as a process that a host application talks to"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+incant-core = { path = "../incant-core" }
+
+[lints]
+workspace = true

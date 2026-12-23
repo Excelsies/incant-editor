@@ -204,10 +204,10 @@ impl Text {
     /// Reads lines in order from `line`, without searching for each one.
     pub fn lines_from(&self, line: usize) -> Lines<'_> {
         if line > self.breaks {
-            return Lines { text: self, chunk: 0, local: 0, done: true };
+            return Lines { text: self, chunk: 0, local: 0, offset: self.len, done: true };
         }
-        let (chunk, local, _) = self.locate_line(line);
-        Lines { text: self, chunk, local, done: false }
+        let (chunk, local, before) = self.locate_line(line);
+        Lines { text: self, chunk, local, offset: before + local, done: false }
     }
 }
 
@@ -221,10 +221,16 @@ pub struct Lines<'a> {
     text: &'a Text,
     chunk: usize,
     local: usize,
+    offset: usize,
     done: bool,
 }
 
 impl Lines<'_> {
+    /// Where the next line starts.
+    pub fn offset(&self) -> usize {
+        self.offset
+    }
+
     /// Puts the next line, without its line break, in `out`; false when there is none.
     pub fn next_into(&mut self, out: &mut String) -> bool {
         out.clear();
@@ -236,12 +242,14 @@ impl Lines<'_> {
             if let Some(at) = rest.find('\n') {
                 out.push_str(&rest[..at]);
                 self.local += at + 1;
+                self.offset += at + 1;
                 if out.ends_with('\r') {
                     out.pop();
                 }
                 return true;
             }
             out.push_str(rest);
+            self.offset += rest.len();
             if self.chunk + 1 == self.text.chunks.len() {
                 self.done = true;
                 return true;

@@ -1,6 +1,11 @@
 # Architecture
 
-`incant-core` does no I/O, starts no threads and draws nothing. A frontend reads files, passes input in and paints.
+`incant-core` does no I/O, starts no threads and draws nothing. `incant-engine` runs it as a process, which every host
+application starts and talks to by the [engine protocol](protocol.md). The host reads and writes the files, passes
+input in and paints the rows it gets back.
+
+The process boundary is deliberate. A failure in the engine leaves the host running, a host never waits on the
+engine to paint, and the engine can be replaced by any program that speaks the protocol.
 
 ## Text
 
@@ -28,7 +33,24 @@ line's start says which comments, strings and code inside strings are open, at m
 line that starts as it did before. `advance` takes a number of lines, so a frontend spreads a large file over several
 frames; until a line is reached its tokens are a guess.
 
+## Navigation
+
+`Outline::read` finds the declarations of a file from its tokens and brackets, or its indentation in Python. A
+language's `Shape` says whether the type or a keyword comes before a name. `definitions` looks outward through the
+scopes around a name; after a dot it gives every member of that name, or only those of the class around it after
+`this` or `self`. Imports count only when nothing else declares the name. `uses` finds a name in code, not in comments
+and strings.
+
+## Conformance
+
+`conformance/` holds the expected colors and declarations as text, apart from the tests that read them. The tests of
+`incant-engine` talk to the program named by `INCANT_ENGINE` when it is set. Together they are what another
+implementation of the engine has to pass.
+
 ## Limits
+
+- Navigation goes by names, not types: members of the same name in different classes are all offered.
+- Rows are cut at 20,000 bytes, so the rest of a longer line is not shown.
 
 - HTML, XML, CSS, Markdown and YAML have no lexer.
 - Shell here-documents are read as code, and `$'...'` ignores escaped quotes. Nix `''$` and `'''` are read as quotes.

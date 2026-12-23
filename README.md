@@ -3,8 +3,9 @@
 A fast, embeddable text editor for code and documents. The engine is Rust with no third-party crates; each host
 application draws it with its own native frontend.
 
-The engine (`crates/incant-core`) stores text, edits it with several cursors, undoes and redoes, and colors source
-code. It has no frontend yet.
+The engine stores text, edits it with several cursors, undoes and redoes, colors source code, and finds where a name
+is declared and used in a file. It runs as a program, `incant-engine`, that a host application talks to over a small
+[protocol](docs/protocol.md). There is no frontend yet.
 
 ## Build and test
 

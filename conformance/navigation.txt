@@ -1,0 +1,103 @@
+What a name refers to. Each case is a file name and a title, then the source. ⟦1⟧ stands before a declaration,
+⟦?1⟧ before a name that refers to it, ⟦?1,2⟧ before one that may refer to either, and ⟦?⟧ before one that this file
+does not declare. The marks are not part of the source.
+
+=== A.java fields, parameters and locals
+class ⟦1⟧Cart {
+  private int ⟦2⟧count = 0;
+  private List<Item> ⟦3⟧items;
+  ⟦4⟧Cart(int ⟦5⟧count) { this.⟦?2⟧count = ⟦?5⟧count; }
+  int ⟦6⟧size() { return ⟦?2⟧count + ⟦?3⟧items.⟦?6⟧size(); }
+  void ⟦7⟧add(final Item ⟦8⟧item, Map<String, Item> ⟦9⟧seen) {
+    int ⟦10⟧count = 1;
+    ⟦?3⟧items.⟦?7⟧add(⟦?8⟧item); ⟦?9⟧seen.put("count", ⟦?8⟧item); // count
+    for (Item ⟦11⟧other : ⟦?3⟧items) { ⟦?10⟧count += ⟦?11⟧other.price; }
+    ⟦?6⟧size(); ⟦?⟧missing();
+  }
+}
+
+=== A.java overloads and lambdas
+class A {
+  void ⟦1⟧run(int a) {}
+  void ⟦2⟧run(String a) {}
+  void go() { ⟦?1,2⟧run(1); list.forEach(⟦3⟧x -> print(⟦?3⟧x)); pair((⟦4⟧a, ⟦5⟧b) -> ⟦?4⟧a + ⟦?5⟧b); }
+}
+
+=== A.java imports are the last resort
+import java.util.⟦1⟧List;
+class A { ⟦?1⟧List<String> ⟦2⟧names; }
+
+=== A.kt properties and functions
+enum class ⟦1⟧Color { ⟦2⟧RED, ⟦3⟧GREEN }
+data class ⟦4⟧Point(val ⟦5⟧x: Int, val ⟦6⟧y: Int) {
+  fun ⟦7⟧sum(): Int = ⟦?5⟧x + ⟦?6⟧y
+}
+fun <T> List<T>.⟦8⟧second(⟦9⟧fallback: T): T {
+  val (⟦10⟧a, ⟦11⟧b) = pair()
+  return items.map { ⟦12⟧it2 -> ⟦?12⟧it2.⟦?7⟧sum() }.getOrElse(⟦?10⟧a + ⟦?11⟧b) { ⟦?9⟧fallback }
+}
+val ⟦13⟧p = ⟦?4⟧Point(1, 2).⟦?5⟧x + ⟦?1⟧Color.⟦?2⟧RED
+
+=== a.ts classes, destructuring and arrows
+import { ⟦1⟧useState, thing as ⟦2⟧alias } from "react";
+interface ⟦3⟧Props { ⟦4⟧title: string; ⟦5⟧onClose?: () => void }
+export class ⟦6⟧Panel<T> {
+  private ⟦7⟧open = false;
+  constructor(⟦8⟧props: ⟦?3⟧Props) { this.⟦?7⟧open = ⟦?8⟧props.⟦?4⟧title === "x"; }
+  async ⟦9⟧toggle(⟦10⟧next: boolean): Promise<void> { if (⟦?10⟧next) { this.⟦?9⟧toggle(!⟦?10⟧next); } }
+}
+const { ⟦11⟧a, b: ⟦12⟧renamed } = ⟦?1⟧useState();
+export const ⟦13⟧add = (⟦14⟧x: number, ⟦15⟧y = 1) => ⟦?14⟧x + ⟦?15⟧y + ⟦?11⟧a + ⟦?12⟧renamed + ⟦?2⟧alias;
+function ⟦16⟧main() { for (const ⟦17⟧k of list) { ⟦?13⟧add(⟦?17⟧k, 2); } return new ⟦?6⟧Panel(); }
+
+=== a.py methods, attributes and scopes
+import os.path as ⟦1⟧p
+from x import ⟦2⟧helper
+⟦3⟧LIMIT = 3
+class ⟦4⟧Job:
+    ⟦5⟧name: str
+    def ⟦6⟧__init__(⟦7⟧me, ⟦8⟧name, *⟦9⟧args, ⟦10⟧size=⟦?3⟧LIMIT):
+        self.⟦11⟧total = ⟦?8⟧name
+        ⟦12⟧value = ⟦?1⟧p.join(⟦?9⟧args, ⟦?10⟧size)
+        for ⟦13⟧i, ⟦14⟧j in pairs(value=1):
+            ⟦?2⟧helper(⟦?13⟧i, ⟦?14⟧j, ⟦?12⟧value)
+    def ⟦15⟧run(self):
+        return self.⟦?11⟧total + ⟦?⟧value + self.⟦?15⟧run()
+⟦?4⟧Job()
+
+=== a.cpp types, pointers and members outside the class
+struct ⟦1⟧Node { int ⟦2⟧value; ⟦?1⟧Node* ⟦3⟧next; };
+struct ⟦?1⟧Node ⟦4⟧root;
+int ⟦5⟧List::⟦6⟧size(const std::vector<int>& ⟦7⟧all) const {
+  auto ⟦8⟧n = ⟦?4⟧root.⟦?3⟧next->⟦?2⟧value;
+  return ⟦?8⟧n * ⟦?7⟧all.⟦?6⟧size();
+}
+
+=== a.rs functions, fields and patterns
+struct ⟦1⟧Text { ⟦2⟧len: usize, pub ⟦3⟧parts: Vec<String> }
+impl ⟦?1⟧Text {
+    fn ⟦4⟧grow(&mut self, ⟦5⟧by: usize) -> usize {
+        let mut ⟦6⟧total = self.⟦?2⟧len + ⟦?5⟧by;
+        if let Some(⟦7⟧part) = self.⟦?3⟧parts.first() { ⟦?6⟧total += ⟦?7⟧part.len; }
+        ⟦?6⟧total
+    }
+}
+
+=== a.go receivers and short declarations
+type ⟦1⟧Stack struct {
+	⟦2⟧items []int
+}
+func (⟦3⟧s *⟦?1⟧Stack) ⟦4⟧Push(⟦5⟧v int) {
+	⟦6⟧n, ⟦7⟧err := size(⟦?3⟧s.⟦?2⟧items)
+	use(⟦?6⟧n, ⟦?7⟧err, ⟦?5⟧v)
+}
+
+=== a.sql tables and functions
+create table if not exists app.⟦1⟧orders (id int);
+CREATE OR REPLACE FUNCTION ⟦2⟧total() returns int as 'x';
+select ⟦?2⟧total() from ⟦?1⟧orders;
+
+=== a.sh functions and variables
+⟦1⟧root=/tmp
+⟦2⟧build() { local ⟦3⟧out=$⟦?1⟧root; echo "$out"; }
+⟦?2⟧build

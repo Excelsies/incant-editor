@@ -1,0 +1,169 @@
+How source text is read. Each case is a file name and a title, the source, a line of three dashes, and the
+expected tokens: a kind, one blank, and the exact text. Punctuation and operators are left out.
+
+=== A.java java
+@Override public int size(Foo f) { return f.count + MAX_N; } // end
+---
+Annotation @Override
+Keyword public
+Type int
+Function size
+Type Foo
+Name f
+Keyword return
+Name f
+Property count
+Constant MAX_N
+Comment // end
+
+=== A.java java
+/* a
+ b */ x = """
+  "q" \t
+""";
+---
+Comment /* a
+Comment  b */
+Name x
+String """
+String   "q" 
+Escape \t
+String """
+
+=== A.kt kotlin code inside strings and nested comments
+val s = "a ${if (x) "b" else y} c" /* /* */ still */ z
+---
+Keyword val
+Name s
+String "a 
+Keyword if
+Name x
+String "b"
+Keyword else
+Name y
+String  c"
+Comment /* /* */ still */
+Name z
+
+=== a.ts typescript templates and regular expressions
+const r = /[/"]+/g; const q = a / b / c;
+---
+Keyword const
+Name r
+String /[/"]+/g
+Keyword const
+Name q
+Name a
+Name b
+Name c
+
+=== a.ts typescript templates and regular expressions
+`a ${ {b: `${c}`}.b }
+ d`; x.type = null
+---
+String `a 
+Name b
+String `
+Name c
+String `
+Property b
+String  d`
+Name x
+Property type
+Constant null
+
+=== a.py python prefixes and triple quotes
+def f(): return rf'\d{n}' + b"\x" + '{n}'
+---
+Keyword def
+Function f
+Keyword return
+String rf'\d
+Name n
+String '
+String b"
+Escape \x
+String "
+String '{n}'
+
+=== a.py python prefixes and triple quotes
+"""doc
+# no
+""" # yes
+---
+String """doc
+String # no
+String """
+Comment # yes
+
+=== a.rs rust lifetimes and raw strings
+fn f<'a>(c: char) { c == 'a' || c == '\''; r#"a"b"# }
+---
+Keyword fn
+Name f
+Annotation 'a
+Name c
+Type char
+Name c
+String 'a'
+Name c
+String '
+Escape \'
+String '
+String r#"a"b"#
+
+=== a.cpp cpp directives and raw strings
+  #include <map>
+auto s = R"x(a)" 
+)x"; int n = 1'000;
+---
+Directive #include
+Name map
+Type auto
+Name s
+String R"x(a)" 
+String )x"
+Type int
+Name n
+Number 1'000
+
+=== a.sql sql ignores case and doubles quotes
+Select 'it''s' FROM t -- c
+---
+Keyword Select
+String 'it''s'
+Keyword FROM
+Name t
+Comment -- c
+
+=== a.sh shell comments need a blank before them
+echo ${#a} b#c # d
+---
+Name echo
+Name a
+Name b
+Name c
+Comment # d
+
+=== a.py shell comments need a blank before them
+f()# c
+---
+Function f
+Comment # c
+
+=== a.java a string left open ends with its line
+x = "abc
+y
+---
+Name x
+String "abc
+Name y
+
+=== a.c a string left open ends with its line
+x = "abc\
+y"
+---
+Name x
+String "abc
+Escape \
+String y"

@@ -27,6 +27,21 @@ pub struct Quote {
     pub interpolation: Interpolation,
 }
 
+/// How a language writes declarations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    /// It has none the engine reads.
+    None,
+    /// `int size`: the type comes first.
+    TypeFirst,
+    /// `val size: Int`: a word, then the name. Braces hold the body.
+    Named,
+    /// Like `Named`, with the body indented.
+    Indented,
+    /// `create table size`.
+    Create,
+}
+
 pub struct Language {
     pub name: &'static str,
     /// Separated by spaces, lowercase.
@@ -56,6 +71,9 @@ pub struct Language {
     pub hashed_strings: bool,
     pub raw_delimiters: bool,
     pub regexes: bool,
+    pub shape: Shape,
+    /// The arrow between a lambda's parameters and its body.
+    pub arrow: &'static str,
 }
 
 const fn quote(mark: &'static str) -> Quote {
@@ -106,6 +124,8 @@ const BASE: Language = Language {
     hashed_strings: false,
     raw_delimiters: false,
     regexes: false,
+    shape: Shape::None,
+    arrow: "",
 };
 
 /// Languages with C's comments and braces.
@@ -131,6 +151,8 @@ static LANGUAGES: &[Language] = &[
     BASE,
     Language {
         name: "Java",
+        shape: Shape::TypeFirst,
+        arrow: "->",
         extensions: "java",
         quotes: &[block("\"\"\""), quote("\""), quote("'")],
         keywords: "abstract assert break case catch class const continue default do else enum extends final finally for \
@@ -145,6 +167,8 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Kotlin",
+        shape: Shape::Named,
+        arrow: "->",
         extensions: "kt kts",
         block_comment: Some(&NESTED),
         quotes: &[
@@ -162,6 +186,8 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Groovy",
+        shape: Shape::TypeFirst,
+        arrow: "->",
         extensions: "groovy gradle gvy",
         file_names: "jenkinsfile",
         quotes: &[
@@ -180,6 +206,8 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "JavaScript",
+        shape: Shape::Named,
+        arrow: "=>",
         extensions: "js mjs cjs jsx",
         quotes: &[TEMPLATE, quote("\""), quote("'")],
         keywords: JAVASCRIPT_WORDS,
@@ -191,6 +219,8 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "TypeScript",
+        shape: Shape::Named,
+        arrow: "=>",
         extensions: "ts mts cts tsx",
         quotes: &[TEMPLATE, quote("\""), quote("'")],
         keywords: "abstract accessor as asserts async await break case catch class const continue debugger declare \
@@ -206,6 +236,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Python",
+        shape: Shape::Indented,
         extensions: "py pyi pyw",
         quotes: &[
             with(block("\"\"\""), Interpolation::PrefixedBraces),
@@ -224,7 +255,8 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "C",
-        extensions: "c h",
+        shape: Shape::TypeFirst,
+        extensions: "c",
         prefixes: "l u u8",
         keywords: "break case const constexpr continue default do else enum extern for goto if inline register restrict \
             return sizeof static struct switch typedef typeof union volatile while alignas alignof static_assert",
@@ -236,7 +268,8 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "C++",
-        extensions: "cpp cc cxx hpp hh hxx ipp inl",
+        shape: Shape::TypeFirst,
+        extensions: "cpp cc cxx h hpp hh hxx ipp inl",
         prefixes: "l u u8 r lr ur u8r",
         keywords: "alignas alignof and asm break case catch class co_await co_return co_yield concept const const_cast \
             consteval constexpr constinit continue decltype default delete do dynamic_cast else enum explicit export \
@@ -253,6 +286,8 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "C#",
+        shape: Shape::TypeFirst,
+        arrow: "=>",
         extensions: "cs csx",
         quotes: &[
             Quote { multiline: true, ..literal("\"\"\"") },
@@ -274,6 +309,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Go",
+        shape: Shape::Named,
         extensions: "go",
         quotes: &[literal("`"), quote("\""), quote("'")],
         keywords: "break case chan const continue default defer else fallthrough for func go goto if import interface \
@@ -285,6 +321,8 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Rust",
+        shape: Shape::Named,
+        arrow: "=>",
         extensions: "rs",
         block_comment: Some(&NESTED),
         quotes: &[block("\""), quote("'")],
@@ -299,6 +337,8 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "PHP",
+        name_marks: "$",
+        shape: Shape::Named,
         extensions: "php phtml",
         line_comments: &["//", "#"],
         quotes: &[block("\""), block("'"), literal("`")],
@@ -312,6 +352,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Swift",
+        shape: Shape::Named,
         extensions: "swift",
         block_comment: Some(&NESTED),
         quotes: &[block("\"\"\""), quote("\"")],
@@ -325,6 +366,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "GLSL",
+        shape: Shape::TypeFirst,
         extensions: "glsl vert frag comp geom tesc tese",
         keywords: "attribute break case const continue default discard do else flat for highp if in inout layout lowp \
             mediump out precision return smooth struct switch uniform varying while",
@@ -336,6 +378,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "SQL",
+        shape: Shape::Create,
         extensions: "sql psql ddl",
         line_comments: &["--"],
         quotes: &[literal("$$"), Quote { doubles: true, ..literal("'") }, Quote { doubles: true, ..literal("\"") }],
@@ -355,6 +398,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Shell",
+        shape: Shape::Named,
         spaced_comments: true,
         extensions: "sh bash zsh ksh",
         file_names: ".bashrc .bash_profile .profile .zshrc pkgbuild",
@@ -366,6 +410,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Fish",
+        shape: Shape::Named,
         spaced_comments: true,
         extensions: "fish",
         quotes: &[block("\""), block("'")],
@@ -375,6 +420,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Ruby",
+        shape: Shape::Named,
         extensions: "rb rake gemspec",
         file_names: "gemfile rakefile",
         quotes: &[block("\""), block("'"), quote("`")],
@@ -386,6 +432,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Lua",
+        shape: Shape::Named,
         extensions: "lua",
         line_comments: &["--"],
         block_comment: Some(&Comment { open: "--[[", close: "]]", nests: false }),

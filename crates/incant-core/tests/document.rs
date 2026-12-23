@@ -30,9 +30,8 @@ fn boundary(text: &str, mut at: usize) -> usize {
     at
 }
 
-#[test]
-fn random_edits_match_a_plain_string() {
-    for seed in 1..=12 {
+fn random_edits_match_a_plain_string(seeds: std::ops::RangeInclusive<u64>) {
+    for seed in seeds {
         let mut random = Random(seed * 0x9E37_79B9);
         let mut plain = sample(&mut random, 9000);
         let mut text = Text::new(&plain);
@@ -59,6 +58,36 @@ fn random_edits_match_a_plain_string() {
         }
         assert_eq!(text.to_string(), plain);
     }
+}
+
+#[test]
+fn random_edits_match_a_plain_string_a() {
+    random_edits_match_a_plain_string(1..=2);
+}
+
+#[test]
+fn random_edits_match_a_plain_string_b() {
+    random_edits_match_a_plain_string(3..=4);
+}
+
+#[test]
+fn random_edits_match_a_plain_string_c() {
+    random_edits_match_a_plain_string(5..=6);
+}
+
+#[test]
+fn random_edits_match_a_plain_string_d() {
+    random_edits_match_a_plain_string(7..=8);
+}
+
+#[test]
+fn random_edits_match_a_plain_string_e() {
+    random_edits_match_a_plain_string(9..=10);
+}
+
+#[test]
+fn random_edits_match_a_plain_string_f() {
+    random_edits_match_a_plain_string(11..=12);
 }
 
 #[test]

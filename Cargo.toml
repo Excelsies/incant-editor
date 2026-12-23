@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/incant-core"]
+members = ["crates/incant-core", "crates/incant-engine"]
 resolver = "3"
 
 [workspace.package]

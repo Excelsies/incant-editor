@@ -3,7 +3,7 @@
 mod languages;
 mod lexer;
 
-pub use languages::{Language, all as languages, for_file};
+pub use languages::{Language, Shape, all as languages, for_file};
 pub use lexer::{Lexer, State};
 
 use crate::document::LineEdit;
