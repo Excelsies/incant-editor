@@ -4,7 +4,8 @@ use crate::document::is_word;
 use crate::text::Text;
 use std::ops::Range;
 
-/// Where `pattern` stands, in order and never overlapping, at most `limit` times.
+/// Where `pattern` stands, in order and never overlapping, at most `limit` times. A line break in it matches `\n` and
+/// `\r\n`.
 pub fn find(text: &Text, pattern: &str, match_case: bool, whole_words: bool, limit: usize) -> Vec<Range<usize>> {
     let mut found = Vec::new();
     if pattern.is_empty() {
@@ -30,9 +31,8 @@ pub fn find(text: &Text, pattern: &str, match_case: bool, whole_words: bool, lim
             }
         }
     };
-    if pattern.contains(['\n', '\r']) {
-        search(&text.slice(0..text.len()), 0);
-        return found;
+    if pattern.contains('\n') {
+        return find_over_lines(text, pattern, match_case, whole_words, limit);
     }
     let (mut lines, mut line) = (text.lines_from(0), String::new());
     loop {
@@ -42,6 +42,68 @@ pub fn find(text: &Text, pattern: &str, match_case: bool, whole_words: bool, lim
         }
         search(&line, start);
     }
+}
+
+fn find_over_lines(text: &Text, pattern: &str, match_case: bool, whole: bool, limit: usize) -> Vec<Range<usize>> {
+    let parts: Vec<&str> = pattern.split('\n').map(|part| part.strip_suffix('\r').unwrap_or(part)).collect();
+    let lowered: Vec<Vec<char>> = parts.iter().map(|p| p.chars().flat_map(char::to_lowercase).collect()).collect();
+    let last = parts.len() - 1;
+    // How many bytes of `line` part `i` takes at its start, or at its end for the first part.
+    let taken = |i: usize, line: &str| {
+        if match_case {
+            let there = if i == 0 { line.ends_with(parts[0]) } else { line.starts_with(parts[i]) };
+            there.then_some(parts[i].len())
+        } else if i == 0 {
+            folded_end(line, &lowered[0])
+        } else if lowered[i].is_empty() {
+            Some(0)
+        } else {
+            folded_length(line, &lowered[i])
+        }
+    };
+    let (mut found, mut lines, mut line) = (Vec::<Range<usize>>::new(), text.lines_from(0), String::new());
+    // Starts of the matches that hold so far, with the part each one needs next.
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    loop {
+        let start = lines.offset();
+        if !lines.next_into(&mut line) || found.len() == limit {
+            return found;
+        }
+        open.retain_mut(|(from, part)| {
+            let Some(length) = taken(*part, &line) else { return false };
+            if *part < last {
+                *part += 1;
+                return length == line.len();
+            }
+            let free = found.last().is_none_or(|before| before.end <= *from) && found.len() < limit;
+            if free && !(whole && line[length..].chars().next().is_some_and(is_word)) {
+                found.push(*from..start + length);
+            }
+            false
+        });
+        if let Some(length) = taken(0, &line) {
+            let from = line.len() - length;
+            if !(whole && line[..from].chars().next_back().is_some_and(is_word)) {
+                open.push((start + from, 1));
+            }
+        }
+    }
+}
+
+/// Bytes at the end of `part` that read as `lowered` in lower case.
+fn folded_end(part: &str, lowered: &[char]) -> Option<usize> {
+    let mut wanted = lowered.iter().rev();
+    for (i, c) in part.char_indices().rev() {
+        if wanted.len() == 0 {
+            return Some(part.len() - i - c.len_utf8());
+        }
+        for lower in c.to_lowercase().rev() {
+            if wanted.next() != Some(&lower) {
+                return None;
+            }
+        }
+    }
+    (wanted.len() == 0).then_some(part.len())
 }
 
 fn find_folded(part: &str, from: usize, lowered: &[char]) -> Option<Range<usize>> {

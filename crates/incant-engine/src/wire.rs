@@ -2,7 +2,8 @@
 
 use std::io::{self, Read, Write};
 
-const MAX_FRAME: usize = 512 * 1024 * 1024;
+/// Room for the largest file that opens.
+const MAX_FRAME: usize = 257 * 1024 * 1024;
 
 /// The next frame; nothing when the input ended between frames.
 pub fn read_frame(input: &mut impl Read) -> io::Result<Option<Vec<u8>>> {

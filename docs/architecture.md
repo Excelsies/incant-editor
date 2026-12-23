@@ -64,6 +64,9 @@ implementation of the engine has to pass.
 
 ## Limits
 
+- What a line opens after its first 100,000 bytes, such as a comment, is not seen by the lines below it.
+- A link, emphasis or tag in Markdown is colored when it ends within 1,000 bytes, a regular expression within 2,000.
+
 - Navigation goes by names, not types: members of the same name in different classes are all offered.
 - Up and down keep the column in characters, so a tab or a wide character counts as one.
 - Rows are cut at 20,000 bytes, so the rest of a longer line is not shown.

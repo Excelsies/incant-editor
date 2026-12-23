@@ -259,6 +259,8 @@ fn editing_conformance() {
             let n = |i: usize| words[i].parse::<usize>().unwrap();
             let reply = match words[0] {
                 "insert" => host.ask(5, count, &[&text(words[1])]),
+                "break" => host.ask(6, count, &[]),
+                "erase" => host.ask(7, count, &[&[n(1) as u8, n(2) as u8]]),
                 "undo" => host.ask(8, count, &[]),
                 "redo" => host.ask(9, count, &[]),
                 "move" => host.ask(15, count, &[&[n(1) as u8, n(2) as u8], &number(n(3)), &[n(4) as u8]]),
@@ -333,4 +335,129 @@ fn find_goes_by_case_and_whole_words() {
     assert_eq!(find("ID\né", 1), [] as [usize; 0]);
     assert_eq!(find("ID\nÉ", 1), [15]);
     assert_eq!(find("", 0), [] as [usize; 0]);
+}
+
+fn select_all_starts(host: &mut Host, document: usize, lines: usize, width: usize) {
+    let places: Vec<u8> = (0..lines).flat_map(|i| [number(i * width); 2].concat()).collect();
+    host.ask(4, document, &[&number(lines), &places]).rows();
+}
+
+/// Kind, name and number of places in a reply of places, which ends where it should.
+fn count_places(mut reply: Reply) -> (u8, String, usize) {
+    assert_eq!(reply.byte(), 3, "{}", String::from_utf8_lossy(&reply.0));
+    let (what, name, count) = (reply.byte(), reply.text(), reply.number());
+    for _ in 0..count {
+        (0..4).for_each(|_| _ = reply.number());
+        reply.byte();
+        reply.text();
+    }
+    assert_eq!(reply.1, reply.0.len());
+    (what, name, count)
+}
+
+#[test]
+fn a_closed_document_is_gone_and_its_number_is_free() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", "one");
+    assert_eq!(host.ask(1, 1, &[&text("b"), &text("two")]).error(), "this document number is in use");
+    assert_eq!(host.ask(2, 1, &[]).byte(), 5);
+    assert_eq!(host.ask(13, 1, &[]).error(), "no such document");
+    host.open(1, "a.txt", "two");
+    assert_eq!(host.ask(3, 1, &[&number(0), &number(1)]).rows().rows[0].text, "two");
+}
+
+#[test]
+fn an_outline_follows_edits_and_leaves_out_parameters() {
+    let mut host = Host::start();
+    host.open(1, "a.py", "import os\ndef go(n):\n    return n\n");
+    assert_eq!(count_places(host.ask(12, 1, &[])), (2, String::new(), 1));
+    host.ask(5, 1, &[&text("def new(): pass\n")]).rows();
+    assert_eq!(count_places(host.ask(12, 1, &[])).2, 2);
+}
+
+#[test]
+fn a_paste_that_would_grow_too_large_is_refused_and_the_other_documents_live() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", &"a\n".repeat(10_000));
+    host.open(2, "b.txt", "other");
+    select_all_starts(&mut host, 1, 10_000, 2);
+    assert_eq!(host.ask(5, 1, &[&text(&"x".repeat(10_000))]).error(), "the document would grow too large");
+    let rows = host.ask(3, 1, &[&number(0), &number(1)]).rows();
+    assert_eq!((rows.modified, rows.selections.len(), rows.rows[0].text.as_str()), (false, 10_000, "a"));
+    assert!(host.ask(5, 2, &[&text("x")]).rows().modified);
+}
+
+#[test]
+fn a_reply_holds_a_limited_number_of_places_and_marks_rows_that_were_cut() {
+    let mut host = Host::start();
+    host.open(1, "a.js", &("a ".repeat(100_000) + "\nlet b\n"));
+    for (operation, fields) in [(11, number(0).to_vec()), (18, [&text("a")[..], &[0]].concat())] {
+        let reply = host.ask(operation, 1, &[&fields]);
+        assert!(reply.0.len() < 5_000_000);
+        assert_eq!(count_places(reply).2, 10_000);
+    }
+    let mut reply = host.ask(3, 1, &[&number(0), &number(2)]);
+    reply.byte();
+    (0..2).for_each(|_| _ = reply.number());
+    reply.byte();
+    (0..7).for_each(|_| _ = reply.number());
+    assert_eq!((reply.number(), reply.text().len(), reply.byte()), (0, 20_000, 3), "known and cut");
+}
+
+#[test]
+fn colors_that_were_guessed_are_sent_again_when_something_else_made_them_known() {
+    let mut host = Host::start();
+    host.open(1, "a.c", &format!("/*\n{}", "word\n".repeat(60_000)));
+    host.send(3, 1, &[&number(59_000), &number(5)]);
+    host.send(12, 1, &[]);
+    let (mut sent_again, mut outline) = (false, false);
+    while !(sent_again && outline) {
+        let (request, reply) = host.receive();
+        if reply.0[4] == 3 {
+            outline = true;
+        } else {
+            let known = reply.rows().rows[0].known;
+            sent_again |= known;
+            assert_eq!(request == 0, known);
+        }
+    }
+}
+
+#[test]
+fn a_document_the_engine_failed_on_is_never_saved_but_can_be_rescued() {
+    let own = env!("CARGO_BIN_EXE_incant-engine").to_owned();
+    let mut command = Command::new(own);
+    let child = command.env("INCANT_FAULT", "1").stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = child.stderr(Stdio::null()).spawn().unwrap();
+    let (input, output) = (child.stdin.take(), child.stdout.take().unwrap());
+    let mut host = Host { child, input, output };
+    host.open(1, "a.txt", "one");
+    host.open(2, "b.txt", "two");
+    host.ask(5, 1, &[&text("x")]).rows();
+    let broken = "the engine failed on this document; it can only be rescued or closed";
+    assert_eq!(host.ask(255, 1, &[]).error(), broken);
+    assert_eq!(host.ask(5, 1, &[&text("x")]).error(), broken);
+    assert_eq!(host.ask(13, 1, &[]).error(), broken);
+    let mut rescued = host.ask(21, 1, &[]);
+    assert_eq!((rescued.byte(), rescued.number(), rescued.text().as_str()), (4, u32::MAX as usize, "xone"));
+    assert_eq!(host.ask(2, 1, &[]).byte(), 5);
+    assert!(host.ask(5, 2, &[&text("x")]).rows().modified);
+}
+
+/// Each took from three seconds to minutes when it was done cursor by cursor over the whole text.
+#[test]
+fn many_cursors_and_long_lines_stay_usable() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", &"a\n".repeat(200_000));
+    host.open(2, "b.txt", &"word ".repeat(200_000));
+    let started = Instant::now();
+    select_all_starts(&mut host, 1, 10_000, 4);
+    for (operation, fields) in [(6, vec![]), (19, vec![3]), (19, vec![4]), (19, vec![5]), (8, vec![]), (19, vec![6])] {
+        host.ask(operation, 1, &[&fields]).rows();
+    }
+    select_all_starts(&mut host, 2, 10_000, 5);
+    host.ask(7, 2, &[&[1, 0]]).rows();
+    select_all_starts(&mut host, 2, 100, 5);
+    host.ask(15, 2, &[&[1, 0], &number(1000), &[0]]).rows();
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }

@@ -14,8 +14,17 @@ use std::time::Instant;
 
 const MAX_ROW: usize = 20_000;
 const MAX_ROWS: usize = 2_000;
-const MAX_MATCHES: usize = 10_000;
+/// Places in one reply.
+const MAX_PLACES: usize = 10_000;
+/// The largest file that opens, and what one paste may add over all cursors.
+const MAX_FILE: usize = 256 * 1024 * 1024;
+const MAX_PASTE: usize = 64 * 1024 * 1024;
+/// The largest file whose declarations are read; that takes several times its size in memory.
+const MAX_OUTLINE: usize = 32 * 1024 * 1024;
+const BROKEN: &str = "the engine failed on this document; it can only be rescued or closed";
 const MAX_EXCERPT: usize = 400;
+/// Lines that are read one after another rather than looked for.
+const FAR: usize = 100;
 /// Lines read between looking for the next request.
 const SLICE: usize = 500;
 
@@ -50,7 +59,7 @@ impl Session {
             if let Some(open) = self.documents.get_mut(&number) {
                 open.broken = true;
             }
-            Err("the engine failed on this document; it can only be saved or closed".to_owned())
+            Err(BROKEN.to_owned())
         });
         Ok(failed.unwrap_or_else(|message| {
             let mut frame = Frame::new(request, 0);
@@ -75,8 +84,8 @@ impl Session {
             return scan(request, fields.text()?, fields.text()?, fields.bytes()?);
         }
         let open = self.documents.get_mut(&number).ok_or("no such document")?;
-        if open.broken && !matches!(operation, 2 | 13) {
-            return Err("the engine failed on this document; it can only be saved or closed".to_owned());
+        if open.broken && !matches!(operation, 2 | 21) {
+            return Err(BROKEN.to_owned());
         }
         match operation {
             2 => {
@@ -97,10 +106,13 @@ impl Session {
                 if text.contains('\0') {
                     return Err("text cannot hold a zero byte".to_owned());
                 }
+                let added = open.doc.with_line_breaks(text).len().saturating_mul(open.doc.selections().len());
+                open.has_room(added)?;
                 let edits = open.doc.insert(text, now);
                 open.follow_edits(edits);
             }
             6 => {
+                open.has_room(0)?;
                 let edits = open.doc.insert_line_break(now);
                 open.follow_edits(edits);
             }
@@ -123,7 +135,17 @@ impl Session {
                 open.follow_edits(edits);
             }
             10 | 11 => return open.places(request, fields.number()?, operation == 10),
-            12 => return Ok(open.whole_outline(request)),
+            12 => {
+                open.can_outline()?;
+                return Ok(open.whole_outline(request));
+            }
+            21 => {
+                let mut frame = Frame::new(request, 4);
+                // No save has this number, so a rescued text never counts as saved.
+                frame.number(u32::MAX as usize);
+                frame.pieces(open.doc.file_pieces().map(str::len).sum(), open.doc.file_pieces());
+                return Ok(frame);
+            }
             13 => {
                 open.saves.push(open.doc.save_point());
                 let mut frame = Frame::new(request, 4);
@@ -166,7 +188,7 @@ impl Session {
             }
             18 => {
                 let (pattern, options) = (fields.text()?, fields.byte()?);
-                let found = find(open.doc.text(), pattern, options & 1 != 0, options & 2 != 0, MAX_MATCHES);
+                let found = find(open.doc.text(), pattern, options & 1 != 0, options & 2 != 0, MAX_PLACES);
                 let mut frame = Frame::new(request, 3);
                 frame.byte(3);
                 frame.text(pattern);
@@ -188,9 +210,12 @@ impl Session {
                     6 => LineAction::Delete,
                     _ => return Err("no such action".to_owned()),
                 };
+                open.has_room(if action == LineAction::Duplicate { open.doc.text().len() } else { 0 })?;
                 let edits = open.doc.edit_touched_lines(action, now);
                 open.follow_edits(edits);
             }
+            // Tests see what a failure does.
+            255 if std::env::var_os("INCANT_FAULT").is_some() => panic!("asked to fail"),
             _ => return Err("no such operation".to_owned()),
         }
         Ok(open.rows(request, number))
@@ -225,6 +250,9 @@ impl Session {
 }
 
 fn read(content: &[u8]) -> Result<Document, String> {
+    if content.len() > MAX_FILE {
+        return Err("the file is too large".to_owned());
+    }
     Document::open(content).map_err(|e| match e {
         OpenError::NotUtf8(at) => format!("not UTF-8 text (byte {at})"),
         OpenError::Binary(at) => format!("not a text file (zero byte at {at})"),
@@ -258,11 +286,24 @@ fn scan(request: usize, name: &str, file: &str, content: &[u8]) -> Result<Frame,
 }
 
 impl Open {
+    /// Whether `added` more bytes keep the document within its limits.
+    fn has_room(&self, added: usize) -> Result<(), String> {
+        if added > MAX_PASTE || self.doc.text().len() + added > MAX_FILE {
+            return Err("the document would grow too large".to_owned());
+        }
+        Ok(())
+    }
+
+    fn can_outline(&self) -> Result<(), String> {
+        let small = self.doc.text().len() <= MAX_OUTLINE;
+        small.then_some(()).ok_or_else(|| "the file is too large to look for declarations".to_owned())
+    }
+
     fn follow_edits(&mut self, edits: Vec<LineEdit>) {
         if edits.is_empty() {
             return;
         }
-        edits.into_iter().for_each(|edit| self.highlighter.edited(edit));
+        self.highlighter.edited(&edits);
     }
 
     fn rows(&mut self, request: usize, number: usize) -> Frame {
@@ -330,6 +371,7 @@ impl Open {
         let name = name_at(text, &self.highlighter, text.clamp(at)).ok_or("there is no name here")?;
         let mut found = Vec::new();
         if follow {
+            self.can_outline()?;
             let outline = Outline::read(text, &self.highlighter);
             found.extend(outline.definitions(text, &name).into_iter().map(|i| outline.symbols()[i].clone()));
         }
@@ -365,19 +407,23 @@ impl Open {
     }
 }
 
-fn write_places(frame: &mut Frame, text: &Text, places: Vec<Place>) {
+/// Writes places in the order of their lines, each with the start of its line.
+fn write_places(frame: &mut Frame, text: &Text, mut places: Vec<Place>) {
+    places.truncate(MAX_PLACES);
     frame.number(places.len());
-    // Many places may be on one long line, which is read once.
-    let (mut read, mut line) = (usize::MAX, String::new());
+    let (mut lines, mut next, mut line) = (text.lines_from(0), 0, String::new());
     for (start, end, number, depth, kind) in places {
-        if number != read {
-            line = text.line(number);
-            line.truncate(line.floor_char_boundary(MAX_EXCERPT));
-            read = number;
+        if number >= next + FAR || number + 1 < next {
+            lines = text.lines_from(number);
+            next = number;
+        }
+        while next <= number {
+            lines.next_into(&mut line);
+            next += 1;
         }
         [start, end, number, depth].into_iter().for_each(|n| frame.number(n));
         frame.byte(kind);
-        frame.text(&line);
+        frame.text(&line[..line.floor_char_boundary(MAX_EXCERPT)]);
     }
 }
 

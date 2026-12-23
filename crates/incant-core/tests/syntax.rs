@@ -1,6 +1,7 @@
 use incant_core::document::{Document, Selection, Unit};
 use incant_core::syntax::{Grammar, Highlighter, Kind, Lexer, State, Token, for_file, languages};
 use incant_core::text::Text;
+use std::time::Instant;
 
 struct Random(u64);
 
@@ -175,7 +176,7 @@ fn edits_in(file: &str, pieces: &[&str], seeds: u64) {
                     3 => doc.erase_forward(Unit::Word, 0),
                     _ => doc.insert(pieces[random.below(pieces.len())], 0),
                 };
-                edits.into_iter().for_each(|e| highlighter.edited(e));
+                highlighter.edited(&edits);
                 // Often the reading has not finished when the next edit comes.
                 highlighter.advance(doc.text(), random.below(40));
             }
@@ -197,4 +198,39 @@ fn same_as_fresh(highlighter: &Highlighter, text: &Text) {
         fresh.tokens(line, &body, &mut b);
         assert_eq!(a, b, "line {line}: {body:?}");
     }
+}
+
+/// Each took seconds to minutes when it was read once for every mark. The limit is far above what a busy machine needs.
+#[test]
+fn a_long_line_of_opening_marks_is_read_once() {
+    let hostile = [
+        ("a.md", "["),
+        ("a.md", "<a"),
+        ("a.md", "> - "),
+        ("a.md", "*a `"),
+        ("a.md", "``` "),
+        ("a.js", "/["),
+        ("a.css", "#fff "),
+        ("a.css", "a:b"),
+        ("a.html", "<a &"),
+        ("a.html", "<script>"),
+        ("a.yaml", "[{\""),
+        ("a.sh", "\"$("),
+    ];
+    for (file, piece) in hostile {
+        let text = Text::new(&piece.repeat(300_000 / piece.len()));
+        let started = Instant::now();
+        let mut highlighter = Highlighter::new(for_file(file), &text);
+        assert!(highlighter.advance(&text, usize::MAX));
+        highlighter.tokens(0, &text.line(0), &mut Vec::new());
+        assert!(started.elapsed().as_secs() < 5, "{file} {piece}: {:?}", started.elapsed());
+    }
+}
+
+#[test]
+fn long_lines_count_as_many() {
+    let text = Text::new(&("x ".repeat(30_000) + "\n").repeat(20));
+    let mut highlighter = Highlighter::new(for_file("a.js"), &text);
+    assert!(!highlighter.advance(&text, 500));
+    assert!(highlighter.is_known(1) && !highlighter.is_known(3));
 }

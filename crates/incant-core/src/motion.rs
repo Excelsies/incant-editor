@@ -1,9 +1,9 @@
 //! Moving the cursors, picking words and lines, and what copying takes.
 
 use crate::cluster;
-use crate::document::{Document, Selection, Unit, class};
+use crate::document::{Around, Document, Selection, Unit, class};
 
-/// Moving by characters and words goes no further than this at once; each step reads the line it is on.
+/// Moving by characters and words goes no further than this at once.
 const MAX_STEPS: usize = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,7 +50,7 @@ fn byte_of(line: &str, column: usize) -> usize {
 impl Document {
     /// Moves every head by `count` units; the anchors follow unless `extend`.
     pub fn move_heads(&mut self, forward: bool, motion: Motion, count: usize, extend: bool) {
-        let mut columns = Vec::new();
+        let (mut columns, mut around) = (Vec::new(), Around::default());
         let known = self.goals.selections == self.selections();
         let mut moved = Vec::with_capacity(self.selections().len());
         for (i, s) in self.selections().iter().enumerate() {
@@ -63,8 +63,8 @@ impl Document {
                         s.range().start
                     }
                 }
-                Motion::Character => self.steps(s.head, forward, Unit::Character, count),
-                Motion::Word => self.steps(s.head, forward, Unit::Word, count),
+                Motion::Character => self.steps(&mut around, s.head, forward, Unit::Character, count.min(MAX_STEPS)),
+                Motion::Word => self.steps(&mut around, s.head, forward, Unit::Word, count.min(MAX_STEPS)),
                 Motion::LineEdge => self.line_edge(s.head, forward),
                 Motion::Line => {
                     let line = self.text().line_of(s.head);
@@ -93,13 +93,6 @@ impl Document {
         } else {
             Goals::default()
         };
-    }
-
-    fn steps(&self, mut at: usize, forward: bool, unit: Unit, count: usize) -> usize {
-        for _ in 0..count.min(MAX_STEPS) {
-            at = if forward { self.after(at, unit) } else { self.before(at, unit) };
-        }
-        at
     }
 
     fn line_edge(&self, at: usize, forward: bool) -> usize {

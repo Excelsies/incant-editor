@@ -29,6 +29,22 @@ fn count_breaks(text: &str) -> usize {
     text.bytes().filter(|&b| b == b'\n').count()
 }
 
+/// Where the text after line break `number` starts, counted from 1. There are at least that many.
+fn after_break(text: &str, number: usize) -> usize {
+    let (mut left, mut start) = (number, 0);
+    // Counting a block is far cheaper than stopping at each break.
+    for block in text.as_bytes().chunks(256) {
+        let count = block.iter().filter(|&&b| b == b'\n').count();
+        if count >= left {
+            let mut breaks = block.iter().enumerate().filter(|(_, b)| **b == b'\n');
+            return start + breaks.nth(left - 1).map_or(block.len(), |(at, _)| at + 1);
+        }
+        left -= count;
+        start += block.len();
+    }
+    text.len()
+}
+
 fn split(text: &str, chunks: &mut Vec<String>, sizes: &mut Vec<Size>) {
     let mut rest = text;
     while !rest.is_empty() {
@@ -97,13 +113,23 @@ impl Text {
         self.chunks[chunk].is_char_boundary(local)
     }
 
-    /// The nearest character boundary at or before `offset`.
+    /// The nearest place at or before `offset` where a cursor may stand: not inside a character or a `\r\n`.
     pub fn clamp(&self, offset: usize) -> usize {
         let mut at = offset.min(self.len);
         while !self.is_char_boundary(at) {
             at -= 1;
         }
-        at
+        let splits = at > 0 && self.byte(at) == Some(b'\n') && self.byte(at - 1) == Some(b'\r');
+        if splits { at - 1 } else { at }
+    }
+
+    fn byte(&self, at: usize) -> Option<u8> {
+        if at >= self.len {
+            return None;
+        }
+        let (chunk, local) = self.locate(at);
+        // Between two chunks, `locate` gives the end of the first.
+        self.chunks[chunk].as_bytes().get(local).or_else(|| self.chunks[chunk + 1].as_bytes().first()).copied()
     }
 
     pub fn slice(&self, range: Range<usize>) -> String {
@@ -170,8 +196,7 @@ impl Text {
         let (mut rest, mut before) = (line, 0);
         for (i, size) in self.sizes.iter().enumerate() {
             if rest <= size.breaks {
-                let (at, _) = self.chunks[i].match_indices('\n').nth(rest - 1).expect("the chunk has this many breaks");
-                return (i, at + 1, before);
+                return (i, after_break(&self.chunks[i], rest), before);
             }
             rest -= size.breaks;
             before += size.bytes;

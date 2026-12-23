@@ -134,7 +134,7 @@ fn keystrokes(bytes: &[u8], file: &str) {
     for i in 0..2000 {
         let start = Instant::now();
         let edits = if i % 40 == 39 { doc.insert_line_break(i * 50) } else { doc.insert("k", i * 50) };
-        edits.into_iter().for_each(|e| highlighter.edited(e));
+        highlighter.edited(&edits);
         highlighter.advance(doc.text(), 200);
         let mut lines = doc.text().lines_from(middle.saturating_sub(30));
         for at in middle.saturating_sub(30)..middle + 30 {

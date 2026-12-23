@@ -14,6 +14,9 @@ const STEP_BYTES: usize = HISTORY_BYTES / 8;
 /// Typing within this many milliseconds of the last keystroke is undone with it.
 pub const TYPING_GROUP_MS: u64 = 1000;
 
+/// Blanks a new line takes over at most, so that many cursors in a long run of blanks stay cheap.
+const MAX_INDENT: usize = 1000;
+
 const BOM: &str = "\u{FEFF}";
 
 /// A stretch of text with the end that moves, the head, on either side. Empty when it is a plain cursor.
@@ -71,6 +74,15 @@ enum Kind {
     EraseBackward,
     EraseForward,
     Other,
+}
+
+/// One line, kept while cursors on it are read one after another.
+#[derive(Default)]
+pub(crate) struct Around {
+    number: usize,
+    start: usize,
+    text: String,
+    read: bool,
 }
 
 struct Change {
@@ -268,8 +280,8 @@ impl Document {
             let range = s.range();
             let line = self.text.line_of(range.start);
             let before = range.start - self.text.line_start(line);
-            let text = self.text.line(line);
-            let blanks = text.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count().min(before);
+            let text = self.text.slice(range.start - before..range.start - before + before.min(MAX_INDENT));
+            let blanks = text.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count();
             (range, format!("{}{}", self.line_break, &text[..blanks]))
         });
         let edits = edits.collect();
@@ -278,12 +290,14 @@ impl Document {
 
     /// Erases what is selected, or one unit before each plain cursor.
     pub fn erase_backward(&mut self, unit: Unit, now_ms: u64) -> Vec<LineEdit> {
-        self.erase(Kind::EraseBackward, now_ms, |doc, at| doc.before(at, unit)..at)
+        let mut line = Around::default();
+        self.erase(Kind::EraseBackward, now_ms, |doc, at| doc.step_back(&mut line, at, unit)..at)
     }
 
     /// Erases what is selected, or one unit after each plain cursor.
     pub fn erase_forward(&mut self, unit: Unit, now_ms: u64) -> Vec<LineEdit> {
-        self.erase(Kind::EraseForward, now_ms, |doc, at| at..doc.after(at, unit))
+        let mut line = Around::default();
+        self.erase(Kind::EraseForward, now_ms, |doc, at| at..doc.step_on(&mut line, at, unit))
     }
 
     /// Replaces several stretches of text as one undo step. They must be ascending and must not overlap.
@@ -291,7 +305,7 @@ impl Document {
         self.apply(edits, Kind::Other, now_ms)
     }
 
-    fn erase(&mut self, kind: Kind, now_ms: u64, reach: impl Fn(&Self, usize) -> Range<usize>) -> Vec<LineEdit> {
+    fn erase(&mut self, kind: Kind, now_ms: u64, mut reach: impl FnMut(&Self, usize) -> Range<usize>) -> Vec<LineEdit> {
         let plain = self.selections.iter().all(|s| s.is_empty());
         let mut edits: Vec<(Range<usize>, String)> = Vec::with_capacity(self.selections.len());
         for s in &self.selections {
@@ -308,40 +322,65 @@ impl Document {
 
     /// Where the unit before `at` starts.
     pub fn before(&self, at: usize, unit: Unit) -> usize {
-        let line = self.text.line_of(at);
-        let start = self.text.line_start(line);
-        if at == start {
-            return if line == 0 { 0 } else { self.text.line_end(line - 1) };
+        self.step_back(&mut Around::default(), at, unit)
+    }
+
+    /// `count` units forward or back from `at`.
+    pub(crate) fn steps(&self, line: &mut Around, mut at: usize, forward: bool, unit: Unit, count: usize) -> usize {
+        for _ in 0..count {
+            let next = if forward { self.step_on(line, at, unit) } else { self.step_back(line, at, unit) };
+            if next == at {
+                break;
+            }
+            at = next;
         }
-        let text = self.text.line(line);
-        // Between the parts of a \r\n the cursor counts as at the line's end.
-        let local = (at - start).min(text.len());
-        start
+        at
+    }
+
+    fn read_around(&self, line: &mut Around, at: usize) {
+        if !line.read || at < line.start || at > line.start + line.text.len() {
+            line.number = self.text.line_of(at);
+            line.start = self.text.line_start(line.number);
+            line.text = self.text.line(line.number);
+            line.read = true;
+        }
+    }
+
+    fn step_back(&self, line: &mut Around, at: usize, unit: Unit) -> usize {
+        self.read_around(line, at);
+        if at == line.start {
+            return if line.number == 0 { 0 } else { self.text.line_end(line.number - 1) };
+        }
+        let local = (at - line.start).min(line.text.len());
+        line.start
             + match unit {
-                Unit::Character => cluster::previous(&text, local),
-                Unit::Word => word_before(&text, local),
+                Unit::Character => cluster::previous(&line.text, local),
+                Unit::Word => word_before(&line.text, local),
                 Unit::Line => 0,
             }
     }
 
     /// Where the unit after `at` ends.
     pub fn after(&self, at: usize, unit: Unit) -> usize {
-        let line = self.text.line_of(at);
-        let start = self.text.line_start(line);
-        let text = self.text.line(line);
-        let local = at - start;
-        if local >= text.len() {
-            return self.text.line_start(line + 1);
+        self.step_on(&mut Around::default(), at, unit)
+    }
+
+    fn step_on(&self, line: &mut Around, at: usize, unit: Unit) -> usize {
+        self.read_around(line, at);
+        let local = at - line.start;
+        if local >= line.text.len() {
+            return self.text.line_start(line.number + 1);
         }
-        start
+        line.start
             + match unit {
-                Unit::Character => cluster::next(&text, local),
-                Unit::Word => word_after(&text, local),
-                Unit::Line => text.len(),
+                Unit::Character => cluster::next(&line.text, local),
+                Unit::Word => word_after(&line.text, local),
+                Unit::Line => line.text.len(),
             }
     }
 
-    fn with_line_breaks(&self, text: &str) -> String {
+    /// `text` with the document's own line breaks.
+    pub fn with_line_breaks(&self, text: &str) -> String {
         if !text.contains(['\n', '\r']) {
             return text.to_owned();
         }
@@ -368,8 +407,13 @@ impl Document {
         if changes.is_empty() {
             return Vec::new();
         }
-        let transaction = Transaction { changes, before, after: self.selections.clone() };
+        let mut transaction = Transaction { changes, before, after: Vec::new() };
         let lines = run(&mut self.text, &transaction, true);
+        // Erasing what stands between a `\r` and a `\n` makes one break of them.
+        for s in &mut self.selections {
+            *s = Selection { anchor: self.text.clamp(s.anchor), head: self.text.clamp(s.head) };
+        }
+        transaction.after.clone_from(&self.selections);
         self.record(transaction, kind, now_ms);
         lines
     }

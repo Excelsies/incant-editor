@@ -38,18 +38,32 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 18 find | text, options `u8` (bit 0: match case, bit 1: whole words) | places |
 | 19 lines | action `u8` (0 indent, 1 outdent, 2 toggle comment, 3 move up, 4 move down, 5 duplicate, 6 delete) | rows |
 | 20 scan | name, file name, content as a string | places |
+| 21 rescue | | content |
 
-`view` sets the lines that every later reply of rows holds. `follow` answers with the declarations of the name at the
+`view` sets the lines that every later reply of rows holds, at most 2,000. `follow` answers with the declarations of the name at the
 position, or with its uses when it is a declaration itself or is declared elsewhere. After `save`, the host writes the
 content and sends `saved`; edits made meanwhile stay unsaved.
 
-`move` moves every head by `count` units, and the anchors with them unless it extends. Backward to the line edge goes
+`move` moves every head by `count` units, and the anchors with them unless it extends. By characters and without
+extending, a selection only becomes a cursor at the side it moves to. Backward to the line edge goes
 to the first character that is not a blank, then to the line's start. Up and down keep the column, counted in
 characters, across shorter lines. `pick` selects the word or line at the position, or all of the text, or puts a
-plain cursor there; with `add` it keeps the other selections. `find` marks nothing: a host selects the
+plain cursor there; with `add` it keeps the other selections. A line break in the text to find matches both
+kinds. `find` marks nothing: a host selects the
 places it wants, and an insert then replaces them all in one undo step. `lines` acts on every line a selection
 touches; with plain cursors only, indent goes in at the cursors, up to the next stop. By characters and words, `move`
 goes at most 1,000 at once.
+
+When the engine fails on a document, every request for it gets an error but `close` and `rescue`; other documents are
+not affected. `rescue` answers with
+the text as it stands, which may miss part of the last edit: a host offers it as a copy and never writes it over the
+file. Its save number names no save.
+
+A host reads replies while it sends: the engine takes no more requests while an answer waits to be read.
+
+A position inside a character or a line break counts as the one before it. A reply holds at most 10,000 places. A file
+over 256 MiB does not open, one paste adds at most 64 MiB over all cursors, and `follow` and `outline` refuse a file
+over 32 MiB.
 
 `scan` finds the uses of a name in a file that is not open; its document number means nothing. A use that declares the
 name has the kind of what it declares. To find all uses in a project, a host starts a second engine, so that typing
@@ -84,6 +98,6 @@ Token kinds: 0 comment, 1 string, 2 escape, 3 number, 4 keyword, 5 type, 6 funct
 
 ## Failure
 
-A request that cannot be done gets an error and changes nothing. If the engine itself fails on a document, that
-document accepts only `save` and `close` from then on; others are not affected. A frame that is malformed or larger
-than 512 MiB ends the engine.
+A request that cannot be done, or that ends before its last field, gets an error and changes nothing; bytes after the
+last field are ignored. A frame too short for its number, operation and document, or larger than 257 MiB, ends the
+engine.

@@ -10,6 +10,12 @@ pub use lexer::{Lexer, State};
 use crate::document::LineEdit;
 use crate::text::Text;
 
+/// Bytes of a line that decide how the next line starts. What a longer line opens after them is not seen, so that a
+/// keystroke in a file on one line does not read all of it.
+const LONG_LINE: usize = 100_000;
+/// Bytes that count as one line of work.
+const ORDINARY_LINE: usize = 100;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Comment,
@@ -57,11 +63,37 @@ impl Highlighter {
         self.lexer.language()
     }
 
-    /// Follows an edit, with the text already changed. Pass every edit of a change in the order it returned them.
-    pub fn edited(&mut self, edit: LineEdit) {
+    /// Follows the edits of a change, in the order it returned them, with the text already changed.
+    pub fn edited(&mut self, edits: &[LineEdit]) {
+        // Edits come from the last line to the first, once for each undone or repeated change. Those that lie apart
+        // hold in the list as it is before all of them.
+        for run in edits.chunk_by(|below, above| above.first + above.removed <= below.first) {
+            run.iter().for_each(|edit| self.follow(*edit));
+            if run.iter().all(|edit| edit.removed == 0 && edit.inserted == 0) {
+                continue;
+            }
+            if let [edit] = run {
+                let next = edit.first + 1;
+                let state = self.states[edit.first];
+                self.states.splice(next..next + edit.removed, std::iter::repeat_n(state, edit.inserted));
+                continue;
+            }
+            // Many cursors would move the lines below each of them, so one pass makes a new list.
+            let added: usize = run.iter().map(|edit| edit.inserted).sum();
+            let mut states = Vec::with_capacity(self.states.len() + added);
+            let mut from = 0;
+            for edit in run.iter().rev() {
+                states.extend_from_slice(&self.states[from..=edit.first]);
+                states.extend(std::iter::repeat_n(self.states[edit.first], edit.inserted));
+                from = edit.first + 1 + edit.removed;
+            }
+            states.extend_from_slice(&self.states[from..]);
+            self.states = states;
+        }
+    }
+
+    fn follow(&mut self, edit: LineEdit) {
         let next = edit.first + 1;
-        let state = self.states[edit.first];
-        self.states.splice(next..next + edit.removed, std::iter::repeat_n(state, edit.inserted));
         let moved = |line: usize| line.max(next + edit.removed) - edit.removed + edit.inserted;
         // While older lines wait past `known`, only those stay old: what was read since does not lead up to them.
         let waiting = self.old.end > self.known;
@@ -72,7 +104,7 @@ impl Highlighter {
         self.known = self.known.min(next);
     }
 
-    /// Reads up to `lines` more lines; true when every line is known.
+    /// Reads up to `lines` more lines of ordinary length, or fewer long ones; true when every line is known.
     pub fn advance(&mut self, text: &Text, lines: usize) -> bool {
         let count = self.states.len();
         debug_assert_eq!(count, text.line_count());
@@ -81,8 +113,11 @@ impl Highlighter {
         }
         let mut reader = text.lines_from(self.known - 1);
         let mut line = String::new();
-        for _ in 0..lines {
+        let mut read = 0;
+        while read < lines {
             reader.next_into(&mut line);
+            line.truncate(line.floor_char_boundary(LONG_LINE));
+            read += 1 + line.len() / ORDINARY_LINE;
             let next = self.lexer.skim(&line, self.states[self.known - 1]);
             let same = self.old.contains(&self.known) && self.states[self.known] == next;
             self.states[self.known] = next;
