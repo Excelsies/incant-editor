@@ -1,7 +1,7 @@
 What the requests `compare` and `changed words` find. A case is a title, the old text, the new text and an inline view
 of the two: a line in both, a removed one after `-` and an added one after `+`, with the changed words between ⟦ and ⟧.
 A line in parentheses says what kind of change follows when only blanks or line breaks differ. ␍ is a carriage return
-and ␊ a line break at the end of the text. Titles that start with `blanks:` ignore blanks.
+and ␊ a line break at the end of the text, or one that changed words go on over. Titles that start with `blanks:` ignore blanks.
 
 === a changed word
 let a = 1;
@@ -106,8 +106,10 @@ a(one, two, three);
 a(
     one, two, three);
 ---
+(blanks)
 -a(one, two, three);
-+a(⟦␊    ⟧one, two, three);
++a(⟦␊
++⟦    ⟧one, two, three);
 
 === only the indentation
 if (a)

@@ -46,6 +46,12 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 26 folds | | folds |
 | 27 type | text of one keystroke | rows |
 | 28 replace | text, options `u8` as in find, new text, scope `u8` (0 everywhere, 1 the selections) | rows |
+| 30 hello | | hello |
+| 31 mark | layer, list of start, end and id | rows |
+| 32 marks | layer | marks |
+| 33 read | list of first line and line count | lines |
+| 34 compare | the older document, options `u8` (bit 0: ignore blanks) | changes |
+| 35 changed words | the older document, first line and line count in it, first line and line count in the newer one, options `u8` as in compare | words |
 
 `view` sets the lines that every later reply of rows holds, at most 2,000. `follow` answers with the declarations of
 the name at the position, or with its uses when it is a declaration itself or is declared elsewhere. After `save`, the host writes the
@@ -97,6 +103,29 @@ saves the content, runs the formatter and sends the result as `replace all`. Bot
 step, and leave the cursors on their text. New lines get the document's line break, and a text that did not end in one
 still does not.
 
+### Building on the engine
+
+A host adds what is its own through these; the engine knows no host by name and runs no code of one.
+
+`hello` needs no document and says which operations and languages this engine has. A host asks before it uses an
+operation that older engines lack.
+
+A mark ties something of the host's, such as a note, a finding or what changed since a commit, to a range of text. The
+layer keeps the marks of one purpose apart, and the id means what the host wants. `mark` replaces all marks of a layer,
+and an empty list removes them. Marks follow every edit, undo and redo: text put in at an edge stays outside, and a mark
+whose text was taken away stays as an empty one, also when that is undone. They are not saved. A document has at most
+100,000.
+
+`read` gives rows without changing the view, for anything a host shows beside an editor, and reads colors as far as it
+needs. It gives at most 2,000 lines, with every part counted as one at least.
+
+`compare` tells how the text of an older document became that of this one. Both are open documents, so both have
+colors, and either may be edited. Lines are compared with their breaks. `changed words` gives the ranges that differ in
+the lines of one change; with none on either side, the lines have so little in common that all of each is changed. A host
+asks for the changes in view only. For a file whose text changes on disk, a host sends `replace all`, which keeps the
+marks, and compares again. A comparison takes about as long as opening both texts, so while someone types a host waits
+for a pause.
+
 ### Regular expressions
 
 `.`, `[a-z]`, `[^a-z]`, `\d`, `\w`, `\s` and their capitals; `(...)`, `(?:...)` and `|`; `*`, `+`, `?`, `{2}`, `{2,}` and
@@ -122,6 +151,11 @@ a guess are sent again once they are known.
 | 7 blocks | list of blocks, list of targets |
 | 8 bracket | what `u8` (0 no bracket, 1 a pair, 2 no partner, 3 partner not within reach), position, partner |
 | 9 folds | list of folds |
+| 10 hello | version, list of operations, each `u8`, list of language names |
+| 11 marks | list of marks |
+| 12 lines | line count, list of parts: first line, list of rows, list of marks |
+| 13 changes | list of changes |
+| 14 words | list of start and end in the older document, the same in the newer one |
 
 The caret is the head of the selection that moved last; its line and its column in bytes let a host scroll to it when
 it is outside the rows. `find` gives at most 10,000 places. `copied` holds the selected texts joined by line breaks, or
@@ -134,6 +168,14 @@ start on one line, and one that starts inside another ends in it.
 A row is its position, its text, a `u8` (bit 0: colors are known, bit 1: the text was cut at 20,000 bytes), and a list
 of tokens: start, end, kind `u8`, in bytes from the row's start. What no token covers is plain text. A place is start, end, line, depth, kind `u8`, and the
 line's text.
+
+After the rows of a document that has marks comes the list of the marks that touch them. A mark is its layer, start, end
+and id, and a `u8` that is 1 when text inside it changed since `mark`.
+
+A change is its first line and line count in the older document, the same in the newer one, and a kind `u8` (0 text, 1
+only blanks, 2 only line breaks). Changes ascend, with an unchanged line between any two. Lines between changes are the
+same in both. A text that ends in a line break has no line after it here, and a last line without a break differs from
+the same line with one. At most 20,000 changes are given, the last of which then covers the rest.
 
 Token kinds: 0 comment, 1 string, 2 escape, 3 number, 4 keyword, 5 type, 6 function, 7 constant, 8 name, 9 property,
 10 annotation, 11 directive, 12 operator, 13 punctuation. Place kinds: 0 module, 1 type, 2 function, 3 variable,

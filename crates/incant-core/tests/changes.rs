@@ -117,8 +117,9 @@ fn texts_without_a_common_line_do_not_take_long() {
 #[test]
 fn changed_words_refuse_lines_that_are_not_there() {
     let text = Text::new("a\nb\n");
-    let ask =
-        |old: std::ops::Range<usize>, new| changed_words(&text, &text, &Change { old, new, kind: ChangeKind::Text });
+    let ask = |old: std::ops::Range<usize>, new| {
+        changed_words(&text, &text, &Change { old, new, kind: ChangeKind::Text }, false)
+    };
     assert_eq!(ask(0..9, 0..1), (vec![], vec![]));
     assert_eq!(ask(5..usize::MAX, 0..1), (vec![], vec![]));
     assert_eq!(ask(0..1, 1..1), (vec![], vec![]));

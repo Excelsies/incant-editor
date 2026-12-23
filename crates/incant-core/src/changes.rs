@@ -305,7 +305,12 @@ fn kind(old: &Text, new: &Text, block: &Block) -> ChangeKind {
 
 /// The parts of the text that differ within a change, for both texts. As many lines on both sides are compared one by
 /// one. Lines that have little in common give nothing: all of them changed.
-pub fn changed_words(old: &Text, new: &Text, change: &Change) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+pub fn changed_words(
+    old: &Text,
+    new: &Text,
+    change: &Change,
+    ignore_blanks: bool,
+) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
     let mut found = (Vec::new(), Vec::new());
     let (a, b) = ((change.old.start, change.old.end), (change.new.start, change.new.end));
     if a.0 >= a.1 || b.0 >= b.1 || a.1 > old.line_count() || b.1 > new.line_count() {
@@ -317,25 +322,24 @@ pub fn changed_words(old: &Text, new: &Text, change: &Change) -> (Vec<Range<usiz
     if a.1 - a.0 == b.1 - b.0 {
         for (i, j) in (a.0..a.1).zip(b.0..b.1) {
             let (i, j) = (old.line_start(i)..old.line_end(i), new.line_start(j)..new.line_end(j));
-            words_between(old, i, new, j, &mut found);
+            words_between(old, i, new, j, ignore_blanks, &mut found);
         }
     } else {
-        words_between(old, bytes_of(old, a), new, bytes_of(new, b), &mut found);
+        words_between(old, bytes_of(old, a), new, bytes_of(new, b), ignore_blanks, &mut found);
     }
     found
 }
 
 struct Words {
     hashes: Vec<u64>,
-    // The start of each, and the end of the last.
-    starts: Vec<usize>,
+    spans: Vec<Range<usize>>,
     // Bytes that are not blank, before each and in all.
     solid: Vec<usize>,
 }
 
-/// Words, runs of blanks, and every other character by itself.
-fn words(text: &str, from: usize) -> Words {
-    let mut found = Words { hashes: Vec::new(), starts: Vec::new(), solid: vec![0] };
+/// Words, runs of blanks unless they are ignored, and every other character by itself.
+fn words(text: &str, from: usize, ignore_blanks: bool) -> Words {
+    let mut found = Words { hashes: Vec::new(), spans: Vec::new(), solid: vec![0] };
     let bytes = text.as_bytes();
     let class = |b: u8| -> u8 {
         match b {
@@ -353,12 +357,14 @@ fn words(text: &str, from: usize) -> Words {
             hash = hashed(hash, bytes[at]);
             at += 1;
         }
+        if own == 1 && ignore_blanks {
+            continue;
+        }
         solid += if own == 1 { 0 } else { at - start };
         found.hashes.push(hash);
-        found.starts.push(from + start);
+        found.spans.push(from + start..from + at);
         found.solid.push(solid);
     }
-    found.starts.push(from + bytes.len());
     found
 }
 
@@ -367,9 +373,11 @@ fn words_between(
     a_range: Range<usize>,
     new: &Text,
     b_range: Range<usize>,
+    ignore_blanks: bool,
     found: &mut (Vec<Range<usize>>, Vec<Range<usize>>),
 ) {
-    let (a, b) = (words(&old.slice(a_range.clone()), a_range.start), words(&new.slice(b_range.clone()), b_range.start));
+    let a = words(&old.slice(a_range.clone()), a_range.start, ignore_blanks);
+    let b = words(&new.slice(b_range.clone()), b_range.start, ignore_blanks);
     let Some(blocks) = compare(&mut Search::default(), &a.hashes, &b.hashes) else { return };
     let changed: usize = blocks.iter().map(|block| a.solid[block.a.1] - a.solid[block.a.0]).sum();
     let (all, other) = (a.solid[a.hashes.len()], b.solid[b.hashes.len()]);
@@ -389,10 +397,10 @@ fn words_between(
     }
     for block in joined {
         if block.a.0 < block.a.1 {
-            found.0.push(a.starts[block.a.0]..a.starts[block.a.1]);
+            found.0.push(a.spans[block.a.0].start..a.spans[block.a.1 - 1].end);
         }
         if block.b.0 < block.b.1 {
-            found.1.push(b.starts[block.b.0]..b.starts[block.b.1]);
+            found.1.push(b.spans[block.b.0].start..b.spans[block.b.1 - 1].end);
         }
     }
 }

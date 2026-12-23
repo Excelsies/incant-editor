@@ -169,7 +169,8 @@ fn changes_conformance() {
             let change = [reply.number(), reply.number(), reply.number(), reply.number()];
             b[at..change[2]].iter().for_each(|&line| show(&mut got, ' ', &new, line, &[]));
             got.push_str(["", "(blanks)\n", "(line breaks)\n"][reply.byte() as usize]);
-            let (kind, words) = host.ask(35, 2 * count + 1, &[numbers(&[2 * count]), numbers(&change)].concat());
+            let (kind, words) =
+                host.ask(35, 2 * count + 1, &[numbers(&[2 * count]), numbers(&change), vec![options]].concat());
             assert_eq!(kind, 14);
             let mut words = Reply(words, 0);
             let (gone, come) = (words.ranges(), words.ranges());
@@ -290,5 +291,8 @@ fn comparing_needs_two_open_documents() {
     assert_eq!(host.error(35, 1, &numbers(&[2, 0, 1, 0, 1])), "no such document");
     // A document is the same as itself, and lines that are not there have no words.
     assert_eq!(host.ask(34, 1, &[&number(1)[..], &[0]].concat()), (13, numbers(&[0])));
-    assert_eq!(host.ask(35, 1, &numbers(&[1, 0, 9, 4_000_000_000, 4_000_000_000])), (14, numbers(&[0, 0])));
+    assert_eq!(
+        host.ask(35, 1, &[numbers(&[1, 0, 9, 4_000_000_000, 4_000_000_000]), vec![0]].concat()),
+        (14, numbers(&[0, 0]))
+    );
 }

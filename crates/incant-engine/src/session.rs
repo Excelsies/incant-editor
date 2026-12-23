@@ -110,7 +110,7 @@ impl Session {
             Ok(first..first.saturating_add(count))
         };
         let change = Change { old: lines()?, new: lines()?, kind: ChangeKind::Text };
-        let words = changed_words(old, new, &change);
+        let words = changed_words(old, new, &change, fields.byte()? & 1 != 0);
         let mut frame = Frame::new(request, 14);
         for side in [words.0, words.1] {
             frame.number(side.len());
