@@ -360,7 +360,7 @@ fn a_bracket_out_of_reach_is_not_called_single() {
     assert_eq!((at(&long, 0), at(&long, long.len() - 1)), (Some(Partner::Unknown), Some(Partner::Unknown)));
     let long = format!("{{\n{}\n}}", "a".repeat(REACH * 4));
     assert_eq!((at(&long, 0), at(&long, long.len() - 1)), (Some(Partner::Unknown), Some(Partner::Unknown)));
-    let blank = format!("{{{}}}", "\n".repeat(REACH));
+    let blank = format!("{{{}", "\n".repeat(REACH));
     assert_eq!(at(&blank, 0), Some(Partner::Unknown));
     // Lines without the bracket cost little, so this one is found.
     let sparse = format!("{{\n{}}}", "some(words);\n".repeat(1500));

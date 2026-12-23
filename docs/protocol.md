@@ -71,7 +71,7 @@ one. All of it is undone like other typing.
 `$9` are its groups, `$0` is the match and `$$` a dollar.
 
 `bracket` is meant for every move of the caret: it finds the bracket at the position, else the one just before it, and
-its partner, looking no further than about 40 KiB of colored lines. `folds` reads the whole text, so a host asks some
+its partner, looking no further than about 32 KiB of colored lines. `folds` reads the whole text, so a host asks some
 time after typing stops.
 
 ### Regular expressions

@@ -522,6 +522,14 @@ a {
 ---
 (()|)
 
+=== a.js a partner whose opening mark was erased is not stepped over
+: type (
+: erase 0 1
+: type )
+a |
+---
+a )|)
+
 === a.js text of several characters goes in as it is
 : type ()
 |

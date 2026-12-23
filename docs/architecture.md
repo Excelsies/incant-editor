@@ -90,6 +90,6 @@ implementation of the engine has to pass.
 - A pattern has no lookaround, no references back and no names for groups. `\d` is 0 to 9.
 - Folds of YAML and Markdown do not follow brackets. Markdown headings underlined with `=` or `-` make no section.
 - In the code blocks of Markdown and the scripts of HTML, quotes get partners by the rules of the document around them.
-- A key gets no partner past the first 20,000 bytes of a line, and none at cursors after the first 40 KiB of lines read.
+- A key gets no partner past the first 20,000 bytes of a line, and none at cursors after the first 32 KiB of lines read.
 - A line break indents after brackets only, not after the colon of Python or YAML.
 - A character is a letter with its marks, a flag or a joined emoji; Indic conjuncts count as several.

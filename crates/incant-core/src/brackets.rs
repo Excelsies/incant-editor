@@ -5,7 +5,7 @@ use crate::text::Text;
 
 /// Bytes read in one direction before the search gives up, so that it can run at every move of the caret. A line
 /// without the brackets in question costs an eighth of its bytes, for it is not colored.
-pub const REACH: usize = 40 * 1024;
+pub const REACH: usize = 32 * 1024;
 /// Bytes read past a bracket on its own line: what follows may decide what it is, as in a regular expression.
 const AHEAD: usize = 1000;
 /// What a line costs on top of its bytes.
