@@ -109,20 +109,20 @@ lines let a host scroll the source and the view together: blocks come in the ord
 
 A text is a list of runs. A run is its style `u8`, its string, the number of its link's target when the style has
 bit 4, and the number of its image's target when it has bit 5. Numbers count from 0 in the list of targets, which
-follows the blocks. The bits
-of a style are 0 strong, 1 emphasis, 2 strikethrough, 3 code, 4 link, 5 image and 6 HTML. The string of an image is
-its description and may be empty. A line break in a string is a break to draw; other breaks of the source are blanks.
+follows the blocks. The bits of a style are 0 strong, 1 emphasis, 2 strikethrough, 3 code, 4 link, 5 image and 6 HTML.
+The string of an image is its description and may be empty. A line break in a string is a break to draw; other breaks
+of the source are blanks.
 
 A line of code is its string and a list of tokens as in a row. The language is the engine's name for it, or the word
 in the source when the engine does not know it. A row of a table is a list of texts, one for each cell; it may have
 fewer cells than there are columns, and the rest are empty.
 
-Nothing in the reply is HTML. Tags and comments of the source, and paragraphs that start with
-one, are strings with bit 6, which a host shows as text or
-leaves out, and never hands to anything that interprets them; only `<br>` becomes a line break. Targets are data from
-the document, as it writes them once Markdown's own escapes are read, with `mailto:` or `http://` before a plain mail
-or `www.` address. They may name any scheme, such as `javascript:` or `file:`, or any path. The host decides what may
-be opened, and it loads nothing, images included, unless its user or its settings allow that.
+Nothing in the reply is HTML. Tags and comments of the source are strings with bit 6, and a block of HTML is a
+paragraph of one such string. A host shows them as text or leaves them out, and never hands them to anything that
+interprets them; only `<br>` becomes a line break. Targets are data from the document, as it writes them once
+Markdown's own escapes are read, with `mailto:` or `http://` before a plain mail or `www.` address. They may name any
+scheme, such as `javascript:` or `file:`, or any path. The host decides what may be opened, and it loads nothing,
+images included, unless its user or its settings allow that.
 
 ## Failure
 
