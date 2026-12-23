@@ -1,5 +1,6 @@
 //! Reads requests from standard input and answers on standard output; see docs/protocol.md.
 
+mod blocks;
 mod session;
 mod wire;
 
