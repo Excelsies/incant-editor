@@ -1,5 +1,5 @@
 use incant_core::cluster;
-use incant_core::document::{Document, OpenError, Selection, Unit};
+use incant_core::document::{Document, HISTORY_BYTES, OpenError, Selection, Unit};
 use incant_core::text::Text;
 
 struct Random(u64);
@@ -216,4 +216,49 @@ fn erasing_at_a_line_edge_takes_the_whole_break() {
     doc.select(&[Selection::cursor(2)]);
     doc.erase_forward(Unit::Line, 0);
     assert_eq!(written(&doc), "ab");
+}
+
+#[test]
+fn undo_forgets_the_oldest_steps_past_its_limit_but_never_the_last() {
+    let mut doc = Document::open(b"").unwrap();
+    let large = "x".repeat(HISTORY_BYTES * 2 / 3);
+    for step in 0..3 {
+        doc.insert(&large, step * 5000);
+    }
+    doc.undo();
+    assert_eq!(doc.text().len(), large.len() * 2);
+    assert!(doc.undo().is_empty());
+    let whole = Selection { anchor: 0, head: doc.text().len() };
+    doc.select(&[whole]);
+    doc.erase_backward(Unit::Character, 90_000);
+    doc.undo();
+    assert_eq!(doc.text().len(), large.len() * 2);
+}
+
+type Run = &'static dyn Fn(&mut Document, u64);
+
+#[test]
+fn a_run_of_typing_or_erasing_with_several_cursors_is_undone_exactly() {
+    let text = "ab cd\nef gh\nij kl\n";
+    let cursors: Vec<_> = [2, 8, 14].map(Selection::cursor).into();
+    let runs: [Run; 4] = [
+        &|doc, at| drop(doc.insert("xy", at)),
+        &|doc, at| drop(doc.insert("\u{e9}", at)),
+        &|doc, at| drop(doc.erase_backward(Unit::Character, at)),
+        &|doc, at| drop(doc.erase_forward(Unit::Character, at)),
+    ];
+    for (number, run) in runs.iter().enumerate() {
+        let mut doc = Document::open(text.as_bytes()).unwrap();
+        doc.select(&cursors);
+        (0..2).for_each(|at| run(&mut doc, at));
+        let after = (whole(&doc), doc.selections().to_vec());
+        while !doc.undo().is_empty() {}
+        assert_eq!((whole(&doc), doc.selections().to_vec()), (text.to_owned(), cursors.clone()), "run {number}");
+        while !doc.redo().is_empty() {}
+        assert_eq!((whole(&doc), doc.selections().to_vec()), after, "run {number}");
+    }
+}
+
+fn whole(doc: &Document) -> String {
+    doc.text().slice(0..doc.text().len())
 }

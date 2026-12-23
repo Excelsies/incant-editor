@@ -8,8 +8,10 @@ use crate::typing::follow;
 use std::collections::VecDeque;
 use std::ops::Range;
 
-/// Bytes of removed and inserted text undo keeps before it forgets the oldest steps.
-pub const HISTORY_BYTES: usize = 64 * 1024 * 1024;
+/// Bytes undo takes before it forgets the oldest steps. The last step is always kept.
+pub const HISTORY_BYTES: usize = 8 * 1024 * 1024;
+/// A step larger than this takes in no more typing, so that it can be forgotten.
+const STEP_BYTES: usize = HISTORY_BYTES / 8;
 /// Typing within this many milliseconds of the last keystroke is undone with it.
 pub const TYPING_GROUP_MS: u64 = 1000;
 
@@ -84,6 +86,49 @@ struct Transaction {
     changes: Vec<Change>,
     before: Vec<Selection>,
     after: Vec<Selection>,
+}
+
+impl Transaction {
+    /// The memory it takes, about.
+    fn bytes(&self) -> usize {
+        let text: usize = self.changes.iter().map(|c| c.removed.len() + c.inserted.len()).sum();
+        text + self.changes.len() * size_of::<Change>()
+            + (self.before.len() + self.after.len()) * size_of::<Selection>()
+            + size_of::<Self>()
+    }
+
+    /// Makes this and the transaction after it one, when each change types or erases on from the same one here.
+    fn take_in(&mut self, next: &Transaction) -> bool {
+        if self.changes.len() != next.changes.len() {
+            return false;
+        }
+        let mut shift = 0isize;
+        let mut places = Vec::with_capacity(self.changes.len());
+        for (own, new) in self.changes.iter().zip(&next.changes) {
+            // Where the new change is in the text before this transaction, past what this one inserted.
+            let at = new.at.wrapping_add_signed(-shift);
+            let types = new.removed.is_empty() && at == own.at + own.inserted.len();
+            let erases = own.inserted.is_empty()
+                && new.inserted.is_empty()
+                && (at == own.at || at + new.removed.len() == own.at);
+            if !types && !erases {
+                return false;
+            }
+            places.push(at);
+            shift += own.inserted.len() as isize - own.removed.len() as isize;
+        }
+        for ((own, new), at) in self.changes.iter_mut().zip(&next.changes).zip(places) {
+            own.inserted.push_str(&new.inserted);
+            if at < own.at {
+                own.removed.insert_str(0, &new.removed);
+                own.at = at;
+            } else {
+                own.removed.push_str(&new.removed);
+            }
+        }
+        self.after.clone_from(&next.after);
+        true
+    }
 }
 
 struct Step {
@@ -384,28 +429,35 @@ impl Document {
     }
 
     fn record(&mut self, transaction: Transaction, kind: Kind, now_ms: u64) {
-        let bytes = transaction.changes.iter().map(|c| c.removed.len() + c.inserted.len()).sum();
+        let bytes = transaction.bytes();
         let state_before = self.state;
         self.state = StateId(self.next_state);
         self.next_state += 1;
         self.redo.clear();
-        self.history_bytes += bytes;
         let joins = self.group_open && kind != Kind::Other;
+        let recent = |step: &Step| now_ms.saturating_sub(step.time_ms) <= TYPING_GROUP_MS;
         match self.undo.back_mut() {
-            Some(last) if joins && last.kind == kind && now_ms.saturating_sub(last.time_ms) <= TYPING_GROUP_MS => {
-                last.transactions.push(transaction);
+            Some(last) if joins && last.kind == kind && recent(last) && last.bytes < STEP_BYTES => {
+                self.history_bytes -= last.bytes;
+                if !last.transactions.last_mut().is_some_and(|own| own.take_in(&transaction)) {
+                    last.transactions.push(transaction);
+                }
                 last.time_ms = now_ms;
-                last.bytes += bytes;
+                last.bytes = last.transactions.iter().map(Transaction::bytes).sum();
                 last.state_after = self.state;
+                self.history_bytes += last.bytes;
             }
-            _ => self.undo.push_back(Step {
-                transactions: vec![transaction],
-                kind,
-                time_ms: now_ms,
-                bytes,
-                state_before,
-                state_after: self.state,
-            }),
+            _ => {
+                self.history_bytes += bytes;
+                self.undo.push_back(Step {
+                    transactions: vec![transaction],
+                    kind,
+                    time_ms: now_ms,
+                    bytes,
+                    state_before,
+                    state_after: self.state,
+                });
+            }
         }
         self.group_open = true;
         while self.history_bytes > HISTORY_BYTES && self.undo.len() > 1 {

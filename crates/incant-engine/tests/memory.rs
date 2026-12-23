@@ -1,0 +1,141 @@
+//! What the engine keeps in memory, as Linux counts it. The limits leave room for the allocator.
+#![cfg(target_os = "linux")]
+
+use std::io::{Read, Write};
+use std::process::{Child, Command, Stdio};
+
+struct Engine(Child);
+
+fn string(value: &[u8]) -> Vec<u8> {
+    [&(value.len() as u32).to_le_bytes()[..], value].concat()
+}
+
+impl Engine {
+    fn start() -> Self {
+        let own = env!("CARGO_BIN_EXE_incant-engine").to_owned();
+        let mut command = Command::new(std::env::var("INCANT_ENGINE").unwrap_or(own));
+        // As docs/protocol.md asks of a host.
+        let release = "glibc.malloc.mmap_threshold=131072:glibc.malloc.trim_threshold=131072:glibc.malloc.arena_max=1";
+        command.env("GLIBC_TUNABLES", release);
+        Self(command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap())
+    }
+
+    /// The reply to one request, after any rows sent before it.
+    fn ask(&mut self, operation: u8, document: u32, fields: &[u8]) -> Vec<u8> {
+        let body = [&7u32.to_le_bytes()[..], &[operation], &document.to_le_bytes(), fields].concat();
+        self.0.stdin.as_mut().unwrap().write_all(&string(&body)).unwrap();
+        loop {
+            let output = self.0.stdout.as_mut().unwrap();
+            let mut length = [0; 4];
+            output.read_exact(&mut length).unwrap();
+            let mut reply = vec![0; u32::from_le_bytes(length) as usize];
+            output.read_exact(&mut reply).unwrap();
+            if reply[..4] == 7u32.to_le_bytes() {
+                assert_ne!(reply[4], 0, "{}", String::from_utf8_lossy(&reply[9..]));
+                return reply;
+            }
+        }
+    }
+
+    fn open(&mut self, document: u32, name: &str, content: &[u8]) {
+        self.ask(1, document, &[string(name.as_bytes()), string(content)].concat());
+        self.ask(3, document, &[0u32.to_le_bytes(), 60u32.to_le_bytes()].concat());
+    }
+
+    /// KiB in use: at the moment (`VmRSS`), or the most so far (`VmHWM`).
+    fn memory(&self, which: &str) -> usize {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.0.id())).unwrap();
+        let line = status.lines().find(|l| l.starts_with(which)).unwrap();
+        line.split_whitespace().nth(1).unwrap().parse().unwrap()
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn an_outline_takes_a_few_times_the_file_and_nothing_stays_behind() {
+    let line = "    public int size(Foo foo) { return foo.count + 12; } // end\n";
+    let file = line.repeat(8 * 1024 * 1024 / line.len());
+    let mut engine = Engine::start();
+    engine.open(1, "A.java", file.as_bytes());
+    let (open, kib) = (engine.memory("VmRSS"), file.len() / 1024);
+    assert!(open < kib * 3 / 2 + 4096, "{open} KiB for an open file of {kib}");
+    engine.ask(12, 1, &[]);
+    // A reply is freed after it is sent; the next answer comes later than that.
+    engine.ask(3, 1, &[0; 8]);
+    let (peak, after) = (engine.memory("VmHWM"), engine.memory("VmRSS"));
+    assert!(peak < open + kib * 11, "{peak} KiB at most for a file of {kib}");
+    assert!(after < open + 1024, "{after} KiB after the outline, {open} before");
+}
+
+#[test]
+fn typing_with_many_cursors_and_undo_steps_stays_small() {
+    let mut engine = Engine::start();
+    engine.open(1, "a.txt", "some text on a line\n".repeat(1000).as_bytes());
+    let before = engine.memory("VmRSS");
+    for _ in 0..5000 {
+        engine.ask(5, 1, &string(b"k"));
+    }
+    let typed = engine.memory("VmRSS");
+    assert!(typed < before + 512, "{before} KiB before typing, {typed} after");
+    let cursors = (0..1000u32).flat_map(|i| [5000 + i * 20; 2]).flat_map(u32::to_le_bytes);
+    engine.ask(4, 1, &[1000u32.to_le_bytes().to_vec(), cursors.collect()].concat());
+    for i in 0..300 {
+        // Erasing ends the step of typing, so there are many steps.
+        if i % 2 == 0 {
+            engine.ask(5, 1, &string(b"k"))
+        } else {
+            engine.ask(7, 1, &[0, 0])
+        };
+    }
+    let many = engine.memory("VmRSS");
+    assert!(many < typed + 14 * 1024, "{typed} KiB before many cursors, {many} after");
+}
+
+#[test]
+fn small_documents_are_cheap() {
+    let mut engine = Engine::start();
+    engine.open(0, "a.md", b"hi");
+    let before = engine.memory("VmRSS");
+    for i in 1..=20 {
+        engine.open(i, "a.md", b"hi");
+    }
+    let each = (engine.memory("VmRSS") - before) / 20;
+    assert!(each < 110, "{each} KiB for each small Markdown document");
+}
+
+fn cursors(places: impl Iterator<Item = u32>) -> Vec<u8> {
+    let places: Vec<u8> = places.flat_map(|at| [at; 2]).flat_map(u32::to_le_bytes).collect();
+    [&(places.len() as u32 / 8).to_le_bytes()[..], &places].concat()
+}
+
+#[test]
+fn a_long_run_of_typing_with_many_cursors_is_one_small_step() {
+    let mut engine = Engine::start();
+    engine.open(1, "a.txt", "some text on a line\n".repeat(1000).as_bytes());
+    engine.ask(4, 1, &cursors((0..1000).map(|i| i * 20)));
+    let before = engine.memory("VmRSS");
+    for _ in 0..200 {
+        engine.ask(5, 1, &string(b"k"));
+    }
+    let after = engine.memory("VmRSS");
+    assert!(after < before + 3 * 1024, "{before} KiB before typing, {after} after");
+}
+
+#[test]
+fn erasing_until_cursors_meet_one_after_another_stays_small() {
+    let mut engine = Engine::start();
+    engine.open(1, "a.txt", ("x".repeat(99) + "\n").repeat(5100).as_bytes());
+    engine.ask(4, 1, &cursors((1..1000).map(|i| i * (i + 1) / 2)));
+    let before = engine.memory("VmRSS");
+    for _ in 0..700 {
+        engine.ask(7, 1, &[0, 0]);
+    }
+    let after = engine.memory("VmRSS");
+    assert!(after < before + 14 * 1024, "{before} KiB before erasing, {after} after");
+}
