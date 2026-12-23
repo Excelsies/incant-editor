@@ -506,6 +506,22 @@ a {
     }|
 */
 
+=== a.js two cursors on a blank line keep to themselves
+: type }
+{
+  | |
+---
+{
+  }| }|
+
+=== a.js a partner that was erased is not stepped over
+: type (
+: erase 1 0
+: type )
+(|)
+---
+(()|)
+
 === a.js text of several characters goes in as it is
 : type ()
 |
@@ -648,10 +664,13 @@ pub(crate) use c::{
 mod e {
     use f;
     use g; }
+use h;
+use i;
 ---
 0-3 imports
 1-2 block
 4-5 block
+7-8 imports
 
 === a.c includes fold
 : folds
@@ -833,6 +852,14 @@ b
 ---
 matches 0-1
 
+=== a.txt nor does it in a pattern with a line break
+: find 4 a[^x]*\s*\W*.*\n
+a
+b
+
+---
+matches 0-2
+
 === a.txt words end at letters of any language
 : find 4 \b\w+\b
 né, a_1
@@ -886,6 +913,12 @@ matches 0-2 9-11
 ÉΣ éσ
 ---
 matches 0-4 5-9
+
+=== a.txt a letter whose other case is outside ASCII
+: find 4 k
+KK
+---
+matches 0-1 1-4
 
 === a.txt characters by number
 : find 5 \x41\u0042\x{43}\t

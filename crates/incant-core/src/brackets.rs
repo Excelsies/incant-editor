@@ -176,9 +176,6 @@ fn closer_after(text: &Text, highlighter: &Highlighter, at: usize, open: u8, rea
         // Of a long line only its start is read, and no line after it.
         let cut = body.len() > *reach;
         if cut {
-            if start > at {
-                return Partner::Unknown;
-            }
             body.truncate(body.floor_char_boundary(*reach));
         }
         line += 1;

@@ -337,3 +337,18 @@ fn requests_take_little_memory_and_keep_none() {
     // Undo keeps what a replacement took out and put in.
     run("replace", 9000, 3500, 28, &[&text(r"(\w+)\.(\w+)"), &[4], &text("$2.$1"), &[0]]);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn typing_in_pairs_with_many_cursors_stays_small() {
+    let mut host = Host::start();
+    host.open(1, "a.js", &"a;\n".repeat(100));
+    host.select(1, &(0..100).map(|i| (i * 3 + 2, i * 3 + 2)).collect::<Vec<_>>());
+    let before = memory(&host, "VmRSS");
+    for i in 0..240 {
+        assert_eq!(host.ask(27, 1, &[&text(["(", "k", "k", ")"][i % 4])]).byte(), 2);
+    }
+    let after = memory(&host, "VmRSS");
+    println!("typing in pairs with 100 cursors: {} KiB", after - before);
+    assert!(after < before + 512, "{before} KiB before typing, {after} after");
+}

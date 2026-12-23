@@ -223,7 +223,9 @@ impl Document {
                     range.end += 1;
                 } else if bracket && !opening {
                     let done = edits.list.last().map_or(0, |(last, _)| last.end);
-                    if let Some(indent) = self.outdented(&mut reader, key, place, done) {
+                    let next = selections.get(i + 1).map_or(usize::MAX, |next| next.range().start);
+                    let alone = done <= reader.start && next > reader.start + reader.body.len();
+                    if alone && let Some(indent) = self.outdented(&mut reader, key, place) {
                         range = reader.start..reader.start + reader.body.len();
                         typed.insert_str(0, &indent);
                     }
@@ -299,10 +301,10 @@ impl Document {
     }
 
     /// The indentation a closing bracket takes on a line with nothing else on it: that of the line of its opening
-    /// one. Nothing when the line holds more, or was changed up to `done` already.
-    fn outdented(&self, reader: &mut Reader, key: u8, place: Place, done: usize) -> Option<String> {
-        let alone = !reader.body.is_empty() && blanks(&reader.body) == reader.body.len();
-        if !alone || done > reader.start || !matches!(place, Place::Code | Place::Prose) {
+    /// one. Nothing when the line holds more.
+    fn outdented(&self, reader: &mut Reader, key: u8, place: Place) -> Option<String> {
+        let blank = !reader.body.is_empty() && blanks(&reader.body) == reader.body.len();
+        if !blank || !matches!(place, Place::Code | Place::Prose) {
             return None;
         }
         match opener_before(reader.text, reader.highlighter, reader.start, key, &mut reader.reach) {

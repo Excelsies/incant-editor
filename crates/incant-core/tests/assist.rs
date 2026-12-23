@@ -2,7 +2,7 @@ use incant_core::brackets::{Partner, REACH, bracket_at};
 use incant_core::document::{Document, LineEdit, Selection, Unit};
 use incant_core::folds::folds;
 use incant_core::regex::{Matcher, Pattern};
-use incant_core::replace::{Search, find_pattern};
+use incant_core::replace::{ReplaceError, Search, find_pattern};
 use incant_core::syntax::{Highlighter, for_file};
 use incant_core::text::Text;
 
@@ -282,6 +282,27 @@ fn code_typed_with_its_closing_marks_comes_out_as_typed() {
     assert_eq!(written(&doc), "");
 }
 
+/// With more cursors than this one key still answers in time, and those past a bound only get what was typed.
+#[test]
+fn partners_are_bounded() {
+    let type_all = |source: &str, step: usize, keys: &[&str]| {
+        let mut doc = Document::open(source.as_bytes()).unwrap();
+        let mut highlighter = Highlighter::new(for_file("a.js"), doc.text());
+        highlighter.advance(doc.text(), usize::MAX);
+        doc.select(&(1..=source.len() / step).map(|i| Selection::cursor(i * step - 1)).collect::<Vec<_>>());
+        for key in keys {
+            let edits = doc.type_text(key, &highlighter, 0);
+            follow(&mut highlighter, &doc, edits);
+        }
+        written(&doc).matches(')').count()
+    };
+    let long = format!("{}\n", "a ".repeat(500)).repeat(100);
+    let partners = type_all(&long, 1001, &["("]);
+    assert!((30..50).contains(&partners), "{partners} partners");
+    // The marks of 1,000 are remembered and stepped over.
+    assert_eq!(type_all(&"\n".repeat(1500), 1, &["(", ")"]), 2000);
+}
+
 #[test]
 fn typing_over_a_partner_after_a_pause_starts_a_new_step() {
     let mut doc = Document::open(b"").unwrap();
@@ -339,6 +360,8 @@ fn a_bracket_out_of_reach_is_not_called_single() {
     assert_eq!((at(&long, 0), at(&long, long.len() - 1)), (Some(Partner::Unknown), Some(Partner::Unknown)));
     let long = format!("{{\n{}\n}}", "a".repeat(REACH * 4));
     assert_eq!((at(&long, 0), at(&long, long.len() - 1)), (Some(Partner::Unknown), Some(Partner::Unknown)));
+    let blank = format!("{{{}}}", "\n".repeat(REACH));
+    assert_eq!(at(&blank, 0), Some(Partner::Unknown));
     // Lines without the bracket cost little, so this one is found.
     let sparse = format!("{{\n{}}}", "some(words);\n".repeat(1500));
     assert_eq!(
@@ -380,7 +403,8 @@ fn many_replacements_come_out_as_in_a_plain_string() {
         let at = source.len() / 2 / (gap + 5) * (gap + 5);
         doc.select(&[Selection { anchor: at, head: at + 4 }]);
         let search = Search { pattern: "w(or)d", match_case: true, whole_words: false, regex: true };
-        doc.replace_matches(search, "$1$1\n!", false, 0).unwrap();
+        let edits = doc.replace_matches(search, "$1$1\n!", false, 0).unwrap();
+        assert!(edits.len() <= 2000, "{} edits", edits.len());
         assert!(written(&doc) == source.replace("word", "oror\n!"), "{gap} apart");
         let before = at / (gap + 5) * 2;
         assert_eq!(doc.selections(), [Selection { anchor: at + before, head: at + before + 6 }]);
@@ -398,8 +422,10 @@ fn hostile_input_is_survived() {
         folds(&text, &highlighter).len()
     };
     known("a.js", &"(\n".repeat(300_000));
-    known("a.js", &format!("{}{}", "(\n".repeat(150_000), ")\n".repeat(150_000)));
+    assert_eq!(known("a.js", &format!("{}{}", "(\n".repeat(150_000), ")\n".repeat(150_000))), 10_000);
     known("a.html", &format!("{}{}", "<a>\n".repeat(9_000), "</b>".repeat(100_000)));
+    let around = |unclosed: usize| known("a.html", &format!("<b>\n{}</b>", "<p>\n".repeat(unclosed)));
+    assert_eq!((around(900), around(1_100)), (1, 0));
     known("a.py", &(0..1500).map(|i| " ".repeat(i) + "a\n").collect::<String>());
     for pattern in
         ["(".repeat(100_000), "(?:".repeat(3000) + &")".repeat(3000), "a|".repeat(100_000), "[a".repeat(9000)]
@@ -408,6 +434,12 @@ fn hostile_input_is_survived() {
     }
     let nested = "(?:".repeat(12) + "a" + &"{9})".repeat(12);
     assert!(Pattern::new(&nested, false, false).is_err());
+    assert!(Pattern::new(&"a".repeat(5000), false, false).is_err());
+    assert!(Pattern::new(&format!("[{}]", "a".repeat(20_000)), false, false).is_err());
+    let mut doc = Document::open("a".repeat(100_000).as_bytes()).unwrap();
+    let search = Search { pattern: "a", match_case: true, whole_words: false, regex: true };
+    assert_eq!(doc.replace_matches(search, &"b".repeat(1000), false, 0), Err(ReplaceError::TooLarge));
+    assert!(!doc.is_modified());
     let slow = Pattern::new("(a*)*b", false, false).unwrap();
     let text = "a".repeat(20_000);
     assert_eq!(Matcher::new(&slow, 2, text.len()).search(&text, 0, text.len()), Ok(None));

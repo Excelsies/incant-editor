@@ -421,7 +421,6 @@ impl Document {
     /// A keystroke that moved the cursors and changed no text goes on with the typing before it.
     pub(crate) fn go_on_typing(&mut self, now_ms: u64) {
         if let Some(step) = self.undo.back_mut()
-            && self.group_open
             && step.kind == Kind::Typing
             && now_ms.saturating_sub(step.time_ms) <= TYPING_GROUP_MS
             && let Some(last) = step.transactions.last_mut()

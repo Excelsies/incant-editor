@@ -286,17 +286,12 @@ impl Reader {
             self.skipped -= 1;
             return;
         }
-        let tag = mark >> 63 == 1;
         for i in (0..self.open.len()).rev().take(MAX_UNCLOSED) {
             let open = &self.open[i];
             if open.mark == mark {
                 let first = open.line;
                 self.open.truncate(i);
                 self.add(first, line.max(1) - 1, FoldKind::Block);
-                return;
-            }
-            // A bracket does not reach out of its element.
-            if !tag && open.mark >> 63 == 1 {
                 return;
             }
         }
