@@ -5,7 +5,7 @@ mod session;
 mod wire;
 
 use session::Session;
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, Write};
 use std::process::ExitCode;
 use std::sync::mpsc::{TryRecvError, sync_channel};
 
@@ -53,18 +53,29 @@ fn serve() -> io::Result<()> {
         };
         match frame {
             Some(frame) => {
-                let Some(frame) = frame? else { return Ok(()) };
-                let reply = session.answer(&frame).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-                reply.send(&mut output)?;
+                let Some(frame) = frame? else {
+                    // What was asked before the end still gets its answer.
+                    while busy {
+                        busy = read_on(&mut session, &mut output)?;
+                    }
+                    return Ok(());
+                };
+                let replies = session.answer(&frame).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                for reply in replies {
+                    reply.send(&mut output)?;
+                }
                 busy = true;
             }
-            None => {
-                let (rows, more) = session.read_on();
-                if let Some(rows) = rows {
-                    rows.send(&mut output)?;
-                }
-                busy = more;
-            }
+            None => busy = read_on(&mut session, &mut output)?,
         }
     }
+}
+
+/// Reads one slice, and says whether there is more to read.
+fn read_on(session: &mut Session, output: &mut impl Write) -> io::Result<bool> {
+    let (replies, more) = session.read_on();
+    for reply in replies {
+        reply.send(output)?;
+    }
+    Ok(more)
 }

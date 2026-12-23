@@ -9,7 +9,7 @@ use incant_core::folds::{FoldKind, folds};
 use incant_core::lines::LineAction;
 use incant_core::marks::Mark;
 use incant_core::motion::{Motion, Pick};
-use incant_core::navigation::{Outline, Symbol, SymbolKind, name_at, uses};
+use incant_core::navigation::{Outline, OutlineReader, Symbol, SymbolKind, name_at, uses};
 use incant_core::replace::{ReplaceError, Search, find_pattern};
 use incant_core::search::find;
 use incant_core::syntax::{Highlighter, Kind, for_file, languages};
@@ -48,7 +48,25 @@ struct Open {
     // The rows last sent held guessed colors.
     guessed: bool,
     saves: Vec<StateId>,
+    // Requests that are answered once enough was read, the first one first.
+    jobs: Vec<Job>,
+    // Those that get no answer, and why.
+    dropped: Vec<(usize, &'static str)>,
     broken: bool,
+}
+
+/// A request that needs the whole file read.
+struct Job {
+    request: usize,
+    want: Want,
+    reader: Option<OutlineReader>,
+}
+
+#[derive(Clone, Copy)]
+enum Want {
+    Outline,
+    Follow(usize),
+    Uses(usize),
 }
 
 pub struct Session {
@@ -61,23 +79,32 @@ impl Session {
         Self { documents: HashMap::new(), started: Instant::now() }
     }
 
-    /// Answers one request.
-    pub fn answer(&mut self, frame: &[u8]) -> Result<Frame, String> {
+    /// Answers one request, unless it needs more reading: then `read_on` gives the answer.
+    pub fn answer(&mut self, frame: &[u8]) -> Result<Vec<Frame>, String> {
         let mut fields = Fields(frame);
         let (request, operation, number) = (fields.number()?, fields.byte()?, fields.number()?);
         let now = self.started.elapsed().as_millis() as u64;
         let done = catch_unwind(AssertUnwindSafe(|| self.run(request, operation, number, &mut fields, now)));
-        let failed = done.unwrap_or_else(|_| {
+        let done = done.unwrap_or_else(|_| {
             if let Some(open) = self.documents.get_mut(&number) {
-                open.broken = true;
+                open.fail();
             }
             Err(BROKEN.to_owned())
         });
-        Ok(failed.unwrap_or_else(|message| {
-            let mut frame = Frame::new(request, 0);
-            frame.text(&message);
-            frame
-        }))
+        let mut replies = Vec::new();
+        match done {
+            Ok(reply) => replies.extend(reply),
+            Err(message) => replies.push(error(request, &message)),
+        }
+        if operation == 2
+            && let Some(closed) = self.documents.remove(&number)
+        {
+            replies.extend(closed.jobs.iter().map(|job| error(job.request, "the document was closed")));
+        }
+        if let Some(open) = self.documents.get_mut(&number) {
+            replies.extend(open.dropped.drain(..).map(|(request, why)| error(request, why)));
+        }
+        Ok(replies)
     }
 
     /// What changed from another document to this one.
@@ -122,7 +149,28 @@ impl Session {
         Ok(frame)
     }
 
+    /// The answer; nothing when it comes later.
     fn run(
+        &mut self,
+        request: usize,
+        operation: u8,
+        number: usize,
+        fields: &mut Fields,
+        now: u64,
+    ) -> Result<Option<Frame>, String> {
+        if matches!(operation, 10..=12) {
+            let open = self.documents.get_mut(&number).ok_or("no such document")?;
+            let want = match operation {
+                10 => Want::Follow(fields.number()?),
+                11 => Want::Uses(fields.number()?),
+                _ => Want::Outline,
+            };
+            return open.begin(request, want).map(|()| None);
+        }
+        self.answer_now(request, operation, number, fields, now).map(Some)
+    }
+
+    fn answer_now(
         &mut self,
         request: usize,
         operation: u8,
@@ -148,10 +196,7 @@ impl Session {
             return Err(BROKEN.to_owned());
         }
         match operation {
-            2 => {
-                self.documents.remove(&number);
-                return Ok(Frame::new(request, 5));
-            }
+            2 => return Ok(Frame::new(request, 5)),
             3 => (open.first, open.count) = (fields.number()?, fields.number()?.min(MAX_ROWS)),
             4 => {
                 let count = fields.number()?;
@@ -193,11 +238,6 @@ impl Session {
             9 => {
                 let edits = open.doc.redo();
                 open.follow_edits(edits);
-            }
-            10 | 11 => return open.places(request, fields.number()?, operation == 10),
-            12 => {
-                open.can_outline()?;
-                return Ok(open.whole_outline(request));
             }
             21 => {
                 let mut frame = Frame::new(request, 4);
@@ -384,23 +424,49 @@ impl Session {
         let mut frame = Frame::new(request, 1);
         frame.text(highlighter.language().name);
         frame.byte(u8::from(doc.line_break() == "\r\n"));
-        let open = Open { doc, highlighter, first: 0, count: 0, guessed: false, saves: Vec::new(), broken: false };
+        let open = Open {
+            doc,
+            highlighter,
+            first: 0,
+            count: 0,
+            guessed: false,
+            saves: Vec::new(),
+            jobs: Vec::new(),
+            dropped: Vec::new(),
+            broken: false,
+        };
         self.documents.insert(number, open);
         Ok(frame)
     }
 
-    /// Reads on in one document that shows lines with guessed colors. Gives the rows to send again when guessed colors became known,
-    /// and whether there is more to read.
-    pub fn read_on(&mut self) -> (Option<Frame>, bool) {
-        let unread = |o: &Open| !o.broken && o.guessed;
-        let Some((&number, open)) = self.documents.iter_mut().find(|(_, o)| unread(o)) else { return (None, false) };
-        let read = catch_unwind(AssertUnwindSafe(|| open.highlighter.advance(open.doc.text(), SLICE)));
-        open.broken = read.is_err();
-        let last = (open.first + open.count).min(open.doc.text().line_count());
-        let known = open.guessed && !open.broken && open.highlighter.is_known(last.saturating_sub(1));
-        let rows = known.then(|| open.rows(0, number));
-        (rows, true)
+    /// Reads on in one document: first where the rows on screen have guessed colors, then for the requests that wait.
+    /// Gives what can be sent now, and whether there is more to read.
+    pub fn read_on(&mut self) -> (Vec<Frame>, bool) {
+        let guessed = |o: &Open| !o.broken && o.guessed;
+        if let Some((&number, open)) = self.documents.iter_mut().find(|(_, o)| guessed(o)) {
+            let read = catch_unwind(AssertUnwindSafe(|| open.highlighter.advance(open.doc.text(), SLICE)));
+            if read.is_err() {
+                open.fail();
+                return (open.dropped.drain(..).map(|(request, why)| error(request, why)).collect(), true);
+            }
+            let last = (open.first + open.count).min(open.doc.text().line_count());
+            let known = open.highlighter.is_known(last.saturating_sub(1));
+            return (known.then(|| open.rows(0, number)).into_iter().collect(), true);
+        }
+        let Some(open) = self.documents.values_mut().find(|o| !o.jobs.is_empty()) else { return (Vec::new(), false) };
+        let done = catch_unwind(AssertUnwindSafe(|| open.step()));
+        let replies = done.map(|reply| reply.into_iter().collect()).unwrap_or_else(|_| {
+            open.fail();
+            open.dropped.drain(..).map(|(request, why)| error(request, why)).collect()
+        });
+        (replies, true)
     }
+}
+
+fn error(request: usize, message: &str) -> Frame {
+    let mut frame = Frame::new(request, 0);
+    frame.text(message);
+    frame
 }
 
 fn read(content: &[u8]) -> Result<Document, String> {
@@ -484,6 +550,7 @@ impl Open {
             return;
         }
         self.highlighter.edited(&edits);
+        self.drop_jobs("the text changed");
     }
 
     fn rows(&mut self, request: usize, number: usize) -> Frame {
@@ -576,23 +643,62 @@ impl Open {
         self.doc.marks().iter().filter(move |m| shown && m.start as usize <= end && m.end as usize >= start)
     }
 
-    /// Reads the outline, which is not kept: it takes more memory than the text.
-    fn outline(&mut self) -> Outline {
-        self.highlighter.advance(self.doc.text(), usize::MAX);
-        Outline::read(self.doc.text(), &self.highlighter)
+    fn drop_jobs(&mut self, why: &'static str) {
+        self.dropped.extend(self.jobs.drain(..).map(|job| (job.request, why)));
     }
 
-    fn places(&mut self, request: usize, at: usize, follow: bool) -> Result<Frame, String> {
-        if at > self.doc.text().len() {
+    fn fail(&mut self) {
+        self.broken = true;
+        self.drop_jobs(BROKEN);
+    }
+
+    /// Takes a request that is answered once the file was read, in place of an earlier one of its kind.
+    fn begin(&mut self, request: usize, want: Want) -> Result<(), String> {
+        if self.broken {
+            return Err(BROKEN.to_owned());
+        }
+        if !matches!(want, Want::Uses(_)) {
+            self.can_outline()?;
+        }
+        let same = |job: &Job| std::mem::discriminant(&job.want) == std::mem::discriminant(&want);
+        if let Some(at) = self.jobs.iter().position(same) {
+            self.dropped.push((self.jobs.remove(at).request, "a later request took its place"));
+        }
+        self.jobs.push(Job { request, want, reader: None });
+        Ok(())
+    }
+
+    /// Reads a slice for the first request that waits, and answers it when that was the last one.
+    fn step(&mut self) -> Option<Frame> {
+        let text = self.doc.text();
+        if !self.highlighter.advance(text, SLICE) {
+            return None;
+        }
+        let job = self.jobs.first_mut()?;
+        if !matches!(job.want, Want::Uses(_)) {
+            let reader = job.reader.get_or_insert_with(|| OutlineReader::new(text, &self.highlighter));
+            if !reader.advance(text, &self.highlighter, SLICE) {
+                return None;
+            }
+        }
+        let job = self.jobs.remove(0);
+        // It is not kept: it takes more memory than the text.
+        let outline = job.reader.map(OutlineReader::finish);
+        let reply = match job.want {
+            Want::Outline => Ok(self.whole_outline(job.request, outline.as_ref())),
+            Want::Follow(at) | Want::Uses(at) => self.places(job.request, at, outline.as_ref()),
+        };
+        Some(reply.unwrap_or_else(|message| error(job.request, &message)))
+    }
+
+    fn places(&self, request: usize, at: usize, outline: Option<&Outline>) -> Result<Frame, String> {
+        let text = self.doc.text();
+        if at > text.len() {
             return Err("no such position".to_owned());
         }
-        self.highlighter.advance(self.doc.text(), usize::MAX);
-        let text = self.doc.text();
         let name = name_at(text, &self.highlighter, text.clamp(at)).ok_or("there is no name here")?;
         let mut found = Vec::new();
-        if follow {
-            self.can_outline()?;
-            let outline = Outline::read(text, &self.highlighter);
+        if let Some(outline) = outline {
             found.extend(outline.definitions(text, &name).into_iter().map(|i| outline.symbols()[i].clone()));
         }
         let mut frame = Frame::new(request, 3);
@@ -636,12 +742,11 @@ impl Open {
         Ok(frame)
     }
 
-    fn whole_outline(&mut self, request: usize) -> Frame {
-        let outline = self.outline();
+    fn whole_outline(&self, request: usize, outline: Option<&Outline>) -> Frame {
         let mut frame = Frame::new(request, 3);
         frame.byte(2);
         frame.text("");
-        let symbols = outline.symbols();
+        let symbols = outline.map_or(&[][..], Outline::symbols);
         let shown = |kind| !matches!(kind, SymbolKind::Parameter | SymbolKind::Import);
         self.write_places(&mut frame, symbols.iter().filter(|s| shown(s.kind)).map(symbol_place).collect());
         frame

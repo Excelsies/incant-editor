@@ -296,3 +296,66 @@ fn comparing_needs_two_open_documents() {
         (14, numbers(&[0, 0]))
     );
 }
+
+/// Sends requests without waiting, and gives the number, kind and message of every reply up to the last one.
+fn ask_all(host: &mut Host, requests: &[(usize, u8, usize, Vec<u8>)]) -> Vec<(usize, u8, String)> {
+    for (request, operation, document, fields) in requests {
+        let body = [&number(*request)[..], &[*operation], &number(*document), fields].concat();
+        host.0.stdin.as_mut().unwrap().write_all(&[&number(body.len())[..], &body].concat()).unwrap();
+    }
+    let mut replies = Vec::new();
+    while replies.len() < requests.len() {
+        let mut length = [0; 4];
+        let output = host.0.stdout.as_mut().unwrap();
+        output.read_exact(&mut length).unwrap();
+        let mut body = vec![0; u32::from_le_bytes(length) as usize];
+        output.read_exact(&mut body).unwrap();
+        let request = u32::from_le_bytes(body[..4].try_into().unwrap()) as usize;
+        if request != 0 {
+            let message = if body[4] == 0 { String::from_utf8(body[9..].to_vec()).unwrap() } else { String::new() };
+            replies.push((request, body[4], message));
+        }
+    }
+    replies
+}
+
+#[test]
+fn slow_requests_let_others_go_first_and_all_get_an_answer() {
+    let mut host = Host::start();
+    let content = "class A { int value(int a) { return a; } }\n".repeat(100_000);
+    let (rows, places) = (2, 3);
+    let kinds = |replies: &[(usize, u8, String)]| replies.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>();
+    host.open(1, "a.java", &content);
+    // The outline comes after what was asked behind it.
+    let got =
+        ask_all(&mut host, &[(10, 12, 1, vec![]), (11, 4, 1, numbers(&[1, 5, 5])), (12, 4, 1, numbers(&[1, 6, 6]))]);
+    assert_eq!(kinds(&got), [(11, rows), (12, rows), (10, places)]);
+    // An edit ends it.
+    let got = ask_all(&mut host, &[(20, 12, 1, vec![]), (21, 10, 1, number(6).to_vec()), (22, 5, 1, text("x"))]);
+    let changed = "the text changed".to_owned();
+    assert_eq!(got, [(22, rows, String::new()), (20, 0, changed.clone()), (21, 0, changed)]);
+    // So does a later one of its kind, but not one of another kind.
+    let got = ask_all(&mut host, &[(30, 12, 1, vec![]), (31, 11, 1, number(7).to_vec()), (32, 12, 1, vec![])]);
+    assert_eq!(kinds(&got), [(30, 0), (31, places), (32, places)]);
+    assert_eq!(got[0].2, "a later request took its place");
+    // Undo that changes nothing leaves it alone.
+    host.ask(8, 1, &[]);
+    let got = ask_all(&mut host, &[(40, 12, 1, vec![]), (41, 8, 1, vec![])]);
+    assert_eq!(kinds(&got), [(41, rows), (40, places)]);
+    // Closing answers what waits.
+    let got = ask_all(&mut host, &[(50, 12, 1, vec![]), (51, 2, 1, vec![])]);
+    assert_eq!(got, [(51, 5, String::new()), (50, 0, "the document was closed".to_owned())]);
+}
+
+#[test]
+fn what_was_asked_before_the_input_closes_is_answered() {
+    let mut host = Host::start();
+    host.open(1, "a.java", &"class A { int value(int a) { return a; } }\n".repeat(50_000));
+    let body = [&number(9)[..], &[12], &number(1)].concat();
+    let mut stdin = host.0.stdin.take().unwrap();
+    stdin.write_all(&[&number(body.len())[..], &body].concat()).unwrap();
+    drop(stdin);
+    let mut rest = Vec::new();
+    host.0.stdout.as_mut().unwrap().read_to_end(&mut rest).unwrap();
+    assert_eq!((&rest[4..8], rest[8]), (&number(9)[..], 3));
+}

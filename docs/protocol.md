@@ -74,6 +74,11 @@ file. Its save number names no save.
 
 A host reads replies while it sends: the engine takes no more requests while an answer waits to be read.
 
+Answers come in the order of the requests, except those of `follow`, `uses` and `outline`: these need the whole file
+read, which is done in slices while other requests are answered, so a host tells answers apart by their numbers. An edit
+of the document ends them with the error `the text changed`, and a later request of the same kind with `a later request
+took its place`.
+
 A position inside a character or a line break counts as the one before it. A reply holds at most 10,000 places. A file
 over 256 MiB does not open, one paste adds at most 64 MiB over all cursors, and so do `format` and `replace all`.
 `follow` and `outline` refuse a file over 32 MiB.
