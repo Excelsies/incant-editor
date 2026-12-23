@@ -70,7 +70,8 @@ goes at most 1,000 at once.
 When the engine fails on a document, every request for it gets an error but `close` and `rescue`; other documents are
 not affected. `rescue` answers with
 the text as it stands, which may miss part of the last edit: a host offers it as a copy and never writes it over the
-file. Its save number names no save.
+file. Its save number names no save. It also works on a document in good order: unlike `save` it does not end the undo step
+of the typing at hand, so it is what a host uses for copies kept in case of a crash.
 
 A host reads replies while it sends: the engine takes no more requests while an answer waits to be read.
 
@@ -92,7 +93,7 @@ An opening bracket or quote brings its partner, except in comments and strings a
 or a quote; an apostrophe after a letter stays single. Around a selection the two marks are put. Typing the closing
 mark steps over a partner that typing added, as long as the cursor has not left the pair, and `erase` of one character
 takes both marks of such a pair when it is empty. A line break after an opening bracket indents one step and puts the
-closing one on a line of its own; a closing bracket on a blank line takes the indentation of the line of its opening
+closing one on a line of its own, and one after a colon at the end of a line of Python or YAML indents as well; a closing bracket on a blank line takes the indentation of the line of its opening
 one. All of it is undone like other typing.
 
 `replace` is one undo step, and the selections stay on their text. In the new text of a regular expression, `$1` to

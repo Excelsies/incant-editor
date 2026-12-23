@@ -389,6 +389,63 @@ a = | + |;
   a;
   |
 
+=== a.py a line break after a colon
+: type ⏎
+: type b
+def a():
+    if a: |
+---
+def a():
+    if a: 
+        b|
+
+=== a.py a line break after a colon in a comment or string keeps the indentation
+: type ⏎
+  a # b:|
+  "b:|
+---
+  a # b:
+  |
+  "b:
+  |
+
+=== a.js a line break after a colon elsewhere keeps the indentation
+: type ⏎
+  case 1:|
+---
+  case 1:
+  |
+
+=== a.yaml a line break after a key
+: type ⏎
+a:
+  b:|
+---
+a:
+  b:
+    |
+
+=== a.yaml a line break after the key of a list item
+: type ⏎
+a:
+  - b:|
+  -  - c:|
+---
+a:
+  - b:
+      |
+  -  - c:
+         |
+
+=== a.yaml a line break after a value keeps the indentation
+: type ⏎
+a:
+  b: c|
+---
+a:
+  b: c
+  |
+
 === a.js a line break after a bracket in a comment keeps the indentation
 : type ⏎
   // a (|

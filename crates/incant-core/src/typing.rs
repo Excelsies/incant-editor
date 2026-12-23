@@ -55,6 +55,18 @@ impl Reader<'_> {
         (at - self.start <= self.body.len() && self.body.len() < MAX_LINE - 4).then_some(at - self.start)
     }
 
+    /// Whether the character at `at` of the line, of which only `before` is looked at, is a mark of the language.
+    fn is_mark(&mut self, before: &str, at: usize) -> bool {
+        if self.left < before.len() {
+            return false;
+        }
+        self.left -= before.len();
+        self.highlighter.read(before, self.highlighter.start(self.line), &mut self.tokens);
+        let next = self.tokens.partition_point(|t| t.end as usize <= at);
+        let token = self.tokens.get(next).filter(|t| t.start as usize <= at);
+        token.is_none_or(|t| matches!(t.kind, Kind::Punctuation | Kind::Operator))
+    }
+
     fn place(&mut self, local: usize) -> Place {
         if self.left < self.body.len() {
             return Place::Unknown;
@@ -279,8 +291,8 @@ impl Document {
         unit: &str,
     ) -> usize {
         let local = reader.go_to(range.start);
-        let before = &reader.body[..local.unwrap_or(0)];
-        let mut text = format!("{}{}", self.line_break(), &before[..blanks(before)]);
+        let before = reader.body[..local.unwrap_or(0)].to_owned();
+        let mut text = format!("{}{}", self.line_break(), &before[..blanks(&before)]);
         let open = before.trim_end_matches([' ', '\t']).bytes().next_back().filter(|&b| opens(b));
         if let (Some(open), Some(local)) = (open, local)
             && matches!(reader.place(local), Place::Code | Place::Prose)
@@ -295,6 +307,20 @@ impl Document {
             }
             range.end += swallowed;
             return edits.put(range, text) + head;
+        }
+        // What follows a colon at the end of a line belongs to it and is indented.
+        let blocks = matches!(reader.highlighter.language().name, "Python" | "YAML");
+        if blocks
+            && let Some(colon) = before.trim_end_matches([' ', '\t']).strip_suffix(':')
+            && reader.is_mark(&before, colon.len())
+        {
+            // In YAML, the key of a list item starts after its dash.
+            let mut key = blanks(&before);
+            while reader.highlighter.language().name == "YAML" && before[key..].starts_with("- ") {
+                key += 1 + blanks(&before[key + 1..]);
+            }
+            text.push_str(&" ".repeat(key - blanks(&before)));
+            text.push_str(unit);
         }
         let head = text.len();
         edits.put(range, text) + head
