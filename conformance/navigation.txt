@@ -364,3 +364,7 @@ use(⟦8⟧v => 1, ⟦?1⟧v)
 typedef int ⟦1⟧row_t;
 int ⟦2⟧open(⟦?1⟧row_t);
 int ⟦3⟧shut(⟦?1⟧row_t ⟦4⟧row) { return ⟦?4⟧row; }
+
+=== c.tsx calls in attributes
+import { ⟦1⟧merge } from "./merge"
+const ⟦2⟧Row = ({ ⟦3⟧name }) => <A b={⟦?1⟧merge(⟦?3⟧name)} c={⟦?1⟧merge(⟦?3⟧name)} />

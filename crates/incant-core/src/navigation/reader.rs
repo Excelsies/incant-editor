@@ -1599,7 +1599,10 @@ impl OutlineReader {
         }
         if self.mark(at + 1) == b':' {
             self.add(at, SymbolKind::Member, self.scope());
-        } else if self.mark(at + 1) == b'(' {
+        } else if self.mark(at + 1) == b'('
+            // `<A b={f(x)}>` calls.
+            && self.words.partner(at + 1).is_some_and(|end| matches!(self.mark(end + 1), b'{' | b':'))
+        {
             self.add_owner(at, SymbolKind::Function, ScopeKind::Function);
             self.parameters(at + 1);
         }

@@ -140,7 +140,7 @@ implementation of the engine has to pass.
   belong to the function around it.
 - In C and C++, `a * b;` alone on a line reads as a pointer named `b`, as only the types could tell.
 - `uses` of a PHP property finds `$name` or `->name`, not both.
-- Outline steps are short except on one very long line: its tokens are read at once, about 12 ms for 1 MB.
+- Outline steps are short except on one very long line: its tokens are read at once, about 15 ms for 1 MB.
 - Up and down keep the column in characters, so a tab or a wide character counts as one.
 - Rows are cut at 20,000 bytes, so the rest of a longer line is not shown.
 - HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text.
