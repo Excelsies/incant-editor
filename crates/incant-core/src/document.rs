@@ -336,7 +336,7 @@ impl Document {
         after: Vec<(Place, Place)>,
         now_ms: u64,
     ) -> Vec<LineEdit> {
-        if edits.iter().all(|(range, text)| self.text.slice(range.clone()) == *text) {
+        if edits.is_empty() {
             return Vec::new();
         }
         let primary = self.primary;
@@ -349,7 +349,10 @@ impl Document {
         };
         let after = after.into_iter().map(|(anchor, head)| Selection { anchor: at(anchor), head: at(head) }).collect();
         self.settle(after, primary);
-        if let Some(last) = self.undo.back_mut().and_then(|step| step.transactions.last_mut()) {
+        // Two equal lines may trade places: the selections move, and there is no step to undo.
+        if !lines.is_empty()
+            && let Some(last) = self.undo.back_mut().and_then(|step| step.transactions.last_mut())
+        {
             last.after.clone_from(&self.selections);
         }
         lines

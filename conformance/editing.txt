@@ -263,3 +263,12 @@ o|ne
 ---
 two
 ^one|
+
+=== a.txt a line moves past an equal one, and undo has nothing to do: lines 4, undo
+a|a
+aa
+end
+---
+aa
+a|a
+end

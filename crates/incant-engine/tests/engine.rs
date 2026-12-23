@@ -173,6 +173,10 @@ fn bad_requests_get_an_error_and_change_nothing() {
     host.open(1, "a.txt", "text");
     assert_eq!(host.ask(3, 9, &[]).error(), "no such document");
     assert_eq!(host.ask(99, 1, &[]).error(), "no such operation");
+    assert_eq!(host.ask(15, 1, &[&[2, 0], &number(1), &[0]]).error(), "no such direction");
+    assert_eq!(host.ask(16, 1, &[&number(0), &[3, 0]]).error(), "no such unit");
+    assert_eq!(host.ask(19, 1, &[&[7]]).error(), "no such action");
+    assert_eq!(host.ask(19, 1, &[&[2]]).error(), "this language has no line comments");
     assert_eq!(host.ask(5, 1, &[&number(900)]).error(), "the request ends early");
     assert_eq!(host.ask(5, 1, &[&text("a\0")]).error(), "text cannot hold a zero byte");
     assert_eq!(host.ask(1, 2, &[&text("b"), &number(1), &[0xFF]]).error(), "not UTF-8 text (byte 0)");
@@ -286,6 +290,7 @@ fn rows_say_where_the_caret_is() {
     assert_eq!(host.ask(16, 1, &[&number(5), &[0, 1]]).rows().caret, (1, 1));
     let rows = host.ask(5, 1, &[&text("xy")]).rows();
     assert_eq!((rows.selections, rows.caret), (vec![(7, 7), (12, 12)], (1, 3)));
+    assert_eq!(host.ask(16, 1, &[&number(16), &[0, 1]]).rows().caret, (2, 6));
 }
 
 #[test]
