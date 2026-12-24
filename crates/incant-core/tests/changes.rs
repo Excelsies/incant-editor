@@ -545,6 +545,28 @@ fn no_mark_ends_inside_a_line_break() {
 }
 
 #[test]
+fn a_mark_on_a_line_break_knows_when_it_is_another_one() {
+    let doc = reloaded("a\nb\n", "a\r\nb\r\n", &[(1, 2), (1, 3), (2, 3)]);
+    let texts = [("\r\n".to_owned(), true), ("\r\nb".to_owned(), true), ("b".to_owned(), false)];
+    assert_eq!(by_id(&doc), texts);
+}
+
+#[test]
+fn a_large_file_with_other_line_breaks_keeps_its_marks() {
+    let line = |i: usize| format!("{{ line {} }}", i % 1000);
+    let text = |line_break: &str| (0..700_000).map(|i| line(i) + line_break).collect::<String>();
+    let (old, new) = (text("\r\n"), text("\n"));
+    let marks: Vec<_> = all(&old, "line 7 ").iter().map(|m| (m.0, m.1 - 1)).collect();
+    let started = std::time::Instant::now();
+    let doc = reloaded(&old, &new, &marks);
+    for (m, place) in doc.marks().iter().zip(all(&new, "line 7 ")) {
+        assert_eq!((m.start as usize, m.end as usize, m.changed), (place.0, place.1 - 1, false));
+    }
+    assert_eq!(doc.marks().len(), 700);
+    assert!(started.elapsed().as_millis() < 6000, "{:?}", started.elapsed());
+}
+
+#[test]
 fn undoing_a_reload_brings_its_line_break_and_byte_order_mark_back() {
     let mut doc = Document::open(b"aa\r\nbb\r\n").unwrap();
     doc.reload("\u{FEFF}aa\nbb\n".as_bytes(), 0).unwrap();

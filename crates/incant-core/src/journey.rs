@@ -8,11 +8,14 @@
 use crate::changes::{Blocks, MAX_FAILED, aligned, hashed, is_blank, words};
 use crate::document::Selection;
 use crate::marks::{Mark, Moved, carry};
+use crate::reader::Reader;
 use crate::text::Text;
 use crate::version::{Block, Search, compare};
 use std::collections::HashMap;
 use std::ops::Range;
 
+/// The lines of a change larger than this are only paired in order.
+const MAX_MATCHED: usize = 8 * 1024 * 1024;
 /// Lines longer than this are not compared by words.
 const MAX_LINE: usize = 64 * 1024;
 /// Lines that became more or fewer are compared by words when they are small.
@@ -110,6 +113,7 @@ impl Journey {
         };
         if marks.iter().zip(&before).any(|(mark, before)| lost(mark, before))
             && touched.iter().any(|part| part.has_line(text, &part.old))
+            && self.changes.iter().all(|c| c.removed.max(c.inserted) <= MAX_MATCHED)
         {
             let others = others(text, all, &touched);
             let mut parts: Vec<&Part> = touched.iter().chain(&others).collect();
@@ -259,20 +263,28 @@ fn settle(text: &Text, marks: &mut [Mark], moves: &[Moved]) {
 
 /// An edit may bring a `\r` and a `\n` together, or take one away; no mark starts or ends between the two.
 fn keep_breaks_whole(text: &Text, marks: &mut [Mark], moves: &[Moved]) {
+    // The places are looked at in order.
+    let mut reader = Reader::new(text);
     let mut between = Vec::new();
     let mut longer = 0isize;
     for c in moves {
         let at = c.at.wrapping_add_signed(longer);
         longer += c.inserted as isize - c.removed as isize;
         let places = [at, at + c.head, at + c.inserted - c.tail, at + c.inserted];
-        between.extend(places.into_iter().filter(|&place| text.clamp(place) != place).map(|place| place as u32));
+        let mut splits = |at: usize| at > 0 && reader.byte(at) == b'\n' && reader.byte(at - 1) == b'\r';
+        between.extend(places.into_iter().filter(|&place| splits(place)).map(|place| place as u32));
     }
     if between.is_empty() {
         return;
     }
     for mark in marks {
+        let filled = mark.start < mark.end;
         for edge in [&mut mark.start, &mut mark.end] {
-            *edge -= u32::from(between.binary_search(edge).is_ok());
+            if between.binary_search(edge).is_ok() {
+                *edge -= 1;
+                // It has a `\r` more now, or one less.
+                mark.changed |= filled;
+            }
         }
     }
 }
@@ -342,7 +354,8 @@ const KEYS: [fn(&str) -> u64; 3] = [
 impl Finder<'_> {
     fn lines(&mut self, part: &Part) {
         let (a, b) = (lines_of(&part.old), lines_of(&part.new));
-        self.matched(part, 0, &a, &b, 0);
+        let large = part.old.len().max(part.new.len()) > MAX_MATCHED;
+        self.matched(part, 0, &a, &b, if large { KEYS.len() } else { 0 });
     }
 
     /// `at` is where the lines `a` are in the old text, or would be.
