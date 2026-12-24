@@ -44,7 +44,7 @@ fn conformance() {
         let (doc, highlighter) = open(head.split(' ').next().unwrap(), &source);
         let outline = Outline::read(doc.text(), &highlighter);
         let show = |at: usize| {
-            format!("{}:{:?}", doc.text().line_of(at) + 1, &source[at..(at + 14).min(source.len())].split('\n').next())
+            format!("{}:{:?}", doc.text().line_of(at) + 1, source[at..(at + 14).min(source.len())].split('\n').next())
         };
         let mut at_all: Vec<_> = declared.iter().map(|(n, at)| (*at, vec![*n])).collect();
         at_all.extend(referring);

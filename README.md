@@ -48,7 +48,7 @@ The changes of a session with a note between the lines, and a merge request side
 
 ## What it does
 
-- **Colors** for 36 languages and file formats, from C, C++, Rust, Go, Java and TypeScript to Markdown, YAML and SQL.
+- **Colors** for 45 languages and file formats, from C, C++, Rust, Go, Java and TypeScript to Markdown, YAML and SQL.
 - **Finding code:** where a name is declared, all its uses in a file or a project, and an outline of a file.
 - **Editing** with several cursors: undo and redo, partners for brackets and quotes, indentation, moving, copying and
   commenting lines, and folding.
@@ -155,6 +155,16 @@ ones. To read every source file under a folder and time the engine on it:
 ```sh
 INCANT_CORPUS=/path/to/code tools/cargo.sh run --release --example corpus /corpus
 ```
+
+The tests also send the engine random requests on random texts for a few seconds, always the same ones. To look
+further, start elsewhere and give it more time:
+
+```sh
+INCANT_FUZZ_SEED=42 INCANT_FUZZ_SECONDS=600 cargo test -p incant-engine random_requests -- --nocapture
+```
+
+A failure prints the text, the last requests and the seed of its round; with that seed, the same commit fails at once.
+Every week, GitHub does this for ten minutes from a new seed.
 
 [docs/architecture.md](docs/architecture.md) explains how the engine works inside.
 

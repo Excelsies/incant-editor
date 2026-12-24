@@ -3,9 +3,10 @@
 use crate::document::{Document, Kind, LineEdit, Selection};
 use crate::reader::Reader;
 use crate::regex::{GROUPS, Matcher, Pattern, PatternError, TooLong};
-use crate::search::{Literal, find_over_lines};
+use crate::search::{Finding, Literal, after_character, find};
 use crate::text::Text;
 use std::ops::Range;
+use std::rc::Rc;
 
 /// Matches closer than this share an edit, which takes less memory than one for each.
 const NEAR: usize = 64;
@@ -39,14 +40,14 @@ pub struct Search<'a> {
     pub regex: bool,
 }
 
-enum Finder<'a> {
-    Literal(Literal<'a>),
+enum Finder {
+    Literal(Literal),
     /// Text over several lines, found beforehand.
     Found(Vec<Range<usize>>),
-    Regex(Box<Matcher<'a>>),
+    Regex(Box<Matcher>),
 }
 
-impl Finder<'_> {
+impl Finder {
     fn next(&mut self, part: &str, at: usize, end: usize) -> Result<Option<Range<usize>>, TooLong> {
         match self {
             Self::Literal(literal) => Ok(literal.next(part, at).filter(|found| found.end <= end)),
@@ -72,9 +73,7 @@ impl Finder<'_> {
             && let Some(found) = self.next(part, at, end)?
         {
             if found.is_empty() && last == Some(found.start) {
-                let rest = &part[found.start..];
-                let step = if rest.starts_with("\r\n") { 2 } else { rest.chars().next().map_or(1, char::len_utf8) };
-                at = found.start + step;
+                at = after_character(part, found.start);
                 continue;
             }
             (at, last) = (found.end, Some(found.end));
@@ -124,17 +123,11 @@ impl Finder<'_> {
 /// Where a regular expression matches, in order and never overlapping, at most `limit` times. Nothing for an empty
 /// one.
 pub fn find_pattern(text: &Text, search: Search, limit: usize) -> Result<Vec<Range<usize>>, ReplaceError> {
-    let mut found = Vec::new();
-    if search.pattern.is_empty() || limit == 0 {
-        return Ok(found);
-    }
-    let pattern = Pattern::new(search.pattern, search.match_case, search.whole_words).map_err(ReplaceError::Pattern)?;
-    let mut finder = Finder::Regex(Box::new(Matcher::new(&pattern, 1, text.len())));
-    finder.all(text, &[EVERYTHING], pattern.crosses_lines(), |_, _, start, range| {
-        found.push(start + range.start..start + range.end);
-        found.len() < limit
-    })?;
-    Ok(found)
+    let (pattern, length) = (search.pattern, text.len());
+    let finding = Finding::pattern(pattern, search.match_case, search.whole_words, limit, length);
+    let mut finding = finding.map_err(ReplaceError::Pattern)?;
+    while !finding.advance(text, usize::MAX)? {}
+    Ok(finding.finish())
 }
 
 /// A piece of a replacement.
@@ -225,21 +218,21 @@ impl Document {
             return Ok(Vec::new());
         }
         let with = self.with_line_breaks(with);
-        let (pattern, mut finder, whole, pieces);
+        let (mut finder, whole, pieces);
         if search.regex {
-            pattern =
+            let pattern =
                 Pattern::new(search.pattern, search.match_case, search.whole_words).map_err(ReplaceError::Pattern)?;
             pieces = self::pieces(&with, pattern.groups());
             let groups = pieces.iter().map(|p| if let Piece::Group(n) = p { n + 1 } else { 1 }).max().unwrap_or(1);
             debug_assert!(groups <= GROUPS);
-            finder = Finder::Regex(Box::new(Matcher::new(&pattern, groups, self.text().len())));
             whole = pattern.crosses_lines();
+            finder = Finder::Regex(Box::new(Matcher::new(Rc::new(pattern), groups, self.text().len())));
         } else {
             pieces = vec![Piece::Text(&with)];
             whole = search.pattern.contains('\n');
             finder = if whole {
                 let (case, words) = (search.match_case, search.whole_words);
-                Finder::Found(find_over_lines(self.text(), search.pattern, case, words, usize::MAX))
+                Finder::Found(find(self.text(), search.pattern, case, words, usize::MAX))
             } else {
                 Finder::Literal(Literal::new(search.pattern, search.match_case, search.whole_words))
             };
@@ -294,7 +287,7 @@ impl Document {
         places.pass(usize::MAX..usize::MAX, 0);
         // Undo keeps these.
         edits.iter_mut().for_each(|(_, new)| new.shrink_to_fit());
-        let after = selections.iter().zip(places.new.chunks_exact(2)).map(|(s, p)| {
+        let after = selections.iter().zip(places.new.as_chunks::<2>().0).map(|(s, p)| {
             let backward = s.head < s.anchor;
             Selection { anchor: p[usize::from(backward)], head: p[usize::from(!backward)] }
         });

@@ -1,0 +1,531 @@
+//! Sends random requests on random texts, and checks after each one what must hold whatever was asked.
+//!
+//! A normal test run does a few rounds from a fixed seed. INCANT_FUZZ_SECONDS makes it go on for that long, and
+//! INCANT_FUZZ_SEED starts it elsewhere. A round that fails tells its own seed, which as INCANT_FUZZ_SEED repeats that
+//! round first. The texts are cut from the files of this repository, so that holds for the same commit only.
+
+use super::*;
+use incant_core::document::HISTORY_BYTES;
+use incant_core::syntax::{Language, Token, for_file};
+use std::path::Path;
+use std::time::Duration;
+
+/// Rounds of a normal test run.
+const ROUNDS: u64 = 1000;
+const SEED: u64 = 1;
+/// The document that is edited, and one that keeps the text it started with, to compare with.
+const EDITED: usize = 1;
+const OLDER: usize = 2;
+const REQUEST: usize = 7;
+/// Reads of one slice that no text here needs.
+const ENDLESS: usize = 100_000;
+
+/// What opens, closes, escapes or breaks something in one language or another, and characters of many sizes.
+#[rustfmt::skip]
+const PIECES: &[&str] = &[
+    "\n", "\r\n", "\r", "\t", " ", "    ", "(", ")", "[", "]", "{", "}", "<", ">", "\"", "'", "`", "\"\"\"", "'''",
+    "/*", "*/", "//", "#", "--", "\\", "$", "${", "é", "👩‍👩‍👧", "\u{301}", "\u{feff}", "日本", "\u{2028}", "a", "foo",
+    "class ", "fn ", "if ", "0", "1.5e", "=", ":", ";", ",", ".", "<!--", "-->", "<a>", "</a>", "<b/>", "<![CDATA[",
+    "]]>", "```", "- ", "> ", "1. ", "|", "**", "_", "~~", "![", "](", "&amp;", "r#\"", "R\"x(", "=>", "->", "::", "?>",
+    "<?php ", "@media", "url(", "\u{1}", "İ", "ß", "\u{200d}", "🇫🇷",
+];
+#[rustfmt::skip]
+const PATTERNS: &[&str] = &[
+    "a*", "(a|b)*c", "\\b", "^", "$", "\\n", "(?:a?){5}", "[^a-z]+", "(\\w+)\\s(\\w+)", "", "x{2,3}?", "\\s*$",
+    "(|a)+", "(a*)*", "é|\\u00e9", "[\\]-a]", "^\\s*\\n", "((a)|(b))+?", "\\B.", "[İß]", "(",
+];
+const KEYS: &[&str] = &["(", ")", "[", "]", "{", "}", "\"", "'", "`", "\n", "a", "é", ":"];
+/// Every operation but open and close; what edits stands more than once.
+#[rustfmt::skip]
+const ASKED: &[u8] = &[
+    3, 4, 4, 5, 5, 6, 7, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 22, 23, 24, 25, 26, 27, 27,
+    27, 28, 30, 31, 32, 33, 34, 35, 36,
+];
+
+struct Random(u64);
+
+impl Random {
+    /// Seeds next to each other give rounds that have nothing in common.
+    fn new(seed: u64) -> Self {
+        let mut random = Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        (0..5).for_each(|_| _ = random.below(2));
+        random
+    }
+
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % limit as u64) as usize
+    }
+
+    fn one_in(&mut self, count: usize) -> bool {
+        self.below(count) == 0
+    }
+
+    fn of<'a, T>(&mut self, list: &'a [T]) -> &'a T {
+        &list[self.below(list.len())]
+    }
+
+    fn place(&mut self, text: &str) -> usize {
+        text.floor_char_boundary(self.below(text.len() + 1))
+    }
+
+    /// Part of a text, of at most `most` bytes.
+    fn part<'a>(&mut self, text: &'a str, most: usize) -> &'a str {
+        let start = self.place(text);
+        &text[start..text.floor_char_boundary(start + self.below(most))]
+    }
+
+    /// A few pieces of code or marks, one after another.
+    fn mixture(&mut self, sources: &Sources) -> String {
+        let mut mixture = String::new();
+        for _ in 0..1 + self.below(4) {
+            if self.one_in(6) {
+                let (_, text) = self.of(&sources.files);
+                mixture.push_str(self.part(text, 200));
+            } else {
+                mixture.push_str(self.of::<&str>(PIECES));
+            }
+        }
+        mixture
+    }
+
+    /// The name of a file in any language.
+    fn name(&mut self) -> String {
+        let language: &Language = self.of(languages());
+        let extensions = language.extensions.split_whitespace().map(|e| format!("x.{e}"));
+        let names: Vec<_> = extensions.chain(language.file_names.split_whitespace().map(str::to_owned)).collect();
+        // One that only stands inside others has no names; the file is plain text then.
+        if names.is_empty() { "x.txt".to_owned() } else { self.of(&names).clone() }
+    }
+}
+
+/// Texts to start from, each with a file name: this repository's own files, and the cases in `conformance/`.
+struct Sources {
+    files: Vec<(String, String)>,
+    cases: Vec<(String, String)>,
+    /// Those of `format.txt`. Almost no other text follows its language so well that it can be formatted.
+    layouts: Vec<(String, String)>,
+}
+
+impl Sources {
+    fn read() -> Self {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut sources = Self { files: Vec::new(), cases: Vec::new(), layouts: Vec::new() };
+        for folder in ["conformance", "crates", "docs"] {
+            sources.read_folder(&root.join(folder));
+        }
+        let counts = (sources.files.len(), sources.cases.len(), sources.layouts.len());
+        assert!(counts.0 > 30 && counts.1 > 200 && counts.2 > 40, "texts to start from are missing: {counts:?}");
+        sources
+    }
+
+    fn read_folder(&mut self, folder: &Path) {
+        let mut paths: Vec<_> = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()).collect();
+        // Folders are listed in any order, and a seed has to find the same texts every time.
+        paths.sort();
+        for path in paths {
+            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+            if path.is_dir() {
+                self.read_folder(&path);
+            } else if [".rs", ".toml", ".md", ".txt"].iter().any(|end| name.ends_with(end)) {
+                let text = std::fs::read_to_string(&path).unwrap();
+                if folder.ends_with("conformance") {
+                    self.read_cases(&name, &text);
+                }
+                self.files.push((name, text));
+            }
+        }
+    }
+
+    fn read_cases(&mut self, file: &str, text: &str) {
+        for case in text.split("\n=== ").skip(1) {
+            let (title, body) = case.split_once('\n').unwrap();
+            let name = title.split(' ').next().filter(|word| word.contains('.')).unwrap_or("a.md");
+            let source = body.split("\n---\n").next().unwrap().split("\n-->\n").next().unwrap();
+            let source = source.replace('␍', "\r").replace('␊', "\n");
+            if file == "format.txt" {
+                // Without the marks of cursors.
+                self.layouts.push((name.to_owned(), source.replace(['|', '^'], "")));
+            } else {
+                self.cases.push((name.to_owned(), source));
+            }
+        }
+    }
+}
+
+fn number(value: usize) -> [u8; 4] {
+    (value as u32).to_le_bytes()
+}
+
+fn text(value: &str) -> Vec<u8> {
+    [&number(value.len())[..], value.as_bytes()].concat()
+}
+
+/// The answer to a request.
+struct Reply {
+    kind: u8,
+    fields: Vec<u8>,
+}
+
+struct Round {
+    session: Session,
+    random: Random,
+    name: String,
+    /// The text that was opened.
+    first: String,
+    /// The text and the selections when all was last checked and well, and the requests since then.
+    good: (String, Vec<Selection>),
+    since: Vec<String>,
+    requests: usize,
+    /// About the most that undo may hold by now.
+    history: usize,
+}
+
+impl Round {
+    fn new(seed: u64, sources: &Sources) -> Self {
+        let mut random = Random::new(seed);
+        let (name, first) = match random.below(8) {
+            0 => random.of(&sources.cases).clone(),
+            1 => random.of(&sources.layouts).clone(),
+            2 | 3 => {
+                let (name, text) = random.of(&sources.files);
+                let name = if random.one_in(2) { name.clone() } else { random.name() };
+                (name, random.part(text, 12_000).to_owned())
+            }
+            _ => {
+                let count = random.below(12);
+                (random.name(), (0..count).map(|_| random.mixture(sources)).collect())
+            }
+        };
+        let good = (first.clone(), Vec::new());
+        let (session, since) = (Session::new(), Vec::new());
+        Self { session, random, name, first, good, since, requests: 0, history: 0 }
+    }
+
+    fn document(&self) -> &Document {
+        &self.session.documents[&EDITED].doc
+    }
+
+    fn text(&self) -> String {
+        self.document().text().to_string()
+    }
+
+    fn run(&mut self, sources: &Sources) -> Result<(), String> {
+        for document in [EDITED, OLDER] {
+            let fields = [text(&self.name), text(&self.first)].concat();
+            if self.ask(1, document, &fields)?.kind != 1 {
+                return Err("the text does not open".to_owned());
+            }
+        }
+        // What the document calls its text is without a byte order mark.
+        self.first = self.text();
+        let steps = if self.first.len() > 4000 { 8 } else { 25 };
+        for i in 0..steps {
+            // Formatted before anything else, as edits soon leave a text that is refused.
+            let format = i == 0 && has_formatter(for_file(&self.name).name);
+            let operation = if format { 22 } else { *self.random.of(ASKED) };
+            self.step(operation, sources)?;
+            // Colors are not read every time, so that edits also meet some that are out of date.
+            let all = self.random.one_in(3);
+            self.check(all)?;
+        }
+        self.check(true)?;
+        self.check_history()
+    }
+
+    /// Sends one request and gives its answer, which may take some reading. An engine that failed is an error here.
+    fn ask(&mut self, operation: u8, document: usize, fields: &[u8]) -> Result<Reply, String> {
+        self.requests += 1;
+        self.since.push(format!("{operation} on {document}: b\"{}\"", fields.escape_ascii()));
+        let frame = [&number(REQUEST)[..], &[operation], &number(document), fields].concat();
+        let mut frames = self.session.answer(&frame)?;
+        let mut reads = 0;
+        loop {
+            let (more, busy) = self.session.read_on();
+            frames.extend(more);
+            if !busy {
+                break;
+            }
+            reads += 1;
+            if reads > ENDLESS {
+                return Err("reading does not end".to_owned());
+            }
+        }
+        let mut answer = None;
+        for frame in frames {
+            let mut bytes = Vec::new();
+            frame.send(&mut bytes).unwrap();
+            let mut fields = Fields(&bytes[4..]);
+            let (request, kind) = (fields.number()?, fields.byte()?);
+            let fields = fields.0.to_vec();
+            if kind == 0 && Fields(&fields).text()? == BROKEN {
+                return Err("the engine failed; the message above says where".to_owned());
+            }
+            // Rows may come again on their own.
+            if request == 0 && kind == 2 {
+                continue;
+            }
+            if request != REQUEST || answer.is_some() {
+                return Err(format!("an answer too many, of kind {kind} to request {request}"));
+            }
+            answer = Some(Reply { kind, fields });
+        }
+        answer.ok_or_else(|| "no answer".to_owned())
+    }
+
+    fn step(&mut self, mut operation: u8, sources: &Sources) -> Result<(), String> {
+        let mut fields = self.fields(operation, sources);
+        let mut ends_early = false;
+        if self.random.one_in(40) {
+            // Also reaches operations that are not known here yet. A document that was closed has nothing to check.
+            operation = *self.random.of(&OPERATIONS);
+            operation = if operation == 2 { 30 } else { operation };
+            fields = (0..self.random.below(20)).map(|_| self.random.below(5) as u8).collect();
+        } else if !fields.is_empty() && self.random.one_in(40) {
+            fields.truncate(self.random.below(fields.len()));
+            ends_early = true;
+        }
+        // Typing goes on in the step before it, unless a save came between.
+        let typing = matches!(operation, 5 | 7 | 27);
+        let apart = !typing || self.random.one_in(2);
+        if typing && apart {
+            self.ask(13, EDITED, &[])?;
+        }
+        let state = |round: &Self| (round.text(), round.document().selections().to_vec());
+        let (before, marks) = (state(self), self.document().marks().to_vec());
+        let reply = self.ask(operation, EDITED, &fields)?;
+        let after = state(self);
+        self.history += if before.0 == after.0 { 0 } else { (before.0.len() + after.0.len()) * 64 };
+        if reply.kind == 0 && (after != before || self.document().marks() != marks) {
+            return Err("a request that was refused changed something".to_owned());
+        }
+        if ends_early && reply.kind != 0 {
+            return Err("a request that ends early was answered".to_owned());
+        }
+        match operation {
+            22 if reply.kind != 0 => self.check_format(&before.0, &after.0)?,
+            36 if reply.kind != 0 => {
+                let file = Fields(&fields).bytes()?;
+                let rescued = self.ask(21, EDITED, &[])?;
+                let mut held = Fields(&rescued.fields);
+                held.number()?;
+                if held.bytes()? != file || self.document().is_modified() {
+                    return Err("the document is not the file that was reloaded".to_owned());
+                }
+            }
+            _ => {}
+        }
+        if before.0 != after.0 && apart && !matches!(operation, 8 | 9) {
+            for (operation, name, wanted) in [(8, "undo", &before), (9, "redo", &after)] {
+                self.ask(operation, EDITED, &[])?;
+                if state(self) != *wanted {
+                    return Err(format!("{name} gives {:?} and not {wanted:?}", state(self)));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What a request of this kind takes, with places and numbers a little past the end now and then.
+    fn fields(&mut self, operation: u8, sources: &Sources) -> Vec<u8> {
+        let current = self.text();
+        let past = current.len() + 3;
+        let random = &mut self.random;
+        let mut out = Vec::new();
+        match operation {
+            3 | 24 => (0..2).for_each(|_| out.extend(number(random.below(60)))),
+            4 => {
+                let count = 1 + random.below(4);
+                out.extend(number(count));
+                for _ in 0..count {
+                    let anchor = random.below(past);
+                    let head = if random.one_in(2) { anchor } else { random.below(past) };
+                    out.extend([number(anchor), number(head)].concat());
+                }
+            }
+            5 => out = text(&random.mixture(sources)),
+            7 => out = vec![random.below(2) as u8, random.below(3) as u8],
+            10 | 11 | 25 => out.extend(number(random.below(past))),
+            14 | 32 => out.extend(number(random.below(3))),
+            15 => {
+                out = vec![random.below(2) as u8, random.below(5) as u8];
+                out.extend(number(random.below(4)));
+                out.push(random.below(2) as u8);
+            }
+            16 => {
+                out.extend(number(random.below(past)));
+                out.extend([*random.of(&[0, 1, 2, 4]), random.below(2) as u8]);
+            }
+            18 | 28 => {
+                // The highest bit asks `find` only, and `replace` ignores it.
+                let options = random.below(16) as u8;
+                out = text(random.of::<&str>(if options & 4 != 0 { PATTERNS } else { PIECES }));
+                out.push(options);
+                if operation == 28 {
+                    out.extend(text(random.of::<&str>(&["", "x", "$1", "$0$0", "\n", "$$\r\n"])));
+                    out.push(random.below(2) as u8);
+                }
+            }
+            19 => out.push(random.below(8) as u8),
+            20 => out = [text("foo"), text(&self.name), text(&current)].concat(),
+            23 | 36 => {
+                let mut new = current;
+                for _ in 0..random.below(4) {
+                    let start = random.place(&new);
+                    if random.one_in(2) {
+                        let end = new.floor_char_boundary(start + random.below(80));
+                        new.replace_range(start..end, "");
+                    } else {
+                        new.insert_str(start, &random.mixture(sources));
+                    }
+                }
+                if random.one_in(5) {
+                    new = new.replace("\r\n", "\n");
+                }
+                out = text(&new);
+            }
+            27 => out = text(random.of::<&str>(KEYS)),
+            31 => {
+                let count = random.below(6);
+                out.extend([number(random.below(2)), number(count)].concat());
+                for id in 0..count {
+                    out.extend([number(random.below(past)), number(random.below(past)), number(id)].concat());
+                }
+            }
+            33 => {
+                out.extend(number(2));
+                (0..2).for_each(|_| out.extend([number(random.below(50)), number(random.below(20))].concat()));
+            }
+            34 | 35 => {
+                out.extend(number(OLDER));
+                (0..if operation == 35 { 4 } else { 0 }).for_each(|_| out.extend(number(random.below(12))));
+                out.push(random.below(2) as u8);
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// Formatting changes blanks only, and nothing when it is done again.
+    fn check_format(&mut self, before: &str, after: &str) -> Result<(), String> {
+        let solid = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        if solid(before) != solid(after) {
+            return Err(format!("formatting changed more than blanks: {after:?}"));
+        }
+        self.ask(22, EDITED, &[])?;
+        if self.text() != after {
+            return Err(format!("formatting {after:?} again gives {:?}", self.text()));
+        }
+        Ok(())
+    }
+
+    /// What must hold at any time; with `colors` also that those kept up to date are those of the text read anew.
+    fn check(&mut self, colors: bool) -> Result<(), String> {
+        let open = self.session.documents.get_mut(&EDITED).unwrap();
+        let (doc, content) = (&open.doc, open.doc.text());
+        let whole = content.to_string();
+        if whole.len() != content.len() || whole.matches('\n').count() + 1 != content.line_count() {
+            return Err("the text miscounts its bytes or lines".to_owned());
+        }
+        let mut last = 0;
+        for (i, selection) in doc.selections().iter().enumerate() {
+            let range = selection.range();
+            let inside = [range.start, range.end].iter().all(|&at| content.clamp(at) == at);
+            if !inside || i > 0 && range.start < last {
+                return Err(format!("wrong selections: {:?}", doc.selections()));
+            }
+            last = range.end;
+        }
+        for mark in doc.marks() {
+            let (start, end) = (mark.start as usize, mark.end as usize);
+            if start > end || content.clamp(start) != start || content.clamp(end) != end {
+                return Err(format!("a wrong mark: {mark:?}"));
+            }
+        }
+        if !colors {
+            return Ok(());
+        }
+        let mut fresh = Highlighter::new(open.highlighter.language(), content);
+        fresh.advance(content, usize::MAX);
+        open.highlighter.advance(content, usize::MAX);
+        let (mut lines, mut line, mut tokens) = (content.lines_from(0), String::new(), Vec::<Token>::new());
+        for i in 0..content.line_count() {
+            if open.highlighter.start(i) != fresh.start(i) {
+                return Err(format!("line {i} has colors that are out of date"));
+            }
+            lines.next_into(&mut line);
+            fresh.tokens(i, &line, &mut tokens);
+            let mut last = 0;
+            for token in &tokens {
+                let (start, end) = (token.start as usize, token.end as usize);
+                if start < last || end <= start || line.get(start..end).is_none() {
+                    return Err(format!("a wrong token in {line:?}: {token:?}"));
+                }
+                last = end;
+            }
+        }
+        self.good = (whole, doc.selections().to_vec());
+        self.since.clear();
+        Ok(())
+    }
+
+    /// Undoing everything gives the text that was opened, and redoing it the last one.
+    fn check_history(&mut self) -> Result<(), String> {
+        // A new change takes away what could be redone.
+        let last = self.text() + ".";
+        self.ask(23, EDITED, &text(&last))?;
+        let (last, first) = (self.text(), self.first.clone());
+        // What undo holds is limited, and then the first steps are gone.
+        if self.history + last.len() * 128 > HISTORY_BYTES {
+            return Ok(());
+        }
+        let requests = self.requests;
+        for (operation, name, wanted) in [(8, "undoing", &first), (9, "redoing", &last)] {
+            for _ in 0..requests {
+                self.ask(operation, EDITED, &[])?;
+            }
+            if self.text() != *wanted {
+                return Err(format!("{name} everything gives {:?} and not {wanted:?}", self.text()));
+            }
+            self.check(true)?;
+        }
+        Ok(())
+    }
+
+    fn report(&self, seed: u64, failure: &str) -> String {
+        format!(
+            "{failure}\n\nINCANT_FUZZ_SEED={seed} repeats this.\nfile: {}\ntext before: {:?}\nselections before: {:?}\n\
+             requests since then, the last one failed:\n  {}\n",
+            self.name,
+            self.good.0,
+            self.good.1,
+            self.since.join("\n  ")
+        )
+    }
+}
+
+#[test]
+fn random_requests_leave_every_document_in_order() {
+    let setting = |name: &str| {
+        let value = std::env::var(name).ok().filter(|value| !value.is_empty())?;
+        Some(value.parse::<u64>().unwrap_or_else(|_| panic!("{name} is not a number: {value}")))
+    };
+    let (first, time) = (setting("INCANT_FUZZ_SEED").unwrap_or(SEED), setting("INCANT_FUZZ_SECONDS"));
+    println!("INCANT_FUZZ_SEED={first}");
+    let (sources, started) = (Sources::read(), Instant::now());
+    let (mut rounds, mut requests) = (0, 0);
+    while time.map_or(rounds < ROUNDS, |seconds| started.elapsed() < Duration::from_secs(seconds)) {
+        let seed = first.wrapping_add(rounds);
+        let mut round = Round::new(seed, &sources);
+        // A check may also find something that makes the engine's own code fail.
+        let done = catch_unwind(AssertUnwindSafe(|| round.run(&sources)));
+        if let Err(failure) = done.unwrap_or_else(|_| Err("a check failed; the message above says where".to_owned())) {
+            panic!("{}", round.report(seed, &failure));
+        }
+        rounds += 1;
+        requests += round.requests;
+    }
+    println!("{rounds} rounds, {requests} requests, {:.1} s", started.elapsed().as_secs_f64());
+}

@@ -749,6 +749,20 @@ use b;
 2-3 imports
 4-5 comment
 
+=== a.ex blocks without braces fold by their indentation
+: folds
+|defmodule A do
+  alias B
+  alias C
+  def f do
+    1
+  end
+end
+---
+0-5 block
+1-2 imports
+3-4 block
+
 === a.c includes fold
 : folds
 #include <a.h>
@@ -1206,3 +1220,15 @@ bc
 a|a
 ---
 error nothing is selected
+
+=== a.hs an apostrophe is part of a name
+: type '
+f x|
+---
+f x'|
+
+=== a.ps1 a quote behind a backtick gets no partner
+: type "
+f `|
+---
+f `"|

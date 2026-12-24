@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request takes the place of a run that is still going.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    # On Windows too, so that a step ends at the first command that fails.
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: Format and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # One version, as every new one of the linter finds something new to complain about.
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal --component rustfmt --component clippy --no-self-update
+          rustup default 1.101.0
+          rustc --version
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  test:
+    name: Test on ${{ matrix.os }} with Rust ${{ matrix.rust }}
+    strategy:
+      # What fails on one system says nothing about the others.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        rust: [stable]
+        include:
+          # The one in tools/build.Dockerfile, which is older and builds what hosts ship.
+          - os: ubuntu-latest
+            rust: 1.93.1
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install ${{ matrix.rust }} --profile minimal --no-self-update
+          rustup default ${{ matrix.rust }}
+          rustc --version
+      - run: cargo test --workspace --locked

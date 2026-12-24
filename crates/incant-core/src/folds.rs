@@ -335,7 +335,8 @@ fn is_import(body: &str, tokens: &[Token], indented: bool) -> bool {
         Kind::Keyword if word(0) == "pub" => (1..5).any(|i| word(i) == "use"),
         // `import(...)` and `using (...)` are statements.
         Kind::Keyword => {
-            (matches!(word(0), "import" | "use" | "using" | "invoke") || (indented && word(0) == "from"))
+            (matches!(word(0), "import" | "use" | "using" | "invoke")
+                || (indented && matches!(word(0), "from" | "alias" | "require")))
                 && word(1) != "("
         }
         _ => false,

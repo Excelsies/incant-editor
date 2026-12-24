@@ -170,6 +170,25 @@ fn follow_goes_to_the_declaration_and_from_there_to_the_uses() {
 }
 
 #[test]
+fn a_script_without_an_extension_gets_the_language_of_its_first_line() {
+    let mut host = Host::start();
+    let mut language = |document: usize, name: &str, content: &str| {
+        let mut reply = host.ask(1, document, &[&text(name), &text(content)]);
+        assert_eq!(reply.byte(), 1);
+        reply.text()
+    };
+    assert_eq!(language(1, "bin/run", "#!/usr/bin/env python3\r\nx = 1"), "Python");
+    assert_eq!(language(2, "bin/run", "\u{feff}#!/bin/sh"), "Shell");
+    assert_eq!(language(3, "run.rb", "#!/bin/sh"), "Ruby");
+    assert_eq!(language(4, "bin/run", "text"), "Plain Text");
+    // It is chosen when the document opens and stays.
+    host.ask(4, 1, &[&number(1), &number(0), &number(24)]);
+    host.ask(5, 1, &[&text("")]);
+    let kinds: Vec<_> = host.ask(3, 1, &[&number(0), &number(9)]).rows().rows[0].tokens.iter().map(|t| t.2).collect();
+    assert_eq!(kinds, [8, 12, 3]);
+}
+
+#[test]
 fn bad_requests_get_an_error_and_change_nothing() {
     let mut host = Host::start();
     host.open(1, "a.txt", "text");
@@ -185,6 +204,47 @@ fn bad_requests_get_an_error_and_change_nothing() {
     assert_eq!(host.ask(10, 1, &[&number(5)]).error(), "no such position");
     let rows = host.ask(3, 1, &[&number(50), &number(5)]).rows();
     assert_eq!((rows.modified, rows.rows.len(), rows.rows[0].text.as_str()), (false, 1, "text"));
+}
+
+#[test]
+fn a_comment_that_would_break_the_code_is_refused() {
+    let page = "<div\n a>\n<!--\nb\n-->\n<style>\na {}\n</style>\n<script>\nlet a;\n</script>\nc <!-- d --> e\n";
+    let text = "> ```js\n> let a;\n\n```nim2\na\n```\n\n```js\nlet a;\n```\n";
+    let cases = [
+        ("a.html", page, 1..2, "a comment cannot stand inside a tag or a string"),
+        ("a.html", page, 3..4, "these lines are inside a comment"),
+        ("a.html", page, 6..8, "a script, style sheet or code block ends in these lines"),
+        ("a.html", page, 9..12, "a script, style sheet or code block ends in these lines"),
+        ("a.html", page, 11..12, "a comment in these lines is in the way"),
+        ("a.html", "a --!> b", 0..1, "a comment in these lines is in the way"),
+        ("a.xml", "<a b=\"--\"/>", 0..1, "a comment in XML cannot hold `--`"),
+        ("a.xml", "<![CDATA[\na\n]]>", 1..2, "a comment cannot stand inside a tag or a string"),
+        ("a.css", "a { b: \"*/\" }", 0..1, "a comment in these lines is in the way"),
+        ("a.css", "/*\n\na\n*/", 1..3, "these lines are inside a comment"),
+        ("a.md", text, 1..2, "the comments of this code are not known"),
+        ("a.md", text, 4..5, "the comments of this code are not known"),
+        ("a.md", text, 8..10, "a script, style sheet or code block ends in these lines"),
+    ];
+    let mut host = Host::start();
+    for (i, (name, content, lines, why)) in cases.into_iter().enumerate() {
+        host.open(i, name, content);
+        let start = |line: usize| content.split_inclusive('\n').take(line).map(str::len).sum::<usize>();
+        let (from, to) = (start(lines.start), start(lines.end));
+        host.ask(4, i, &[&number(1), &number(from), &number(to)]).rows();
+        assert_eq!(host.ask(19, i, &[&[2]]).error(), why, "{name} {lines:?}");
+        let rows = host.ask(3, i, &[&number(0), &number(1)]).rows();
+        assert_eq!((rows.modified, rows.selections), (false, vec![(from, to)]));
+    }
+    // One cursor in a style sheet and one in a script.
+    host.open(50, "a.html", page);
+    let (style, script) = (page.find("a {}").unwrap(), page.find("let").unwrap());
+    host.ask(4, 50, &[&number(2), &number(style), &number(style), &number(script), &number(script)]).rows();
+    assert_eq!(host.ask(19, 50, &[&[2]]).error(), "these lines need comments of different languages");
+    // Whether a line is in a comment is found out however far down it is.
+    let long = format!("/*\n{}", "word\n".repeat(60_000));
+    host.open(51, "a.css", &long);
+    host.ask(4, 51, &[&number(1), &number(long.len() - 2), &number(long.len() - 2)]).rows();
+    assert_eq!(host.ask(19, 51, &[&[2]]).error(), "these lines are inside a comment");
 }
 
 #[test]
@@ -270,6 +330,10 @@ fn editing_conformance() {
                 "lines" => host.ask(19, count, &[&[n(1) as u8]]),
                 other => panic!("{other}"),
             };
+            if words.last() == Some(&"refused") {
+                reply.error();
+                continue;
+            }
             rows = reply.rows();
         }
         let mut saved = host.ask(13, count, &[]);
@@ -455,7 +519,9 @@ fn a_document_the_engine_failed_on_is_never_saved_but_can_be_rescued() {
     let mut lines = String::new();
     told.read_to_string(&mut lines).unwrap();
     assert_eq!(lines.lines().count(), 20, "{lines}");
-    assert!(lines.lines().all(|line| line.starts_with("incant-engine: failed at crates/")), "{lines}");
+    // Windows writes the path with its own separator.
+    let place = |line: &str| line.replace('\\', "/").starts_with("incant-engine: failed at crates/");
+    assert!(lines.lines().all(place), "{lines}");
 }
 
 /// Each took from three seconds to minutes when it was done cursor by cursor over the whole text.
@@ -474,4 +540,51 @@ fn many_cursors_and_long_lines_stay_usable() {
     select_all_starts(&mut host, 2, 100, 5);
     host.ask(15, 2, &[&[1, 0], &number(1000), &[0]]).rows();
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_long_search_holds_up_no_other_request() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", &"some words of a line = nothing\n".repeat(400_000));
+    let find = |host: &mut Host, number_of: usize| {
+        let fields = [&text(r"(\w+\s*)+=\s*zzq")[..], &[4]].concat();
+        let body = [&number(number_of)[..], &[18], &number(1), &fields].concat();
+        host.input.as_mut().unwrap().write_all(&[&number(body.len())[..], &body].concat()).unwrap();
+    };
+    // Moving the caret is answered first, and the search goes on.
+    find(&mut host, 100);
+    host.send(15, 1, &[&[1, 0], &number(1), &[0]]);
+    let (request, reply) = host.receive();
+    assert_eq!((request, reply.rows().selections), (7, vec![(1, 1)]));
+    // A later search takes the place of the first, and an edit ends that one.
+    find(&mut host, 101);
+    let (request, mut reply) = host.receive();
+    assert_eq!((request, reply.byte(), reply.text().as_str()), (100, 0, "a later request took its place"));
+    assert_eq!(reply.byte(), 3);
+    host.send(5, 1, &[&text("x")]);
+    assert_eq!(host.receive().0, 7);
+    let (request, mut reply) = host.receive();
+    assert_eq!((request, reply.byte(), reply.text().as_str()), (101, 0, "the text changed"));
+    assert_eq!(reply.byte(), 2);
+    // Left alone it is answered.
+    find(&mut host, 102);
+    let (request, reply) = host.receive();
+    assert_eq!((request, count_places(reply).2), (102, 0));
+}
+
+#[test]
+fn a_search_says_whether_there_are_more_matches_when_asked() {
+    let mut host = Host::start();
+    for (document, count) in [(1, 10_000), (2, 10_001)] {
+        host.open(document, "a.txt", &"a\n".repeat(count));
+        for options in [0, 4] {
+            let plain = host.ask(18, document, &[&text("a"), &[options]]).0;
+            let told = host.ask(18, document, &[&text("a"), &[options | 8]]).0;
+            // Hosts that do not ask get what they always got.
+            assert_eq!(told[..told.len() - 1], plain);
+            assert_eq!(told[told.len() - 1], u8::from(count > 10_000));
+            assert_eq!(count_places(Reply(plain, 4)).2, 10_000);
+        }
+    }
+    assert_eq!(host.ask(18, 1, &[&text(""), &[8]]).0.last(), Some(&0));
 }

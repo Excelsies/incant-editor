@@ -29,6 +29,11 @@ Edits return `LineEdit`s, which the highlighter follows.
 text, and `search.rs` finds text. The step of an indent is read from the file's first 2,000 lines. The caret is the head
 of the selection that moved last.
 
+`comments.rs` toggles comments. Where a language has only comments with an end, these do not nest, so each line gets its
+own, and lines that hold a mark of another one are refused. The state at the first line of a run of lines says which
+language it is in and whether a comment may start there. The lines below need no look at theirs: a line that became a
+comment leaves the next one to start as it did.
+
 `typing.rs` does what one key does. To see whether a cursor is in a string it puts a mark there and colors the line. The
 document remembers the partners typing added until the cursor leaves them. `replace.rs` finds and replaces by regular
 expression; matches close to each other become one edit, which takes less memory than many.
@@ -44,11 +49,17 @@ one pass with the colors, without keeping either.
 
 A `Language` is a table: comments, quotes, words and a few switches. One lexer reads all code. `documents.rs` reads
 markup, Markdown, YAML, style details and diffs with the same states, and hands the code inside them to the lexer of its
-language. The state at a line's start says which comments, strings and code inside strings are open, at most six deep.
+language. `literals.rs` reads what a table cannot say: sigils in Elixir, patterns and texts in Perl, apostrophes in
+Haskell and the like. Where a mark may mean two things it opens nothing, as a string that never ends costs more than one
+that is missed. The state at a line's start says which comments, strings and code inside strings are open, at most six
+deep.
 
 `Highlighter` keeps that state for every line. After an edit it reads on from the changed line and stops at the first
 line that starts as it did before. `advance` takes a number of lines, so a frontend spreads a large file over several
 frames; until a line is reached its tokens are a guess. The engine reads only as far as the rows a host shows.
+
+`scripts.rs` finds the language of a file whose name says nothing by the interpreter in its first 256 bytes. The lexers
+of the languages in a Markdown or HTML file are made when a line first needs them.
 
 ## Formatting
 
@@ -120,7 +131,9 @@ paired in order. In changes over 8 MiB, lines are matched with and without blank
 ## Slow requests
 
 An outline and what needs one are read in slices of about 500 lines between other requests, after the colors of what is
-on the screen. Everything else is answered at once.
+on the screen. A search that is not done within 2 million steps, about 10 ms, goes on in slices too, before any outline.
+A `Finding` keeps where it is: the line, the place in it and the ways to match that are open there. Everything else is
+answered at once, `replace` included, as the requests after an edit build on its result.
 
 ## Markdown
 
@@ -176,6 +189,22 @@ they are what another implementation of the engine has to pass.
 - Here-documents in shells and PHP are read as code, and `$'...'` ignores escaped quotes. Nix `''$` and `'''` are read
   as quotes.
 - JSX text is read as code.
+- Haskell and Terraform have no outline: a function has no word before its name in one, and names are strings in the
+  other.
+- Texts between words, as `<<EOF`, are known by eight bits of the word, so another word alone on a line ends one in 255
+  early.
+- Dart: closures in braces declare no parameters. Zig: in a function that returns `error{A}!T`, parameters are not
+  found.
+- Elixir: names bound by `case`, `with`, `for` and `receive` are not declared, nor are module attributes. `#{}` in a
+  sigil is code only in those with a small letter, and brackets inside a sigil end it as they do in Elixir.
+- Haskell: `[name|` opens a quotation unless a `]` without a bar follows on its line. Template Haskell's quotes are
+  marks.
+- Perl: a slash after a name divides, also after a function without brackets that is not known to take a pattern. Code
+  in strings, `@{[ ... ]}`, and names in patterns, `qq` and texts have no colors. Formats are read as code. A second
+  part of `s{...}` on a line of its own is read as code. Brackets in a string count up to seven deep.
+- PowerShell: names are looked for with their letters as written, though the language ignores case. `10-5` is one
+  number.
+- R: `assign`, `setClass` and functions written as `\(x)` declare nothing.
 - Formatting checks brackets, quotes and tags, not all of a language: an unknown property or a repeated attribute
   passes. JSON5's own syntax and JSON Lines are refused, as are XML files with several outermost elements.
 - Formatting does not join lines, wrap long ones or line up values, and leaves HTML alone.

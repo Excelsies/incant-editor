@@ -2,8 +2,8 @@
 //! code lexer's states, and read the code inside them with its own lexer.
 
 use super::Kind;
-use super::languages::{Grammar, for_fence};
-use super::lexer::{Class, Lexer, Sink, State};
+use super::languages::{Grammar, Language, for_fence};
+use super::lexer::{Class, Inner, Lexer, Sink, State};
 
 // Frame tags, below those of the code lexer.
 const TAG: u8 = 252; // inside `<...>`; value: what follows it
@@ -14,6 +14,8 @@ const BLOCK: u8 = 249; // YAML text; value: the indent its lines go beyond
 const SCRIPT: u8 = 0;
 const STYLE: u8 = 1;
 const NO_CODE: u8 = 255;
+/// What ends a script and a style sheet, whatever it stands in.
+const CLOSES: [&[u8]; 2] = [b"</script", b"</style"];
 
 /// Bytes searched for the mark that ends a link, emphasis or a tag. Without a limit, a line of opening marks would be
 /// searched once for each.
@@ -61,11 +63,34 @@ impl Lexer {
 
     /// Reads `text` from `at` with the lexer the frame below `depth` names, and keeps its state above that depth.
     fn embedded(&self, text: &str, at: usize, depth: usize, state: State, sink: &mut Sink) -> State {
-        let Some(lexer) = self.inner.get(state.frame(depth - 1).1 as usize) else {
+        let Some(lexer) = self.inner.get(state.frame(depth - 1).1 as usize).map(Inner::lexer) else {
             sink.add(text.as_bytes(), at, text.len(), Kind::String);
             return state;
         };
         state.with_above(depth, lexer.read_code(text, at, state.above(depth), sink))
+    }
+
+    /// The language of the code a line that starts as `state` is in, and the state in that code.
+    pub(super) fn code_at(&self, state: State) -> Option<(&'static Language, State)> {
+        let depth = match (state.depth() > 0).then(|| state.frame(0)) {
+            Some((EMBED, _)) => 1,
+            // Each line starts with the quote's mark, so nothing can be put before it.
+            Some((FENCE, mark)) if mark & QUOTED != 0 => return None,
+            Some((FENCE, _)) => 2,
+            _ => return Some((self.language, state)),
+        };
+        let inner = self.inner.get(state.frame(depth - 1).1 as usize)?;
+        Some((inner.language, state.above(depth)))
+    }
+
+    /// Whether the code that a line starts in, inside a document, ends on that line.
+    pub(super) fn ends_code(&self, text: &str, state: State) -> bool {
+        match (state.depth() > 0).then(|| state.frame(0)) {
+            // Another script may start on the same line, so the state after it does not tell.
+            Some((EMBED, code)) => find(text.as_bytes(), 0, CLOSES[code as usize]).is_some(),
+            Some((FENCE, _)) => self.skim(text, state).depth() == 0,
+            _ => false,
+        }
     }
 
     fn markup(&self, text: &str, mut state: State, sink: &mut Sink) -> State {
@@ -76,8 +101,7 @@ impl Lexer {
         }
         while at < line.len() {
             if state.depth() > 0 && state.frame(0).0 == EMBED {
-                let close: &[u8] = if state.frame(0).1 == SCRIPT { b"</script" } else { b"</style" };
-                let end = find(line, at, close);
+                let end = find(line, at, CLOSES[state.frame(0).1 as usize]);
                 state = self.embedded(&text[..end.unwrap_or(line.len())], at, 1, state, sink);
                 let Some(end) = end else { return state };
                 (state, at) = (State::default(), end);

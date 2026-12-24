@@ -405,6 +405,17 @@ b {
   );
 }
 
+=== a.css the blank that ends an escaped character is space enough
+.x\c>d,.\31{color:red}
+.\31 0>.a\ >b{color:red}
+---
+.x\c > d, .\31 {
+    color: red
+}
+.\31 0 > .a\  > b {
+    color: red
+}
+
 === a.css custom properties, addresses and old filters are left as they are
 a{--x:  {a:b;  c}  ;--y:;--z: ;background:url( data:a;b,c//d  );filter:progid:X(a=1,b=2)}
 ---

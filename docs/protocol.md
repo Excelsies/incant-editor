@@ -35,7 +35,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 15 move | direction `u8` (0 backward or up, 1 forward or down), unit `u8` (0 character, 1 word, 2 line edge, 3 line, 4 document), count, extend `u8` | rows |
 | 16 pick | position, unit `u8` (0 cursor, 1 word, 2 line, 4 document), add `u8` | rows |
 | 17 copy | | copied |
-| 18 find | text, options `u8` (bit 0: match case, bit 1: whole words, bit 2: regular expression) | places |
+| 18 find | text, options `u8` (bit 0: match case, bit 1: whole words, bit 2: regular expression, bit 3: say whether there are more) | places |
 | 19 lines | action `u8` (0 indent, 1 outdent, 2 toggle comment, 3 move up, 4 move down, 5 duplicate, 6 delete) | rows |
 | 20 scan | name, file name, content as a string | places |
 | 21 rescue | | content |
@@ -54,6 +54,10 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 35 changed words | the older document, first line and line count in it, first line and line count in the newer one, options `u8` as in compare | words |
 | 36 reload | content as a string | rows |
 
+`open` chooses the language by the file's name or extension. When those say nothing, the first line does, if it names an
+interpreter, as `#!/usr/bin/env python3`; `scan` goes by the same rule. The language stays as chosen until the document
+is closed: a host that wants another one, as after a rename, opens the text again.
+
 `view` sets the lines that every later reply of rows holds, at most 2,000. `follow` answers with the declarations of the
 name at the position, or with its uses when it is a declaration itself or is declared elsewhere. After `save`, the host
 writes the content and sends `saved`; edits made meanwhile stay unsaved.
@@ -67,6 +71,13 @@ selects the places it wants, and an insert then replaces them all in one undo st
 selection touches; with plain cursors only, indent goes in at the cursors, up to the next stop. By characters and words,
 `move` goes at most 1,000 at once, and fewer with more than 100 cursors.
 
+Toggling comments puts the mark for the rest of a line before every line, or takes it away when all of them have it. In
+a language without such a mark, such as CSS, HTML, XML and Markdown, every line becomes a comment of its own, as in
+`<!-- text -->`. Lines that are one already stay as they are, and when all of them are, the marks go. Lines in a script,
+a style sheet or a code block of Markdown get the comments of its language; the first line of each run of lines decides,
+so a script that is touched together with its opening tag is commented as HTML. Where a comment would break the code, or
+the marks of another one are in the way, the request gets an error that says so.
+
 When the engine fails on a document, every request for it gets an error but `close` and `rescue`; other documents are
 not affected. `rescue` answers with the text as it stands, which may miss part of the last edit: a host offers it as a
 copy and never writes it over the file. Its save number names no save. It also works on a document in good order: unlike
@@ -78,10 +89,11 @@ read them.
 
 A host reads replies while it sends: the engine takes no more requests while an answer waits to be read.
 
-Answers come in the order of the requests, except those of `follow`, `uses` and `outline`: these need the whole file
-read, which is done in slices while other requests are answered, so a host tells answers apart by their numbers. An edit
-of the document ends them with the error `the text changed`, and a later request of the same kind with `a later request
-took its place`.
+Answers come in the order of the requests, except those of `follow`, `uses`, `outline` and `find`: the first three need
+the whole file read, and a search may take long. Both are done in slices while other requests are answered, so a host
+tells answers apart by their numbers. An edit of the document ends them with the error `the text changed`, and a later
+request of the same kind with `a later request took its place`. A `find` that is done within about 10 ms, as most are,
+is answered in its turn.
 
 A position inside a character or a line break counts as the one before it. A reply holds at most 10,000 places. A file
 over 256 MiB does not open, one paste adds at most 64 MiB over all cursors, and so do `format` and `replace all`.
@@ -167,14 +179,15 @@ guess are sent again once they are known.
 | 7 blocks | list of blocks, list of targets |
 | 8 bracket | what `u8` (0 no bracket, 1 a pair, 2 no partner, 3 partner not within reach), position, partner |
 | 9 folds | list of folds |
-| 10 hello | version, list of operations, each `u8`, list of languages: name, abilities `u8` (bit 0: `format`, bit 1: comments to toggle) |
+| 10 hello | version, list of operations, each `u8`, list of languages: name, abilities `u8` (bit 0: `format`, bit 1: comments to toggle, of either kind) |
 | 11 marks | list of marks |
 | 12 lines | line count, list of parts: first line, list of rows, list of marks |
 | 13 changes | list of changes, byte order marks `u8` (bit 0: the older file starts with one, bit 1: the newer one does) |
 | 14 words | list of start and end in the older document, the same in the newer one |
 
 The caret is the head of the selection that moved last; its line and its column in bytes let a host scroll to it when it
-is outside the rows. `find` gives at most 10,000 places. `copied` holds the selected texts joined by line breaks, or the
+is outside the rows. `find` gives at most 10,000 places. When bit 3 of its options is set, a `u8` follows the places: 1
+when there are more matches, else 0. Engines before this one ignore the bit and send no such byte. `copied` holds the selected texts joined by line breaks, or the
 whole lines of plain cursors when nothing is selected.
 
 A fold is its first line, its last line and a kind `u8` (0 block, 1 comment, 2 imports, 3 section). To fold it, a host
