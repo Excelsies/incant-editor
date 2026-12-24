@@ -43,8 +43,8 @@ impl State {
     /// The frames above the first `depth`.
     pub(super) fn above(&self, depth: usize) -> Self {
         let mut above = Self::default();
-        for i in depth..self.len as usize {
-            above.push(self.frames[i].0, self.frames[i].1);
+        for frame in self.frames.iter().take(self.len as usize).skip(depth) {
+            above.push(frame.0, frame.1);
         }
         above
     }

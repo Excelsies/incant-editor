@@ -287,7 +287,7 @@ impl Document {
         places.pass(usize::MAX..usize::MAX, 0);
         // Undo keeps these.
         edits.iter_mut().for_each(|(_, new)| new.shrink_to_fit());
-        let after = selections.iter().zip(places.new.chunks_exact(2)).map(|(s, p)| {
+        let after = selections.iter().zip(places.new.as_chunks::<2>().0).map(|(s, p)| {
             let backward = s.head < s.anchor;
             Selection { anchor: p[usize::from(backward)], head: p[usize::from(!backward)] }
         });
