@@ -111,6 +111,7 @@ pub(crate) fn carry(marks: &mut [Mark], changes: &[Moved]) {
                 let now = if off >= c.removed {
                     c.inserted + off - c.removed
                 } else if inside(c) {
+                    mark.changed = true;
                     0
                 } else {
                     c.start(off)

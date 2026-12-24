@@ -7,7 +7,7 @@ use crate::reader::Reader;
 
 /// Lines or words removed and added past which two texts count as unrelated.
 const MAX_EDITS: usize = 2000;
-/// Steps along equal lines, for texts that repeat themselves.
+/// Steps of one search.
 const MAX_STEPS: usize = 32_000_000;
 /// Lines compared, both texts together.
 const MAX_LINES: usize = 4_000_000;
@@ -183,14 +183,24 @@ pub(crate) fn compare(search: &mut Search, a: &[u64], b: &[u64]) -> Option<Vec<B
 }
 
 /// How far in `a` each diagonal, x - y, got from the start and from the end; -1 where no path leads inside.
-#[derive(Default)]
 pub(crate) struct Search {
     ahead: Vec<i32>,
     back: Vec<i32>,
+    // What is left of its steps.
     steps: usize,
 }
 
+impl Default for Search {
+    fn default() -> Self {
+        Self::with(MAX_STEPS)
+    }
+}
+
 impl Search {
+    pub(crate) fn with(steps: usize) -> Self {
+        Self { ahead: Vec::new(), back: Vec::new(), steps }
+    }
+
     /// A point in the middle of a shortest path. Both texts differ at their first and at their last line.
     fn middle(&mut self, a: &[u64], b: &[u64]) -> Option<(usize, usize)> {
         let (n, m) = (a.len() as i32, b.len() as i32);
@@ -202,7 +212,9 @@ impl Search {
             reached.clear();
             reached.resize(2 * zero as usize + 1, -1);
         }
+        let mut steps = 0;
         for edits in 0..=most {
+            steps += 2 * edits as usize;
             for backward in [false, true] {
                 let (own, other) = if backward { (&mut self.back, &self.ahead) } else { (&mut self.ahead, &self.back) };
                 for diagonal in (-edits..=edits).step_by(2) {
@@ -221,7 +233,7 @@ impl Search {
                         if a[i as usize] != b[j as usize] {
                             break;
                         }
-                        (x, y, self.steps) = (x + 1, y + 1, self.steps + 1);
+                        (x, y, steps) = (x + 1, y + 1, steps + 1);
                     }
                     own[at] = x;
                     // The same diagonal from the other end, when that end got there with as many edits or one less.
@@ -229,14 +241,16 @@ impl Search {
                     let turn = if backward { delta % 2 == 0 } else { delta % 2 != 0 };
                     if turn && across.abs() <= edits && other[(zero + across) as usize] >= n - x {
                         let (x, y) = if backward { (n - x, m - y) } else { (x, y) };
+                        self.steps = self.steps.saturating_sub(steps);
                         return Some((x as usize, y as usize));
                     }
                 }
             }
-            if self.steps > MAX_STEPS {
-                return None;
+            if steps > self.steps {
+                break;
             }
         }
+        self.steps = self.steps.saturating_sub(steps);
         None
     }
 }
@@ -400,9 +414,15 @@ mod tests {
 
     #[test]
     fn a_search_that_took_too_many_steps_ends() {
-        let mut search = Search { ahead: Vec::new(), back: Vec::new(), steps: MAX_STEPS };
-        assert!(search.middle(&[1, 2], &[3, 4]).is_some());
-        search.steps += 1;
-        assert_eq!(search.middle(&[1, 2], &[3, 4]), None);
+        let (a, b) = ([1, 2, 3, 4], [1, 5, 3, 4]);
+        assert!(compare(&mut Search::with(2), &a, &b).is_some());
+        // Both the search across what differs and the way along what is equal count.
+        let (other, equal) = ((10..30).collect::<Vec<_>>(), [&[7], &[0; 500][..], &[8]].concat());
+        let mut search = Search::with(100);
+        assert_eq!(compare(&mut search, &other, &(40..60).collect::<Vec<_>>()), None);
+        assert_eq!(search.steps, 0);
+        let mut search = Search::with(100);
+        assert!(compare(&mut search, &equal, &[&[9], &[0; 500][..], &[6]].concat()).is_some());
+        assert_eq!(search.steps, 0);
     }
 }

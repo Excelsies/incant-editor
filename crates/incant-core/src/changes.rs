@@ -133,11 +133,12 @@ pub(crate) fn aligned(a: &[u64], b: &[u64], found: &mut Blocks, tries: &mut usiz
 /// Lines that both texts hold exactly once, as many as are in the same order in both.
 fn anchors(a: &[u64], b: &[u64]) -> Vec<(usize, usize)> {
     let once = |lines: &[u64]| {
-        let mut order: Vec<u32> = (0..lines.len() as u32).collect();
-        order.sort_unstable_by_key(|&i| lines[i as usize]);
-        let hash = |i: usize| order.get(i).map(|&line| lines[line as usize]);
+        // With their hashes beside them, as those are far apart in `lines`.
+        let mut order: Vec<(u64, u32)> = lines.iter().copied().zip(0..).collect();
+        order.sort_unstable();
+        let hash = |i: usize| order.get(i).map(|line| line.0);
         let single = |i: &usize| hash(*i) != hash(i + 1) && (*i == 0 || hash(*i) != hash(i - 1));
-        (0..order.len()).filter(single).map(|i| order[i]).collect::<Vec<_>>()
+        (0..order.len()).filter(single).map(|i| order[i].1).collect::<Vec<_>>()
     };
     let (a_once, b_once) = (once(a), once(b));
     let mut pairs = Vec::new();

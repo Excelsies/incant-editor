@@ -5,7 +5,7 @@
 //! is paired in order. The words of two lines are compared only when a range starts or ends in the old one. A range
 //! whose text went away is then looked for on the lines the edit put in somewhere else.
 
-use crate::changes::{Blocks, MAX_FAILED, aligned, hashed, is_blank, words};
+use crate::changes::{Blocks, MAX_FAILED, Words, aligned, hashed, is_blank, words};
 use crate::document::Selection;
 use crate::marks::{Mark, Moved, carry};
 use crate::reader::Reader;
@@ -14,12 +14,17 @@ use crate::version::{Block, Search, compare};
 use std::collections::HashMap;
 use std::ops::Range;
 
-/// The lines of a change larger than this are only paired in order.
+/// Fewer letters than this may well be the same by chance.
+const MIN_LETTERS: usize = 4;
+/// In changes larger than this, only lines that differ in nothing but blanks are matched, and none are looked for in
+/// other places.
 const MAX_MATCHED: usize = 8 * 1024 * 1024;
 /// Lines longer than this are not compared by words.
 const MAX_LINE: usize = 64 * 1024;
 /// Lines that became more or fewer are compared by words when they are small.
 const MAX_BLOCK: usize = 4 * 1024;
+/// Steps for finding the words that stayed, in all changes together.
+const MAX_STEPS: usize = 64_000_000;
 
 pub(crate) struct Journey {
     // Those that touch are one, and so are those without the end of a range at or between them. There are not many more
@@ -82,9 +87,11 @@ impl Journey {
         let edges = edges(marks);
         let mut finder = Finder {
             edges: &edges,
-            search: Search::default(),
+            search: Search::with(MAX_STEPS),
             tries: MAX_FAILED,
+            levels: KEYS.len(),
             moves: Vec::with_capacity(self.changes.len()),
+            kept: Vec::new(),
         };
         let mut touched = Vec::with_capacity(self.old.len());
         let mut old = self.old.into_iter().peekable();
@@ -105,7 +112,7 @@ impl Journey {
             }
             longer += change.inserted as isize - change.removed as isize;
         }
-        let moves = finder.moves;
+        let Finder { moves, kept, .. } = finder;
         let before = marks.to_vec();
         carry(marks, &moves);
         let lost = |mark: &Mark, before: &Mark| {
@@ -118,7 +125,7 @@ impl Journey {
             let others = others(text, all, &touched);
             let mut parts: Vec<&Part> = touched.iter().chain(&others).collect();
             parts.sort_unstable_by_key(|part| part.at);
-            if let Some(elsewhere) = Elsewhere::new(text, &parts) {
+            if let Some(elsewhere) = Elsewhere::new(text, &parts, &kept) {
                 for (mark, before) in marks.iter_mut().zip(&before) {
                     if lost(mark, before)
                         && let Some(found) = elsewhere.find(before)
@@ -185,10 +192,7 @@ impl Ends {
                 let touched = last.is_some_and(|c| {
                     let end = c.at + c.removed;
                     // Or only blanks are between.
-                    at < end.max(c.at + 1)
-                        || at > end
-                            && at - end <= MAX_REACH
-                            && text.slice(end..at).bytes().all(|b| matches!(b, b' ' | b'\t'))
+                    at <= end || at - end <= MAX_REACH && text.slice(end..at).bytes().all(|b| matches!(b, b' ' | b'\t'))
                 });
                 let (range, side) = if touched { beside(text, at, starts) } else { (at..at, Side::Before) };
                 let (start, end) = (range.start as u32, range.end as u32);
@@ -341,7 +345,11 @@ struct Finder<'a> {
     search: Search,
     // What is left of the time for large blocks of lines with little in common.
     tries: usize,
+    // How many of the `KEYS` are used.
+    levels: usize,
     moves: Vec<Moved>,
+    // Where lines that stayed are before the edit and after it.
+    kept: Vec<(Range<usize>, Range<usize>)>,
 }
 
 /// How much of two lines has to be the same for them to be matched.
@@ -354,14 +362,18 @@ const KEYS: [fn(&str) -> u64; 3] = [
 impl Finder<'_> {
     fn lines(&mut self, part: &Part) {
         let (a, b) = (lines_of(&part.old), lines_of(&part.new));
-        let large = part.old.len().max(part.new.len()) > MAX_MATCHED;
-        self.matched(part, 0, &a, &b, if large { KEYS.len() } else { 0 });
+        self.levels = if part.old.len().max(part.new.len()) > MAX_MATCHED { 2 } else { KEYS.len() };
+        self.matched(part, 0, &a, &b, 0);
     }
 
     /// `at` is where the lines `a` are in the old text, or would be.
     fn matched(&mut self, part: &Part, at: usize, a: &[Range<usize>], b: &[Range<usize>], level: usize) {
-        if a.is_empty() || b.is_empty() || level == KEYS.len() {
+        if a.is_empty() || b.is_empty() || level == self.levels {
             return self.in_order(part, at, a, b);
+        }
+        // Lines that were split or joined have the same letters as only one of them.
+        if level == 2 && a.len() != b.len() && self.as_one(part, a, b) {
+            return;
         }
         let key = KEYS[level];
         let a_keys: Vec<u64> = a.iter().map(|line| key(&part.old[line.clone()])).collect();
@@ -380,22 +392,37 @@ impl Finder<'_> {
 
     fn same(&mut self, part: &Part, a: &[Range<usize>], b: &[Range<usize>]) {
         for (a, b) in a.iter().zip(b) {
+            if without_break(&part.old[a.clone()]) == without_break(&part.new[b.clone()]) {
+                let (old, new) = (part.at + a.start..part.at + a.end, part.new_at + b.start..part.new_at + b.end);
+                match self.kept.last_mut() {
+                    Some(last) if last.0.end == old.start && last.1.end == new.start => {
+                        (last.0.end, last.1.end) = (old.end, new.end);
+                    }
+                    _ => self.kept.push((old, new)),
+                }
+            }
             self.words(part.at + a.start, &part.old[a.clone()], &part.new[b.clone()], true);
         }
     }
 
+    /// Compares lines by words across their breaks, unless they are too long or have little in common.
+    fn as_one(&mut self, part: &Part, a: &[Range<usize>], b: &[Range<usize>]) -> bool {
+        let most = if a.len().min(b.len()) == 1 { MAX_LINE } else { MAX_BLOCK };
+        let (a, b) = (all(a), all(b));
+        a.len().max(b.len()) <= most && self.words(part.at + a.start, &part.old[a], &part.new[b], false)
+    }
+
     /// Lines without a match.
     fn in_order(&mut self, part: &Part, at: usize, a: &[Range<usize>], b: &[Range<usize>]) {
-        let all = |lines: &[Range<usize>]| match lines {
-            [] => 0..0,
-            [first, ..] => first.start..lines[lines.len() - 1].end,
-        };
         if a.is_empty() {
             return self.moves.push(Moved::new(part.at + at, 0, all(b).len()));
         }
         let (a_all, b_all) = (all(a), all(b));
         if a.len() != b.len() && !b.is_empty() && a_all.len().max(b_all.len()) <= MAX_BLOCK {
-            return self.words(part.at + a_all.start, &part.old[a_all], &part.new[b_all], false);
+            if !self.as_one(part, a, b) {
+                self.moves.push(Moved::new(part.at + a_all.start, a_all.len(), b_all.len()));
+            }
+            return;
         }
         let paired = a.len().min(b.len());
         for (a_line, b_line) in a.iter().zip(b) {
@@ -409,21 +436,27 @@ impl Finder<'_> {
         }
     }
 
-    /// Notes what differs between a text at `at` and the one that took its place. When they have little in common, that
-    /// is all of it, unless `any` likeness will do.
-    fn words(&mut self, at: usize, old: &str, new: &str, any: bool) {
+    /// Notes what differs between a text at `at` and the one that took its place. Says no, and notes nothing, when they
+    /// have little in common, unless `any` likeness will do.
+    fn words(&mut self, at: usize, old: &str, new: &str, any: bool) -> bool {
         if old == new {
-            return;
+            return true;
         }
         let whole = Moved::between(at, old, new);
         let comparable = old.len() <= MAX_LINE && new.len() <= MAX_LINE;
         if !comparable || !touches(self.edges, at..at + old.len()) {
-            return self.moves.push(whole);
+            self.moves.push(whole);
+            return true;
         }
         let (a, b) = (words(old, 0, false), words(new, 0, false));
-        let Some(blocks) = compare(&mut self.search, &a.hashes, &b.hashes) else { return self.moves.push(whole) };
-        if !any && a.has_little_in_common(&b, &blocks) {
-            return self.moves.push(Moved::new(at, old.len(), new.len()));
+        let Some(blocks) = compare(&mut self.search, &a.hashes, &b.hashes) else {
+            if any {
+                self.moves.push(whole);
+            }
+            return any;
+        };
+        if !any && !is_likely((old, &a), (new, &b), &blocks) {
+            return false;
         }
         for mut block in blocks {
             // Blanks at either end go with the blanks in their place, if there are any, and the rest with the rest.
@@ -453,7 +486,36 @@ impl Finder<'_> {
                 }
             }
         }
+        true
     }
+}
+
+/// From the first of these lines to the last.
+fn all(lines: &[Range<usize>]) -> Range<usize> {
+    lines.first().map_or(0..0, |first| first.start..lines[lines.len() - 1].end)
+}
+
+/// Whether what is not in `blocks`, the changes from `a` to `b`, was once the same text: a good part of the
+/// shorter one, and not strewn about.
+fn is_likely((old, a): (&str, &Words), (new, b): (&str, &Words), blocks: &[Block]) -> bool {
+    let letters = |text: &str| text.bytes().filter(|b| b.is_ascii_alphanumeric() || !b.is_ascii()).count();
+    let (mut same, mut from, mut a_span, mut b_span) = (0, (0, 0), None, None);
+    let end = Block { a: (a.hashes.len(), 0), b: (b.hashes.len(), 0) };
+    for block in blocks.iter().chain([&end]) {
+        let (a_range, b_range) = (a.range((from.0, block.a.0), old.len()), b.range((from.1, block.b.0), new.len()));
+        let count = letters(&old[a_range.clone()]);
+        if count > 0 {
+            same += count;
+            a_span = Some(a_span.map_or(a_range.start, |(start, _)| start)).map(|start| (start, a_range.end));
+            b_span = Some(b_span.map_or(b_range.start, |(start, _)| start)).map(|start| (start, b_range.end));
+        }
+        from = (block.a.1, block.b.1);
+    }
+    let within = |text: &str, span: Option<(usize, usize)>| span.map_or(0, |(start, end)| letters(&text[start..end]));
+    if same < MIN_LETTERS {
+        return !a.has_little_in_common(b, blocks);
+    }
+    same * 3 >= letters(old).min(letters(new)) && same * 2 >= within(old, a_span).max(within(new, b_span))
 }
 
 /// A line one of the texts has and the other does not have at that place.
@@ -475,11 +537,10 @@ struct Elsewhere<'a> {
 
 impl<'a> Elsewhere<'a> {
     /// Nothing when no line can have moved.
-    fn new(text: &Text, parts: &[&'a Part]) -> Option<Self> {
-        let mut tries = MAX_FAILED;
+    fn new(text: &Text, parts: &[&'a Part], kept: &[(Range<usize>, Range<usize>)]) -> Option<Self> {
         let mut found = Self { old: Vec::new(), new: Vec::new(), to: Vec::new() };
         for part in parts {
-            found.add(text, part, &mut tries);
+            found.add(text, part, kept);
         }
         if found.old.is_empty() || found.new.is_empty() {
             return None;
@@ -489,24 +550,24 @@ impl<'a> Elsewhere<'a> {
         Some(found)
     }
 
-    /// Adds the lines of a change that are not on both sides, and are whole ones.
-    fn add(&mut self, text: &Text, part: &'a Part, tries: &mut usize) {
-        let (a, b) = (lines_of(&part.old), lines_of(&part.new));
+    /// Adds the whole lines of a change that did not stay.
+    fn add(&mut self, text: &Text, part: &'a Part, kept: &[(Range<usize>, Range<usize>)]) {
         let (starts, ends) = part.on_lines(text);
         let is_whole = |all: &str, line: &Range<usize>| {
             (line.start > 0 || starts) && (line.end < all.len() || all.ends_with('\n') || ends)
         };
-        let keys = |all: &str, lines: &[Range<usize>]| -> Vec<u64> {
-            lines.iter().map(|line| hash(without_break(&all[line.clone()]).bytes())).collect()
-        };
-        let mut blocks = Blocks(Vec::new());
-        aligned(&keys(&part.old, &a), &keys(&part.new, &b), &mut blocks, tries);
-        for block in blocks.0 {
-            let old = a[block.a.0..block.a.1].iter().filter(|line| is_whole(&part.old, line));
-            self.old.extend(old.map(|l| Line { part: part.at, at: part.at + l.start, text: &part.old[l.clone()] }));
-            let new = b[block.b.0..block.b.1].iter().filter(|line| is_whole(&part.new, line));
-            self.new.extend(new.map(|l| Line { part: part.at, at: part.new_at + l.start, text: &part.new[l.clone()] }));
-        }
+        let old = lines_of(&part.old).into_iter().filter(|line| {
+            let at = part.at + line.start;
+            is_whole(&part.old, line)
+                && kept.get(kept.partition_point(|k| k.0.end <= at)).is_none_or(|k| k.0.start > at)
+        });
+        self.old.extend(old.map(|l| Line { part: part.at, at: part.at + l.start, text: &part.old[l] }));
+        let new = lines_of(&part.new).into_iter().filter(|line| {
+            let at = part.new_at + line.start;
+            is_whole(&part.new, line)
+                && kept.get(kept.partition_point(|k| k.1.end <= at)).is_none_or(|k| k.1.start > at)
+        });
+        self.new.extend(new.map(|l| Line { part: part.at, at: part.new_at + l.start, text: &part.new[l] }));
     }
 
     /// Finds the lines that are in each list once, and goes on from there while the lines beside them are the same.

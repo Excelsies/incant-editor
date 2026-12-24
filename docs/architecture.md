@@ -110,10 +110,12 @@ best: starting with the line indented least, after a blank one if there is one.
 
 `marks.rs` moves the ranges of hosts along with each edit. When an edit puts in much of what it takes away, as moving
 lines or a formatter does, and a range starts or ends in that, `journey.rs` finds out what became of it: it matches
-lines as they are, then without blanks, then by letters and digits, pairs the rest in order, and compares the words of
-two lines only where a range needs it. A range whose text is gone is looked for on lines that went away in one place and
-came in another. Cursors go the same way when the whole text is replaced or a file is reloaded, tied to the character
-beside them. The time for large blocks with little in common is limited; past it their lines are paired in order.
+lines as they are, then without blanks. A small block that is left is compared by words across its lines, which finds
+lines that were split, joined or edited beside new ones; what has too little in common for that is matched by letters and
+digits, and the rest is paired in order. Words are compared only where a range needs it. A range whose text is gone is
+looked for on lines that went away in one place and came in another. Cursors go the same way when the whole text is
+replaced or a file is reloaded, tied to the character beside them. The time for all of this is limited; past it lines are
+paired in order. In changes over 8 MiB, lines are matched with and without blanks only.
 
 ## Slow requests
 

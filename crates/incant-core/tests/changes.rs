@@ -577,6 +577,8 @@ fn a_large_file_with_other_line_breaks_keeps_its_marks() {
     let (old, new) = (text("\r\n"), text("\n"));
     let marks: Vec<_> = all(&old, "line 7 ").iter().map(|m| (m.0, m.1 - 1)).collect();
     let started = Clock::start();
+    // Every line below the first is one further down.
+    let new = format!("first\n{new}");
     let doc = reloaded(&old, &new, &marks);
     for (m, place) in doc.marks().iter().zip(all(&new, "line 7 ")) {
         assert_eq!((m.start as usize, m.end as usize, m.changed), (place.0, place.1 - 1, false));
@@ -660,4 +662,85 @@ fn a_mark_that_gets_the_rest_of_a_line_break_has_changed() {
     doc.set_marks(1, &[mark(1, 3, 0), mark(1, 1, 1)]);
     doc.replace(vec![(1..1, "\r".to_owned())], 0);
     assert_eq!(by_id(&doc), [("\r\nb".to_owned(), true), (String::new(), false)]);
+}
+
+#[test]
+fn marks_stay_on_a_line_that_was_edited_when_others_came_beside_it() {
+    let line = "a();\n  total = load - parent;\nb();\n";
+    let above = "a();\n  child = set_result();\n  total = load - parent + 1;\nb();\n";
+    let below = "a();\n  total = load - parent + 1;\n  child = set_result();\n  other = more(child);\nb();\n";
+    let within = "a();\n  try {\n    total = load - parent;\n  } catch (e) {\n    log(\"could not\", e);\n  }\nb();\n";
+    for new in [above, below, within] {
+        assert_eq!(by_id(&reloaded(line, new, &all(line, "load"))), unchanged(&["load"]), "{new}");
+        assert_eq!(by_id(&reloaded(new, line, &all(new, "load"))), unchanged(&["load"]), "back from {new}");
+    }
+}
+
+#[test]
+fn a_cursor_stays_when_lines_are_split_or_joined() {
+    let cases = [
+        ("|{\"name\": 1}\n", "|{\n    \"name\": 1\n}\n"),
+        ("{\"name\": 1}\n|", "{\n    \"name\": 1\n}\n|"),
+        ("if (x)\n|{\n  y();\n}\n", "if (x) |{\n  y();\n}\n"),
+        ("{\n    |line=19;\n}\n", "{\n\t|line=19;\n}\n"),
+        ("a();\nreturn child;\nn|ode=72;\n", "a();\nn|ode=value,72;\n"),
+    ];
+    for (old, want) in cases {
+        for reload in [false, true] {
+            let mut doc = Document::open(old.replace('|', "").as_bytes()).unwrap();
+            let at = old.find('|').unwrap();
+            doc.select(&[Selection { anchor: at, head: at }]);
+            let new = want.replace('|', "");
+            if reload {
+                doc.reload(new.as_bytes(), 0).unwrap();
+            } else {
+                doc.replace_all(&new, usize::MAX, 0).unwrap();
+            }
+            let mut got = doc.text().to_string();
+            got.insert(doc.selections()[0].head, '|');
+            assert_eq!(got, want, "reload {reload}");
+        }
+    }
+}
+
+#[test]
+fn a_mark_that_got_more_text_at_its_start_has_changed() {
+    let doc = reloaded("user = foobar;\n", "myuser = foobaz;\n", &[(0, 10)]);
+    assert_eq!(by_id(&doc), [("myuser = foo".to_owned(), true)]);
+}
+
+#[test]
+fn lines_that_change_places_in_two_neighboring_blocks_keep_their_marks() {
+    let mut doc = marked("l1\nl0\nl2\nl3", &["l1", "l0", "l2", "l3"]);
+    doc.replace(vec![(0..6, "l0\nl1\n".to_owned()), (6..11, "l3\nl2".to_owned())], 0);
+    assert_eq!(by_id(&doc), unchanged(&["l1", "l0", "l2", "l3"]));
+    doc.undo();
+    assert_eq!(by_id(&doc), unchanged(&["l1", "l0", "l2", "l3"]));
+}
+
+#[test]
+fn a_mark_does_not_go_to_words_that_are_strewn_about_or_short() {
+    let strewn =
+        "open the first of several doors here;\nthe file is somewhere in between them;\nany other mode will do;\n";
+    for (old, new, at) in [("open(file, mode)\n", strewn, "mode"), ("k = 2 + 3;\n", "abc def;\nghi jkl;\nk;\n", "k")] {
+        let doc = reloaded(old, new, &all(old, at));
+        assert!(doc.marks()[0].changed, "{old}");
+    }
+}
+
+#[test]
+fn a_long_line_that_is_split_keeps_its_marks() {
+    let items = |between: &str| (0..900).map(|i| format!("\"key{i}\": {i}")).collect::<Vec<_>>().join(between);
+    let (old, new) = (format!("{{{}}}\n", items(", ")), format!("{{\n  {}\n}}\n", items(",\n  ")));
+    assert_eq!(by_id(&reloaded(&old, &new, &all(&old, "key500"))), unchanged(&["key500"]));
+    assert_eq!(by_id(&reloaded(&new, &old, &all(&new, "key500"))), unchanged(&["key500"]));
+}
+
+#[test]
+fn a_line_that_moved_is_found_though_another_one_like_it_stayed() {
+    let (old, new) = ("p\ndup\na\nb\nc\ndup\nd\ne\nf\n", "q\ndup\na\nb\nc\nd\ne\nf\ndup");
+    let mut doc = Document::open(old.as_bytes()).unwrap();
+    doc.set_marks(1, &[mark(12, 15, 0)]);
+    doc.replace(vec![(0..old.len(), new.to_owned())], 0);
+    assert_eq!((by_id(&doc), doc.marks()[0].start), (unchanged(&["dup"]), 18));
 }
