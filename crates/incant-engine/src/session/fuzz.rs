@@ -85,7 +85,7 @@ impl Random {
                 let (_, text) = self.of(&sources.files);
                 mixture.push_str(self.part(text, 200));
             } else {
-                mixture.push_str(self.of(PIECES));
+                mixture.push_str(self.of::<&str>(PIECES));
             }
         }
         mixture
@@ -361,10 +361,10 @@ impl Round {
             18 | 28 => {
                 // The highest bit asks `find` only, and `replace` ignores it.
                 let options = random.below(16) as u8;
-                out = text(random.of(if options & 4 != 0 { PATTERNS } else { PIECES }));
+                out = text(random.of::<&str>(if options & 4 != 0 { PATTERNS } else { PIECES }));
                 out.push(options);
                 if operation == 28 {
-                    out.extend(text(random.of(&["", "x", "$1", "$0$0", "\n", "$$\r\n"])));
+                    out.extend(text(random.of::<&str>(&["", "x", "$1", "$0$0", "\n", "$$\r\n"])));
                     out.push(random.below(2) as u8);
                 }
             }
@@ -386,7 +386,7 @@ impl Round {
                 }
                 out = text(&new);
             }
-            27 => out = text(random.of(KEYS)),
+            27 => out = text(random.of::<&str>(KEYS)),
             31 => {
                 let count = random.below(6);
                 out.extend([number(random.below(2)), number(count)].concat());
