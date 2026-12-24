@@ -492,3 +492,477 @@ Name $a
 String 'b'
 Type C
 Directive ```
+
+=== a.dart dart names in strings, raw strings and nested comments
+#!/usr/bin/env dart
+/* /* it's */ */ final x = '$a ${b['c']} \$d' + r'$e\' + _$F();
+var y = '''
+it's "$z"'''; // don't
+---
+Comment #!/usr/bin/env dart
+Comment /* /* it's */ */
+Keyword final
+Name x
+String '
+Name a
+String  
+Name b
+String 'c'
+String  
+Escape \$
+String d'
+String r'$e\'
+Function _$F
+Keyword var
+Name y
+String '''
+String it's "
+Name z
+String "'''
+Comment // don't
+
+=== a.zig zig text of several lines, names in quotes and characters
+const s =
+    \\it's "raw \n
+; // don't
+const @"a b": u8 = if (c == '\'') @as(u8, '"') else 1;
+---
+Keyword const
+Name s
+String \\it's "raw \n
+Comment // don't
+Keyword const
+Name @"a b"
+Type u8
+Keyword if
+Name c
+String '
+Escape \'
+String '
+Annotation @as
+Type u8
+String '"'
+Keyword else
+Number 1
+
+=== a.ex elixir atoms, characters and names with marks
+def ok?(:a, b: "x"), do: b != ?" and c!=?\\ and :"d e" and run!(?')
+@spec f(t) :: {:ok, String.t()}
+---
+Keyword def
+Function ok?
+Constant :a
+Name b
+String "x"
+Keyword do
+Name b
+String ?"
+Keyword and
+Name c
+String ?\\
+Keyword and
+String "d e"
+Keyword and
+Function run!
+String ?'
+Annotation @spec
+Function f
+Name t
+Constant :ok
+Type String
+Function t
+
+=== a.ex elixir sigils and texts
+@doc """
+it's "#{inspect(%{a: "b"})}"
+"""
+~r/["'\/#{x}]+/i; ~w(it's)a; ~s{a"}; ~S(#{y}); ~D[2024-01-01]
+~H'''
+"#{z}
+''' <> 'a'
+---
+Annotation @doc
+String """
+String it's "
+Function inspect
+Name a
+String "b"
+String "
+String """
+String ~r/["'\/
+Name x
+String ]+/i
+String ~w(it's)a
+String ~s{a"}
+String ~S(#{y})
+String ~D[2024-01-01]
+String ~H'''
+String "#{z}
+String '''
+String 'a'
+
+=== a.hs haskell apostrophes in names and characters
+{-# LANGUAGE CPP #-} {- {- it's -} " -}
+x' = foldl' f 'a' ['\'', '"', '\\', '\x41'] ++ map g' ys -- don't
+y = 'x : ''T : don't 'z'
+---
+Directive {-# LANGUAGE CPP #-}
+Comment {- {- it's -} " -}
+Name x'
+Name foldl'
+Name f
+String 'a'
+String '
+Escape \'
+String '
+String '"'
+String '
+Escape \\
+String '
+String '
+Escape \x41
+String '
+Name map
+Name g'
+Name ys
+Comment -- don't
+Name y
+Name x
+Type T
+Name don't
+String 'z'
+
+=== a.hs haskell operators of dashes are no comments
+a --> b |-- c --- d "
+a --| b
+--it's
+---
+Name a
+Name b
+Name c
+Comment --- d "
+Name a
+Name b
+Comment --it's
+
+=== a.hs haskell quotations and lists
+q = [sql|it's "
+{- |] <> [r|"|]; l = [x|x<-xs, y]
+---
+Name q
+String [sql|it's "
+String {- |]
+String [r|"|]
+Name l
+Name x
+Name x
+Name xs
+Name y
+
+=== a.R r names with dots and in backticks, and raw strings
+`it's` <- is.na(x.y) & .5 > 1L # don't
+z <- r"(a "b\)" + R'--[it's]' ]-' ]--' + "c
+d\""
+---
+Name `it's`
+Function is.na
+Name x.y
+Number .5
+Number 1L
+Comment # don't
+Name z
+String r"(a "b\)"
+String R'--[it's]' ]-' ]--'
+String "c
+String d
+Escape \"
+String "
+
+=== a.pl perl names behind signs open nothing
+$y = $h{q} / 2; $s = $#a + $#{$b} + @m; $" = $' . $$ . $/; %tr = (y => 1, s=>2);
+print "$x->{'a'} ${\ 'b'} @{[ 1 ]}\n", keys %q; $z = $c{d} // 'e'; $z{s} //= "f"; -s $g;
+---
+Name y
+Name h
+Name q
+Number 2
+Name s
+Name a
+Name b
+Name m
+Name $"
+Name $'
+Name $$
+Name $/
+Name tr
+Name y
+Number 1
+Name s
+Number 2
+Keyword print
+String "
+Name x
+String ->{'a'} ${
+Escape \ 
+String 'b'} @{[ 1 ]}
+Escape \n
+String "
+Name keys
+Name q
+Name z
+Name c
+Name d
+String 'e'
+Name z
+Name s
+String "f"
+Name s
+Name g
+
+=== a.pl perl patterns and strings with marks of their own
+$x =~ s/'/"/g; $x =~ s{a{'}} {"}ex; $x =~ m,', and tr/"//;
+@w = qw(it's (a) b); $q = q{"{'}"} . qq|"| . "c"; split /'/, $x; $a / $b; # don't
+s{'
+  "}{'}x; f(m'"');
+---
+Name x
+String s/'/"/g
+Name x
+String s{a{'}} {"}ex
+Name x
+String m,',
+Keyword and
+String tr/"//
+Name w
+String qw(it's (a) b)
+Name q
+String q{"{'}"}
+String qq|"|
+String "c"
+Keyword split
+String /'/
+Name x
+Name a
+Name b
+Comment # don't
+String s{'
+String   "}{'}x
+Function f
+String m'"'
+
+=== a.pl perl texts, documentation and the end
+print <<"A", <<~'B C' . "x"; $n = 1 << 2;
+it's
+A
+"
+  B C
+=head1 It's
+
+"
+=cut
+my $x = 1;
+__END__
+it's
+---
+Keyword print
+String <<"A"
+String <<~'B C'
+String "x"
+Name n
+Number 1
+Number 2
+String it's
+String A
+String "
+String   B C
+Comment =head1 It's
+Comment "
+Comment =cut
+Keyword my
+Name x
+Number 1
+Directive __END__
+Comment it's
+
+=== a.ps1 powershell strings and backticks
+<# it's
+#> $a = "C:\" + 'it''s `' + "x `"$b`" $($c.D("e") + (1)) $env:F ""g""" # don't
+Get-Item -Path $a `
+  -eq $True; $if = 1 -NE $null; f `" a#b
+---
+Comment <# it's
+Comment #>
+Name a
+String "C:\"
+String 'it''s `'
+String "x 
+Escape `"
+Name b
+Escape `"
+String  
+Name c
+Function D
+String "e"
+Number 1
+String  
+Name env:F
+String  ""g"""
+Comment # don't
+Name Get-Item
+Property -Path
+Name a
+Escape `
+Keyword -eq
+Constant $True
+Name if
+Number 1
+Keyword -NE
+Constant $null
+Name f
+Escape `"
+Name a
+Name b
+
+=== a.ps1 powershell texts between marks on lines of their own
+$x = @"
+it's "$a" $("b") `$c
+ "@
+"@ + @'
+"$d
+'@; Get-Thing @args @{ a = 1 }
+---
+Name x
+String @"
+String it's "
+Name a
+String " 
+String "b"
+String  
+Escape `$
+String c
+String  "@
+String "@
+String @'
+String "$d
+String '@
+Name Get-Thing
+Name args
+Name a
+Number 1
+
+=== a.tf terraform names with dashes and code in strings
+// it's
+a-b = -1 # it's
+c = "x ${d["e"]} $${f} %{ if g }h%{ endif } \"" /* " */
+---
+Comment // it's
+Name a-b
+Number 1
+Comment # it's
+Name c
+String "x 
+Name d
+String "e"
+String  
+Escape $${
+String f} 
+Keyword if
+Name g
+String h
+Keyword endif
+String  
+Escape \"
+String "
+Comment /* " */
+
+=== a.tf terraform texts end at their word
+x = <<-EOT
+  it's "${y["z"]}
+  EOT and
+  EOT
+z = f(<<A
+"
+A
+)
+---
+Name x
+String <<-EOT
+String   it's "
+Name y
+String "z"
+String   EOT and
+String   EOT
+Name z
+Function f
+String <<A
+String "
+String A
+
+=== a.proto protobuf messages and services
+// it's
+message A { repeated string b = 1 [c = 'd']; map<int32, B> e = 2; }
+service S { rpc F (A) returns (stream B); }
+---
+Comment // it's
+Keyword message
+Type A
+Keyword repeated
+Type string
+Name b
+Number 1
+Name c
+String 'd'
+Keyword map
+Type int32
+Type B
+Name e
+Number 2
+Keyword service
+Type S
+Keyword rpc
+Function F
+Type A
+Keyword returns
+Keyword stream
+Type B
+
+=== a.md code blocks go by other names of a language
+```pwsh
+"a `" b"
+```
+```exs
+~w(')
+```
+```hs
+x'
+```
+```hcl
+a-b
+```
+---
+Directive ```
+Annotation pwsh
+String "a 
+Escape `"
+String  b"
+Directive ```
+Directive ```
+Annotation exs
+String ~w(')
+Directive ```
+Directive ```
+Annotation hs
+Name x'
+Directive ```
+Directive ```
+Annotation hcl
+Name a-b
+Directive ```
+
+=== a.js the first line of a script
+#!/usr/bin/env node
+let a
+---
+Comment #!/usr/bin/env node
+Keyword let
+Name a

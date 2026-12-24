@@ -1,6 +1,7 @@
 //! One lexer for every language described by a table.
 
-use super::languages::{Grammar, Interpolation, Language, fenced};
+use super::languages::{Dialect, Grammar, Interpolation, Language, fenced};
+use super::literals::{END, POD};
 use super::{Kind, Token};
 use std::sync::OnceLock;
 
@@ -15,9 +16,11 @@ pub struct State {
 
 // Frame tags; a smaller tag is an index into the language's quotes.
 const COMMENT: u8 = 255; // value: nesting depth
-const CODE: u8 = 254; // value: open braces of code inside a string
+pub(super) const CODE: u8 = 254; // value: open braces of code inside a string
 const RAW: u8 = 253; // C++ raw string; value: a hash of its delimiter
 const TAGGED: u8 = 248; // code between tags in markup; the numbers between are those of `documents.rs`
+// The numbers from here down are those of `literals.rs`.
+pub(super) const PARENS: u8 = 247; // code inside a string up to a round bracket; value: open ones
 
 impl State {
     /// Something from an earlier line goes on: a comment, a string, a tag or a code block.
@@ -26,7 +29,7 @@ impl State {
     }
 
     pub fn in_comment(&self) -> bool {
-        matches!(self.top(), Some((COMMENT, _)))
+        matches!(self.top(), Some((COMMENT | POD | END, _)))
     }
 
     pub(super) fn depth(&self) -> usize {
@@ -74,7 +77,7 @@ impl State {
         self.frames[self.len as usize] = (0, 0);
     }
 
-    fn set(&mut self, value: u8) {
+    pub(super) fn set(&mut self, value: u8) {
         self.frames[self.len as usize - 1].1 = value;
     }
 }
@@ -115,7 +118,7 @@ impl Inner {
     }
 }
 
-fn hash(text: &[u8], fold: bool) -> u32 {
+pub(super) fn hash(text: &[u8], fold: bool) -> u32 {
     text.iter().fold(0x811C_9DC5, |h, &b| {
         let b = if fold { b.to_ascii_lowercase() } else { b };
         (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
@@ -127,6 +130,8 @@ pub(super) struct Sink<'a> {
     out: Option<&'a mut Vec<Token>>,
     // The last token that was not a comment: its kind and last byte.
     pub(super) previous: Option<(Kind, u8)>,
+    // Texts announced on this line that start on the next one, the first of them first.
+    pub(super) after: State,
 }
 
 impl Sink<'_> {
@@ -162,6 +167,7 @@ impl Lexer {
         for mark in marks.chain(language.quotes.iter().map(|q| q.open)) {
             opens[mark.as_bytes()[0] as usize] = true;
         }
+        language.dialect.opens().iter().for_each(|&b| opens[b as usize] = true);
         let lists =
             [(language.keywords, Kind::Keyword), (language.types, Kind::Type), (language.constants, Kind::Constant)];
         let count = lists.iter().map(|(list, _)| list.split_whitespace().count()).sum();
@@ -194,12 +200,12 @@ impl Lexer {
     /// Puts the tokens of `line` in `out` and returns how the next line starts.
     pub fn line(&self, line: &str, state: State, out: &mut Vec<Token>) -> State {
         out.clear();
-        self.read_document(line, state, &mut Sink { out: Some(out), previous: None })
+        self.read_document(line, state, &mut Sink { out: Some(out), previous: None, after: State::default() })
     }
 
     /// Only how the next line starts.
     pub fn skim(&self, line: &str, state: State) -> State {
-        self.read_document(line, state, &mut Sink { out: None, previous: None })
+        self.read_document(line, state, &mut Sink { out: None, previous: None, after: State::default() })
     }
 
     pub(super) fn word(&self, text: &str) -> Option<Kind> {
@@ -218,7 +224,7 @@ impl Lexer {
         None
     }
 
-    fn class(&self, line: &[u8], at: usize) -> Class {
+    pub(super) fn class(&self, line: &[u8], at: usize) -> Class {
         line.get(at).map_or(Class::Blank, |&b| self.classes[b as usize])
     }
 
@@ -236,7 +242,7 @@ impl Lexer {
         while at < line.len() {
             at = match state.top() {
                 None if self.language.tagged => in_markup(line, at, &mut state, sink),
-                Some((tag, value)) if !matches!(tag, CODE | TAGGED) => {
+                Some((tag, value)) if !matches!(tag, CODE | TAGGED | PARENS) => {
                     self.in_open(line, at, tag, value, &mut state, sink)
                 }
                 _ => self.in_code(text, at, &mut state, sink),
@@ -247,6 +253,10 @@ impl Lexer {
             while state.len as usize > open {
                 state.pop();
             }
+        }
+        while let Some((tag, value)) = sink.after.top() {
+            sink.after.pop();
+            state.push(tag, value);
         }
         state
     }
@@ -264,6 +274,7 @@ impl Lexer {
         match tag {
             COMMENT => self.in_comment(line, at, at, value, state, sink),
             RAW => in_raw(line, at, at, value, state, sink),
+            END..=PARENS => self.in_literal(line, at, at, tag, value, state, sink),
             _ => self.in_quote(line, at, at, tag, value, state, sink),
         }
     }
@@ -330,9 +341,11 @@ impl Lexer {
         let quote = &self.language.quotes[tag as usize];
         let (raw, code, hashes) = (value & 0x80 != 0, value & 0x40 != 0, (value & 0x3F) as usize);
         let close = quote.close.as_bytes();
+        let style = if raw && !code { Interpolation::None } else { quote.interpolation };
+        let leads = style.leads();
         while at < line.len() {
             // Most bytes of a string are none of the marks that mean something in it.
-            if line[at] != close[0] && Some(line[at]) != quote.escape && !matches!(line[at], b'$' | b'{') {
+            if line[at] != close[0] && Some(line[at]) != quote.escape && !leads.contains(&line[at]) {
                 at += 1;
                 continue;
             }
@@ -357,23 +370,10 @@ impl Lexer {
                 state.pop();
                 sink.add(line, from, at, Kind::String);
                 return at;
-            } else if let Some(open) = interpolation(quote.interpolation, code, rest) {
-                if !state.push(CODE, 0) {
-                    at += open;
-                    continue;
+            } else if let Some((end, opened)) = self.interpolated(style, code, line, from, at, state, sink) {
+                if opened {
+                    return end;
                 }
-                sink.add(line, from, at, Kind::String);
-                sink.add(line, at, at + open, Kind::Punctuation);
-                return at + open;
-            } else if quote.interpolation == Interpolation::Dollar
-                && rest[0] == b'$'
-                && let Some(end) = self.variable_end(line, at + 1)
-            {
-                // The dollar is part of the name in PHP.
-                let name = at + usize::from(self.classes[b'$' as usize] != Class::Name);
-                sink.add(line, from, at, Kind::String);
-                sink.add(line, at, name, Kind::Punctuation);
-                sink.add(line, name, end, Kind::Name);
                 at = end;
                 from = end;
             } else {
@@ -384,10 +384,58 @@ impl Lexer {
         at
     }
 
-    /// Where the name at `at` ends, after a dollar in a string.
-    fn variable_end(&self, line: &[u8], at: usize) -> Option<usize> {
-        let part = |b: &&u8| **b != b'$' && matches!(self.classes[**b as usize], Class::Name | Class::Digit);
-        let length = line[at..].iter().take_while(part).count();
+    /// Reads the name or the start of code at `at` in a string whose text before it starts at `from`. Gives where it
+    /// ends, and whether code follows.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn interpolated(
+        &self,
+        style: Interpolation,
+        code: bool,
+        line: &[u8],
+        from: usize,
+        at: usize,
+        state: &mut State,
+        sink: &mut Sink,
+    ) -> Option<(usize, bool)> {
+        let rest = &line[at..];
+        if let Some(open) = interpolation(style, code, rest) {
+            let round = rest[open - 1] == b'(';
+            if !state.push(if round { PARENS } else { CODE }, 0) {
+                return None;
+            }
+            sink.add(line, from, at, Kind::String);
+            // The bracket is a token by itself, so that it finds its partner.
+            let bracket = if round { at + 1 } else { at };
+            sink.add(line, at, bracket, Kind::Operator);
+            sink.add(line, bracket, at + open, Kind::Punctuation);
+            return Some((at + open, true));
+        }
+        if style == Interpolation::Template && (rest.starts_with(b"$${") || rest.starts_with(b"%%{")) {
+            sink.add(line, from, at, Kind::String);
+            sink.add(line, at, at + 3, Kind::Escape);
+            return Some((at + 3, false));
+        }
+        if !matches!(style, Interpolation::Dollar | Interpolation::Names | Interpolation::Parens) || rest[0] != b'$' {
+            return None;
+        }
+        let mut end = self.variable_end(line, at + 1)?;
+        // `$env:PATH`
+        if style == Interpolation::Parens && line.get(end) == Some(&b':') {
+            end = self.variable_end(line, end + 1).unwrap_or(end);
+        }
+        // The dollar is part of the name in PHP.
+        let name = at + usize::from(self.language.name != "PHP");
+        sink.add(line, from, at, Kind::String);
+        sink.add(line, at, name, Kind::Punctuation);
+        sink.add(line, name, end, Kind::Name);
+        Some((end, false))
+    }
+
+    /// Where the name at `at` ends, after a dollar.
+    pub(super) fn variable_end(&self, line: &[u8], at: usize) -> Option<usize> {
+        let part =
+            |b: &&u8| !matches!(**b, b'$' | b'-') && matches!(self.classes[**b as usize], Class::Name | Class::Digit);
+        let length = line.get(at..)?.iter().take_while(part).count();
         (length > 0 && self.class(line, at) == Class::Name).then_some(at + length)
     }
 
@@ -422,6 +470,11 @@ impl Lexer {
 
     /// Reads a comment or string that starts at `at`, if one does.
     pub(super) fn opening(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
+        if self.language.dialect != Dialect::None
+            && let Some(end) = self.literal(line, at, state, sink)
+        {
+            return Some(end);
+        }
         let rest = &line[at..];
         let spaced = at == 0 || self.class(line, at - 1) == Class::Blank || matches!(line[at - 1], b';' | b'(' | b')');
         // `/*` before `//`, and `--[[` before `--`: the longer mark wins.
@@ -453,7 +506,7 @@ impl Lexer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn open_quote(
+    pub(super) fn open_quote(
         &self,
         line: &[u8],
         from: usize,
@@ -479,7 +532,12 @@ impl Lexer {
 
     fn name(&self, text: &str, at: usize, state: &mut State, sink: &mut Sink) -> usize {
         let line = text.as_bytes();
-        let end = self.name_end(line, at);
+        let mut end = self.name_end(line, at);
+        if self.language.dialect != Dialect::None
+            && let Some(end) = self.literal_after(line, at, &mut end, state, sink)
+        {
+            return end;
+        }
         if matches!(line.get(end), Some(b'"' | b'\'' | b'#'))
             && let Some(end) = self.prefixed(line, at, end, state, sink)
         {
@@ -487,7 +545,9 @@ impl Lexer {
         }
         let name = &text[at..end];
         let after_dot = matches!(sink.previous, Some((Kind::Operator, b'.')));
-        let called = line[end..].iter().find(|b| !matches!(b, b' ' | b'\t')) == Some(&b'(');
+        // A name before a bracket is a call, but not where calls are written without them.
+        let called = self.language.dialect != Dialect::Haskell
+            && line[end..].iter().find(|b| !matches!(b, b' ' | b'\t')) == Some(&b'(');
         let kind = match self.word(name) {
             // `x.type` and `map.get` are members, whatever the word means elsewhere.
             Some(kind) if !after_dot => kind,
@@ -536,7 +596,7 @@ impl Lexer {
         Some(self.open_quote(line, at, open, tag, value, state, sink))
     }
 
-    fn number(&self, line: &[u8], at: usize, sink: &mut Sink) -> usize {
+    pub(super) fn number(&self, line: &[u8], at: usize, sink: &mut Sink) -> usize {
         let mut end = at + 1;
         while end < line.len() {
             let (byte, next) = (line[end], self.class(line, end + 1));
@@ -575,6 +635,13 @@ impl Lexer {
                 at + 1
             }
             b'(' | b')' | b'[' | b']' | b',' | b';' => {
+                if let (b'(' | b')', Some((PARENS, depth))) = (byte, state.top()) {
+                    if byte == b')' && depth == 0 {
+                        state.pop();
+                    } else {
+                        state.set(if byte == b'(' { depth.saturating_add(1) } else { depth - 1 });
+                    }
+                }
                 sink.add(line, at, at + 1, Kind::Punctuation);
                 at + 1
             }
@@ -640,6 +707,9 @@ fn in_markup(line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> usiz
 fn interpolation(style: Interpolation, enabled: bool, rest: &[u8]) -> Option<usize> {
     match style {
         Interpolation::DollarBraces | Interpolation::Dollar => rest.starts_with(b"${").then_some(2),
+        Interpolation::Hash => rest.starts_with(b"#{").then_some(2),
+        Interpolation::Parens => rest.starts_with(b"$(").then_some(2),
+        Interpolation::Template => (rest.starts_with(b"${") || rest.starts_with(b"%{")).then_some(2),
         Interpolation::Braces | Interpolation::PrefixedBraces if enabled => {
             (rest[0] == b'{' && rest.get(1) != Some(&b'{')).then_some(1)
         }
@@ -664,7 +734,7 @@ fn in_raw(line: &[u8], from: usize, mut at: usize, delimiter: u8, state: &mut St
 }
 
 /// Whether a value may start after `previous`, so that a slash opens a regular expression and does not divide.
-fn starts_value(previous: Option<(Kind, u8)>) -> bool {
+pub(super) fn starts_value(previous: Option<(Kind, u8)>) -> bool {
     match previous {
         None | Some((Kind::Operator | Kind::Keyword, _)) => true,
         Some((Kind::Punctuation, byte)) => !matches!(byte, b')' | b']' | b'}'),

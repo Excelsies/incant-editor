@@ -3,6 +3,7 @@
 mod documents;
 mod languages;
 mod lexer;
+mod literals;
 
 pub use languages::{Comment as BlockComment, Grammar, Language, Shape, all as languages, fenced, for_fence, for_file};
 pub use lexer::{Lexer, State};

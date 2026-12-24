@@ -48,7 +48,7 @@ The changes of a session with a note between the lines, and a merge request side
 
 ## What it does
 
-- **Colors** for 36 languages and file formats, from C, C++, Rust, Go, Java and TypeScript to Markdown, YAML and SQL.
+- **Colors** for 45 languages and file formats, from C, C++, Rust, Go, Java and TypeScript to Markdown, YAML and SQL.
 - **Finding code:** where a name is declared, all its uses in a file or a project, and an outline of a file.
 - **Editing** with several cursors: undo and redo, partners for brackets and quotes, indentation, moving, copying and
   commenting lines, and folding.

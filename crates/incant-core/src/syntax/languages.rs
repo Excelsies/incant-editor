@@ -17,6 +17,56 @@ pub enum Interpolation {
     Braces,
     /// `{code}`, in strings with an `f` before the quote.
     PrefixedBraces,
+    /// `#{code}`
+    Hash,
+    /// `$(code)` and `$name`
+    Parens,
+    /// `${code}` and `%{code}`, but not `$${` and `%%{`
+    Template,
+    /// `$name`, and never code: a quote inside of brackets ends the string all the same.
+    Names,
+}
+
+impl Interpolation {
+    /// The first bytes of its marks.
+    pub(super) fn leads(self) -> [u8; 2] {
+        match self {
+            Self::None => [0; 2],
+            Self::DollarBraces | Self::Dollar | Self::Parens | Self::Names => [b'$'; 2],
+            Self::Braces | Self::PrefixedBraces => [b'{'; 2],
+            Self::Hash => [b'#'; 2],
+            Self::Template => *b"$%",
+        }
+    }
+}
+
+/// Languages with strings or names of their own kind, which `literals.rs` reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dialect {
+    None,
+    Elixir,
+    Haskell,
+    Perl,
+    PowerShell,
+    R,
+    Terraform,
+    Zig,
+}
+
+impl Dialect {
+    /// The first bytes of what is its own.
+    pub(super) fn opens(self) -> &'static [u8] {
+        match self {
+            Self::None => b"",
+            Self::Elixir => b":?~",
+            Self::Haskell => b"-'{[#",
+            Self::Perl => b"$@%&*<=/",
+            Self::PowerShell => b"$@-`",
+            Self::R => b"`.",
+            Self::Terraform => b"<-",
+            Self::Zig => b"\\@",
+        }
+    }
 }
 
 pub struct Quote {
@@ -61,6 +111,7 @@ pub enum Grammar {
 pub struct Language {
     pub name: &'static str,
     pub grammar: Grammar,
+    pub dialect: Dialect,
     /// Scripts and style sheets stand in it as they are.
     pub embeds: bool,
     /// Separated by spaces, lowercase.
@@ -133,6 +184,7 @@ const PLAIN_QUOTES: &[Quote] = &[quote("\""), quote("'")];
 const BASE: Language = Language {
     name: "Plain Text",
     grammar: Grammar::Code,
+    dialect: Dialect::None,
     embeds: false,
     extensions: "txt text log",
     file_names: "license readme authors",
@@ -173,6 +225,9 @@ const BRACES: Language = Language {
 };
 
 const HASH: Language = Language { extensions: "", file_names: "", line_comments: &["#"], quotes: PLAIN_QUOTES, ..BASE };
+
+/// A script that runs by itself names its interpreter in the first line, whatever the language's comments are.
+const SCRIPT_COMMENTS: &[&str] = &["//", "#!"];
 
 const TEMPLATE: Quote = with(block("`"), Interpolation::DollarBraces);
 
@@ -260,6 +315,7 @@ static LANGUAGES: &[Language] = &[
         arrow: "->",
         extensions: "groovy gradle gvy",
         file_names: "jenkinsfile",
+        line_comments: SCRIPT_COMMENTS,
         quotes: &[
             with(block("\"\"\""), Interpolation::Dollar),
             block("'''"),
@@ -279,6 +335,7 @@ static LANGUAGES: &[Language] = &[
         shape: Shape::Named,
         arrow: "=>",
         extensions: "js mjs cjs jsx",
+        line_comments: SCRIPT_COMMENTS,
         quotes: &[TEMPLATE, quote("\""), quote("'")],
         keywords: JAVASCRIPT_WORDS,
         constants: "true false null undefined NaN Infinity",
@@ -292,6 +349,7 @@ static LANGUAGES: &[Language] = &[
         shape: Shape::Named,
         arrow: "=>",
         extensions: "ts mts cts tsx",
+        line_comments: SCRIPT_COMMENTS,
         quotes: &[TEMPLATE, quote("\""), quote("'")],
         keywords: "abstract accessor as asserts async await break case catch class const continue debugger declare \
             default delete do else enum export extends finally for from function get if implements import in infer \
@@ -516,12 +574,171 @@ static LANGUAGES: &[Language] = &[
         name: "Lua",
         shape: Shape::Named,
         extensions: "lua",
-        line_comments: &["--"],
+        line_comments: &["--", "#!"],
         block_comment: Some(&Comment { open: "--[[", close: "]]", nests: false }),
         quotes: &[Quote { open: "[[", close: "]]", ..literal("[[") }, quote("\""), quote("'")],
         keywords: "and break do else elseif end for function goto if in local not or repeat return then until while",
         constants: "true false nil",
         ..HASH
+    },
+    Language {
+        name: "Dart",
+        shape: Shape::TypeFirst,
+        arrow: "=>",
+        extensions: "dart",
+        line_comments: SCRIPT_COMMENTS,
+        block_comment: Some(&NESTED),
+        quotes: &[
+            with(block("\"\"\""), Interpolation::Dollar),
+            with(block("'''"), Interpolation::Dollar),
+            with(quote("\""), Interpolation::Dollar),
+            with(quote("'"), Interpolation::Dollar),
+        ],
+        prefixes: "r",
+        keywords: "abstract as assert async await base break case catch class const continue covariant default \
+            deferred do else enum export extends extension external factory final finally for get if implements \
+            import in interface is late library mixin new on operator part required rethrow return sealed set static \
+            super switch sync this throw try typedef var when while with yield",
+        types: "bool double dynamic int num void",
+        constants: "true false null",
+        name_marks: "$",
+        annotations: true,
+        ..BRACES
+    },
+    Language {
+        name: "Zig",
+        dialect: Dialect::Zig,
+        shape: Shape::Named,
+        extensions: "zig zon",
+        block_comment: None,
+        keywords: "addrspace align allowzero and anyframe asm async await break callconv catch comptime const \
+            continue defer else enum errdefer error export extern fn for if inline linksection noalias noinline \
+            nosuspend opaque or orelse packed pub resume return struct suspend switch test threadlocal try union \
+            unreachable usingnamespace var volatile while",
+        types: "anyerror anyopaque anytype bool c_char c_int c_long c_longlong c_short c_uint c_ulong c_ulonglong \
+            c_ushort comptime_float comptime_int f16 f32 f64 f80 f128 i8 i16 i32 i64 i128 isize noreturn type u1 u8 \
+            u16 u21 u32 u64 u128 usize void",
+        constants: "true false null undefined",
+        annotations: true,
+        ..BRACES
+    },
+    Language {
+        name: "Elixir",
+        dialect: Dialect::Elixir,
+        // A body has no braces, but the formatter indents every one.
+        shape: Shape::Indented,
+        extensions: "ex exs",
+        file_names: "mix.lock",
+        quotes: &[
+            with(block("\"\"\""), Interpolation::Hash),
+            with(block("'''"), Interpolation::Hash),
+            with(block("\""), Interpolation::Hash),
+            with(block("'"), Interpolation::Hash),
+        ],
+        keywords: "after alias and case catch cond def defdelegate defexception defguard defguardp defimpl defmacro \
+            defmacrop defmodule defoverridable defp defprotocol defstruct do else end fn for if import in not or \
+            quote raise receive require rescue super throw try unless unquote unquote_splicing use when with",
+        constants: "true false nil __MODULE__ __ENV__ __DIR__ __CALLER__ __STACKTRACE__",
+        capital_types: true,
+        annotations: true,
+        ..HASH
+    },
+    // A function has no word before its name, so there is no outline.
+    Language {
+        name: "Haskell",
+        dialect: Dialect::Haskell,
+        extensions: "hs hs-boot hsc",
+        line_comments: &["--"],
+        block_comment: Some(&Comment { open: "{-", close: "-}", nests: true }),
+        quotes: &[block("\"\"\""), quote("\"")],
+        keywords: "as case class data default deriving do else family forall foreign hiding if import in infix \
+            infixl infixr instance let mdo module newtype of qualified then type where",
+        // In capitals, but no constants.
+        types: "IO ST STM",
+        constants: "True False",
+        name_marks: "'",
+        capital_types: true,
+        directives: true,
+        ..HASH
+    },
+    Language {
+        name: "R",
+        dialect: Dialect::R,
+        shape: Shape::Named,
+        extensions: "r rprofile",
+        file_names: ".rprofile",
+        quotes: &[block("\""), block("'")],
+        keywords: "break else for function if in next repeat return while",
+        constants: "TRUE FALSE NULL NA NA_character_ NA_complex_ NA_integer_ NA_real_ NaN Inf",
+        name_marks: ".",
+        ..HASH
+    },
+    Language {
+        name: "Perl",
+        dialect: Dialect::Perl,
+        shape: Shape::Named,
+        extensions: "pl pm t psgi",
+        file_names: "cpanfile",
+        quotes: &[with(block("\""), Interpolation::Names), block("'"), block("`")],
+        // The last ones are functions after which a slash opens a pattern.
+        keywords: "and cmp continue default do else elsif eq foreach for ge given goto gt if isa last le local lt my \
+            ne next no not or our package redo require return state sub unless until use when while x xor die grep \
+            join map print push say split unshift",
+        constants: "__FILE__ __LINE__ __PACKAGE__ __SUB__ undef",
+        capital_types: true,
+        regexes: true,
+        ..HASH
+    },
+    Language {
+        name: "PowerShell",
+        dialect: Dialect::PowerShell,
+        shape: Shape::Named,
+        extensions: "ps1 psm1 psd1",
+        spaced_comments: true,
+        block_comment: Some(&Comment { open: "<#", close: "#>", nests: false }),
+        quotes: &[
+            Quote { escape: Some(b'`'), doubles: true, ..with(block("\""), Interpolation::Parens) },
+            Quote { doubles: true, ..literal("'") },
+        ],
+        keywords: "begin break catch class continue data do dynamicparam else elseif end enum exit filter finally \
+            for foreach function hidden if in param process return static switch throw trap try until using while \
+            -and -as -band -bnot -bor -bxor -ceq -cin -clike -cmatch -cne -contains -creplace -csplit -eq -f -ge -gt \
+            -ieq -ilike -imatch -in -ireplace -is -isnot -join -le -like -lt -match -ne -not -notcontains -notin \
+            -notlike -notmatch -or -replace -shl -shr -split -xor",
+        types: "array bool byte char datetime decimal double float guid hashtable int int32 int64 long object \
+            ordered pscustomobject psobject regex scriptblock securestring single string switch timespan uint32 \
+            uint64 uri version void xml",
+        constants: "$true $false $null",
+        name_marks: "-",
+        ignores_case: true,
+        ..HASH
+    },
+    // The names of its blocks are strings, so there is no outline.
+    Language {
+        name: "Terraform",
+        dialect: Dialect::Terraform,
+        extensions: "tf tfvars hcl tofu",
+        file_names: ".terraformrc terraform.rc",
+        line_comments: &["#", "//"],
+        block_comment: Some(&SLASH),
+        quotes: &[with(quote("\""), Interpolation::Template)],
+        keywords: "backend check data dynamic else endfor endif ephemeral for if import in lifecycle locals module \
+            moved output provider provisioner removed resource terraform variable",
+        types: "any bool list map number object set string tuple",
+        constants: "true false null",
+        name_marks: "-",
+        ..HASH
+    },
+    Language {
+        name: "Protobuf",
+        shape: Shape::TypeFirst,
+        extensions: "proto",
+        keywords: "edition enum export extend extensions group import local map max message oneof option optional \
+            package public repeated required reserved returns rpc service stream syntax to weak",
+        types: "bool bytes double fixed32 fixed64 float int32 int64 sfixed32 sfixed64 sint32 sint64 string uint32 \
+            uint64",
+        constants: "true false inf nan",
+        ..BRACES
     },
     Language {
         name: "Nix",
@@ -638,13 +855,16 @@ pub fn all() -> &'static [Language] {
 
 /// The language of a file by its name; plain text when nothing matches.
 pub fn for_file(name: &str) -> &'static Language {
+    by_name(name).unwrap_or(&LANGUAGES[0])
+}
+
+/// The language of a file by its name; nothing when the name says nothing.
+pub(super) fn by_name(name: &str) -> Option<&'static Language> {
     let name = name.rsplit(['/', '\\']).next().unwrap_or(name).to_ascii_lowercase();
     let has = |list: &str, word: &str| list.split_whitespace().any(|w| w == word);
     let extension = name.rsplit_once('.').map(|(_, e)| e);
     let by_name = LANGUAGES.iter().find(|l| has(l.file_names, &name));
-    by_name
-        .or_else(|| LANGUAGES.iter().find(|l| extension.is_some_and(|e| has(l.extensions, e))))
-        .unwrap_or(&LANGUAGES[0])
+    by_name.or_else(|| LANGUAGES.iter().find(|l| extension.is_some_and(|e| has(l.extensions, e))))
 }
 
 /// The languages of code blocks in Markdown.
@@ -661,6 +881,7 @@ pub fn for_fence(word: &str) -> Option<usize> {
         "golang" => "go",
         "c++" => "cpp",
         "csharp" => "cs",
+        "pwsh" => "ps1",
         word => word,
     };
     fenced().position(|l| l.name.eq_ignore_ascii_case(known) || l.extensions.split_whitespace().any(|e| e == known))

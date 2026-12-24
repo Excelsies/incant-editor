@@ -49,7 +49,10 @@ one pass with the colors, without keeping either.
 
 A `Language` is a table: comments, quotes, words and a few switches. One lexer reads all code. `documents.rs` reads
 markup, Markdown, YAML, style details and diffs with the same states, and hands the code inside them to the lexer of its
-language. The state at a line's start says which comments, strings and code inside strings are open, at most six deep.
+language. `literals.rs` reads what a table cannot say: sigils in Elixir, patterns and texts in Perl, apostrophes in
+Haskell and the like. Where a mark may mean two things it opens nothing, as a string that never ends costs more than one
+that is missed. The state at a line's start says which comments, strings and code inside strings are open, at most six
+deep.
 
 `Highlighter` keeps that state for every line. After an edit it reads on from the changed line and stops at the first
 line that starts as it did before. `advance` takes a number of lines, so a frontend spreads a large file over several
@@ -184,6 +187,22 @@ they are what another implementation of the engine has to pass.
 - Here-documents in shells and PHP are read as code, and `$'...'` ignores escaped quotes. Nix `''$` and `'''` are read
   as quotes.
 - JSX text is read as code.
+- Haskell and Terraform have no outline: a function has no word before its name in one, and names are strings in the
+  other.
+- Texts between words, as `<<EOF`, are known by eight bits of the word, so another word alone on a line ends one in 255
+  early.
+- Dart: closures in braces declare no parameters. Zig: in a function that returns `error{A}!T`, parameters are not
+  found.
+- Elixir: names bound by `case`, `with`, `for` and `receive` are not declared, nor are module attributes. `#{}` in a
+  sigil is code only in those with a small letter, and brackets inside a sigil end it as they do in Elixir.
+- Haskell: `[name|` opens a quotation unless a `]` without a bar follows on its line. Template Haskell's quotes are
+  marks.
+- Perl: a slash after a name divides, also after a function without brackets that is not known to take a pattern. Code
+  in strings, `@{[ ... ]}`, and names in patterns, `qq` and texts have no colors. Formats are read as code. A second
+  part of `s{...}` on a line of its own is read as code. Brackets in a string count up to seven deep.
+- PowerShell: names are looked for with their letters as written, though the language ignores case. `10-5` is one
+  number.
+- R: `assign`, `setClass` and functions written as `\(x)` declare nothing.
 - Formatting checks brackets, quotes and tags, not all of a language: an unknown property or a repeated attribute
   passes. JSON5's own syntax and JSON Lines are refused, as are XML files with several outermost elements.
 - Formatting does not join lines, wrap long ones or line up values, and leaves HTML alone.

@@ -1206,3 +1206,15 @@ bc
 a|a
 ---
 error nothing is selected
+
+=== a.hs an apostrophe is part of a name
+: type '
+f x|
+---
+f x'|
+
+=== a.ps1 a quote behind a backtick gets no partner
+: type "
+f `|
+---
+f `"|
