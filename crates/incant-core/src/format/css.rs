@@ -99,11 +99,9 @@ fn format(layout: &mut Layout, slashes: bool) -> Result<(), Fault> {
                         (last, from) = (Last::Token, statement.mark + 1);
                     }
                     Kind::BlockOpen => {
-                        layout.gap(
-                            from,
-                            statement.mark,
-                            if ends_line { Want::Break(1, depth) } else { Want::Space },
-                        )?;
+                        let want = if ends_line { Want::Break(1, depth) } else { Want::Space };
+                        let want = beside_escape(layout, from, statement.mark, want);
+                        layout.gap(from, statement.mark, want)?;
                         blocks.push(at);
                         (last, from) = (Last::Open, statement.mark + 1);
                     }
@@ -177,6 +175,14 @@ fn scan(layout: &mut Layout, start: usize, slashes: bool, depth: usize) -> Resul
     Ok(found)
 }
 
+/// The blank that ends the number of an escaped character is part of the word, and is space enough behind it.
+fn beside_escape(layout: &mut Layout, from: usize, at: usize, want: Want) -> Want {
+    let blank = |byte| matches!(byte, b' ' | b'\t');
+    // One that is escaped itself is a character like any other.
+    let ends = from == at && from > 1 && blank(layout.source.byte(from - 1)) && layout.source.byte(from - 2) != b'\\';
+    if ends && want == Want::Space { Want::Nothing } else { want }
+}
+
 fn closes(open: u8, close: u8) -> bool {
     matches!((open, close), (b'(', b')') | (b'[', b']') | (b'{', b'}'))
 }
@@ -223,6 +229,7 @@ fn write(layout: &mut Layout, start: usize, found: &Statement, slashes: bool, de
         } else {
             blank
         };
+        let want = beside_escape(layout, from, at, want);
         layout.gap(from, at, want)?;
         match kind {
             Kind::Open => open += 1,
