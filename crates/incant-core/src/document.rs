@@ -2,8 +2,9 @@
 
 use crate::changes::{bytes_of, changes};
 use crate::cluster;
+use crate::journey::{Ends, Journey};
 use crate::lines::Place;
-use crate::marks::{Journey, Mark, Moved};
+use crate::marks::{Mark, Moved};
 use crate::motion::Goals;
 use crate::packed::Packed;
 use crate::text::Text;
@@ -107,18 +108,17 @@ struct Transaction {
 
 impl Transaction {
     /// The changes it makes, or takes back, with their places in the text before that.
-    fn moves(&self, forward: bool) -> Vec<Moved> {
-        let own = self.changes.iter().map(|c| Moved { at: c.at, removed: c.removed.len(), inserted: c.inserted.len() });
-        let mut moves: Vec<Moved> = own.chain(self.packed.moves()).collect();
-        if !forward {
-            let mut longer = 0isize;
-            for change in &mut moves {
-                change.at = change.at.wrapping_add_signed(longer);
-                longer += change.inserted as isize - change.removed as isize;
-                (change.removed, change.inserted) = (change.inserted, change.removed);
+    fn moves(&self, forward: bool) -> impl Iterator<Item = Moved> {
+        let own = self.changes.iter().map(|c| Moved::new(c.at, c.removed.len(), c.inserted.len()));
+        let mut longer = 0isize;
+        own.chain(self.packed.moves()).map(move |c| {
+            if forward {
+                return c;
             }
-        }
-        moves
+            let at = c.at.wrapping_add_signed(longer);
+            longer += c.inserted as isize - c.removed as isize;
+            Moved::new(at, c.inserted, c.removed)
+        })
     }
 
     /// The memory it takes, about.
@@ -174,6 +174,8 @@ struct Step {
     bytes: usize,
     state_before: StateId,
     state_after: StateId,
+    // The byte order mark and the line break before and after it, when it took over what the file holds.
+    file: Option<[(bool, &'static str); 2]>,
 }
 
 pub struct Document {
@@ -353,26 +355,15 @@ impl Document {
         let mut lines = Vec::new();
         if !edits.is_empty() {
             let primary = self.primary;
-            let backward: Vec<bool> = self.selections.iter().map(|s| s.head < s.anchor).collect();
-            let place = |(i, s): (usize, &Selection)| {
-                let range = s.range();
-                Mark { start: range.start as u32, end: range.end as u32, id: i as u32, layer: 0, changed: false }
-            };
-            let mut places: Vec<Mark> = self.selections.iter().enumerate().map(place).collect();
-            let moved = |(range, new): &(Range<usize>, String)| Moved {
-                at: range.start,
-                removed: range.len(),
-                inserted: new.len(),
-            };
-            let journey = Journey::new(&self.text, edits.iter().map(moved).collect(), &places);
+            let moved = |(range, new): &(Range<usize>, String)| Moved::new(range.start, range.len(), new.len());
+            let ends = Ends::new(&self.text, &self.selections, || edits.iter().map(moved));
             lines = self.apply(edits, Kind::Other, now_ms);
-            journey.end(&self.text, &mut places);
-            places.sort_by_key(|place| place.id);
-            let selection = |(place, backward): (&Mark, bool)| {
-                let (start, end) = (place.start as usize, place.end as usize);
-                if backward { Selection { anchor: end, head: start } } else { Selection { anchor: start, head: end } }
-            };
-            self.land(places.iter().zip(backward).map(selection).collect(), primary, true);
+            let transaction = self.undo.back().and_then(|step| step.transactions.last());
+            let selections = transaction.map(|made| ends.end(&self.text, made.moves(true)));
+            self.land(selections.unwrap_or_default(), primary, true);
+            if let Some(step) = self.undo.back_mut() {
+                step.file = Some([(self.bom, self.line_break), (file.bom, file.line_break)]);
+            }
         }
         (self.bom, self.line_break) = (file.bom, file.line_break);
         self.saved = self.save_point();
@@ -546,19 +537,15 @@ impl Document {
     }
 
     /// Makes many changes as one undo step. `after` gives each selection its place in the new text.
-    pub(crate) fn change(
-        &mut self,
-        packed: Packed,
-        after: impl FnOnce(&Text) -> Vec<Selection>,
-        now_ms: u64,
-    ) -> Vec<LineEdit> {
+    pub(crate) fn change(&mut self, packed: Packed, now_ms: u64) -> Vec<LineEdit> {
         if packed.is_empty() {
             return Vec::new();
         }
         let before = self.selections.clone();
         let mut transaction = Transaction { changes: Vec::new(), packed, before, after: Vec::new() };
+        let ends = Ends::new(&self.text, &self.selections, || transaction.moves(true));
         let lines = self.make(&transaction, true);
-        self.settle(after(&self.text), self.primary);
+        self.settle(ends.end(&self.text, transaction.moves(true)), self.primary);
         self.pairs.clear();
         transaction.after.clone_from(&self.selections);
         self.record(transaction, Kind::Other, now_ms);
@@ -571,7 +558,7 @@ impl Document {
         }
         let journey = Journey::new(&self.text, transaction.moves(forward), &self.marks);
         let lines = run(&mut self.text, transaction, forward);
-        journey.end(&self.text, &mut self.marks);
+        journey.end(&self.text, transaction.moves(forward), &mut self.marks);
         lines
     }
 
@@ -603,6 +590,7 @@ impl Document {
                     bytes,
                     state_before,
                     state_after: self.state,
+                    file: None,
                 });
             }
         }
@@ -622,6 +610,9 @@ impl Document {
         }
         self.primary = self.selections.len() - 1;
         self.state = step.state_before;
+        if let Some([before, _]) = step.file {
+            (self.bom, self.line_break) = before;
+        }
         self.history_bytes -= step.bytes;
         self.group_open = false;
         self.pairs.clear();
@@ -639,6 +630,9 @@ impl Document {
         }
         self.primary = self.selections.len() - 1;
         self.state = step.state_after;
+        if let Some([_, after]) = step.file {
+            (self.bom, self.line_break) = after;
+        }
         self.history_bytes += step.bytes;
         self.group_open = false;
         self.pairs.clear();

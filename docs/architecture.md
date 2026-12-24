@@ -1,17 +1,17 @@
 # Architecture
 
 `incant-core` does no I/O, starts no threads and draws nothing. `incant-engine` runs it as a process, which every host
-application starts and talks to by the [engine protocol](protocol.md). The host reads and writes the files, passes
-input in and paints the rows it gets back.
+application starts and talks to by the [engine protocol](protocol.md). The host reads and writes the files, passes input
+in and paints the rows it gets back.
 
-The process boundary is deliberate. A failure in the engine leaves the host running, a host never waits on the
-engine to paint, and the engine can be replaced by any program that speaks the protocol.
+The process boundary is deliberate. A failure in the engine leaves the host running, a host never waits on the engine to
+paint, and the engine can be replaced by any program that speaks the protocol.
 
 ## Text
 
-`Text` keeps UTF-8 in chunks of at most 8 KiB with the byte and line-break count of each. An edit rewrites one chunk
-in place, or the chunks it touches when they outgrow the limit. Positions are byte offsets. `Lines` reads lines in
-order without searching for each.
+`Text` keeps UTF-8 in chunks of at most 8 KiB with the byte and line-break count of each. An edit rewrites one chunk in
+place, or the chunks it touches when they outgrow the limit. Positions are byte offsets. `Lines` reads lines in order
+without searching for each.
 
 ## Document
 
@@ -19,23 +19,23 @@ order without searching for each.
 line breaks are kept, so saving writes back every byte that was not edited; new lines get the break most lines use.
 
 Every edit is a transaction over all cursors. Typing and erasing join the previous undo step until a pause of one
-second, a cursor move or a save, and are stored as one change per cursor. History takes at most 8 MiB, and always
-keeps the last step. `save_point` names the state a save writes, and
-`saved` marks it once written, so edits made during the save still count as unsaved.
+second, a cursor move or a save, and are stored as one change per cursor. History takes at most 8 MiB, and always keeps
+the last step. `save_point` names the state a save writes, and `saved` marks it once written, so edits made during the
+save still count as unsaved.
 
 Edits return `LineEdit`s, which the highlighter follows.
 
 `motion.rs` moves cursors and picks words and lines, `lines.rs` edits whole lines and keeps the selections on their
-text, and `search.rs` finds text. The step of an indent is read from the file's first 2,000 lines. The caret is the
-head of the selection that moved last.
+text, and `search.rs` finds text. The step of an indent is read from the file's first 2,000 lines. The caret is the head
+of the selection that moved last.
 
 `typing.rs` does what one key does. To see whether a cursor is in a string it puts a mark there and colors the line. The
 document remembers the partners typing added until the cursor leaves them. `replace.rs` finds and replaces by regular
 expression; matches close to each other become one edit, which takes less memory than many.
 
 `regex.rs` turns a pattern into a program of at most 4,000 instructions and follows all ways to match side by side, so
-the time is at most the text times the program. A search that takes more than 50 million steps and 16 for each byte
-of the file ends with an error.
+the time is at most the text times the program. A search that takes more than 50 million steps and 16 for each byte of
+the file ends with an error.
 
 `brackets.rs` finds partners line by line, and colors only lines that hold the bracket. `folds.rs` reads the folds in
 one pass with the colors, without keeping either.
@@ -53,8 +53,8 @@ frames; until a line is reached its tokens are a guess. The engine reads only as
 ## Formatting
 
 `format/` holds one formatter per language. Each reads the text once where it is stored and asks for blanks to be
-changed; it has no way to change anything else. The step of an indent is the file's own. Line breaks inside a
-statement and one empty line between items stay.
+changed; it has no way to change anything else. The step of an indent is the file's own. Line breaks inside a statement
+and one empty line between items stay.
 
 - JSON: every item gets a line. An array or object on one line that holds no filled one stays there up to 100 columns,
   except the outermost. Comments and commas before a closing bracket are kept.
@@ -70,8 +70,8 @@ indented line shows, a text that is right by the latter is left alone.
 
 `version.rs` compares another version of the text line by line, by Myers' method without a trace, and gives up past
 2,000 lines removed or added; then everything between the first and the last difference is replaced. Where only blanks
-differ, only those are stored. A cursor in a changed stretch is found again by the text around it. `packed.rs` holds
-the changes of both in one undo step, 12 bytes each besides their text, and makes those near each other in one edit.
+differ, only those are stored. `journey.rs` finds the cursors again. `packed.rs` holds the
+changes of both in one undo step, 12 bytes each besides their text, and makes those near each other in one edit.
 
 Either takes 6 to 40 ms for 1 MB, and about 1 s at most for 32 MB.
 
@@ -108,9 +108,12 @@ Opening takes twice the file for a moment, as the request holds it too. The bloc
 each and then read, so a line said to be the same is the same. Lines only added or removed are shown where they read
 best: starting with the line indented least, after a blank one if there is one.
 
-`marks.rs` moves the ranges of hosts along with each edit. An edit that puts in much of what it takes away, as moving
-lines or a formatter does, is compared word by word first when marks depend on it, and a mark on a line that is
-somewhere else as it was goes there. Selections follow a reloaded file in the same way.
+`marks.rs` moves the ranges of hosts along with each edit. When an edit puts in much of what it takes away, as moving
+lines or a formatter does, and a range starts or ends in that, `journey.rs` finds out what became of it: it matches
+lines as they are, then without blanks, then by letters and digits, pairs the rest in order, and compares the words of
+two lines only where a range needs it. A range whose text is gone is looked for on lines that went away in one place and
+came in another. Cursors go the same way when the whole text is replaced or a file is reloaded, tied to the character
+beside them. The time for large blocks with little in common is limited; past it their lines are paired in order.
 
 ## Slow requests
 
@@ -119,19 +122,19 @@ on the screen. Everything else is answered at once.
 
 ## Markdown
 
-`markdown/` reads a Markdown document into a flat list of blocks for a rendered view, on request only.
-`blocks.rs` goes through all lines once and finds which quotes and items each goes on, and what starts or ends on it.
-A block outside the lines asked for is dropped as soon as it ends; only link definitions are kept from it.
-`inline.rs` and `content.rs` then read what is in the blocks that stayed, one at a time, straight into the reply. A
-block of code gets the lexer of its language, made for the first block that needs one. Nothing is kept afterward.
+`markdown/` reads a Markdown document into a flat list of blocks for a rendered view, on request only. `blocks.rs` goes
+through all lines once and finds which quotes and items each goes on, and what starts or ends on it. A block outside the
+lines asked for is dropped as soon as it ends; only link definitions are kept from it. `inline.rs` and `content.rs` then
+read what is in the blocks that stayed, one at a time, straight into the reply. A block of code gets the lexer of its
+language, made for the first block that needs one. Nothing is kept afterward.
 
-Marks and brackets are matched on stacks, and what was looked for in vain is noted, so the time stays in proportion
-to the text. Link targets are given once and referred to by number, and the empty cells of a table are left out, so
-the answer does too.
+Marks and brackets are matched on stacks, and what was looked for in vain is noted, so the time stays in proportion to
+the text. Link targets are given once and referred to by number, and the empty cells of a table are left out, so the
+answer does too.
 
-Compiled patterns, matches and folds are not kept either. A regular expression takes a few KiB while it runs and
-about 1 MiB at its limits, plus a copy of the file when it matches line breaks. A replacement keeps the text from its
-first match to its last twice in undo when matches are close to each other.
+Compiled patterns, matches and folds are not kept either. A regular expression takes a few KiB while it runs and about 1
+MiB at its limits, plus a copy of the file when it matches line breaks. A replacement keeps the text from its first
+match to its last twice in undo when matches are close to each other.
 
 Formatting needs no copy of the file. It takes 12 bytes and the blanks for each place that changes, which stay as the
 undo step: nothing for a formatted file, a third of its size to all of it when most lines change. `replace all` holds

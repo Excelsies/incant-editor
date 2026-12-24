@@ -411,3 +411,172 @@ fn the_start_of_a_line_is_read_without_the_rest() {
     assert_eq!(line.len(), 50_000);
     assert!(!lines.next_start(&mut line, 10));
 }
+
+fn reloaded(old: &str, new: &str, marks: &[(usize, usize)]) -> Document {
+    let mut doc = Document::open(old.as_bytes()).unwrap();
+    let marks: Vec<_> = marks.iter().enumerate().map(|(id, m)| mark(m.0, m.1, id as u32)).collect();
+    doc.set_marks(1, &marks);
+    doc.reload(new.as_bytes(), 0).unwrap();
+    assert_eq!(doc.text().to_string(), new);
+    doc
+}
+
+/// The places of every `needle`.
+fn all(text: &str, needle: &str) -> Vec<(usize, usize)> {
+    text.match_indices(needle).map(|(at, _)| (at, at + needle.len())).collect()
+}
+
+#[test]
+fn marks_and_selections_stay_when_every_line_changes() {
+    let lines = |count: usize, line_break: &str| -> String {
+        let line = |i: usize| if i % 5 == 4 { "}".to_owned() } else { format!("  value{i} = [{i}, 1]") };
+        (0..count).map(|i| line(i) + line_break).collect()
+    };
+    let old = lines(6000, "\r\n");
+    let values = [all(&old, "}"), all(&old, "value")].concat();
+    let texts = [
+        lines(6000, "\n"),
+        lines(6000, "\r\n").replace(',', ";"),
+        lines(6000, "\r\n").replace("  ", "\t"),
+        // And with a line more at the start.
+        "first\n".to_owned() + &lines(6000, "\n").replace(',', ";").replace("  ", "    "),
+    ];
+    for new in texts {
+        let started = std::time::Instant::now();
+        let mut doc = reloaded(&old, &new, &values);
+        for _ in 0..2 {
+            assert_eq!(doc.marks().len(), values.len());
+            for m in doc.marks() {
+                let expected = if (m.id as usize) < 1200 { "}" } else { "value" };
+                assert_eq!(doc.text().slice(m.start as usize..m.end as usize), expected);
+                assert!(!m.changed);
+            }
+            doc.undo();
+        }
+        assert!(started.elapsed().as_millis() < 3000, "{:?}", started.elapsed());
+        // The cursor is on the same bracket, though there are many of them.
+        let mut doc = Document::open(old.as_bytes()).unwrap();
+        let (place, nth) = (all(&old, "}")[700].0, all(&new, "}")[700].0);
+        doc.select(&[Selection { anchor: place, head: place }]);
+        doc.reload(new.as_bytes(), 0).unwrap();
+        assert_eq!(doc.selections(), [Selection { anchor: nth, head: nth }]);
+        // `replace all` keeps the line breaks there were.
+        let mut doc = Document::open(old.as_bytes()).unwrap();
+        doc.select(&[Selection { anchor: place, head: place }]);
+        doc.replace_all(&new, usize::MAX, 0).unwrap();
+        let nth = all(&doc.text().to_string(), "}")[700].0;
+        assert_eq!(doc.selections(), [Selection { anchor: nth, head: nth }]);
+    }
+}
+
+#[test]
+fn a_cursor_in_text_that_is_another_one_stays_near() {
+    let lines = |word: &str| (0..3000).map(|i| format!("{word} {}\n", i * 7)).collect::<String>();
+    let mut doc = Document::open(lines("one").as_bytes()).unwrap();
+    let place = doc.text().line_start(2000) + 5;
+    doc.select(&[Selection { anchor: place, head: place }]);
+    let new: String = lines("other").lines().map(|line| line.chars().rev().collect::<String>() + "\n").collect();
+    doc.reload(new.as_bytes(), 0).unwrap();
+    assert_eq!(doc.text().line_of(doc.selections()[0].head), 2000);
+}
+
+#[test]
+fn marks_follow_a_line_to_another_place() {
+    let old = "one\ntwo\nthree\nfour\nfive\n";
+    // With and without its line break, one over two lines, and one on a part of a line.
+    let doc = reloaded(old, "two\nfive\nfour\none\n", &[(0, 3), (0, 4), (1, 2), (14, 18)]);
+    assert_eq!(by_id(&doc), unchanged(&["one", "one\n", "n", "four"]));
+    let doc = reloaded(old, "three\nfour\nfive\nX\none\ntwo\n", &[(0, 7), (2, 5)]);
+    assert_eq!(by_id(&doc), unchanged(&["one\ntwo", "e\nt"]));
+    // Its line break is not the same any more.
+    let doc = reloaded(old, "two\nthree\nfour\nfive\none", &[(0, 3), (0, 4)]);
+    assert_eq!(by_id(&doc), [("one".to_owned(), false), ("one".to_owned(), true)]);
+    let doc = reloaded("one\ntwo\nthree", "three\none\ntwo\n", &[(8, 13)]);
+    assert_eq!(by_id(&doc), unchanged(&["three"]));
+    // One of the lines it is on stayed.
+    let doc = reloaded(old, "two\nthree\nfour\none\nfive\n", &[(0, 7)]);
+    assert!(doc.marks()[0].changed);
+    // A bracket somewhere else is another bracket.
+    let doc = reloaded("}\na\nb\nc\nd\n", "a\nb\nc\nd\n}\n", &[(0, 1)]);
+    assert_eq!(by_id(&doc), [(String::new(), true)]);
+}
+
+#[test]
+fn marks_with_their_line_break_move_with_the_line() {
+    for (action, line) in [(LineAction::MoveDown, 0), (LineAction::MoveUp, 1), (LineAction::MoveUp, 2)] {
+        let mut doc = Document::open(b"aa\nbb\ncc\n").unwrap();
+        doc.set_marks(1, &[mark(0, 3, 0), mark(3, 6, 1), mark(6, 9, 2)]);
+        let place = line * 3;
+        doc.select(&[Selection { anchor: place, head: place }]);
+        doc.edit_touched_lines(action, 0);
+        assert_eq!(by_id(&doc), unchanged(&["aa\n", "bb\n", "cc\n"]));
+        doc.undo();
+        assert_eq!(by_id(&doc), unchanged(&["aa\n", "bb\n", "cc\n"]));
+    }
+}
+
+#[test]
+fn marks_on_a_part_of_a_word_stay() {
+    let search = Search { pattern: "get_", match_case: true, whole_words: false, regex: false };
+    for content in ["get_user get_name\n", "get_user\n", "get_user\nget_name\n"] {
+        let mut doc = marked(content, &["user"]);
+        doc.replace_matches(search, "fetch_", false, usize::MAX, 0).unwrap();
+        assert_eq!(by_id(&doc), unchanged(&["user"]));
+        doc.undo();
+        assert_eq!(by_id(&doc), unchanged(&["user"]));
+    }
+}
+
+#[test]
+fn a_mark_knows_that_a_line_break_in_it_changed() {
+    let doc = reloaded("aa\r\nbb\r\ncc\r\n", "aa\nbb\ncc\n", &[(0, 6), (4, 6), (4, 8)]);
+    let texts = [("aa\nbb".to_owned(), true), ("bb".to_owned(), false), ("bb\n".to_owned(), true)];
+    assert_eq!(by_id(&doc), texts);
+}
+
+#[test]
+fn no_mark_ends_inside_a_line_break() {
+    let mut doc = Document::open(b"a\rx\nb").unwrap();
+    doc.set_marks(1, &[mark(0, 2, 0), mark(1, 3, 1), mark(3, 4, 2)]);
+    doc.replace(vec![(2..3, String::new())], 0);
+    for m in doc.marks() {
+        assert!(m.start != 2 && m.end != 2, "{m:?}");
+    }
+}
+
+#[test]
+fn undoing_a_reload_brings_its_line_break_and_byte_order_mark_back() {
+    let mut doc = Document::open(b"aa\r\nbb\r\n").unwrap();
+    doc.reload("\u{FEFF}aa\nbb\n".as_bytes(), 0).unwrap();
+    let typed = |doc: &mut Document| {
+        doc.select(&[Selection { anchor: 2, head: 2 }]);
+        doc.insert_line_break(0);
+        let file = doc.file_pieces().collect::<String>();
+        doc.undo();
+        file
+    };
+    assert_eq!(typed(&mut doc), "\u{FEFF}aa\n\nbb\n");
+    doc.undo();
+    assert_eq!(doc.file_pieces().collect::<String>(), "aa\r\nbb\r\n");
+    doc.redo();
+    assert_eq!(doc.file_pieces().collect::<String>(), "\u{FEFF}aa\nbb\n");
+    doc.undo();
+    assert_eq!(typed(&mut doc), "aa\r\n\r\nbb\r\n");
+}
+
+#[test]
+fn many_marks_do_not_make_undo_slow() {
+    let lines: Vec<String> = (0..60_000).map(|i| format!("line {i} of the text here\n")).collect();
+    let (old, new) = (lines.concat(), [&lines[30_000..], &lines[..30_000]].concat().concat());
+    let starts = all(&old, "line");
+    // On one line each, and over many.
+    for (count, far) in [(60_000, 0), (15_000, 14_000)] {
+        let marks: Vec<_> = (0..count).map(|i| (starts[i].0, starts[i + far].1)).collect();
+        let started = std::time::Instant::now();
+        let mut doc = reloaded(&old, &new, &marks);
+        assert!(doc.marks().iter().all(|m| !m.changed && m.start < m.end));
+        doc.undo();
+        assert!(doc.marks().iter().all(|m| !m.changed && m.start < m.end));
+        assert!(started.elapsed().as_millis() < 4000, "{:?}", started.elapsed());
+    }
+}

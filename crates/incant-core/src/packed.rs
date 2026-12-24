@@ -59,7 +59,7 @@ impl Packed {
 
     /// Each change with its place in the text before all of them.
     pub(crate) fn moves(&self) -> impl Iterator<Item = Moved> {
-        let moved = |s: &Span| Moved { at: s.at as usize, removed: s.removed as usize, inserted: s.inserted as usize };
+        let moved = |s: &Span| Moved::new(s.at as usize, s.removed as usize, s.inserted as usize);
         self.spans.iter().map(moved)
     }
 

@@ -1,16 +1,16 @@
 # Engine protocol
 
-A host starts `incant-engine` and talks to it over standard input and output. The engine opens no files, so what it
-may read stays the host's decision. It ends when its input closes.
+A host starts `incant-engine` and talks to it over standard input and output. The engine opens no files, so what it may
+read stays the host's decision. It ends when its input closes.
 
 To keep memory low, a host starts the engine when the first document opens, ends it when the last one closes, and sets
 this in its environment, so that memory goes back to the system as soon as a request is done with it:
 
     GLIBC_TUNABLES=glibc.malloc.mmap_threshold=131072:glibc.malloc.trim_threshold=131072:glibc.malloc.arena_max=1
 
-A frame is its length, then that many bytes. Numbers are 32-bit little-endian unless marked `u8`. A string is its
-length in bytes, then UTF-8. A list is its count, then its items. Positions are byte offsets in the text after any
-byte order mark; lines count from 0.
+A frame is its length, then that many bytes. Numbers are 32-bit little-endian unless marked `u8`. A string is its length
+in bytes, then UTF-8. A list is its count, then its items. Positions are byte offsets in the text after any byte order
+mark; lines count from 0.
 
 ## Requests
 
@@ -59,14 +59,13 @@ name at the position, or with its uses when it is a declaration itself or is dec
 writes the content and sends `saved`; edits made meanwhile stay unsaved.
 
 `move` moves every head by `count` units, and the anchors with them unless it extends. By characters and without
-extending, a selection only becomes a cursor at the side it moves to. Backward to the line edge goes
-to the first character that is not a blank, then to the line's start. Up and down keep the column, counted in
-characters, across shorter lines. `pick` selects the word or line at the position, or all of the text, or puts a
-plain cursor there; with `add` it keeps the other selections. A line break in the text to find matches both
-kinds. `find` marks nothing: a host selects the
-places it wants, and an insert then replaces them all in one undo step. `lines` acts on every line a selection
-touches; with plain cursors only, indent goes in at the cursors, up to the next stop. By characters and words, `move`
-goes at most 1,000 at once, and fewer with more than 100 cursors.
+extending, a selection only becomes a cursor at the side it moves to. Backward to the line edge goes to the first
+character that is not a blank, then to the line's start. Up and down keep the column, counted in characters, across
+shorter lines. `pick` selects the word or line at the position, or all of the text, or puts a plain cursor there; with
+`add` it keeps the other selections. A line break in the text to find matches both kinds. `find` marks nothing: a host
+selects the places it wants, and an insert then replaces them all in one undo step. `lines` acts on every line a
+selection touches; with plain cursors only, indent goes in at the cursors, up to the next stop. By characters and words,
+`move` goes at most 1,000 at once, and fewer with more than 100 cursors.
 
 When the engine fails on a document, every request for it gets an error but `close` and `rescue`; other documents are
 not affected. `rescue` answers with the text as it stands, which may miss part of the last edit: a host offers it as a
@@ -89,8 +88,8 @@ over 256 MiB does not open, one paste adds at most 64 MiB over all cursors, and 
 `follow` and `outline` refuse a file over 32 MiB.
 
 `scan` finds the uses of a name in a file that is not open; its document number means nothing. A use that declares the
-name has the kind of what it declares. To find all uses in a project, a host starts a second engine, so that typing
-does not wait, and sends it the files whose bytes hold the name, a few at a time. The host ends that engine to cancel.
+name has the kind of what it declares. To find all uses in a project, a host starts a second engine, so that typing does
+not wait, and sends it the files whose bytes hold the name, a few at a time. The host ends that engine to cancel.
 
 `type` does what a key does, and `insert` puts in text as it is, for pasting. The text of the Enter key is a line break.
 An opening bracket or quote brings its partner, except in comments and strings and before a word, another opening mark
@@ -100,8 +99,8 @@ both marks of such a pair when it is empty. A line break after an opening bracke
 one on a line of its own, and one after a colon at the end of a line of Python or YAML indents as well; a closing
 bracket on a blank line takes the indentation of the line of its opening one. All of it is undone like other typing.
 
-`replace` is one undo step, and the selections stay on their text. In the new text of a regular expression, `$1` to
-`$9` are its groups, `$0` is the match and `$$` a dollar.
+`replace` is one undo step, and the selections stay on their text. In the new text of a regular expression, `$1` to `$9`
+are its groups, `$0` is the match and `$$` a dollar.
 
 `bracket` is meant for every move of the caret: it finds the bracket at the position, else the one just before it, and
 its partner, looking no further than about 32 KiB of colored lines. `folds` reads the whole text, so a host asks some
@@ -124,16 +123,19 @@ A mark ties something of the host's, such as a note, a finding or what changed s
 layer keeps the marks of one purpose apart, and the id means what the host wants. `mark` replaces all marks of a layer,
 and an empty list removes them. Marks follow every edit, undo and redo, also when lines move or a whole text is
 replaced: text put in at an edge stays outside, unless it takes the place of marked text. A mark whose text was taken
-away stays as an empty one, also when that is undone. They are not saved. A document has at most 100,000.
+away stays as an empty one, also when that is undone. When all the lines a mark is on came back elsewhere in the same
+edit, it goes there, as long as one of them is on each side only once. They are not saved. A document has at most
+100,000.
 
 `read` gives rows without changing the view, for anything a host shows beside an editor, and reads colors as far as it
 needs. It gives at most 2,000 lines, with every part counted as one at least.
 
 `compare` tells how the text of an older document became that of this one. Both are open documents, so both have colors,
 and either may be edited. Lines are compared with their breaks. `changed words` gives the ranges that differ in the
-lines of one change; a line that has little in common with its partner is one range. With no range on either side, that
-is so for all of them, and all of each is changed. A host asks for the changes in view only. A comparison takes about as
-long as opening both texts, so while someone types a host waits for a pause.
+lines of one change; a line that has little in common with its partner is one range. With no range on either side, a
+change of kind text is one of whole lines: they have too little in common, or are too large to compare. For the other
+kinds it means that only line breaks differ, or only blanks when those are ignored. A host asks for the changes in view
+only. A comparison takes about as long as opening both texts, so while someone types a host waits for a pause.
 
 When a file changed on disk and its document has no changes of its own, a host sends what the file holds now as
 `reload`. The document is then that file to the byte, line breaks and byte order mark with it, and counts as saved.
@@ -150,8 +152,8 @@ byte N: ` and the reason.
 
 ## Replies
 
-Each is the request's number and a kind (`u8`). A reply the host did not ask for has number 0: rows whose colors were
-a guess are sent again once they are known.
+Each is the request's number and a kind (`u8`). A reply the host did not ask for has number 0: rows whose colors were a
+guess are sent again once they are known.
 
 | Kind | Fields |
 |---|---|
@@ -171,9 +173,9 @@ a guess are sent again once they are known.
 | 13 changes | list of changes, byte order marks `u8` (bit 0: the older file starts with one, bit 1: the newer one does) |
 | 14 words | list of start and end in the older document, the same in the newer one |
 
-The caret is the head of the selection that moved last; its line and its column in bytes let a host scroll to it when
-it is outside the rows. `find` gives at most 10,000 places. `copied` holds the selected texts joined by line breaks, or
-the whole lines of plain cursors when nothing is selected.
+The caret is the head of the selection that moved last; its line and its column in bytes let a host scroll to it when it
+is outside the rows. `find` gives at most 10,000 places. `copied` holds the selected texts joined by line breaks, or the
+whole lines of plain cursors when nothing is selected.
 
 A fold is its first line, its last line and a kind `u8` (0 block, 1 comment, 2 imports, 3 section). To fold it, a host
 hides the lines after the first through the last. A closing bracket or tag stays in view below. Folds ascend, no two
@@ -191,16 +193,16 @@ only blanks, 2 only line breaks). Changes ascend, with an unchanged line between
 same in both. A text that ends in a line break has no line after it here, and a last line without a break differs from
 the same line with one. At most 20,000 changes are given, the last of which then covers the rest.
 
-Token kinds: 0 comment, 1 string, 2 escape, 3 number, 4 keyword, 5 type, 6 function, 7 constant, 8 name, 9 property,
-10 annotation, 11 directive, 12 operator, 13 punctuation. Place kinds: 0 module, 1 type, 2 function, 3 variable,
-4 parameter, 5 member, 6 import, 254 match, 255 use.
+Token kinds: 0 comment, 1 string, 2 escape, 3 number, 4 keyword, 5 type, 6 function, 7 constant, 8 name, 9 property, 10
+annotation, 11 directive, 12 operator, 13 punctuation. Place kinds: 0 module, 1 type, 2 function, 3 variable, 4
+parameter, 5 member, 6 import, 254 match, 255 use.
 
 ## Blocks
 
-`blocks` describes a Markdown document for a host that draws a rendered view of it. It gives every block that has a
-line among those asked for, each one whole, together with the quotes and list items around it. A host asks for the
-lines it shows and asks again when they or the text change; a count of 4294967295 asks for all of them. Other
-documents, and text over 32 MiB, get an error.
+`blocks` describes a Markdown document for a host that draws a rendered view of it. It gives every block that has a line
+among those asked for, each one whole, together with the quotes and list items around it. A host asks for the lines it
+shows and asks again when they or the text change; a count of 4294967295 asks for all of them. Other documents, and text
+over 32 MiB, get an error.
 
 A block is its kind `u8`, its depth `u8`, its first and its last source line, then the fields of its kind. Quotes and
 list items come before the blocks they hold, which are one deeper; the next block that is not deeper ends them. The
@@ -218,22 +220,22 @@ lines let a host scroll the source and the view together: blocks come in the ord
 | 7 image | text, which is one run that is an image |
 | 8 front matter | as code |
 
-A text is a list of runs. A run is its style `u8`, its string, the number of its link's target when the style has
-bit 4, and the number of its image's target when it has bit 5. Numbers count from 0 in the list of targets, which
-follows the blocks. The bits of a style are 0 strong, 1 emphasis, 2 strikethrough, 3 code, 4 link, 5 image and 6 HTML.
-The string of an image is its description and may be empty. A line break in a string is a break to draw; other breaks
-of the source are blanks.
+A text is a list of runs. A run is its style `u8`, its string, the number of its link's target when the style has bit 4,
+and the number of its image's target when it has bit 5. Numbers count from 0 in the list of targets, which follows the
+blocks. The bits of a style are 0 strong, 1 emphasis, 2 strikethrough, 3 code, 4 link, 5 image and 6 HTML. The string of
+an image is its description and may be empty. A line break in a string is a break to draw; other breaks of the source
+are blanks.
 
-A line of code is its string and a list of tokens as in a row. The language is the engine's name for it, or the word
-in the source when the engine does not know it. A row of a table is a list of texts, one for each cell; it may have
-fewer cells than there are columns, and the rest are empty.
+A line of code is its string and a list of tokens as in a row. The language is the engine's name for it, or the word in
+the source when the engine does not know it. A row of a table is a list of texts, one for each cell; it may have fewer
+cells than there are columns, and the rest are empty.
 
-Nothing in the reply is HTML. Tags and comments of the source are strings with bit 6, and a block of HTML is a
-paragraph of one such string. A host shows them as text or leaves them out, and never hands them to anything that
-interprets them; only `<br>` becomes a line break. Targets are data from the document, as it writes them once
-Markdown's own escapes are read, with `mailto:` or `http://` before a plain mail or `www.` address. They may name any
-scheme, such as `javascript:` or `file:`, or any path. The host decides what may be opened, and it loads nothing,
-images included, unless its user or its settings allow that.
+Nothing in the reply is HTML. Tags and comments of the source are strings with bit 6, and a block of HTML is a paragraph
+of one such string. A host shows them as text or leaves them out, and never hands them to anything that interprets them;
+only `<br>` becomes a line break. Targets are data from the document, as it writes them once Markdown's own escapes are
+read, with `mailto:` or `http://` before a plain mail or `www.` address. They may name any scheme, such as `javascript:`
+or `file:`, or any path. The host decides what may be opened, and it loads nothing, images included, unless its user or
+its settings allow that.
 
 ## Failure
 

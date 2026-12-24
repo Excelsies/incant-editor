@@ -5,7 +5,7 @@ mod css;
 mod json;
 mod xml;
 
-use crate::document::{Document, LineEdit, Selection};
+use crate::document::{Document, LineEdit};
 use crate::packed::Packed;
 use crate::reader::Reader;
 
@@ -74,13 +74,6 @@ struct Layout<'a> {
     // The formatter never goes back, so gaps become changes as it reads on.
     settles: bool,
     changes: Packed,
-    // The ends of the selections, ascending, and whether text selected from there on starts at them. Those before
-    // `placed` are where they are in the formatted text.
-    places: Vec<(usize, bool)>,
-    placed: usize,
-    // The bytes that went in and out so far.
-    added: usize,
-    removed: usize,
 }
 
 /// How much was asked for so far. A formatter goes back to an earlier one to leave the text since then as it is.
@@ -122,13 +115,12 @@ impl Layout<'_> {
         self.step.take_if(|(at, _)| *at > to.blanks);
     }
 
-    /// Turns the gaps into changes and moves the ends of selections past them.
+    /// Turns the gaps into changes.
     fn settle(&mut self) {
         let gaps = std::mem::take(&mut self.gaps);
         let mut changes = std::mem::take(&mut self.changes);
         let (mut removed, mut inserted) = (String::new(), String::new());
         for gap in &gaps {
-            self.place(gap);
             removed.clear();
             inserted.clear();
             self.source.copy(gap.start as usize, gap.end as usize, &mut removed);
@@ -136,24 +128,6 @@ impl Layout<'_> {
             changes.push(gap.start as usize, &removed, &inserted);
         }
         self.changes = changes;
-    }
-
-    /// Moves the ends of selections up to the end of `gap`.
-    fn place(&mut self, gap: &Gap) {
-        let (start, end, width) = (gap.start as usize, gap.end as usize, gap.width(self));
-        while let Some(&(at, starts)) = self.places.get(self.placed)
-            && at <= end
-        {
-            // In the blanks at the end of a line it stays with the text before them, else with the text after them.
-            let before = at < start
-                || (at == start && !(starts && at == end))
-                || (at < end && (start..at).all(|i| self.source.byte(i) != b'\n'));
-            let place = if before { at.min(start) } else { start + width };
-            self.places[self.placed].0 = place + self.added - self.removed;
-            self.placed += 1;
-        }
-        self.added += width;
-        self.removed += end - start;
     }
 
     /// The step that indents the text at `end` to `level`.
@@ -301,20 +275,11 @@ impl Document {
         {
             return Ok(Vec::new());
         }
-        let Layout { changes, places, .. } = layout;
+        let changes = layout.changes;
         if changes.outgrows(room) {
             return Err(TOO_LARGE.to_owned());
         }
-        let ends = places.chunks(2).zip(self.selections()).map(|(pair, s)| {
-            let (start, end) = (pair[0].0, pair[1].0);
-            if s.head < s.anchor {
-                Selection { anchor: end, head: start }
-            } else {
-                Selection { anchor: start, head: end }
-            }
-        });
-        let after = ends.collect();
-        Ok(self.change(changes, |_| after, now_ms))
+        Ok(self.change(changes, now_ms))
     }
 
     fn layout<'a>(
@@ -335,22 +300,11 @@ impl Document {
             counts,
             settles: false,
             changes: Packed::default(),
-            places: Vec::new(),
-            placed: 0,
-            added: 0,
-            removed: 0,
         };
-        if !counts {
-            let ends =
-                self.selections().iter().flat_map(|s| [(s.range().start, !s.is_empty()), (s.range().end, false)]);
-            layout.places.extend(ends);
-        }
         match formatter(&mut layout) {
             Ok(()) => {
                 layout.settle();
                 layout.changes.finish();
-                let (added, removed) = (layout.added, layout.removed);
-                layout.places[layout.placed..].iter_mut().for_each(|place| place.0 = place.0 + added - removed);
                 Ok(layout)
             }
             Err(f) => Err(format!("line {}: {}", self.text().line_of(f.at.min(self.text().len())) + 1, f.what)),

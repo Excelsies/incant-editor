@@ -7,6 +7,7 @@ pub mod cluster;
 pub mod document;
 pub mod folds;
 pub mod format;
+mod journey;
 pub mod lines;
 pub mod markdown;
 pub mod marks;

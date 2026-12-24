@@ -1,10 +1,9 @@
 //! Replaces the whole text by another version of it, such as the output of a formatter, and changes only the lines
 //! that differ.
 
-use crate::document::{Document, LineEdit, Selection};
+use crate::document::{Document, LineEdit};
 use crate::packed::{MAX_CHANGE, Packed};
 use crate::reader::Reader;
-use crate::text::Text;
 
 /// Lines or words removed and added past which two texts count as unrelated.
 const MAX_EDITS: usize = 2000;
@@ -12,10 +11,6 @@ const MAX_EDITS: usize = 2000;
 const MAX_STEPS: usize = 32_000_000;
 /// Lines compared, both texts together.
 const MAX_LINES: usize = 4_000_000;
-/// A changed stretch up to this size is compared word by word to find where a cursor in it belongs.
-const MAX_WORDS_TEXT: usize = 64 * 1024;
-/// Blanks looked over for the text next to a cursor.
-const MAX_REACH: usize = 1000;
 
 /// Lines or words from `a.0` to `a.1` that became those from `b.0` to `b.1`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,17 +59,7 @@ impl Document {
         if changes.outgrows(room) {
             return None;
         }
-        let places = places(self, &mut old, &mut fresh, &stretches);
-        let backward: Vec<bool> = self.selections().iter().map(|s| s.head < s.anchor).collect();
-        let after = |text: &Text| {
-            let at = |(line, column): (usize, usize)| (text.line_start(line) + column).min(text.line_end(line));
-            let ends = places.chunks(2).zip(&backward).map(|(pair, &backward)| {
-                let (start, end) = (text.clamp(at(pair[0])), text.clamp(at(pair[1])));
-                if backward { Selection { anchor: end, head: start } } else { Selection { anchor: start, head: end } }
-            });
-            ends.collect()
-        };
-        Some(self.change(changes, after, now_ms))
+        Some(self.change(changes, now_ms))
     }
 }
 
@@ -357,183 +342,8 @@ fn put(old: &Reader, from: usize, to: usize, inserted: &mut String, changes: &mu
     inserted.clear();
 }
 
-/// The line and column in the new text of both ends of each selection.
-fn places(doc: &Document, old: &mut Reader, new: &mut Reader, stretches: &[Stretch]) -> Vec<(usize, usize)> {
-    let mut places = Vec::with_capacity(doc.selections().len() * 2);
-    // The ends inside the stretch at hand: which they are, and the byte each is next to and on which side.
-    let mut inside: Vec<(usize, Option<(usize, bool)>)> = Vec::new();
-    let mut next = 0;
-    let ends = doc.selections().iter().flat_map(|s| {
-        let range = s.range();
-        [(range.start, !s.is_empty()), (range.end, false)]
-    });
-    for (at, starts) in ends {
-        let line = doc.text().line_of(at);
-        while next < stretches.len() && stretches[next].lines.a.1 <= line {
-            settle(old, new, &stretches[next], &mut inside, &mut places);
-            next += 1;
-        }
-        match stretches.get(next) {
-            Some(s) if line >= s.lines.a.0 => {
-                inside.push((places.len(), beside(old, at, s.old, starts)));
-                places.push((0, 0));
-            }
-            _ => {
-                let before = next.checked_sub(1).map_or((0, 0), |i| (stretches[i].lines.a.1, stretches[i].lines.b.1));
-                places.push((line - before.0 + before.1, at - doc.text().line_start(line)));
-            }
-        }
-    }
-    if let Some(s) = stretches.get(next) {
-        settle(old, new, s, &mut inside, &mut places);
-    }
-    places
-}
-
 fn is_blank(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
-}
-
-/// The byte of text a cursor belongs to and whether the cursor is after it: the one it touches, else the one before it
-/// on its line, else the next one.
-fn beside(old: &mut Reader, at: usize, range: (usize, usize), starts: bool) -> Option<(usize, bool)> {
-    let before = at > range.0 && !is_blank(old.byte(at - 1));
-    let after = at < range.1 && !is_blank(old.byte(at));
-    if before && !(starts && after) {
-        return Some((at - 1, true));
-    }
-    if after {
-        return Some((at, false));
-    }
-    let mut p = at;
-    while p > range.0.max(at.saturating_sub(MAX_REACH)) && old.byte(p - 1) != b'\n' {
-        p -= 1;
-        if !is_blank(old.byte(p)) {
-            return Some((p, true));
-        }
-    }
-    (at..range.1.min(at + MAX_REACH)).find(|&i| !is_blank(old.byte(i))).map(|i| (i, false))
-}
-
-/// Finds the ends inside a stretch in its new text and empties the list.
-fn settle(
-    old: &mut Reader,
-    new: &mut Reader,
-    s: &Stretch,
-    inside: &mut Vec<(usize, Option<(usize, bool)>)>,
-    places: &mut [(usize, usize)],
-) {
-    if inside.is_empty() {
-        return;
-    }
-    let targets: Vec<usize> = inside.iter().map(|(_, beside)| beside.map_or(s.old.0, |(at, _)| at)).collect();
-    let found = find_again(old, new, s, &targets);
-    // Lines are counted on from one end to the next.
-    let (mut line, mut start, mut read) = (s.lines.b.0, s.new.0, s.new.0);
-    for ((place, beside), at) in inside.drain(..).zip(found) {
-        let (at, exact) = at;
-        let at = (at + usize::from(exact && beside.is_some_and(|(_, after)| after))).max(read);
-        while read < at {
-            if new.byte(read) == b'\n' {
-                (line, start) = (line + 1, read + 1);
-            }
-            read += 1;
-        }
-        places[place] = (line, at - start);
-    }
-}
-
-/// Where the bytes at `targets`, ascending, are in the new text of a stretch, and whether that is the same byte or
-/// only the nearest place. Both texts are compared without their blanks from both ends, and what is left word by word.
-fn find_again(old: &mut Reader, new: &mut Reader, s: &Stretch, targets: &[usize]) -> Vec<(usize, bool)> {
-    let mut found = vec![(s.new.0, false); targets.len()];
-    let ((mut a, a_end), (mut b, b_end)) = (s.old, s.new);
-    let (mut first, mut last) = (0, targets.len());
-    loop {
-        while a < a_end && is_blank(old.byte(a)) {
-            a += 1;
-        }
-        while b < b_end && is_blank(new.byte(b)) {
-            b += 1;
-        }
-        while first < last && targets[first] < a {
-            found[first] = (b, false);
-            first += 1;
-        }
-        if a >= a_end || b >= b_end || first == last || old.byte(a) != new.byte(b) {
-            break;
-        }
-        while first < last && targets[first] == a {
-            found[first] = (b, true);
-            first += 1;
-        }
-        (a, b) = (a + 1, b + 1);
-    }
-    let (mut x, mut y) = (a_end, b_end);
-    while first < last {
-        while x > a && is_blank(old.byte(x - 1)) {
-            x -= 1;
-        }
-        while y > b && is_blank(new.byte(y - 1)) {
-            y -= 1;
-        }
-        if x <= a || y <= b || old.byte(x - 1) != new.byte(y - 1) {
-            break;
-        }
-        (x, y) = (x - 1, y - 1);
-        while first < last && targets[last - 1] >= x {
-            last -= 1;
-            found[last] = (y, targets[last] == x);
-        }
-    }
-    if first == last {
-        return found;
-    }
-    found[first..last].iter_mut().for_each(|place| *place = (b, false));
-    if x - a > MAX_WORDS_TEXT || y - b > MAX_WORDS_TEXT {
-        return found;
-    }
-    let ((a_words, a_starts), (b_words, b_starts)) = (words(old, a, x), words(new, b, y));
-    if a_words.is_empty() {
-        return found;
-    }
-    let Some(blocks) = compare(&mut Search::default(), &a_words, &b_words) else { return found };
-    for (target, place) in targets[first..last].iter().zip(&mut found[first..last]) {
-        let word = a_starts.partition_point(|start| start <= target).saturating_sub(1);
-        let passed = blocks.partition_point(|block| block.a.1 <= word);
-        let start = |i: usize| b_starts.get(i).copied().unwrap_or(y);
-        *place = match blocks.get(passed) {
-            Some(block) if block.a.0 <= word => (start(block.b.0), false),
-            _ => {
-                let (from, to) = passed.checked_sub(1).map_or((0, 0), |i| (blocks[i].a.1, blocks[i].b.1));
-                (start(word - from + to) + target.saturating_sub(a_starts[word]), true)
-            }
-        };
-    }
-    found
-}
-
-/// The words and marks of a text: a hash and the start of each.
-fn words(text: &mut Reader, start: usize, end: usize) -> (Vec<u64>, Vec<usize>) {
-    let (mut hashes, mut starts) = (Vec::new(), Vec::new());
-    let mut at = start;
-    while at < end {
-        if is_blank(text.byte(at)) {
-            at += 1;
-            continue;
-        }
-        starts.push(at);
-        let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80;
-        let mut hash = hashed(HASH_SEED, text.byte(at));
-        let joins = is_word(text.byte(at));
-        at += 1;
-        while joins && at < end && is_word(text.byte(at)) {
-            hash = hashed(hash, text.byte(at));
-            at += 1;
-        }
-        hashes.push(hash);
-    }
-    (hashes, starts)
 }
 
 #[cfg(test)]

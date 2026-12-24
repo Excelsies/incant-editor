@@ -18,7 +18,8 @@ fn main() -> ExitCode {
         if let Some(place) = failure.location()
             && TOLD.fetch_add(1, Relaxed) < 20
         {
-            eprintln!("incant-engine: failed at {}:{}", place.file(), place.line());
+            // Nobody may be there to read it.
+            let _ = writeln!(io::stderr(), "incant-engine: failed at {}:{}", place.file(), place.line());
         }
     }));
     match serve() {

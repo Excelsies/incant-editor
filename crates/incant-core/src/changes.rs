@@ -1,6 +1,5 @@
 //! What differs between two texts, for a view of the changes: whole lines first, then the words in them.
 
-use crate::marks::Moved;
 use crate::reader::Reader;
 use crate::text::Text;
 use crate::version::{Block, Search, compare};
@@ -10,8 +9,9 @@ use std::ops::Range;
 pub const MAX_CHANGES: usize = 20_000;
 /// Changed lines up to this size, on either side, are compared word by word.
 const MAX_WORDS_TEXT: usize = 64 * 1024;
-/// Stretches without a short way from one text to the other, after which others are not tried either.
-const MAX_FAILED: usize = 16;
+/// Stretches without a short way from one text to the other, after which only small ones are tried.
+pub(crate) const MAX_FAILED: usize = 16;
+const SMALL: usize = 400;
 /// Lines a block of changed lines is moved by at most to where it reads best.
 const MAX_SLIDE: usize = 500;
 
@@ -38,7 +38,7 @@ pub struct Change {
 pub fn changes(old: &Text, new: &Text, ignore_blanks: bool) -> Vec<Change> {
     let (a, b) = (hashes(old, ignore_blanks), hashes(new, ignore_blanks));
     let mut blocks = Blocks(Vec::new());
-    aligned(&a, &b, &mut blocks);
+    aligned(&a, &b, &mut blocks, &mut { MAX_FAILED });
     let mut blocks = verified(old, new, &blocks.0, (a.len(), b.len()), ignore_blanks);
     if blocks.len() > MAX_CHANGES {
         blocks.truncate(MAX_CHANGES);
@@ -52,11 +52,11 @@ pub fn changes(old: &Text, new: &Text, ignore_blanks: bool) -> Vec<Change> {
     blocks.into_iter().zip(kinds).map(change).collect()
 }
 
-fn is_blank(byte: u8) -> bool {
+pub(crate) fn is_blank(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\r')
 }
 
-fn hashed(hash: u64, byte: u8) -> u64 {
+pub(crate) fn hashed(hash: u64, byte: u8) -> u64 {
     (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3)
 }
 
@@ -83,7 +83,7 @@ fn hashes(text: &Text, ignore_blanks: bool) -> Vec<u64> {
 }
 
 /// Changed blocks in order; those that touch become one.
-struct Blocks(Vec<Block>);
+pub(crate) struct Blocks(pub Vec<Block>);
 
 impl Blocks {
     fn push(&mut self, block: Block) {
@@ -100,29 +100,31 @@ impl Blocks {
 }
 
 /// Finds the fewest changed lines, or, where the texts have too little in common for that, those between the lines that
-/// each text holds once.
-fn aligned(a: &[u64], b: &[u64], found: &mut Blocks) {
-    let mut search = Search::default();
-    if let Some(blocks) = compare(&mut search, a, b) {
+/// each text holds once. `tries` is how many large stretches without a short way may still be met.
+pub(crate) fn aligned(a: &[u64], b: &[u64], found: &mut Blocks, tries: &mut usize) {
+    let mut attempt = |a: &[u64], b: &[u64]| {
+        if *tries == 0 && a.len() + b.len() > SMALL {
+            return None;
+        }
+        let blocks = compare(&mut Search::default(), a, b);
+        *tries -= usize::from(blocks.is_none());
+        blocks
+    };
+    if let Some(blocks) = attempt(a, b) {
         blocks.into_iter().for_each(|block| found.push(block));
         return;
     }
-    let (mut from, mut failed) = ((0, 0), 0);
+    let mut from = (0, 0);
     for anchor in anchors(a, b).into_iter().chain([(a.len(), b.len())]) {
         let whole = Block { a: (from.0, anchor.0), b: (from.1, anchor.1) };
-        let (a, b) = (&a[from.0..anchor.0], &b[from.1..anchor.1]);
-        let mut search = Search::default();
-        match if failed < MAX_FAILED { compare(&mut search, a, b) } else { None } {
+        match attempt(&a[from.0..anchor.0], &b[from.1..anchor.1]) {
             Some(blocks) => {
                 for block in blocks {
                     let (a, b) = ((from.0 + block.a.0, from.0 + block.a.1), (from.1 + block.b.0, from.1 + block.b.1));
                     found.push(Block { a, b });
                 }
             }
-            None => {
-                failed += 1;
-                found.push(whole);
-            }
+            None => found.push(whole),
         }
         from = (anchor.0 + 1, anchor.1 + 1);
     }
@@ -336,7 +338,7 @@ pub fn changed_words(
     if a.1 - a.0 == b.1 - b.0 {
         for (i, j) in (a.0..a.1).zip(b.0..b.1) {
             let (i, j) = (old.line_start(i)..old.line_end(i), new.line_start(j)..new.line_end(j));
-            match words_between(old, i.clone(), new, j.clone(), ignore_blanks, false) {
+            match words_between(old, i.clone(), new, j.clone(), ignore_blanks) {
                 Some(words) => {
                     alike = true;
                     pairs.extend(words);
@@ -344,7 +346,7 @@ pub fn changed_words(
                 None => pairs.push((without_blanks(old, i), without_blanks(new, j))),
             }
         }
-    } else if let Some(words) = words_between(old, bytes_of(old, a), new, bytes_of(new, b), ignore_blanks, false) {
+    } else if let Some(words) = words_between(old, bytes_of(old, a), new, bytes_of(new, b), ignore_blanks) {
         alike = true;
         pairs = words;
     }
@@ -364,31 +366,34 @@ fn without_blanks(text: &Text, range: Range<usize>) -> Range<usize> {
     start..start + line.trim().len()
 }
 
-/// What became of `old` when `new` took its place, in as small pieces as can be told, for whatever is tied to its text.
-pub(crate) fn pieces(old: &str, new: &str) -> Vec<Moved> {
-    let (old, new) = (Text::new(old), Text::new(new));
-    let mut found = Vec::new();
-    for change in changes(&old, &new, false) {
-        let (a, b) = ((change.old.start, change.old.end), (change.new.start, change.new.end));
-        let (a_all, b_all) = (bytes_of(&old, a), bytes_of(&new, b));
-        let small = a_all.len() <= MAX_WORDS_TEXT && b_all.len() <= MAX_WORDS_TEXT;
-        let words = if small { words_between(&old, a_all.clone(), &new, b_all.clone(), false, true) } else { None };
-        for (was, is) in words.unwrap_or_else(|| vec![(a_all, b_all)]) {
-            found.push(Moved { at: was.start, removed: was.len(), inserted: is.len() });
-        }
-    }
-    found
-}
-
-struct Words {
-    hashes: Vec<u64>,
+pub(crate) struct Words {
+    pub hashes: Vec<u64>,
     spans: Vec<Range<usize>>,
     // Bytes that are not blank, before each and in all.
     solid: Vec<usize>,
 }
 
+impl Words {
+    /// The text of the words from `block.0` to `block.1`; `end` is that of the whole text.
+    pub(crate) fn range(&self, block: (usize, usize), end: usize) -> Range<usize> {
+        let start = self.spans.get(block.0).map_or(end, |span| span.start);
+        if block.0 < block.1 { start..self.spans[block.1 - 1].end } else { start..start }
+    }
+
+    pub(crate) fn is_blank(&self, word: usize) -> bool {
+        self.solid[word] == self.solid[word + 1]
+    }
+
+    /// Whether what is not in `blocks`, the changes from these words to `other`, may well be the same only by chance.
+    pub(crate) fn has_little_in_common(&self, other: &Self, blocks: &[Block]) -> bool {
+        let changed: usize = blocks.iter().map(|block| self.solid[block.a.1] - self.solid[block.a.0]).sum();
+        let (all, others) = (self.solid[self.hashes.len()], other.solid[other.hashes.len()]);
+        (all - changed) * 2 < all.max(others)
+    }
+}
+
 /// Words, runs of blanks unless they are ignored, and every other character by itself.
-fn words(text: &str, from: usize, ignore_blanks: bool) -> Words {
+pub(crate) fn words(text: &str, from: usize, ignore_blanks: bool) -> Words {
     let mut found = Words { hashes: Vec::new(), spans: Vec::new(), solid: vec![0] };
     let bytes = text.as_bytes();
     let class = |b: u8| -> u8 {
@@ -418,41 +423,31 @@ fn words(text: &str, from: usize, ignore_blanks: bool) -> Words {
     found
 }
 
-/// The words that differ between two ranges; nothing when they have too little in common, unless `any` will do.
+/// The words that differ between two ranges; nothing when they have too little in common.
 fn words_between(
     old: &Text,
     a_range: Range<usize>,
     new: &Text,
     b_range: Range<usize>,
     ignore_blanks: bool,
-    any: bool,
 ) -> Option<Pairs> {
     let a = words(&old.slice(a_range.clone()), a_range.start, ignore_blanks);
     let b = words(&new.slice(b_range.clone()), b_range.start, ignore_blanks);
     let blocks = compare(&mut Search::default(), &a.hashes, &b.hashes)?;
-    let changed: usize = blocks.iter().map(|block| a.solid[block.a.1] - a.solid[block.a.0]).sum();
-    let (all, other) = (a.solid[a.hashes.len()], b.solid[b.hashes.len()]);
-    // Words and marks in common by chance would only be noise.
-    if !any && (all - changed) * 2 < all.max(other) {
+    if a.has_little_in_common(&b, &blocks) {
         return None;
     }
     let mut joined: Vec<Block> = Vec::new();
     for block in blocks {
         match joined.last_mut() {
             // Only blanks between two changes read as one.
-            Some(last)
-                if !any && a.solid[last.a.1] == a.solid[block.a.0] && b.solid[last.b.1] == b.solid[block.b.0] =>
-            {
+            Some(last) if a.solid[last.a.1] == a.solid[block.a.0] && b.solid[last.b.1] == b.solid[block.b.0] => {
                 (last.a.1, last.b.1) = (block.a.1, block.b.1);
             }
             _ => joined.push(block),
         }
     }
-    let range = |words: &Words, block: (usize, usize), end: usize| {
-        let start = words.spans.get(block.0).map_or(end, |span| span.start);
-        if block.0 < block.1 { start..words.spans[block.1 - 1].end } else { start..start }
-    };
-    Some(joined.iter().map(|block| (range(&a, block.a, a_range.end), range(&b, block.b, b_range.end))).collect())
+    Some(joined.iter().map(|block| (a.range(block.a, a_range.end), b.range(block.b, b_range.end))).collect())
 }
 
 #[cfg(test)]

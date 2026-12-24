@@ -283,7 +283,13 @@ fn word(layout: &mut Layout, at: usize, slashes: bool) -> Result<usize, Fault> {
                 // One blank ends the number and is part of it.
                 match layout.source.byte(end) {
                     b' ' | b'\t' => end += 1,
-                    b'\n' | b'\r' => return fault(end, "an escaped character ends with a line break"),
+                    // The break takes the place of the blank; one more before a word would mean something.
+                    b'\n' | b'\r' => {
+                        let next = layout.skip_blanks(end).0;
+                        if !matches!(layout.source.byte(next), 0 | b'}' | b'{' | b';' | b',' | b')') {
+                            return fault(end, "an escaped character ends with a line break");
+                        }
+                    }
                     _ => {}
                 }
             }
