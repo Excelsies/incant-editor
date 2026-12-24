@@ -1,0 +1,37 @@
+name: Fuzz
+
+on:
+  schedule:
+    # Mondays, off the full hour, when many scheduled runs start.
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Where to start, such as the seed of a round that failed; the number of the run when empty
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Random requests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_TERM_COLOR: always
+      INCANT_FUZZ_SEED: ${{ inputs.seed || github.run_id }}
+      INCANT_FUZZ_SECONDS: 600
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+      - name: Fuzz for ten minutes
+        run: |
+          echo "INCANT_FUZZ_SEED=$INCANT_FUZZ_SEED"
+          cargo test -p incant-engine --bin incant-engine --locked random_requests -- --nocapture
