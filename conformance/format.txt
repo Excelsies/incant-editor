@@ -501,6 +501,12 @@ a {
     color: red\9
 }
 
+=== a.css an escaped number before a break and a word is not laid out
+.x\31
+b { }
+---
+error: line 1: an escaped character ends with a line break
+
 === a.css two slashes are no comment in CSS
 a{b:c//d;e:f}
 ---

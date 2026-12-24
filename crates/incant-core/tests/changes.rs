@@ -39,6 +39,25 @@ fn common(a: &[String], b: &[String]) -> usize {
     row[b.len()]
 }
 
+/// The processor time this test took so far, so that a busy machine does not fail it.
+struct Clock(std::time::Duration);
+
+impl Clock {
+    fn start() -> Self {
+        Self(Self::now())
+    }
+
+    fn now() -> std::time::Duration {
+        let own = std::fs::read_to_string("/proc/thread-self/schedstat").ok();
+        let used = own.and_then(|line| line.split(' ').next()?.parse().ok());
+        used.map_or_else(|| std::time::UNIX_EPOCH.elapsed().unwrap(), std::time::Duration::from_nanos)
+    }
+
+    fn elapsed(&self) -> std::time::Duration {
+        Self::now() - self.0
+    }
+}
+
 #[test]
 fn changes_lead_from_the_old_text_to_the_new_one() {
     let mut random = Random(0x9E37_79B9_7F4A_7C15);
@@ -111,7 +130,7 @@ fn texts_without_a_common_line_do_not_take_long() {
         (0..400_000).map(|i| format!("{}\n", (i * 7919 + version) % 5000 * 2 + version)).collect::<String>()
     };
     let (old, new) = (Text::new(&text(0)), Text::new(&text(1)));
-    let start = std::time::Instant::now();
+    let start = Clock::start();
     let found = changes(&old, &new, false);
     assert_eq!(found.len(), 1);
     assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
@@ -126,7 +145,7 @@ fn many_stretches_with_nothing_in_common_do_not_take_long() {
     };
     let text = |version: usize| (0..1_000_000).map(|i| line(i, version)).collect::<String>();
     let (old, new) = (Text::new(&text(0)), Text::new(&text(1)));
-    let start = std::time::Instant::now();
+    let start = Clock::start();
     let found = changes(&old, &new, false);
     println!("{:?}", start.elapsed());
     assert_eq!(found.len(), 400);
@@ -442,7 +461,7 @@ fn marks_and_selections_stay_when_every_line_changes() {
         "first\n".to_owned() + &lines(6000, "\n").replace(',', ";").replace("  ", "    "),
     ];
     for new in texts {
-        let started = std::time::Instant::now();
+        let started = Clock::start();
         let mut doc = reloaded(&old, &new, &values);
         for _ in 0..2 {
             assert_eq!(doc.marks().len(), values.len());
@@ -557,7 +576,7 @@ fn a_large_file_with_other_line_breaks_keeps_its_marks() {
     let text = |line_break: &str| (0..700_000).map(|i| line(i) + line_break).collect::<String>();
     let (old, new) = (text("\r\n"), text("\n"));
     let marks: Vec<_> = all(&old, "line 7 ").iter().map(|m| (m.0, m.1 - 1)).collect();
-    let started = std::time::Instant::now();
+    let started = Clock::start();
     let doc = reloaded(&old, &new, &marks);
     for (m, place) in doc.marks().iter().zip(all(&new, "line 7 ")) {
         assert_eq!((m.start as usize, m.end as usize, m.changed), (place.0, place.1 - 1, false));
@@ -594,11 +613,51 @@ fn many_marks_do_not_make_undo_slow() {
     // On one line each, and over many.
     for (count, far) in [(60_000, 0), (15_000, 14_000)] {
         let marks: Vec<_> = (0..count).map(|i| (starts[i].0, starts[i + far].1)).collect();
-        let started = std::time::Instant::now();
+        let started = Clock::start();
         let mut doc = reloaded(&old, &new, &marks);
         assert!(doc.marks().iter().all(|m| !m.changed && m.start < m.end));
         doc.undo();
         assert!(doc.marks().iter().all(|m| !m.changed && m.start < m.end));
         assert!(started.elapsed().as_millis() < 4000, "{:?}", started.elapsed());
     }
+}
+
+#[test]
+fn only_lines_that_moved_as_a_whole_take_their_marks_along() {
+    // Of `one` only a part of the line went away.
+    let mut doc = marked("x one\ntwo\nthree\n", &["one"]);
+    doc.replace(vec![(1..9, String::new()), (16..16, " one\ntwo\n".to_owned())], 0);
+    assert_eq!((doc.text().to_string().as_str(), by_id(&doc)), ("x\nthree\n one\ntwo\n", vec![(String::new(), true)]));
+    // Which of the two lines it was cannot be told.
+    let doc = reloaded("same\na\nsame\nb\nc\n", "a\nb\nc\nsame\n", &[(0, 4), (7, 11)]);
+    assert_eq!(by_id(&doc), [(String::new(), true), (String::new(), true)]);
+    // The bracket goes with the line below it, though there are others.
+    let doc = reloaded("k\nl\nm\n{\n  u\n{\n  v\n", "{\n  u\nk\nl\nm\n{\n  v\n", &[(6, 7), (12, 13)]);
+    assert_eq!(by_id(&doc), unchanged(&["{", "{"]));
+    assert_eq!(doc.marks()[0].start, 0);
+    // Two lines that went to different places are not one text any more.
+    let doc = reloaded("one\ntwo\na\nb\nc\nd\n", "a\nb\ntwo\nc\nd\none\n", &[(0, 7), (0, 3), (4, 7)]);
+    assert!(by_id(&doc)[0].1);
+    assert_eq!(by_id(&doc)[1..], unchanged(&["one", "two"]));
+}
+
+#[test]
+fn a_mark_does_not_go_to_a_word_that_is_there_by_chance() {
+    let doc = reloaded("alpha beta gamma = 1\n", "x y z w = 2\nq r s t u v\n", &[(17, 18)]);
+    assert!(doc.marks()[0].changed);
+}
+
+#[test]
+fn a_mark_at_the_start_of_a_word_stays_there() {
+    let mut doc = marked("a get_user b\n", &["et_", "get"]);
+    doc.replace(vec![(2..10, "get_name".to_owned())], 0);
+    assert_eq!(by_id(&doc), unchanged(&["et_", "get"]));
+}
+
+#[test]
+fn a_mark_that_gets_the_rest_of_a_line_break_has_changed() {
+    let mut doc = Document::open(b"a\nb").unwrap();
+    doc.set_marks(1, &[mark(1, 3, 0), mark(1, 1, 1)]);
+    doc.replace(vec![(1..1, "\r".to_owned())], 0);
+    assert_eq!(by_id(&doc), [("\r\nb".to_owned(), true), (String::new(), false)]);
 }

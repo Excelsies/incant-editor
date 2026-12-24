@@ -7,6 +7,25 @@ use incant_core::search::find;
 use incant_core::syntax::{Highlighter, for_file};
 use incant_core::text::Text;
 
+/// The processor time this test took so far, so that a busy machine does not fail it.
+struct Clock(std::time::Duration);
+
+impl Clock {
+    fn start() -> Self {
+        Self(Self::now())
+    }
+
+    fn now() -> std::time::Duration {
+        let own = std::fs::read_to_string("/proc/thread-self/schedstat").ok();
+        let used = own.and_then(|line| line.split(' ').next()?.parse().ok());
+        used.map_or_else(|| std::time::UNIX_EPOCH.elapsed().unwrap(), std::time::Duration::from_nanos)
+    }
+
+    fn elapsed(&self) -> std::time::Duration {
+        Self::now() - self.0
+    }
+}
+
 struct Random(u64);
 
 impl Random {
@@ -540,7 +559,7 @@ fn finding_agrees_with_trying_every_place() {
 #[test]
 fn finding_what_repeats_itself_does_not_take_long() {
     let quick = |text: &str, pattern: &str, case: bool, whole: bool, count: usize| {
-        let (text, start) = (Text::new(text), std::time::Instant::now());
+        let (text, start) = (Text::new(text), Clock::start());
         assert_eq!(find(&text, pattern, case, whole, usize::MAX).len(), count);
         assert!(start.elapsed().as_millis() < 1500, "{:?}", start.elapsed());
     };
@@ -556,7 +575,7 @@ fn finding_what_repeats_itself_does_not_take_long() {
 fn a_set_of_many_characters_does_not_take_long() {
     let set: String = (0..3200).filter_map(|i| char::from_u32(0x4E00 + i * 2)).collect();
     let text = Text::new(&"丁".repeat(200_000));
-    let start = std::time::Instant::now();
+    let start = Clock::start();
     let search = Search { pattern: &format!("[{set}]{{10}}x"), match_case: true, whole_words: false, regex: true };
     drop(find_pattern(&text, search, usize::MAX));
     assert!(start.elapsed().as_millis() < 1500, "{:?}", start.elapsed());
@@ -565,7 +584,7 @@ fn a_set_of_many_characters_does_not_take_long() {
 #[test]
 fn many_matches_on_short_lines_do_not_take_long() {
     let mut doc = Document::open("a\n".repeat(3_000_000).as_bytes()).unwrap();
-    let start = std::time::Instant::now();
+    let start = Clock::start();
     let search = Search { pattern: "a", match_case: true, whole_words: false, regex: false };
     doc.replace_matches(search, "b", false, usize::MAX, 0).unwrap();
     assert_eq!(doc.text().to_string(), "b\n".repeat(3_000_000));
