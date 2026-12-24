@@ -307,3 +307,22 @@ fn text_over_several_lines_is_found_whatever_the_breaks_are() {
     assert_eq!(found("bone\ntwo", "one\ntwo", true, true), []);
     assert_eq!(found("a\nb\nc\na\nb\nd", "a\nb\nd", true, false), [(6, 11)]);
 }
+
+#[test]
+fn undo_and_redo_bring_back_the_cursor_that_moved_last() {
+    let mut doc = Document::open(b"one\ntwo\nthree\n").unwrap();
+    // The one placed last is the first in the text.
+    doc.select(&[4, 8, 0].map(Selection::cursor));
+    doc.insert("x", 0);
+    doc.insert("y", 10);
+    assert_eq!(doc.caret(), 2);
+    doc.undo();
+    assert_eq!((doc.selections().len(), doc.caret()), (3, 0));
+    // Wherever the caret went since.
+    doc.select(&[Selection::cursor(5)]);
+    doc.redo();
+    assert_eq!((doc.selections().len(), doc.caret()), (3, 2));
+    doc.replace_all("one\n2\nthree\n", usize::MAX, 5000).unwrap();
+    doc.undo();
+    assert_eq!((whole(&doc).as_str(), doc.caret()), ("xyone\nxytwo\nxythree\n", 2));
+}

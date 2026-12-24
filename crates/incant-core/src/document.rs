@@ -102,8 +102,15 @@ struct Transaction {
     changes: Vec<Change>,
     // Used in place of those for a change of the whole text.
     packed: Packed,
-    before: Vec<Selection>,
-    after: Vec<Selection>,
+    before: Cursors,
+    after: Cursors,
+}
+
+/// The selections at one time, and which of them moved last.
+#[derive(Clone, Default)]
+struct Cursors {
+    selections: Vec<Selection>,
+    primary: usize,
 }
 
 impl Transaction {
@@ -126,7 +133,7 @@ impl Transaction {
         let text: usize = self.changes.iter().map(|c| c.removed.len() + c.inserted.len()).sum();
         text + self.packed.bytes()
             + self.changes.len() * size_of::<Change>()
-            + (self.before.len() + self.after.len()) * size_of::<Selection>()
+            + (self.before.selections.len() + self.after.selections.len()) * size_of::<Selection>()
             + size_of::<Self>()
     }
 
@@ -282,6 +289,15 @@ impl Document {
         let holds = |s: &Selection| s.range().start <= head && head <= s.range().end;
         let same = self.selections.iter().position(|s| s.head == head);
         self.primary = same.or_else(|| self.selections.iter().position(holds)).unwrap_or(0);
+    }
+
+    fn cursors(&self) -> Cursors {
+        Cursors { selections: self.selections.clone(), primary: self.primary }
+    }
+
+    fn put_back(&mut self, cursors: &Cursors) {
+        self.selections.clone_from(&cursors.selections);
+        self.primary = cursors.primary;
     }
 
     /// The current state, to pass to [`Self::saved`] once it is written. Later edits start a new undo step.
@@ -472,19 +488,19 @@ impl Document {
                 changes.push(Change { at: range.start, removed: old, inserted });
             }
         }
-        let before = self.selections.clone();
+        let before = self.cursors();
         self.settle(after, self.primary);
         follow(&mut self.pairs, &changes, &self.selections);
         if changes.is_empty() {
             return Vec::new();
         }
-        let mut transaction = Transaction { changes, packed: Packed::default(), before, after: Vec::new() };
+        let mut transaction = Transaction { changes, packed: Packed::default(), before, after: Cursors::default() };
         let lines = self.make(&transaction, true);
         // Erasing what stands between a `\r` and a `\n` makes one break of them.
         for s in &mut self.selections {
             *s = Selection { anchor: self.text.clamp(s.anchor), head: self.text.clamp(s.head) };
         }
-        transaction.after.clone_from(&self.selections);
+        transaction.after = self.cursors();
         self.record(transaction, kind, now_ms);
         lines
     }
@@ -519,20 +535,22 @@ impl Document {
             *s = Selection { anchor: self.text.clamp(s.anchor), head: self.text.clamp(s.head) };
         }
         self.settle(selections, primary);
+        let after = self.cursors();
         if changed && let Some(last) = self.undo.back_mut().and_then(|step| step.transactions.last_mut()) {
-            last.after.clone_from(&self.selections);
+            last.after = after;
         }
     }
 
     /// A keystroke that moved the cursors and changed no text goes on with the typing before it.
     pub(crate) fn go_on_typing(&mut self, now_ms: u64) {
+        let after = self.cursors();
         if let Some(step) = self.undo.back_mut()
             && step.kind == Kind::Typing
             && now_ms.saturating_sub(step.time_ms) <= TYPING_GROUP_MS
             && let Some(last) = step.transactions.last_mut()
         {
             step.time_ms = now_ms;
-            last.after.clone_from(&self.selections);
+            last.after = after;
         }
     }
 
@@ -541,13 +559,13 @@ impl Document {
         if packed.is_empty() {
             return Vec::new();
         }
-        let before = self.selections.clone();
-        let mut transaction = Transaction { changes: Vec::new(), packed, before, after: Vec::new() };
+        let before = self.cursors();
+        let mut transaction = Transaction { changes: Vec::new(), packed, before, after: Cursors::default() };
         let ends = Ends::new(&self.text, &self.selections, || transaction.moves(true));
         let lines = self.make(&transaction, true);
         self.settle(ends.end(&self.text, transaction.moves(true)), self.primary);
         self.pairs.clear();
-        transaction.after.clone_from(&self.selections);
+        transaction.after = self.cursors();
         self.record(transaction, Kind::Other, now_ms);
         lines
     }
@@ -606,9 +624,8 @@ impl Document {
         let mut lines = Vec::new();
         for transaction in step.transactions.iter().rev() {
             lines.extend(self.make(transaction, false));
-            self.selections.clone_from(&transaction.before);
+            self.put_back(&transaction.before);
         }
-        self.primary = self.selections.len() - 1;
         self.state = step.state_before;
         if let Some([before, _]) = step.file {
             (self.bom, self.line_break) = before;
@@ -626,9 +643,8 @@ impl Document {
         let mut lines = Vec::new();
         for transaction in &step.transactions {
             lines.extend(self.make(transaction, true));
-            self.selections.clone_from(&transaction.after);
+            self.put_back(&transaction.after);
         }
-        self.primary = self.selections.len() - 1;
         self.state = step.state_after;
         if let Some([_, after]) = step.file {
             (self.bom, self.line_break) = after;
