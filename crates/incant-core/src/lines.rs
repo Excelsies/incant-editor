@@ -10,6 +10,9 @@ const SAMPLE_BYTES: usize = 100_000;
 /// A line and a byte in it.
 pub(crate) type Place = (usize, usize);
 
+/// Bytes of a line and what comes in their place.
+pub(crate) type LocalEdit = (Range<usize>, String);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineAction {
     Indent,
@@ -22,7 +25,7 @@ pub enum LineAction {
     Delete,
 }
 
-fn blanks(line: &str) -> usize {
+pub(crate) fn blanks(line: &str) -> usize {
     line.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count()
 }
 
@@ -70,7 +73,7 @@ impl Document {
     }
 
     /// The first and last line of each run of touched lines. A selection that ends at a line's start does not touch it.
-    fn touched(&self) -> Vec<(usize, usize)> {
+    pub(crate) fn touched(&self) -> Vec<(usize, usize)> {
         let mut runs: Vec<(usize, usize)> = Vec::new();
         for s in self.selections() {
             let range = s.range();
@@ -124,23 +127,37 @@ impl Document {
         " ".repeat(if most == 0 { 4 } else { steps.iter().position(|&n| n == most).unwrap_or(4) })
     }
 
-    /// Makes one edit in each touched line, given as a range of its bytes.
-    fn edit_starts(&mut self, now_ms: u64, edit: impl Fn(&str) -> Option<(Range<usize>, String)>) -> Vec<LineEdit> {
+    /// Makes one edit before the text of each touched line, given as a range of its bytes.
+    fn edit_starts(&mut self, now_ms: u64, edit: impl Fn(&str) -> Option<LocalEdit>) -> Vec<LineEdit> {
+        self.edit_touched(now_ms, |line| [edit(line), None])
+    }
+
+    /// Makes one edit before and one behind the text of each touched line, given as ranges of its bytes.
+    pub(crate) fn edit_touched(&mut self, now_ms: u64, edit: impl Fn(&str) -> [Option<LocalEdit>; 2]) -> Vec<LineEdit> {
         let mut edits = Vec::new();
-        let mut local: Vec<(usize, Range<usize>, usize)> = Vec::new();
+        let mut local: Vec<(usize, bool, Range<usize>, usize)> = Vec::new();
         for (first, last) in self.touched() {
             for line in first..=last {
-                if let Some((range, text)) = edit(&self.text().line(line)) {
-                    let start = self.text().line_start(line);
-                    local.push((line, range.clone(), text.len()));
-                    edits.push((start + range.start..start + range.end, text));
+                let start = self.text().line_start(line);
+                for (behind, edit) in [false, true].into_iter().zip(edit(&self.text().line(line))) {
+                    if let Some((range, text)) = edit {
+                        local.push((line, behind, range.clone(), text.len()));
+                        edits.push((start + range.start..start + range.end, text));
+                    }
                 }
             }
         }
         let after = self.places(|(line, column)| {
-            let Ok(i) = local.binary_search_by_key(&line, |l| l.0) else { return (line, column) };
-            let (_, range, added) = &local[i];
-            let moved = if column >= range.end { column + added - range.len() } else { column.min(range.start) };
+            let own = local[local.partition_point(|l| l.0 < line)..].iter().take_while(|l| l.0 == line);
+            let mut moved = column;
+            for (_, behind, range, added) in own {
+                // What is put at the text's edge stays outside of a selection that ends there.
+                if column > range.end || (column == range.end && !behind) {
+                    moved = moved + added - range.len();
+                } else {
+                    moved -= column.saturating_sub(range.start);
+                }
+            }
             // A selection from the line's start keeps the whole line.
             (line, if column == 0 { 0 } else { moved })
         });

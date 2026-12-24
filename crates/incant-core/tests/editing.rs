@@ -113,3 +113,79 @@ fn undo_after_two_line_edits_goes_back_one_at_a_time() {
     doc.undo();
     assert_eq!(doc.text().slice(0..5), "b\na\nc");
 }
+
+/// Toggled twice, comments leave every byte and selection where it was, and undo goes back one toggle at a time.
+#[test]
+fn comments_toggled_twice_leave_the_text_as_it_was() {
+    let pieces = [
+        ("a.css", "a {|  b: \"x\";  |\t}||  |/* c */|/*|*/|x /* y */ z|é: -1;\t|/|*"),
+        (
+            "a.html",
+            "<p>|  a--b  |\t</p>||<div|  class=\"a\"|>|<!-- c -->|<!--|-->|<script>|let a = `|</script>|<style>|a {}|/*",
+        ),
+        ("a.html", "<script>|let a;|  // b||</script>|<style>|  a {}  |\tb {}|/* c */|</style>|<p>"),
+        ("a.xml", "<a>|  b - |</a>||<![CDATA[|]]>|<!-- c -->|<!--|-->|\"|x--y|<b"),
+        ("a.md", "# a|- b  |  > c||```js|```|let a;|```css|~~~|<!-- c -->|<!--|-->|> ```py|    d"),
+    ];
+    let (mut toggled, mut wrapped) = (0, 0);
+    for seed in 0..6000 {
+        let mut random = Random(seed * 7919 + 1);
+        let (name, lines) = pieces[random.below(pieces.len())];
+        let lines: Vec<_> = lines.split('|').collect();
+        let mut source = String::new();
+        for _ in 0..1 + random.below(10) {
+            source += lines[random.below(lines.len())];
+            source += ["\n", "\r\n"][random.below(2)];
+        }
+        let mut doc = Document::open(source.as_bytes()).unwrap();
+        let mut colors = Highlighter::new(for_file(name), doc.text());
+        colors.advance(doc.text(), usize::MAX);
+        let cursors = 1 + random.below(3);
+        let mut place = || doc.text().clamp(random.below(source.len() + 1));
+        let selections: Vec<_> = (0..cursors).map(|_| Selection { anchor: place(), head: place() }).collect();
+        doc.select(&selections);
+        let text = |doc: &Document| doc.file_pieces().collect::<String>();
+        let before = doc.selections().to_vec();
+        // A mixture is made even by the first toggle, so only the one after it can be taken back by another.
+        let result = doc.toggle_comments(&colors, usize::MAX, 0);
+        let Ok(edits) = result else {
+            assert_eq!((text(&doc), doc.selections()), (source, &before[..]), "seed {seed}");
+            continue;
+        };
+        if edits.is_empty() {
+            continue;
+        }
+        toggled += 1;
+        colors.edited(&edits);
+        colors.advance(doc.text(), usize::MAX);
+        let (once, between) = (text(&doc), doc.selections().to_vec());
+        let had = ["/* c", "<!-- c", "// b"].iter().any(|mark| source.contains(mark));
+        match doc.toggle_comments(&colors, usize::MAX, 0) {
+            Ok(_) if !had => {
+                wrapped += 1;
+                assert_eq!((text(&doc), doc.selections()), (source.clone(), &before[..]), "seed {seed}");
+                doc.undo();
+                assert_eq!((text(&doc), doc.selections()), (once, &between[..]), "seed {seed}");
+            }
+            Ok(edits) if !edits.is_empty() => drop(doc.undo()),
+            Ok(_) => {}
+            // Only a comment that starts between the cursors, and that the first toggle brought out, may do this.
+            Err(why) => assert!(cursors > 1 || had, "seed {seed}: {why}"),
+        }
+        doc.undo();
+        assert_eq!((text(&doc), doc.selections()), (source, &before[..]), "seed {seed}");
+        assert!(doc.undo().is_empty(), "seed {seed}");
+    }
+    assert!(toggled > 1500 && wrapped > 800, "{toggled} toggled, {wrapped} wrapped");
+}
+
+#[test]
+fn comments_take_no_more_room_than_there_is() {
+    let mut doc = Document::open(b"a\n\nb").unwrap();
+    let colors = Highlighter::new(for_file("a.css"), doc.text());
+    doc.select(&[Selection { anchor: 0, head: 4 }]);
+    assert_eq!(doc.toggle_comments(&colors, 11, 0), Err("the document would grow too large".to_owned()));
+    assert!(!doc.is_modified());
+    assert_eq!(doc.toggle_comments(&colors, 12, 0).unwrap().len(), 4);
+    assert_eq!(doc.text().slice(0..doc.text().len()), "/* a */\n\n/* b */");
+}

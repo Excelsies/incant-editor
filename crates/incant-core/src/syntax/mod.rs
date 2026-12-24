@@ -4,7 +4,7 @@ mod documents;
 mod languages;
 mod lexer;
 
-pub use languages::{Grammar, Language, Shape, all as languages, fenced, for_fence, for_file};
+pub use languages::{Comment as BlockComment, Grammar, Language, Shape, all as languages, fenced, for_fence, for_file};
 pub use lexer::{Lexer, State};
 
 use crate::document::LineEdit;
@@ -144,6 +144,17 @@ impl Highlighter {
     /// How `line` starts; a guess for lines that are not known.
     pub fn start(&self, line: usize) -> State {
         self.states[line]
+    }
+
+    /// The language `line` starts in, which may be that of code inside a document, and what that leaves open there.
+    /// Nothing when the engine does not know the language or how to write a line of it here.
+    pub(crate) fn code_at(&self, line: usize) -> Option<(&'static Language, State)> {
+        self.lexer.code_at(self.states[line])
+    }
+
+    /// Whether code inside the document that `line`, whose text is `text`, starts in ends on it.
+    pub(crate) fn ends_code(&self, line: usize, text: &str) -> bool {
+        self.lexer.ends_code(text, self.states[line])
     }
 
     /// Puts the tokens of a line that starts as `state` in `out` and returns how the next line starts.
