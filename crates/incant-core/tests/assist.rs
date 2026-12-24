@@ -601,4 +601,6 @@ fn brackets_are_found_past_blocks_of_letters_of_several_bytes() {
     for at in 0..=text.len() {
         assert_eq!(bracket_at(&text, &highlighter, at).is_some(), at >= 4, "{at}");
     }
+    // And one past the end as the end.
+    assert_eq!(bracket_at(&text, &highlighter, 99), Some((6, Partner::At(4))));
 }

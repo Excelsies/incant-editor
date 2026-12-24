@@ -1002,6 +1002,20 @@ a;␍
 b;␍
 ;|
 
+=== a.txt nor does a match that takes no room start there
+: replace 4 0 \B¦\n\n => ;
+ab␍
+cd|
+---
+a;b␍
+c;d|
+
+=== a.txt a set whose ranges lie in one another
+: find 4 [b-ca-zé-ëà-ü]+
+mx1öc
+---
+matches 0-2 3-6
+
 === a.txt an empty pattern matches nothing
 : find 4 
 abc
