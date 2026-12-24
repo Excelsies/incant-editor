@@ -47,7 +47,21 @@ impl Host {
     fn error(&mut self, operation: u8, document: usize, fields: &[u8]) -> String {
         let (kind, reply) = self.ask(operation, document, fields);
         assert_eq!(kind, 0, "an error");
-        String::from_utf8(reply[4..].to_vec()).unwrap()
+        let (text, reason) = reply[4..].split_at(reply.len() - 5);
+        let text = String::from_utf8(text.to_vec()).unwrap();
+        assert_eq!(reason, [reason_of(&text)], "{text}");
+        text
+    }
+}
+
+/// The number a host tells some errors apart by.
+fn reason_of(message: &str) -> u8 {
+    match message {
+        "the engine failed on this document; it can only be rescued or closed" => 1,
+        "the text changed" => 2,
+        "a later request took its place" => 3,
+        "the document was closed" => 4,
+        _ => 0,
     }
 }
 
@@ -216,7 +230,7 @@ fn a_host_can_ask_what_the_engine_does() {
     for operation in 0..=255 {
         host.open(1, "a.txt", "a");
         let (kind, reply) = host.ask(operation, 1, &[]);
-        let known = kind != 0 || String::from_utf8_lossy(&reply[4..]) != "no such operation";
+        let known = kind != 0 || reply[4..] != *b"no such operation\0";
         assert_eq!(known, operations.contains(&operation), "operation {operation}");
         host.ask(2, 1, &[]);
     }
@@ -324,7 +338,11 @@ fn ask_all(host: &mut Host, requests: &[(usize, u8, usize, Vec<u8>)]) -> Vec<(us
         output.read_exact(&mut body).unwrap();
         let request = u32::from_le_bytes(body[..4].try_into().unwrap()) as usize;
         if request != 0 {
-            let message = if body[4] == 0 { String::from_utf8(body[9..].to_vec()).unwrap() } else { String::new() };
+            let mut message = String::new();
+            if body[4] == 0 {
+                message = String::from_utf8(body[9..body.len() - 1].to_vec()).unwrap();
+                assert_eq!(body.last(), Some(&reason_of(&message)), "{message}");
+            }
             replies.push((request, body[4], message));
         }
     }

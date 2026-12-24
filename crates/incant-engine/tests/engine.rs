@@ -67,7 +67,9 @@ impl Reply {
 
     fn error(mut self) -> String {
         assert_eq!(self.byte(), 0);
-        self.text()
+        let text = self.text();
+        assert_eq!(self.byte(), u8::from(text.starts_with("the engine failed on this document")), "{text}");
+        text
     }
 }
 

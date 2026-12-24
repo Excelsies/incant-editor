@@ -34,6 +34,11 @@ const MAX_PASTE: usize = 64 * 1024 * 1024;
 /// The largest file whose declarations are read; that takes several times its size in memory.
 const MAX_OUTLINE: usize = 32 * 1024 * 1024;
 const BROKEN: &str = "the engine failed on this document; it can only be rescued or closed";
+const CHANGED: &str = "the text changed";
+const REPLACED: &str = "a later request took its place";
+const CLOSED: &str = "the document was closed";
+/// What a host may want to tell apart, numbered from 1; every other error is a 0.
+const REASONS: [&str; 4] = [BROKEN, CHANGED, REPLACED, CLOSED];
 const TOO_LARGE: &str = "the document would grow too large";
 const MAX_EXCERPT: usize = 400;
 /// Lines that are read one after another rather than looked for.
@@ -100,7 +105,7 @@ impl Session {
         if operation == 2
             && let Some(closed) = self.documents.remove(&number)
         {
-            replies.extend(closed.jobs.iter().map(|job| error(job.request, "the document was closed")));
+            replies.extend(closed.jobs.iter().map(|job| error(job.request, CLOSED)));
         }
         if let Some(open) = self.documents.get_mut(&number) {
             replies.extend(open.dropped.drain(..).map(|(request, why)| error(request, why)));
@@ -481,6 +486,7 @@ impl Session {
 fn error(request: usize, message: &str) -> Frame {
     let mut frame = Frame::new(request, 0);
     frame.text(message);
+    frame.byte(REASONS.iter().position(|reason| *reason == message).map_or(0, |i| i as u8 + 1));
     frame
 }
 
@@ -571,7 +577,7 @@ impl Open {
             return;
         }
         self.highlighter.edited(&edits);
-        self.drop_jobs("the text changed");
+        self.drop_jobs(CHANGED);
     }
 
     fn rows(&mut self, request: usize, number: usize) -> Frame {
@@ -683,7 +689,7 @@ impl Open {
         }
         let same = |job: &Job| std::mem::discriminant(&job.want) == std::mem::discriminant(&want);
         if let Some(at) = self.jobs.iter().position(same) {
-            self.dropped.push((self.jobs.remove(at).request, "a later request took its place"));
+            self.dropped.push((self.jobs.remove(at).request, REPLACED));
         }
         self.jobs.push(Job { request, want, reader: None });
         Ok(())

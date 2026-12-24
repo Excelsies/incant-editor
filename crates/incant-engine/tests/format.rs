@@ -43,7 +43,7 @@ impl Host {
     fn edit(&mut self, operation: u8, document: usize, fields: &[u8]) -> Result<Vec<(usize, usize)>, String> {
         let (kind, reply) = self.ask(operation, document, fields);
         if kind == 0 {
-            return Err(String::from_utf8(reply[4..].to_vec()).unwrap());
+            return Err(String::from_utf8(reply[4..reply.len() - 1].to_vec()).unwrap());
         }
         assert_eq!(kind, 2);
         let n = |at: usize| u32::from_le_bytes(reply[at..at + 4].try_into().unwrap()) as usize;
