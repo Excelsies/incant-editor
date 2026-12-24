@@ -3,9 +3,10 @@ use incant_core::document::{Document, LineEdit, Selection, Unit};
 use incant_core::folds::folds;
 use incant_core::regex::{Matcher, Pattern};
 use incant_core::replace::{ReplaceError, Search, find_pattern};
-use incant_core::search::find;
+use incant_core::search::{Finding, find};
 use incant_core::syntax::{Highlighter, for_file};
 use incant_core::text::Text;
+use std::rc::Rc;
 
 /// The processor time this test took so far, so that a busy machine does not fail it.
 struct Clock(std::time::Duration);
@@ -202,7 +203,7 @@ fn patterns_match_as_a_search_that_tries_everything() {
         }
         let pattern = Pattern::new(&written, true, false).unwrap_or_else(|e| panic!("{written}: {e:?}"));
         assert_eq!(pattern.groups(), groups);
-        let mut matcher = Matcher::new(&pattern, groups + 1, text.len());
+        let mut matcher = Matcher::new(Rc::new(pattern), groups + 1, text.len());
         let found = matcher.search(&text, 0, text.len()).unwrap();
         let expected = expected.map(|groups| groups.into_iter().take(10).collect::<Vec<_>>());
         let found = found.map(|_| (0..(groups + 1).min(10)).map(|n| matcher.group(n)).collect::<Vec<_>>());
@@ -463,7 +464,7 @@ fn hostile_input_is_survived() {
     assert!(!doc.is_modified());
     let slow = Pattern::new("(a*)*b", false, false).unwrap();
     let text = "a".repeat(20_000);
-    assert_eq!(Matcher::new(&slow, 2, text.len()).search(&text, 0, text.len()), Ok(None));
+    assert_eq!(Matcher::new(Rc::new(slow), 2, text.len()).search(&text, 0, text.len()), Ok(None));
 }
 
 #[test]
@@ -622,4 +623,56 @@ fn brackets_are_found_past_blocks_of_letters_of_several_bytes() {
     }
     // And one past the end as the end.
     assert_eq!(bracket_at(&text, &highlighter, 99), Some((6, Partner::At(4))));
+}
+
+#[test]
+fn a_search_in_small_steps_finds_the_same() {
+    let mut random = 0x2545_F491_4F6C_DD1D_u64;
+    let mut below = |limit: usize| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        (random % limit as u64) as usize
+    };
+    let bits = ["a", "b", "ab", " ", "\n", "\r\n", "\r", "é", "É", "İ", "ß", "_", "aab"];
+    let patterns =
+        ["a+b", "a*", "(a|ab)(b|\\s)", "^", "$", "\\bé", "b\\n", "[^a]+", "\\w+$", "a{2,}?", "x", "(?:a?){3}b", "\\n+"];
+    let literals = ["a", "ab", "É", "i̇", "a\nb", "\n", "\n\n", "b\na\nb", "aab aab", "x"];
+    for round in 0..3000 {
+        let mut text = (0..below(60)).map(|_| bits[below(bits.len())]).collect::<String>();
+        if round % 100 == 0 {
+            // A match may lie across the places where a long line is cut.
+            let long = "ab é".repeat(16_000 + below(3000));
+            text = format!("{}{long}{text}", "b".repeat(below(12)));
+        }
+        let long_pattern = "ab é".repeat(12 + below(3)) + "ab";
+        let text = Text::new(&text);
+        let (case, words) = (below(2) == 0, below(2) == 0);
+        let limit = if below(4) == 0 { below(4) } else { usize::MAX };
+        let regex = below(2) == 0;
+        let make = |pattern: &str| {
+            if regex {
+                Finding::pattern(pattern, case, words, limit, text.len()).unwrap()
+            } else {
+                Finding::literal(pattern, case, words, limit)
+            }
+        };
+        let list = if regex { &patterns[..] } else { &literals[..] };
+        let pick = below(list.len() + 1);
+        let pattern = list.get(pick).copied().unwrap_or(&long_pattern);
+        let mut whole = make(pattern);
+        assert_eq!(whole.advance(&text, usize::MAX), Ok(true));
+        let (mut parts, work) = (make(pattern), 1 + below(if text.len() > 1000 { 50_000 } else { 40 }));
+        let mut turns = 0;
+        while !parts.advance(&text, work).unwrap() {
+            turns += 1;
+            assert!(turns < 1_000_000, "{pattern:?} does not end");
+        }
+        let (whole, parts) = (whole.finish(), parts.finish());
+        assert_eq!(whole, parts, "{pattern:?} {case} {words} {limit} {work} {:.200}", text.to_string());
+        if !regex && case && !words && limit == usize::MAX && !pattern.contains('\n') {
+            let there = text.to_string().match_indices(pattern).map(|(i, m)| i..i + m.len()).collect::<Vec<_>>();
+            assert_eq!(whole, there, "{pattern:?}");
+        }
+    }
 }

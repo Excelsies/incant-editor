@@ -11,8 +11,8 @@ use incant_core::lines::LineAction;
 use incant_core::marks::Mark;
 use incant_core::motion::{Motion, Pick};
 use incant_core::navigation::{Outline, OutlineReader, Symbol, SymbolKind, name_at, uses};
-use incant_core::replace::{ReplaceError, Search, find_pattern};
-use incant_core::search::find;
+use incant_core::replace::{ReplaceError, Search};
+use incant_core::search::Finding;
 use incant_core::syntax::{Highlighter, Kind, for_file, languages};
 use incant_core::text::Text;
 use std::collections::HashMap;
@@ -45,6 +45,10 @@ const MAX_EXCERPT: usize = 400;
 const FAR: usize = 100;
 /// Lines read between looking for the next request.
 const SLICE: usize = 500;
+/// Steps a search takes at once, about 10 ms: most are done by then and answered in their turn.
+const FIRST_SEARCH: usize = 2_000_000;
+/// Steps of a longer search between looking for the next request.
+const SEARCH_SLICE: usize = 300_000;
 
 struct Open {
     doc: Document,
@@ -68,11 +72,52 @@ struct Job {
     reader: Option<OutlineReader>,
 }
 
-#[derive(Clone, Copy)]
 enum Want {
     Outline,
     Follow(usize),
     Uses(usize),
+    Find(Box<Seek>),
+}
+
+/// A search on its way.
+struct Seek {
+    pattern: String,
+    finding: Finding,
+    // Whether the answer says if there are more matches than it holds.
+    tells_more: bool,
+}
+
+impl Seek {
+    fn new(pattern: &str, options: u8, length: usize) -> Result<Self, String> {
+        let (search, tells_more) = (search(pattern, options), options & 8 != 0);
+        // One more than fit shows that there are more.
+        let limit = MAX_PLACES + usize::from(tells_more);
+        let finding = if search.regex {
+            Finding::pattern(pattern, search.match_case, search.whole_words, limit, length)
+                .map_err(|e| refusal(ReplaceError::Pattern(e)))?
+        } else {
+            Finding::literal(pattern, search.match_case, search.whole_words, limit)
+        };
+        Ok(Self { pattern: pattern.to_owned(), finding, tells_more })
+    }
+
+    fn advance(&mut self, text: &Text, work: usize) -> Result<bool, String> {
+        self.finding.advance(text, work).map_err(|e| refusal(e.into()))
+    }
+
+    fn answer(self, request: usize, text: &Text) -> Frame {
+        let found = self.finding.finish();
+        let more = found.len() > MAX_PLACES;
+        let mut frame = Frame::new(request, 3);
+        frame.byte(3);
+        frame.text(&self.pattern);
+        let places = found.into_iter().map(|r| (r.start, r.end, text.line_of(r.start), 0, 254));
+        write_places(&mut frame, text, places.collect());
+        if self.tells_more {
+            frame.byte(u8::from(more));
+        }
+        frame
+    }
 }
 
 pub struct Session {
@@ -167,6 +212,10 @@ impl Session {
         fields: &mut Fields,
         now: u64,
     ) -> Result<Option<Frame>, String> {
+        if operation == 18 {
+            let open = self.documents.get_mut(&number).ok_or("no such document")?;
+            return open.find(request, fields);
+        }
         if matches!(operation, 10..=12) {
             let open = self.documents.get_mut(&number).ok_or("no such document")?;
             let want = match operation {
@@ -293,21 +342,6 @@ impl Session {
                 let mut frame = Frame::new(request, 6);
                 frame.byte(u8::from(whole));
                 frame.text(&text);
-                return Ok(frame);
-            }
-            18 => {
-                let (pattern, options) = (fields.text()?, fields.byte()?);
-                let search = search(pattern, options);
-                let found = if search.regex {
-                    find_pattern(open.doc.text(), search, MAX_PLACES).map_err(refusal)?
-                } else {
-                    find(open.doc.text(), pattern, search.match_case, search.whole_words, MAX_PLACES)
-                };
-                let mut frame = Frame::new(request, 3);
-                frame.byte(3);
-                frame.text(pattern);
-                let places = found.into_iter().map(|r| (r.start, r.end, open.doc.text().line_of(r.start), 0, 254));
-                open.write_places(&mut frame, places.collect());
                 return Ok(frame);
             }
             19 => {
@@ -473,7 +507,12 @@ impl Session {
             let known = open.highlighter.is_known(last.saturating_sub(1));
             return (known.then(|| open.rows(0, number)).into_iter().collect(), true);
         }
-        let Some(open) = self.documents.values_mut().find(|o| !o.jobs.is_empty()) else { return (Vec::new(), false) };
+        // Someone waits for a search, which is mostly shorter than what the others need.
+        let seeks = |o: &Open| o.jobs.iter().any(|job| matches!(job.want, Want::Find(_)));
+        let next = self.documents.iter().filter(|(_, o)| !o.jobs.is_empty()).max_by_key(|(_, o)| seeks(o));
+        let Some(open) = next.map(|(&number, _)| number).and_then(|number| self.documents.get_mut(&number)) else {
+            return (Vec::new(), false);
+        };
         let done = catch_unwind(AssertUnwindSafe(|| open.step()));
         let replies = done.map(|reply| reply.into_iter().collect()).unwrap_or_else(|_| {
             open.fail();
@@ -687,17 +726,50 @@ impl Open {
         if !matches!(want, Want::Uses(_)) {
             self.can_outline()?;
         }
-        let same = |job: &Job| std::mem::discriminant(&job.want) == std::mem::discriminant(&want);
+        self.replace_job(&want);
+        self.jobs.push(Job { request, want, reader: None });
+        Ok(())
+    }
+
+    /// Ends an earlier request of the kind of this one.
+    fn replace_job(&mut self, want: &Want) {
+        let same = |job: &Job| std::mem::discriminant(&job.want) == std::mem::discriminant(want);
         if let Some(at) = self.jobs.iter().position(same) {
             self.dropped.push((self.jobs.remove(at).request, REPLACED));
         }
-        self.jobs.push(Job { request, want, reader: None });
-        Ok(())
+    }
+
+    /// Searches for as long as nobody notices, and leaves the rest to `step`.
+    fn find(&mut self, request: usize, fields: &mut Fields) -> Result<Option<Frame>, String> {
+        if self.broken {
+            return Err(BROKEN.to_owned());
+        }
+        let (pattern, options) = (fields.text()?, fields.byte()?);
+        let mut seek = Seek::new(pattern, options, self.doc.text().len())?;
+        let done = seek.advance(self.doc.text(), FIRST_SEARCH)?;
+        let want = Want::Find(Box::new(seek));
+        self.replace_job(&want);
+        match want {
+            Want::Find(seek) if done => Ok(Some(seek.answer(request, self.doc.text()))),
+            want => {
+                self.jobs.push(Job { request, want, reader: None });
+                Ok(None)
+            }
+        }
     }
 
     /// Reads a slice for the first request that waits, and answers it when that was the last one.
     fn step(&mut self) -> Option<Frame> {
         let text = self.doc.text();
+        for at in 0..self.jobs.len() {
+            let Want::Find(seek) = &mut self.jobs[at].want else { continue };
+            let done = seek.advance(text, SEARCH_SLICE);
+            if done == Ok(false) {
+                return None;
+            }
+            let Job { request, want: Want::Find(seek), .. } = self.jobs.remove(at) else { return None };
+            return Some(done.map_or_else(|message| error(request, &message), |_| seek.answer(request, text)));
+        }
         if !self.highlighter.advance(text, SLICE) {
             return None;
         }
@@ -714,6 +786,8 @@ impl Open {
         let reply = match job.want {
             Want::Outline => Ok(self.whole_outline(job.request, outline.as_ref())),
             Want::Follow(at) | Want::Uses(at) => self.places(job.request, at, outline.as_ref()),
+            // Answered above.
+            Want::Find(_) => return None,
         };
         Some(reply.unwrap_or_else(|message| error(job.request, &message)))
     }

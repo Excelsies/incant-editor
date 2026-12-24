@@ -475,3 +475,50 @@ fn many_cursors_and_long_lines_stay_usable() {
     host.ask(15, 2, &[&[1, 0], &number(1000), &[0]]).rows();
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }
+
+#[test]
+fn a_long_search_holds_up_no_other_request() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", &"some words of a line = nothing\n".repeat(400_000));
+    let find = |host: &mut Host, number_of: usize| {
+        let fields = [&text(r"(\w+\s*)+=\s*zzq")[..], &[4]].concat();
+        let body = [&number(number_of)[..], &[18], &number(1), &fields].concat();
+        host.input.as_mut().unwrap().write_all(&[&number(body.len())[..], &body].concat()).unwrap();
+    };
+    // Moving the caret is answered first, and the search goes on.
+    find(&mut host, 100);
+    host.send(15, 1, &[&[1, 0], &number(1), &[0]]);
+    let (request, reply) = host.receive();
+    assert_eq!((request, reply.rows().selections), (7, vec![(1, 1)]));
+    // A later search takes the place of the first, and an edit ends that one.
+    find(&mut host, 101);
+    let (request, mut reply) = host.receive();
+    assert_eq!((request, reply.byte(), reply.text().as_str()), (100, 0, "a later request took its place"));
+    assert_eq!(reply.byte(), 3);
+    host.send(5, 1, &[&text("x")]);
+    assert_eq!(host.receive().0, 7);
+    let (request, mut reply) = host.receive();
+    assert_eq!((request, reply.byte(), reply.text().as_str()), (101, 0, "the text changed"));
+    assert_eq!(reply.byte(), 2);
+    // Left alone it is answered.
+    find(&mut host, 102);
+    let (request, reply) = host.receive();
+    assert_eq!((request, count_places(reply).2), (102, 0));
+}
+
+#[test]
+fn a_search_says_whether_there_are_more_matches_when_asked() {
+    let mut host = Host::start();
+    for (document, count) in [(1, 10_000), (2, 10_001)] {
+        host.open(document, "a.txt", &"a\n".repeat(count));
+        for options in [0, 4] {
+            let plain = host.ask(18, document, &[&text("a"), &[options]]).0;
+            let told = host.ask(18, document, &[&text("a"), &[options | 8]]).0;
+            // Hosts that do not ask get what they always got.
+            assert_eq!(told[..told.len() - 1], plain);
+            assert_eq!(told[told.len() - 1], u8::from(count > 10_000));
+            assert_eq!(count_places(Reply(plain, 4)).2, 10_000);
+        }
+    }
+    assert_eq!(host.ask(18, 1, &[&text(""), &[8]]).0.last(), Some(&0));
+}

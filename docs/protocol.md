@@ -35,7 +35,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 15 move | direction `u8` (0 backward or up, 1 forward or down), unit `u8` (0 character, 1 word, 2 line edge, 3 line, 4 document), count, extend `u8` | rows |
 | 16 pick | position, unit `u8` (0 cursor, 1 word, 2 line, 4 document), add `u8` | rows |
 | 17 copy | | copied |
-| 18 find | text, options `u8` (bit 0: match case, bit 1: whole words, bit 2: regular expression) | places |
+| 18 find | text, options `u8` (bit 0: match case, bit 1: whole words, bit 2: regular expression, bit 3: say whether there are more) | places |
 | 19 lines | action `u8` (0 indent, 1 outdent, 2 toggle comment, 3 move up, 4 move down, 5 duplicate, 6 delete) | rows |
 | 20 scan | name, file name, content as a string | places |
 | 21 rescue | | content |
@@ -78,10 +78,11 @@ read them.
 
 A host reads replies while it sends: the engine takes no more requests while an answer waits to be read.
 
-Answers come in the order of the requests, except those of `follow`, `uses` and `outline`: these need the whole file
-read, which is done in slices while other requests are answered, so a host tells answers apart by their numbers. An edit
-of the document ends them with the error `the text changed`, and a later request of the same kind with `a later request
-took its place`.
+Answers come in the order of the requests, except those of `follow`, `uses`, `outline` and `find`: the first three need
+the whole file read, and a search may take long. Both are done in slices while other requests are answered, so a host
+tells answers apart by their numbers. An edit of the document ends them with the error `the text changed`, and a later
+request of the same kind with `a later request took its place`. A `find` that is done within about 10 ms, as most are,
+is answered in its turn.
 
 A position inside a character or a line break counts as the one before it. A reply holds at most 10,000 places. A file
 over 256 MiB does not open, one paste adds at most 64 MiB over all cursors, and so do `format` and `replace all`.
@@ -174,7 +175,8 @@ guess are sent again once they are known.
 | 14 words | list of start and end in the older document, the same in the newer one |
 
 The caret is the head of the selection that moved last; its line and its column in bytes let a host scroll to it when it
-is outside the rows. `find` gives at most 10,000 places. `copied` holds the selected texts joined by line breaks, or the
+is outside the rows. `find` gives at most 10,000 places. When bit 3 of its options is set, a `u8` follows the places: 1
+when there are more matches, else 0. Engines before this one ignore the bit and send no such byte. `copied` holds the selected texts joined by line breaks, or the
 whole lines of plain cursors when nothing is selected.
 
 A fold is its first line, its last line and a kind `u8` (0 block, 1 comment, 2 imports, 3 section). To fold it, a host

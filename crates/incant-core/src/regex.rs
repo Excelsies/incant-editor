@@ -2,6 +2,7 @@
 //! time grows with the text times the program and never faster. There are no back references and no lookaround.
 
 use crate::document::is_word;
+use std::rc::Rc;
 
 /// Instructions of a program, after repetitions are written out.
 pub const MAX_PROGRAM: usize = 4_000;
@@ -14,6 +15,9 @@ pub const GROUPS: usize = 10;
 /// Steps one search may take over all of its matches, and how many more for each byte of the text.
 const MAX_STEPS: usize = 50_000_000;
 const STEPS_PER_BYTE: usize = 16;
+/// Bytes passed over at once while no match can start, and how many of them take as long as a step.
+const SKIP: usize = 64 * 1024;
+const SKIPPED_PER_STEP: usize = 16;
 
 /// What is wrong with a pattern, and the byte where.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -570,9 +574,18 @@ enum Visit {
 /// A place in a group that did not take part.
 const NOWHERE: u32 = u32::MAX;
 
+/// How far a search got.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Found(std::ops::Range<usize>),
+    Nothing,
+    /// It goes on with the next call.
+    Unfinished,
+}
+
 /// Runs a pattern. It holds a few numbers for each instruction and none for the text.
-pub struct Matcher<'p> {
-    pattern: &'p Pattern,
+pub struct Matcher {
+    pattern: Rc<Pattern>,
     slots: usize,
     now: Threads,
     next: Threads,
@@ -581,11 +594,15 @@ pub struct Matcher<'p> {
     found: Vec<u32>,
     // Steps that are left.
     steps: usize,
+    // Where the search at hand began and where it is, and whether it has a match that may still get longer.
+    from: usize,
+    at: usize,
+    matched: bool,
 }
 
-impl<'p> Matcher<'p> {
+impl Matcher {
     /// Keeps the text of groups below `groups`; group 0 is the whole match. `length` is that of all text to search.
-    pub fn new(pattern: &'p Pattern, groups: usize, length: usize) -> Self {
+    pub fn new(pattern: Rc<Pattern>, groups: usize, length: usize) -> Self {
         let (ops, slots) = (pattern.ops.len(), groups.clamp(1, GROUPS) * 2);
         Self {
             pattern,
@@ -596,7 +613,15 @@ impl<'p> Matcher<'p> {
             current: vec![NOWHERE; slots],
             found: vec![NOWHERE; slots],
             steps: MAX_STEPS + length.saturating_mul(STEPS_PER_BYTE),
+            from: 0,
+            at: 0,
+            matched: false,
         }
+    }
+
+    /// The steps that are left.
+    pub(crate) fn steps(&self) -> usize {
+        self.steps
     }
 
     /// What a group of the last match holds.
@@ -608,23 +633,46 @@ impl<'p> Matcher<'p> {
     /// The first match in `text` that starts at `from` or after it and ends at `end` or before it. What stands around
     /// the two still counts for anchors and words.
     pub fn search(&mut self, text: &str, from: usize, end: usize) -> Result<Option<std::ops::Range<usize>>, TooLong> {
-        let (pattern, bytes) = (self.pattern, text.as_bytes());
-        let (mut at, mut matched) = (from, false);
+        self.begin(from);
+        match self.go_on(text, end, usize::MAX)? {
+            Outcome::Found(range) => Ok(Some(range)),
+            _ => Ok(None),
+        }
+    }
+
+    /// Starts a search at `from`, which [`Self::go_on`] then does.
+    pub fn begin(&mut self, from: usize) {
+        (self.from, self.at, self.matched) = (from, from, false);
         self.now.clear();
+    }
+
+    /// Goes on with the search that began last, for about `work` steps. `text` and `end` are the same each time.
+    pub fn go_on(&mut self, text: &str, end: usize, work: usize) -> Result<Outcome, TooLong> {
+        let (pattern, bytes) = (Rc::clone(&self.pattern), text.as_bytes());
+        let (from, mut at, mut matched) = (self.from, self.at, self.matched);
+        let mut left = work;
         loop {
+            if left == 0 {
+                (self.at, self.matched) = (at, matched);
+                return Ok(Outcome::Unfinished);
+            }
             if self.now.list.is_empty() {
                 if matched {
                     break;
                 }
                 if let Some(first) = &pattern.first {
-                    match bytes[at..end].iter().position(|&b| first[b as usize]) {
-                        Some(skipped) => {
-                            at += skipped;
-                            // What was found out about the place before does not hold here.
-                            self.now.clear();
+                    let near = &bytes[at..end.min(at.saturating_add(SKIP))];
+                    let skipped = near.iter().position(|&b| first[b as usize]);
+                    at += skipped.unwrap_or(near.len());
+                    if skipped.is_none() {
+                        if at == end {
+                            break;
                         }
-                        None => break,
+                        left = left.saturating_sub(near.len() / SKIPPED_PER_STEP + 1);
+                        continue;
                     }
+                    // What was found out about the place before does not hold here.
+                    self.now.clear();
                 }
             }
             let c = match bytes[..end].get(at) {
@@ -632,6 +680,7 @@ impl<'p> Matcher<'p> {
                 Some(_) => text[at..].chars().next(),
                 None => None,
             };
+            let before = self.steps;
             // A match never starts between the two characters of a line break.
             let splits = at > from && bytes.get(at) == Some(&b'\n') && bytes[at - 1] == b'\r';
             if !matched && !splits && pattern.first.as_ref().is_none_or(|first| at < end && first[bytes[at] as usize]) {
@@ -663,13 +712,14 @@ impl<'p> Matcher<'p> {
             if self.steps == 0 {
                 return Err(TooLong);
             }
+            left = left.saturating_sub(before - self.steps);
             std::mem::swap(&mut self.now, &mut self.next);
             if c.is_none() {
                 break;
             }
             at = after;
         }
-        Ok(if matched { self.group(0) } else { None })
+        Ok(self.group(0).filter(|_| matched).map_or(Outcome::Nothing, Outcome::Found))
     }
 
     /// Adds every instruction that reads a character and can be reached from `op` without reading one.

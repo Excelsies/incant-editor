@@ -120,7 +120,9 @@ paired in order. In changes over 8 MiB, lines are matched with and without blank
 ## Slow requests
 
 An outline and what needs one are read in slices of about 500 lines between other requests, after the colors of what is
-on the screen. Everything else is answered at once.
+on the screen. A search that is not done within 2 million steps, about 10 ms, goes on in slices too, before any outline.
+A `Finding` keeps where it is: the line, the place in it and the ways to match that are open there. Everything else is
+answered at once, `replace` included, as the requests after an edit build on its result.
 
 ## Markdown
 
