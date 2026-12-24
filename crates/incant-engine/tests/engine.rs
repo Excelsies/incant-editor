@@ -500,7 +500,9 @@ fn a_document_the_engine_failed_on_is_never_saved_but_can_be_rescued() {
     let mut lines = String::new();
     told.read_to_string(&mut lines).unwrap();
     assert_eq!(lines.lines().count(), 20, "{lines}");
-    assert!(lines.lines().all(|line| line.starts_with("incant-engine: failed at crates/")), "{lines}");
+    // Windows writes the path with its own separator.
+    let place = |line: &str| line.replace('\\', "/").starts_with("incant-engine: failed at crates/");
+    assert!(lines.lines().all(place), "{lines}");
 }
 
 /// Each took from three seconds to minutes when it was done cursor by cursor over the whole text.
