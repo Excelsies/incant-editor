@@ -1,5 +1,8 @@
 //! The open documents and what each request does to them.
 
+#[cfg(test)]
+mod fuzz;
+
 use crate::blocks::blocks;
 use crate::wire::{Fields, Frame};
 use incant_core::brackets::{Partner, bracket_at};
