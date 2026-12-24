@@ -57,7 +57,9 @@ deep.
 `Highlighter` keeps that state for every line. After an edit it reads on from the changed line and stops at the first
 line that starts as it did before. `advance` takes a number of lines, so a frontend spreads a large file over several
 frames; until a line is reached its tokens are a guess. The engine reads only as far as the rows a host shows.
-The lexers of the languages in a Markdown or HTML file are made when a line first needs them.
+
+`scripts.rs` finds the language of a file whose name says nothing by the interpreter in its first 256 bytes. The lexers
+of the languages in a Markdown or HTML file are made when a line first needs them.
 
 ## Formatting
 

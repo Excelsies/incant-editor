@@ -58,6 +58,12 @@ fn declarations_and_uses_are_told_apart_and_text_is_left_out() {
 }
 
 #[test]
+fn a_script_is_read_in_the_language_of_its_first_line() {
+    let script = b"#!/usr/bin/env python3\ndef total(): pass # total\n";
+    assert_eq!(places(&scan("total", &[("bin/run", script)])[0]), [(1, 2)]);
+}
+
+#[test]
 fn a_file_that_is_not_text_is_an_error_and_the_next_is_read() {
     let replies = scan("a", &[("a.py", b"a\xFF"), ("b.py", b"a\0"), ("c.py", b"a = 1")]);
     assert_eq!((replies[0][0], replies[1][0]), (0, 0));

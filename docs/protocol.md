@@ -54,6 +54,10 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 35 changed words | the older document, first line and line count in it, first line and line count in the newer one, options `u8` as in compare | words |
 | 36 reload | content as a string | rows |
 
+`open` chooses the language by the file's name or extension. When those say nothing, the first line does, if it names an
+interpreter, as `#!/usr/bin/env python3`; `scan` goes by the same rule. The language stays as chosen until the document
+is closed: a host that wants another one, as after a rename, opens the text again.
+
 `view` sets the lines that every later reply of rows holds, at most 2,000. `follow` answers with the declarations of the
 name at the position, or with its uses when it is a declaration itself or is declared elsewhere. After `save`, the host
 writes the content and sends `saved`; edits made meanwhile stay unsaved.

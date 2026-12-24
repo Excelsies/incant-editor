@@ -1,5 +1,7 @@
 use incant_core::document::{Document, LineEdit, Selection, Unit};
-use incant_core::syntax::{Grammar, Highlighter, Kind, Lexer, State, Token, fenced, for_fence, for_file, languages};
+use incant_core::syntax::{
+    Grammar, Highlighter, Kind, Lexer, State, Token, fenced, for_content, for_fence, for_file, languages,
+};
 use incant_core::text::Text;
 use std::time::Instant;
 
@@ -90,6 +92,68 @@ fn code_blocks_go_by_names_and_extensions() {
     assert_eq!(of("unknown"), None);
     // A line's state holds the place of one in a byte, and the last value stands for none.
     assert!(fenced().count() < 255);
+}
+
+#[test]
+fn a_script_is_known_by_its_interpreter() {
+    for (line, language) in [
+        ("#!/bin/sh", "Shell"),
+        ("#! /usr/bin/env bash", "Shell"),
+        ("#!/usr/local/bin/bash-5.2 -eu", "Shell"),
+        ("#!/bin/zsh -f", "Shell"),
+        ("#!/usr/bin/fish", "Fish"),
+        ("#!/usr/bin/python", "Python"),
+        ("#!/usr/bin/env python3.12", "Python"),
+        ("#!/usr/bin/env -S python3 -u", "Python"),
+        ("#!/usr/bin/env -Spython3 -u", "Python"),
+        ("#!/usr/bin/env -S uv run --script", "Python"),
+        ("#!/usr/bin/env -i -u HOME A=1 python3", "Python"),
+        ("#!/usr/bin/env node", "JavaScript"),
+        ("#!/usr/bin/env -S deno run --allow-net", "TypeScript"),
+        ("#!/usr/bin/env ts-node", "TypeScript"),
+        ("#!/usr/bin/env bun", "TypeScript"),
+        ("#!/usr/bin/env ruby", "Ruby"),
+        ("#!/usr/bin/perl -w", "Perl"),
+        ("#!/usr/bin/php8.3", "PHP"),
+        ("#!/usr/bin/env lua5.4", "Lua"),
+        ("#!/usr/bin/env Rscript", "R"),
+        ("#!/usr/bin/env elixir", "Elixir"),
+        ("#!/usr/bin/env pwsh", "PowerShell"),
+        ("#!/usr/bin/env runhaskell", "Haskell"),
+        ("#!/usr/bin/env groovy", "Groovy"),
+        ("#!/usr/bin/make -f", "Makefile"),
+        ("#!C:\\Python\\python.exe", "Python"),
+        ("\u{feff}#!/bin/sh", "Shell"),
+        ("#!/home/zoë/bin/python3", "Python"),
+        ("#!/usr/bin/env", "Plain Text"),
+        ("#!/usr/bin/env -u", "Plain Text"),
+        ("#!", "Plain Text"),
+        ("#!/usr/bin/awk -f", "Plain Text"),
+        (" #!/bin/sh", "Plain Text"),
+        ("# /bin/sh", "Plain Text"),
+        ("", "Plain Text"),
+    ] {
+        for end in ["", "\n", "\r\nexit 1\n", "\r"] {
+            assert_eq!(for_content("bin/run", (line.to_owned() + end).as_bytes()).name, language, "{line:?}");
+        }
+    }
+    let shell = b"#!/bin/sh\n";
+    for (file, language) in
+        [("a.py", "Python"), ("a.txt", "Plain Text"), ("Makefile", "Makefile"), ("a.unknown", "Shell"), ("", "Shell")]
+    {
+        assert_eq!(for_content(file, shell).name, language, "{file}");
+    }
+}
+
+#[test]
+fn a_long_or_broken_first_line_is_looked_at_only_in_part() {
+    let far = format!("#!{}/bin/sh", " ".repeat(300));
+    assert_eq!(for_content("a", far.as_bytes()).name, "Plain Text");
+    // The limit cuts the last character.
+    let cut = format!("#!/bin/sh {}", "é".repeat(5000));
+    assert_eq!(for_content("a", cut.as_bytes()).name, "Shell");
+    assert_eq!(for_content("a", b"#!/\xFF/python3 \xFE\n").name, "Python");
+    assert_eq!(for_content("a", b"#!\xFF\xFE\0").name, "Plain Text");
 }
 
 /// Tokens stay in order, inside the line, on character boundaries, and leave out only blanks.

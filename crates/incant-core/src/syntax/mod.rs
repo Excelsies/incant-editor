@@ -4,9 +4,11 @@ mod documents;
 mod languages;
 mod lexer;
 mod literals;
+mod scripts;
 
 pub use languages::{Comment as BlockComment, Grammar, Language, Shape, all as languages, fenced, for_fence, for_file};
 pub use lexer::{Lexer, State};
+pub use scripts::for_content;
 
 use crate::document::LineEdit;
 use crate::text::Text;

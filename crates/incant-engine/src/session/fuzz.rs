@@ -6,7 +6,7 @@
 
 use super::*;
 use incant_core::document::HISTORY_BYTES;
-use incant_core::syntax::{Language, Token};
+use incant_core::syntax::{Language, Token, for_file};
 use std::path::Path;
 use std::time::Duration;
 

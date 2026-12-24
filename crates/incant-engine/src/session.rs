@@ -16,7 +16,7 @@ use incant_core::motion::{Motion, Pick};
 use incant_core::navigation::{Outline, OutlineReader, Symbol, SymbolKind, name_at, uses};
 use incant_core::replace::{ReplaceError, Search};
 use incant_core::search::Finding;
-use incant_core::syntax::{Highlighter, Kind, for_file, languages};
+use incant_core::syntax::{Highlighter, Kind, for_content, languages};
 use incant_core::text::Text;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -480,7 +480,7 @@ impl Session {
             return Err("this document number is in use".to_owned());
         }
         let doc = read(content)?;
-        let highlighter = Highlighter::new(for_file(name), doc.text());
+        let highlighter = Highlighter::new(for_content(name, content), doc.text());
         let mut frame = Frame::new(request, 1);
         frame.text(highlighter.language().name);
         frame.byte(u8::from(doc.line_break() == "\r\n"));
@@ -585,7 +585,7 @@ fn scan(request: usize, name: &str, file: &str, content: &[u8]) -> Result<Frame,
         frame.number(0);
         return Ok(frame);
     }
-    let mut highlighter = Highlighter::new(for_file(file), text);
+    let mut highlighter = Highlighter::new(for_content(file, content), text);
     highlighter.advance(text, usize::MAX);
     let found = uses(text, &highlighter, name);
     let outline = if found.is_empty() { None } else { Some(Outline::read(text, &highlighter)) };

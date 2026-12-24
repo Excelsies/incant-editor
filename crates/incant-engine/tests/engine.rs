@@ -170,6 +170,25 @@ fn follow_goes_to_the_declaration_and_from_there_to_the_uses() {
 }
 
 #[test]
+fn a_script_without_an_extension_gets_the_language_of_its_first_line() {
+    let mut host = Host::start();
+    let mut language = |document: usize, name: &str, content: &str| {
+        let mut reply = host.ask(1, document, &[&text(name), &text(content)]);
+        assert_eq!(reply.byte(), 1);
+        reply.text()
+    };
+    assert_eq!(language(1, "bin/run", "#!/usr/bin/env python3\r\nx = 1"), "Python");
+    assert_eq!(language(2, "bin/run", "\u{feff}#!/bin/sh"), "Shell");
+    assert_eq!(language(3, "run.rb", "#!/bin/sh"), "Ruby");
+    assert_eq!(language(4, "bin/run", "text"), "Plain Text");
+    // It is chosen when the document opens and stays.
+    host.ask(4, 1, &[&number(1), &number(0), &number(24)]);
+    host.ask(5, 1, &[&text("")]);
+    let kinds: Vec<_> = host.ask(3, 1, &[&number(0), &number(9)]).rows().rows[0].tokens.iter().map(|t| t.2).collect();
+    assert_eq!(kinds, [8, 12, 3]);
+}
+
+#[test]
 fn bad_requests_get_an_error_and_change_nothing() {
     let mut host = Host::start();
     host.open(1, "a.txt", "text");
