@@ -719,10 +719,10 @@ fn lines_that_change_places_in_two_neighboring_blocks_keep_their_marks() {
 }
 
 #[test]
-fn a_mark_does_not_go_to_words_that_are_strewn_about_or_short() {
+fn a_mark_does_not_go_to_words_that_are_strewn_about_or_to_other_signs() {
     let strewn =
         "open the first of several doors here;\nthe file is somewhere in between them;\nany other mode will do;\n";
-    for (old, new, at) in [("open(file, mode)\n", strewn, "mode"), ("k = 2 + 3;\n", "abc def;\nghi jkl;\nk;\n", "k")] {
+    for (old, new, at) in [("open(file, mode)\n", strewn, "mode"), ("});\n", "if (x) {\n  y(z);\n}\n", ")")] {
         let doc = reloaded(old, new, &all(old, at));
         assert!(doc.marks()[0].changed, "{old}");
     }

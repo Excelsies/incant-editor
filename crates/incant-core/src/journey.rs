@@ -92,6 +92,7 @@ impl Journey {
             levels: KEYS.len(),
             moves: Vec::with_capacity(self.changes.len()),
             kept: Vec::new(),
+            unlike: None,
         };
         let mut touched = Vec::with_capacity(self.old.len());
         let mut old = self.old.into_iter().peekable();
@@ -350,6 +351,8 @@ struct Finder<'a> {
     moves: Vec<Moved>,
     // Where lines that stayed are before the edit and after it.
     kept: Vec<(Range<usize>, Range<usize>)>,
+    // The last block that had too little in common, before the edit and after it.
+    unlike: Option<(Range<usize>, Range<usize>)>,
 }
 
 /// How much of two lines has to be the same for them to be matched.
@@ -409,7 +412,13 @@ impl Finder<'_> {
     fn as_one(&mut self, part: &Part, a: &[Range<usize>], b: &[Range<usize>]) -> bool {
         let most = if a.len().min(b.len()) == 1 { MAX_LINE } else { MAX_BLOCK };
         let (a, b) = (all(a), all(b));
-        a.len().max(b.len()) <= most && self.words(part.at + a.start, &part.old[a], &part.new[b], false)
+        let places = (part.at + a.start..part.at + a.end, part.new_at + b.start..part.new_at + b.end);
+        if a.len().max(b.len()) > most || self.unlike.as_ref() == Some(&places) {
+            return false;
+        }
+        let alike = self.words(places.0.start, &part.old[a], &part.new[b], false);
+        self.unlike = (!alike).then_some(places);
+        alike
     }
 
     /// Lines without a match.
