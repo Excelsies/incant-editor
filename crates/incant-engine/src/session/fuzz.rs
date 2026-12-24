@@ -359,7 +359,8 @@ impl Round {
                 out.extend([*random.of(&[0, 1, 2, 4]), random.below(2) as u8]);
             }
             18 | 28 => {
-                let options = random.below(8) as u8;
+                // The highest bit asks `find` only, and `replace` ignores it.
+                let options = random.below(16) as u8;
                 out = text(random.of(if options & 4 != 0 { PATTERNS } else { PIECES }));
                 out.push(options);
                 if operation == 28 {
