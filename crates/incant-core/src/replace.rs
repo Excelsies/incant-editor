@@ -1,6 +1,7 @@
 //! Finding by regular expression, and replacing.
 
 use crate::document::{Document, Kind, LineEdit, Selection};
+use crate::reader::Reader;
 use crate::regex::{GROUPS, Matcher, Pattern, PatternError, TooLong};
 use crate::search::{Literal, find_over_lines};
 use crate::text::Text;
@@ -71,7 +72,9 @@ impl Finder<'_> {
             && let Some(found) = self.next(part, at, end)?
         {
             if found.is_empty() && last == Some(found.start) {
-                at = found.start + part[found.start..].chars().next().map_or(1, char::len_utf8);
+                let rest = &part[found.start..];
+                let step = if rest.starts_with("\r\n") { 2 } else { rest.chars().next().map_or(1, char::len_utf8) };
+                at = found.start + step;
                 continue;
             }
             (at, last) = (found.end, Some(found.end));
@@ -185,12 +188,12 @@ impl Places {
 }
 
 /// Makes one edit of those that have at most `near` bytes between them.
-fn joined(text: &Text, edits: Vec<(Range<usize>, String)>, near: usize) -> Vec<(Range<usize>, String)> {
+fn joined(text: &Reader, edits: Vec<(Range<usize>, String)>, near: usize) -> Vec<(Range<usize>, String)> {
     let mut out: Vec<(Range<usize>, String)> = Vec::new();
     for (range, new) in edits {
         match out.last_mut() {
             Some((last, all)) if range.start - last.end <= near => {
-                all.push_str(&text.slice(last.end..range.start));
+                text.copy(last.end, range.start, all);
                 all.push_str(&new);
                 last.end = range.end;
             }
@@ -202,12 +205,13 @@ fn joined(text: &Text, edits: Vec<(Range<usize>, String)>, near: usize) -> Vec<(
 
 impl Document {
     /// Puts `with` in place of every match, everywhere or `inside` the selections, as one undo step. The selections
-    /// stay on their text.
+    /// stay on their text. The text may grow by `room` bytes at most.
     pub fn replace_matches(
         &mut self,
         search: Search,
         with: &str,
         inside: bool,
+        room: usize,
         now_ms: u64,
     ) -> Result<Vec<LineEdit>, ReplaceError> {
         let mut ranges = vec![EVERYTHING];
@@ -246,6 +250,7 @@ impl Document {
         let mut places = Places { old: old.collect(), new: Vec::new(), grown: 0, gone: 0 };
 
         let text = self.text();
+        let stored = Reader::new(text);
         let (mut edits, mut added, mut near): (Vec<(Range<usize>, String)>, _, _) = (Vec::new(), 0, NEAR);
         finder.all(text, &ranges, whole, |finder, part, start, found| {
             let range = start + found.start..start + found.end;
@@ -253,14 +258,14 @@ impl Document {
                 Some((last, new)) if range.start - last.end <= near => {
                     match last.end.checked_sub(start) {
                         Some(from) => new.push_str(&part[from..found.start]),
-                        None => new.push_str(&text.slice(last.end..range.start)),
+                        None => stored.copy(last.end, range.start, new),
                     }
                     last.end = range.end;
                 }
                 _ => {
                     while edits.len() >= MAX_EDITS {
                         near *= 4;
-                        edits = joined(text, std::mem::take(&mut edits), near);
+                        edits = joined(&stored, std::mem::take(&mut edits), near);
                     }
                     edits.push((range.clone(), String::new()));
                 }
@@ -280,7 +285,7 @@ impl Document {
             added += new.len() - before;
             added <= MAX_ADDED
         })?;
-        if added > MAX_ADDED {
+        if added > MAX_ADDED || places.grown > places.gone.saturating_add(room) {
             return Err(ReplaceError::TooLarge);
         }
         if edits.is_empty() {

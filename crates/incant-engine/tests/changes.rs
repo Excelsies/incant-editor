@@ -179,13 +179,14 @@ fn changes_conformance() {
             b[change[2]..change[2] + change[3]].iter().for_each(|&line| show(&mut got, '+', &new, line, &come));
             at = change[2] + change[3];
         }
+        assert_eq!(reply.byte(), 0, "byte order marks");
         reply.end();
         b[at..].iter().for_each(|&line| show(&mut got, ' ', &new, line, &[]));
         if got.trim_end_matches('\n') != want {
             wrong.push(format!("{title}\n{got}"));
         }
     }
-    assert_eq!(count, 15);
+    assert_eq!(count, 18);
     assert!(wrong.is_empty(), "{} of {count} are wrong\n\n{}", wrong.len(), wrong.join("\n"));
 }
 
@@ -197,9 +198,20 @@ fn a_host_can_ask_what_the_engine_does() {
     let mut reply = Reply(reply, 0);
     assert!(!reply.text().is_empty());
     let operations: Vec<u8> = (0..reply.number()).map(|_| reply.byte()).collect();
-    let languages: Vec<String> = (0..reply.number()).map(|_| reply.text()).collect();
+    let languages: Vec<(String, u8)> = (0..reply.number()).map(|_| (reply.text(), reply.byte())).collect();
     reply.end();
-    assert!(languages.iter().any(|name| name == "Rust"));
+    // Bit 0 is a formatter, bit 1 a comment to toggle; what is said holds.
+    let extensions =
+        [("Rust", "rs", 2), ("JSON", "json", 3), ("CSS", "css", 0), ("SCSS", "scss", 3), ("Markdown", "md", 0)];
+    for (name, extension, can) in extensions {
+        let said = languages.iter().find(|language| language.0 == name).unwrap().1;
+        host.open(1, &format!("a.{extension}"), "a");
+        let does = u8::from(host.error(22, 1, &[]) != format!("there is no formatter for {name}"));
+        assert_eq!(said & 1, does, "{name}");
+        assert_eq!(said >> 1, u8::from(host.ask(19, 1, &[2]).0 == 2), "{name}");
+        assert_eq!(said & 2, can & 2, "{name}");
+        host.ask(2, 1, &[]);
+    }
     // The list and what the engine takes are the same. A request without fields does nothing.
     for operation in 0..=255 {
         host.open(1, "a.txt", "a");
@@ -290,7 +302,7 @@ fn comparing_needs_two_open_documents() {
     assert_eq!(host.error(34, 2, &[&number(1)[..], &[0]].concat()), "no such document");
     assert_eq!(host.error(35, 1, &numbers(&[2, 0, 1, 0, 1])), "no such document");
     // A document is the same as itself, and lines that are not there have no words.
-    assert_eq!(host.ask(34, 1, &[&number(1)[..], &[0]].concat()), (13, numbers(&[0])));
+    assert_eq!(host.ask(34, 1, &[&number(1)[..], &[0]].concat()), (13, [&number(0)[..], &[0]].concat()));
     assert_eq!(
         host.ask(35, 1, &[numbers(&[1, 0, 9, 4_000_000_000, 4_000_000_000]), vec![0]].concat()),
         (14, numbers(&[0, 0]))
@@ -358,4 +370,22 @@ fn what_was_asked_before_the_input_closes_is_answered() {
     let mut rest = Vec::new();
     host.0.stdout.as_mut().unwrap().read_to_end(&mut rest).unwrap();
     assert_eq!((&rest[4..8], rest[8]), (&number(9)[..], 3));
+}
+
+#[test]
+fn a_file_that_changed_on_disk_is_taken_over() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", "a\nb");
+    host.ask(31, 1, &numbers(&[1, 1, 2, 3, 9]));
+    let (kind, reply) = host.ask(36, 1, &text("\u{FEFF}x\r\na\nb\n"));
+    assert_eq!((kind, reply[8]), (2, 0), "not modified");
+    let content = host.ask(13, 1, &[]).1;
+    assert_eq!(content[8..], *"\u{FEFF}x\r\na\nb\n".as_bytes());
+    let mut marks = Reply(host.ask(32, 1, &number(1)).1, 0);
+    assert_eq!(marks.marks(), [(1, 5, 6, 9, 0)]);
+    assert_eq!(host.error(36, 1, &[&number(1)[..], &[0xFF]].concat()), "not UTF-8 text (byte 0)");
+    // Only the byte order mark differs from another document with the same text.
+    host.open(2, "a.txt", "x\r\na\nb\n");
+    assert_eq!(host.ask(34, 1, &[&number(2)[..], &[0]].concat()), (13, [&number(0)[..], &[2]].concat()));
+    assert_eq!(host.ask(34, 2, &[&number(1)[..], &[0]].concat()), (13, [&number(0)[..], &[1]].concat()));
 }

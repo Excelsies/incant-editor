@@ -116,7 +116,7 @@ impl Highlighter {
         let mut line = String::new();
         let mut read = 0;
         while read < lines {
-            reader.next_into(&mut line);
+            reader.next_start(&mut line, LONG_LINE);
             line.truncate(line.floor_char_boundary(LONG_LINE));
             read += 1 + line.len() / ORDINARY_LINE;
             let next = self.lexer.skim(&line, self.states[self.known - 1]);

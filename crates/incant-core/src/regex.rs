@@ -44,7 +44,7 @@ enum Op {
     Match,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Item {
     Range(char, char),
     Digit(bool),
@@ -53,7 +53,10 @@ enum Item {
 }
 
 struct Set {
-    items: Vec<Item>,
+    // Ascending and apart.
+    ranges: Vec<(char, char)>,
+    // The others, each at most once.
+    classes: Vec<Item>,
     negated: bool,
     // The answers for ASCII.
     ascii: u128,
@@ -72,7 +75,22 @@ impl Item {
 
 impl Set {
     fn new(items: Vec<Item>, negated: bool, fold: bool) -> Self {
-        let mut set = Self { items, negated, ascii: 0 };
+        let mut ranges = Vec::new();
+        let mut classes = Vec::new();
+        for item in items {
+            match item {
+                Item::Range(from, to) => ranges.push((from, to)),
+                other if classes.contains(&other) => {}
+                other => classes.push(other),
+            }
+        }
+        ranges.sort_unstable();
+        ranges.dedup_by(|next, last| {
+            let joins = next.0 <= last.1;
+            last.1 = if joins { last.1.max(next.1) } else { last.1 };
+            joins
+        });
+        let mut set = Self { ranges, classes, negated, ascii: 0 };
         for byte in 0..128u8 {
             set.ascii |= u128::from(set.reads(char::from(byte), fold)) << byte;
         }
@@ -81,7 +99,10 @@ impl Set {
 
     /// No set holds a line break: a match goes on to the next line only where the pattern says `\n`.
     fn reads(&self, c: char, fold: bool) -> bool {
-        let any = |c: char| self.items.iter().any(|item| item.holds(c));
+        let any = |c: char| {
+            let next = self.ranges.partition_point(|range| range.1 < c);
+            self.ranges.get(next).is_some_and(|range| range.0 <= c) || self.classes.iter().any(|item| item.holds(c))
+        };
         let held = any(c) || (fold && (any(folded(c)) || single(c.to_uppercase()).is_some_and(any)));
         held != self.negated && !matches!(c, '\n' | '\r')
     }
@@ -597,7 +618,11 @@ impl<'p> Matcher<'p> {
                 }
                 if let Some(first) = &pattern.first {
                     match bytes[at..end].iter().position(|&b| first[b as usize]) {
-                        Some(skipped) => at += skipped,
+                        Some(skipped) => {
+                            at += skipped;
+                            // What was found out about the place before does not hold here.
+                            self.now.clear();
+                        }
                         None => break,
                     }
                 }
@@ -607,7 +632,9 @@ impl<'p> Matcher<'p> {
                 Some(_) => text[at..].chars().next(),
                 None => None,
             };
-            if !matched && pattern.first.as_ref().is_none_or(|first| at < end && first[bytes[at] as usize]) {
+            // A match never starts between the two characters of a line break.
+            let splits = at > from && bytes.get(at) == Some(&b'\n') && bytes[at - 1] == b'\r';
+            if !matched && !splits && pattern.first.as_ref().is_none_or(|first| at < end && first[bytes[at] as usize]) {
                 self.current.fill(NOWHERE);
                 self.follow(text, at, 0, false);
             }

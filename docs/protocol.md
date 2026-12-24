@@ -52,10 +52,11 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 33 read | list of first line and line count | lines |
 | 34 compare | the older document, options `u8` (bit 0: ignore blanks) | changes |
 | 35 changed words | the older document, first line and line count in it, first line and line count in the newer one, options `u8` as in compare | words |
+| 36 reload | content as a string | rows |
 
-`view` sets the lines that every later reply of rows holds, at most 2,000. `follow` answers with the declarations of
-the name at the position, or with its uses when it is a declaration itself or is declared elsewhere. After `save`, the host writes the
-content and sends `saved`; edits made meanwhile stay unsaved.
+`view` sets the lines that every later reply of rows holds, at most 2,000. `follow` answers with the declarations of the
+name at the position, or with its uses when it is a declaration itself or is declared elsewhere. After `save`, the host
+writes the content and sends `saved`; edits made meanwhile stay unsaved.
 
 `move` moves every head by `count` units, and the anchors with them unless it extends. By characters and without
 extending, a selection only becomes a cursor at the side it moves to. Backward to the line edge goes
@@ -65,13 +66,16 @@ plain cursor there; with `add` it keeps the other selections. A line break in th
 kinds. `find` marks nothing: a host selects the
 places it wants, and an insert then replaces them all in one undo step. `lines` acts on every line a selection
 touches; with plain cursors only, indent goes in at the cursors, up to the next stop. By characters and words, `move`
-goes at most 1,000 at once.
+goes at most 1,000 at once, and fewer with more than 100 cursors.
 
 When the engine fails on a document, every request for it gets an error but `close` and `rescue`; other documents are
-not affected. `rescue` answers with
-the text as it stands, which may miss part of the last edit: a host offers it as a copy and never writes it over the
-file. Its save number names no save. It also works on a document in good order: unlike `save` it does not end the undo step
-of the typing at hand, so it is what a host uses for copies kept in case of a crash.
+not affected. `rescue` answers with the text as it stands, which may miss part of the last edit: a host offers it as a
+copy and never writes it over the file. Its save number names no save. It also works on a document in good order: unlike
+`save` it does not end the undo step of the typing at hand, so it is what a host uses for copies kept in case of a
+crash.
+
+The engine may write a few lines about failures to its error output. They hold no text of a document, and nobody has to
+read them.
 
 A host reads replies while it sends: the engine takes no more requests while an answer waits to be read.
 
@@ -90,11 +94,11 @@ does not wait, and sends it the files whose bytes hold the name, a few at a time
 
 `type` does what a key does, and `insert` puts in text as it is, for pasting. The text of the Enter key is a line break.
 An opening bracket or quote brings its partner, except in comments and strings and before a word, another opening mark
-or a quote; an apostrophe after a letter stays single. Around a selection the two marks are put. Typing the closing
-mark steps over a partner that typing added, as long as the cursor has not left the pair, and `erase` of one character
-takes both marks of such a pair when it is empty. A line break after an opening bracket indents one step and puts the
-closing one on a line of its own, and one after a colon at the end of a line of Python or YAML indents as well; a closing bracket on a blank line takes the indentation of the line of its opening
-one. All of it is undone like other typing.
+or a quote; an apostrophe after a letter stays single. Around a selection the two marks are put. Typing the closing mark
+steps over a partner that typing added, as long as the cursor has not left the pair, and `erase` of one character takes
+both marks of such a pair when it is empty. A line break after an opening bracket indents one step and puts the closing
+one on a line of its own, and one after a colon at the end of a line of Python or YAML indents as well; a closing
+bracket on a blank line takes the indentation of the line of its opening one. All of it is undone like other typing.
 
 `replace` is one undo step, and the selections stay on their text. In the new text of a regular expression, `$1` to
 `$9` are its groups, `$0` is the match and `$$` a dollar.
@@ -118,27 +122,31 @@ operation that older engines lack.
 
 A mark ties something of the host's, such as a note, a finding or what changed since a commit, to a range of text. The
 layer keeps the marks of one purpose apart, and the id means what the host wants. `mark` replaces all marks of a layer,
-and an empty list removes them. Marks follow every edit, undo and redo: text put in at an edge stays outside, and a mark
-whose text was taken away stays as an empty one, also when that is undone. They are not saved. A document has at most
-100,000.
+and an empty list removes them. Marks follow every edit, undo and redo, also when lines move or a whole text is
+replaced: text put in at an edge stays outside, unless it takes the place of marked text. A mark whose text was taken
+away stays as an empty one, also when that is undone. They are not saved. A document has at most 100,000.
 
 `read` gives rows without changing the view, for anything a host shows beside an editor, and reads colors as far as it
 needs. It gives at most 2,000 lines, with every part counted as one at least.
 
-`compare` tells how the text of an older document became that of this one. Both are open documents, so both have
-colors, and either may be edited. Lines are compared with their breaks. `changed words` gives the ranges that differ in
-the lines of one change; with none on either side, the lines have so little in common that all of each is changed. A host
-asks for the changes in view only. For a file whose text changes on disk, a host sends `replace all`, which keeps the
-marks, and compares again. A comparison takes about as long as opening both texts, so while someone types a host waits
-for a pause.
+`compare` tells how the text of an older document became that of this one. Both are open documents, so both have colors,
+and either may be edited. Lines are compared with their breaks. `changed words` gives the ranges that differ in the
+lines of one change; a line that has little in common with its partner is one range. With no range on either side, that
+is so for all of them, and all of each is changed. A host asks for the changes in view only. A comparison takes about as
+long as opening both texts, so while someone types a host waits for a pause.
+
+When a file changed on disk and its document has no changes of its own, a host sends what the file holds now as
+`reload`. The document is then that file to the byte, line breaks and byte order mark with it, and counts as saved.
+Marks and selections stay on their text, and it can be undone. `replace all` is for the output of a formatter: it keeps
+the document's own line breaks, so the text may differ from what was sent.
 
 ### Regular expressions
 
-`.`, `[a-z]`, `[^a-z]`, `\d`, `\w`, `\s` and their capitals; `(...)`, `(?:...)` and `|`; `*`, `+`, `?`, `{2}`, `{2,}` and
-`{2,5}`, each with `?` behind it for as few as possible; `^` and `$` for the edges of a line; `\b` and `\B`; `\n`, `\r`,
-`\t`, `\f`, `\v`, `\xHH`, `\uHHHH` and `\x{H}`. A backslash makes any mark plain. Only `\n` matches a line break, of either
-kind. The first alternative that matches wins. A pattern that is wrong gets the error
-`the pattern is wrong at byte N: ` and the reason.
+`.`, `[a-z]`, `[^a-z]`, `\d`, `\w`, `\s` and their capitals; `(...)`, `(?:...)` and `|`; `*`, `+`, `?`, `{2}`, `{2,}`
+and `{2,5}`, each with `?` behind it for as few as possible; `^` and `$` for the edges of a line; `\b` and `\B`; `\n`,
+`\r`, `\t`, `\f`, `\v`, `\xHH`, `\uHHHH` and `\x{H}`. A backslash makes any mark plain. Only `\n` matches a line break,
+of either kind. The first alternative that matches wins. A pattern that is wrong gets the error `the pattern is wrong at
+byte N: ` and the reason.
 
 ## Replies
 
@@ -157,10 +165,10 @@ a guess are sent again once they are known.
 | 7 blocks | list of blocks, list of targets |
 | 8 bracket | what `u8` (0 no bracket, 1 a pair, 2 no partner, 3 partner not within reach), position, partner |
 | 9 folds | list of folds |
-| 10 hello | version, list of operations, each `u8`, list of language names |
+| 10 hello | version, list of operations, each `u8`, list of languages: name, abilities `u8` (bit 0: `format`, bit 1: comments to toggle) |
 | 11 marks | list of marks |
 | 12 lines | line count, list of parts: first line, list of rows, list of marks |
-| 13 changes | list of changes |
+| 13 changes | list of changes, byte order marks `u8` (bit 0: the older file starts with one, bit 1: the newer one does) |
 | 14 words | list of start and end in the older document, the same in the newer one |
 
 The caret is the head of the selection that moved last; its line and its column in bytes let a host scroll to it when
@@ -172,8 +180,8 @@ hides the lines after the first through the last. A closing bracket or tag stays
 start on one line, and one that starts inside another ends in it.
 
 A row is its position, its text, a `u8` (bit 0: colors are known, bit 1: the text was cut at 20,000 bytes), and a list
-of tokens: start, end, kind `u8`, in bytes from the row's start. What no token covers is plain text. A place is start, end, line, depth, kind `u8`, and the
-line's text.
+of tokens: start, end, kind `u8`, in bytes from the row's start. What no token covers is plain text. A place is start,
+end, line, depth, kind `u8`, and the line's text.
 
 After the rows of a document that has marks comes the list of the marks that touch them. A mark is its layer, start, end
 and id, and a `u8` that is 1 when text inside it changed since `mark`.

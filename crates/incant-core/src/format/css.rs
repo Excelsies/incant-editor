@@ -277,6 +277,16 @@ fn word(layout: &mut Layout, at: usize, slashes: bool) -> Result<usize, Fault> {
         match byte {
             b'#' | b'@' if next == b'{' => end = code(layout, end + 1)?,
             b'\\' if matches!(next, b'\n' | b'\r') => return fault(end, "a \\ before a line break"),
+            b'\\' if next.is_ascii_hexdigit() => {
+                let digits = (1..=6).take_while(|&i| layout.source.byte(end + i).is_ascii_hexdigit()).count();
+                end += 1 + digits;
+                // One blank ends the number and is part of it.
+                match layout.source.byte(end) {
+                    b' ' | b'\t' => end += 1,
+                    b'\n' | b'\r' => return fault(end, "an escaped character ends with a line break"),
+                    _ => {}
+                }
+            }
             // An escaped blank belongs to the word.
             b'\\' if next != 0 => end += 2,
             b'/' if next == b'*' || (slashes && next == b'/') => break,

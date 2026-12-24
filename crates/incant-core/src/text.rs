@@ -208,7 +208,8 @@ impl Text {
     pub fn line_of(&self, offset: usize) -> usize {
         let (chunk, local) = self.locate(offset);
         let before: usize = self.sizes[..chunk].iter().map(|s| s.breaks).sum();
-        before + count_breaks(&self.chunks[chunk][..local])
+        // By bytes, so that an offset inside a character has a line too.
+        before + self.chunks[chunk].as_bytes()[..local].iter().filter(|&&b| b == b'\n').count()
     }
 
     /// The offset where the text of `line` ends, before its line break.
@@ -258,14 +259,24 @@ impl Lines<'_> {
 
     /// Puts the next line, without its line break, in `out`; false when there is none.
     pub fn next_into(&mut self, out: &mut String) -> bool {
+        self.next_start(out, usize::MAX)
+    }
+
+    /// Like [`Self::next_into`], but once `out` holds more than `enough` bytes the rest of the line is passed over.
+    pub fn next_start(&mut self, out: &mut String, enough: usize) -> bool {
         out.clear();
         if self.done {
             return false;
         }
         loop {
             let rest = &self.text.chunks[self.chunk][self.local..];
-            if let Some(at) = rest.find('\n') {
-                out.push_str(&rest[..at]);
+            let takes = out.len() <= enough;
+            if self.text.sizes[self.chunk].breaks > 0
+                && let Some(at) = rest.find('\n')
+            {
+                if takes {
+                    out.push_str(&rest[..at]);
+                }
                 self.local += at + 1;
                 self.offset += at + 1;
                 if out.ends_with('\r') {
@@ -273,7 +284,9 @@ impl Lines<'_> {
                 }
                 return true;
             }
-            out.push_str(rest);
+            if takes {
+                out.push_str(rest);
+            }
             self.offset += rest.len();
             if self.chunk + 1 == self.text.chunks.len() {
                 self.done = true;

@@ -43,8 +43,8 @@ one pass with the colors, without keeping either.
 ## Syntax
 
 A `Language` is a table: comments, quotes, words and a few switches. One lexer reads all code. `documents.rs` reads
-markup, Markdown, YAML, style details and diffs with the same states, and hands the code inside them to the lexer of
-its language. The state at a line's start says which comments, strings and code inside strings are open, at most six deep.
+markup, Markdown, YAML, style details and diffs with the same states, and hands the code inside them to the lexer of its
+language. The state at a line's start says which comments, strings and code inside strings are open, at most six deep.
 
 `Highlighter` keeps that state for every line. After an edit it reads on from the changed line and stops at the first
 line that starts as it did before. `advance` takes a number of lines, so a frontend spreads a large file over several
@@ -101,6 +101,22 @@ again on request is kept: an outline is read anew each time, and takes about fiv
 Opening takes twice the file for a moment, as the request holds it too. The blocks of a screen of Markdown take about
 100 KiB while they are read, and those of a whole document two to seven times the file, the reply included.
 
+## Comparing and marks
+
+`changes.rs` compares two texts by lines with the method of `version.rs`, which finds the fewest changes. When more than
+2,000 lines differ, the texts are first matched at the lines each of them holds once. Lines are compared by a number for
+each and then read, so a line said to be the same is the same. Lines only added or removed are shown where they read
+best: starting with the line indented least, after a blank one if there is one.
+
+`marks.rs` moves the ranges of hosts along with each edit. An edit that puts in much of what it takes away, as moving
+lines or a formatter does, is compared word by word first when marks depend on it, and a mark on a line that is
+somewhere else as it was goes there. Selections follow a reloaded file in the same way.
+
+## Slow requests
+
+An outline and what needs one are read in slices of about 500 lines between other requests, after the colors of what is
+on the screen. Everything else is answered at once.
+
 ## Markdown
 
 `markdown/` reads a Markdown document into a flat list of blocks for a rendered view, on request only.
@@ -118,15 +134,15 @@ about 1 MiB at its limits, plus a copy of the file when it matches line breaks. 
 first match to its last twice in undo when matches are close to each other.
 
 Formatting needs no copy of the file. It takes 12 bytes and the blanks for each place that changes, which stay as the
-undo step: nothing for a formatted file, a third of its size to all of it when most lines change. `replace all` holds the
-request and 16 bytes per line while it compares, and keeps the blanks or lines that differ. As the last undo step is
+undo step: nothing for a formatted file, a third of its size to all of it when most lines change. `replace all` holds
+the request and 16 bytes per line while it compares, and keeps the blanks or lines that differ. As the last undo step is
 always kept, replacing a large file by an unrelated one keeps both until the next edit.
 
 ## Conformance
 
-`conformance/` holds the expected colors, declarations, Markdown blocks and results of edits as text, apart from the tests that read them. The tests of
-`incant-engine` talk to the program named by `INCANT_ENGINE` when it is set. Together they are what another
-implementation of the engine has to pass.
+`conformance/` holds the expected colors, declarations, Markdown blocks and results of edits as text, apart from the
+tests that read them. The tests of `incant-engine` talk to the program named by `INCANT_ENGINE` when it is set. Together
+they are what another implementation of the engine has to pass.
 
 ## Limits
 
@@ -148,15 +164,15 @@ implementation of the engine has to pass.
 - The rendered view of Markdown differs from CommonMark and GitHub in these ways: footnotes, alerts, math and emoji
   names stay text, titles of links are left out, and Markdown inside HTML blocks is not read. Of the named characters,
   those of HTML 4 and some punctuation are known.
-- In the rendered view, quotes and items are at most 32 deep, a paragraph over 4 MiB is plain text, code in Markdown
-  has no colors, and other code has them in the first 4,000 bytes of a line.
-- A change anywhere in a Markdown document means going through its lines again from the start, and a long table or
-  block of code is sent whole when any line of it is asked for.
+- In the rendered view, quotes and items are at most 32 deep, a paragraph over 4 MiB is plain text, code in Markdown has
+  no colors, and other code has them in the first 4,000 bytes of a line.
+- A change anywhere in a Markdown document means going through its lines again from the start, and a long table or block
+  of code is sent whole when any line of it is asked for.
 - Here-documents in shells and PHP are read as code, and `$'...'` ignores escaped quotes. Nix `''$` and `'''` are read
   as quotes.
 - JSX text is read as code.
-- Formatting checks brackets, quotes and tags, not all of a language: an unknown property or a repeated attribute passes.
-  JSON5's own syntax and JSON Lines are refused, as are XML files with several outermost elements.
+- Formatting checks brackets, quotes and tags, not all of a language: an unknown property or a repeated attribute
+  passes. JSON5's own syntax and JSON Lines are refused, as are XML files with several outermost elements.
 - Formatting does not join lines, wrap long ones or line up values, and leaves HTML alone.
 - XML elements that hold only elements are laid out even if a document type declares their blanks to matter.
 - Sigil words that are special in one place only, such as `send` and `body`, are colored as names.

@@ -248,7 +248,8 @@ fn undo_takes_back_every_keystroke_and_replacement() {
                     let pattern = random.pick(&["a|b", "^", "$", r"\(", "(a)(b)?", r"\n"]);
                     let search = Search { pattern, match_case: false, whole_words: false, regex: true };
                     let inside = random.below(2) == 0 && doc.selections().iter().any(|s| !s.is_empty());
-                    doc.replace_matches(search, random.pick(&["", "a", "$1b", "x\ny"]), inside, now).unwrap()
+                    doc.replace_matches(search, random.pick(&["", "a", "$1b", "x\ny"]), inside, usize::MAX, now)
+                        .unwrap()
                 }
                 _ => doc.type_text(random.pick(&keys), &highlighter, now),
             };
@@ -404,7 +405,7 @@ fn many_replacements_come_out_as_in_a_plain_string() {
         let at = source.len() / 2 / (gap + 5) * (gap + 5);
         doc.select(&[Selection { anchor: at, head: at + 4 }]);
         let search = Search { pattern: "w(or)d", match_case: true, whole_words: false, regex: true };
-        let edits = doc.replace_matches(search, "$1$1\n!", false, 0).unwrap();
+        let edits = doc.replace_matches(search, "$1$1\n!", false, usize::MAX, 0).unwrap();
         assert!(edits.len() <= 2000, "{} edits", edits.len());
         assert!(written(&doc) == source.replace("word", "oror\n!"), "{gap} apart");
         let before = at / (gap + 5) * 2;
@@ -439,7 +440,7 @@ fn hostile_input_is_survived() {
     assert!(Pattern::new(&format!("[{}]", "a".repeat(20_000)), false, false).is_err());
     let mut doc = Document::open("a".repeat(100_000).as_bytes()).unwrap();
     let search = Search { pattern: "a", match_case: true, whole_words: false, regex: true };
-    assert_eq!(doc.replace_matches(search, &"b".repeat(1000), false, 0), Err(ReplaceError::TooLarge));
+    assert_eq!(doc.replace_matches(search, &"b".repeat(1000), false, usize::MAX, 0), Err(ReplaceError::TooLarge));
     assert!(!doc.is_modified());
     let slow = Pattern::new("(a*)*b", false, false).unwrap();
     let text = "a".repeat(20_000);
@@ -457,7 +458,7 @@ fn replacing_text_over_lines_takes_what_finding_it_shows() {
         let mut doc = Document::open(text.as_bytes()).unwrap();
         doc.select(&[Selection { anchor: 9, head: text.len() }]);
         let search = Search { pattern: "one\ntwo", match_case: case, whole_words: whole, regex: false };
-        doc.replace_matches(search, "x", inside, 0).unwrap();
+        doc.replace_matches(search, "x", inside, usize::MAX, 0).unwrap();
         let mut wanted = text.to_owned();
         for range in found.into_iter().rev().filter(|range| !inside || range.start >= 9) {
             wanted.replace_range(range, "x");
@@ -465,5 +466,139 @@ fn replacing_text_over_lines_takes_what_finding_it_shows() {
         assert_eq!(doc.text().to_string(), wanted, "{case} {whole} {inside}");
         doc.undo();
         assert_eq!(doc.text().to_string(), text);
+    }
+}
+
+/// Where `pattern` stands by trying every place, a line break in it being of either kind.
+fn find_simply(text: &str, pattern: &str, match_case: bool, whole: bool) -> Vec<std::ops::Range<usize>> {
+    let lower = |c: char| if match_case { vec![c] } else { c.to_lowercase().collect::<Vec<_>>() };
+    let wanted: Vec<char> = pattern.replace("\r\n", "\n").chars().flat_map(lower).collect();
+    let is_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let mut found: Vec<std::ops::Range<usize>> = Vec::new();
+    for (start, _) in text.char_indices() {
+        let inside = text[..start].ends_with('\r') && text[start..].starts_with('\n');
+        if inside || found.last().is_some_and(|last| last.end > start) {
+            continue;
+        }
+        let (mut at, mut fits) = (start, 0);
+        while fits < wanted.len() {
+            let rest = &text[at..];
+            if wanted[fits] == '\n' && rest.starts_with("\r\n") {
+                (at, fits) = (at + 2, fits + 1);
+                continue;
+            }
+            let Some(c) = rest.chars().next() else { break };
+            let own = lower(c);
+            if !wanted[fits..].starts_with(&own) {
+                break;
+            }
+            (at, fits) = (at + c.len_utf8(), fits + own.len());
+        }
+        let word = !is_word(text[..start].chars().next_back()) && !is_word(text[at..].chars().next());
+        if fits == wanted.len() && (!whole || word) {
+            found.push(start..at);
+        }
+    }
+    found
+}
+
+#[test]
+fn finding_agrees_with_trying_every_place() {
+    let mut random = Random(0x0DDB_1A5E_5BAD_5EED);
+    let (mut long, mut over_lines) = (0, 0);
+    for round in 0..40_000 {
+        let few = ["a", "a", "a", "A", "b", "\n", "\r\n", " ", "é", "É", "İ"];
+        let kinds = 2 + random.below(few.len() - 1);
+        let length = if round % 4 == 0 { 300 } else { 30 };
+        let text: String = (0..random.below(length)).map(|_| few[random.below(kinds)]).collect();
+        if text.is_empty() {
+            continue;
+        }
+        // Mostly a piece of the text itself, so that much of it fits in many places.
+        let place = |at: usize| (0..=at).rev().find(|&i| text.is_char_boundary(i)).unwrap();
+        let (from, to) = (place(random.below(text.len())), place(random.below(text.len() + 1)));
+        let mut pattern = text[from.min(to)..from.max(to)].to_owned();
+        if random.below(4) == 0 {
+            pattern = pattern.to_uppercase();
+        }
+        if pattern.is_empty() || pattern.starts_with('\n') || pattern.ends_with('\r') || pattern.contains("\r\r") {
+            continue;
+        }
+        let (case, whole) = (random.below(2) == 0, random.below(2) == 0);
+        let expected = find_simply(&text, &pattern, case, whole);
+        assert_eq!(
+            find(&Text::new(&text), &pattern, case, whole, usize::MAX),
+            expected,
+            "{text:?} {pattern:?} {case} {whole}"
+        );
+        long += usize::from(pattern.len() > 40 && !pattern.contains('\n') && !expected.is_empty());
+        over_lines += usize::from(pattern.matches('\n').count() > 3 && !expected.is_empty());
+    }
+    assert!(long > 50 && over_lines > 200, "{long} {over_lines}");
+}
+
+#[test]
+fn finding_what_repeats_itself_does_not_take_long() {
+    let quick = |text: &str, pattern: &str, case: bool, whole: bool, count: usize| {
+        let (text, start) = (Text::new(text), std::time::Instant::now());
+        assert_eq!(find(&text, pattern, case, whole, usize::MAX).len(), count);
+        assert!(start.elapsed().as_millis() < 1500, "{:?}", start.elapsed());
+    };
+    let lines = "equal\n".repeat(200_000);
+    quick(&lines, &lines[..6 * 20_000], true, false, 10);
+    quick(&lines, &(lines[..6 * 20_000].to_owned() + "x"), false, false, 0);
+    let letters = "a".repeat(1_000_000);
+    quick(&letters, &"A".repeat(5000), false, false, 200);
+    quick(&letters, &"a".repeat(5000), true, true, 0);
+}
+
+#[test]
+fn a_set_of_many_characters_does_not_take_long() {
+    let set: String = (0..3200).filter_map(|i| char::from_u32(0x4E00 + i * 2)).collect();
+    let text = Text::new(&"丁".repeat(200_000));
+    let start = std::time::Instant::now();
+    let search = Search { pattern: &format!("[{set}]{{10}}x"), match_case: true, whole_words: false, regex: true };
+    drop(find_pattern(&text, search, usize::MAX));
+    assert!(start.elapsed().as_millis() < 1500, "{:?}", start.elapsed());
+}
+
+#[test]
+fn many_matches_on_short_lines_do_not_take_long() {
+    let mut doc = Document::open("a\n".repeat(3_000_000).as_bytes()).unwrap();
+    let start = std::time::Instant::now();
+    let search = Search { pattern: "a", match_case: true, whole_words: false, regex: false };
+    doc.replace_matches(search, "b", false, usize::MAX, 0).unwrap();
+    assert_eq!(doc.text().to_string(), "b\n".repeat(3_000_000));
+    assert!(start.elapsed().as_millis() < 2500, "{:?}", start.elapsed());
+}
+
+#[test]
+fn replacing_keeps_to_the_room_there_is() {
+    let search = Search { pattern: "a", match_case: true, whole_words: false, regex: false };
+    let mut doc = Document::open(b"aaa").unwrap();
+    assert_eq!(doc.replace_matches(search, "bb", false, 2, 0), Err(ReplaceError::TooLarge));
+    assert_eq!(doc.text().to_string(), "aaa");
+    assert!(doc.replace_matches(search, "bb", false, 3, 0).is_ok());
+}
+
+#[test]
+fn brackets_are_found_past_blocks_of_letters_of_several_bytes() {
+    for comment in ["文字很多的一行注释", "déjà vu à l'été", "🙂🙃 ok"] {
+        for lines in 1..130 {
+            let body = format!("    // {comment}\n    call({lines});\n").repeat(lines);
+            let content = format!("function a() {{\n{body}}}\n");
+            let doc = Document::open(content.as_bytes()).unwrap();
+            let mut highlighter = Highlighter::new(for_file("a.js"), doc.text());
+            highlighter.advance(doc.text(), usize::MAX);
+            let last = content.len() - 2;
+            assert_eq!(bracket_at(doc.text(), &highlighter, last), Some((last, Partner::At(13))), "{lines} {comment}");
+        }
+    }
+    // A position inside a character counts as the one before it.
+    let text = Text::new("éé(x)");
+    let mut highlighter = Highlighter::new(for_file("a.js"), &text);
+    highlighter.advance(&text, usize::MAX);
+    for at in 0..=text.len() {
+        assert_eq!(bracket_at(&text, &highlighter, at).is_some(), at >= 4, "{at}");
     }
 }

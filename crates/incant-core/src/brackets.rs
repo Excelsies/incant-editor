@@ -63,6 +63,7 @@ fn brackets(line: &str, tokens: &[Token], out: &mut Vec<(usize, u8)>) {
 
 /// The bracket at `at`, else the one just before it, and its partner.
 pub fn bracket_at(text: &Text, highlighter: &Highlighter, at: usize) -> Option<(usize, Partner)> {
+    let at = text.clamp(at);
     let near = text.slice(text.clamp(at.saturating_sub(1))..text.clamp((at + 1).min(text.len())));
     if !near.bytes().any(is_bracket) {
         return None;

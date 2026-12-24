@@ -481,6 +481,13 @@ a {
     @include b($c, $d,)
 }
 
+=== a.css the blank that ends an escaped number stays beside one that means something
+.\31  a,.\31 0 b,.x\000031 c>d{color:red}
+---
+.\31  a, .\31 0 b, .x\000031 c > d {
+    color: red
+}
+
 === a.css two slashes are no comment in CSS
 a{b:c//d;e:f}
 ---

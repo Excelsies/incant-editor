@@ -7,9 +7,20 @@ mod wire;
 use session::Session;
 use std::io::{self, BufReader, Write};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{TryRecvError, sync_channel};
 
 fn main() -> ExitCode {
+    // The usual message may hold text of a document, and a host that does not read this output would stop the engine
+    // once it is full. A failure is told in the reply; this says where it was, for the first ones.
+    static TOLD: AtomicUsize = AtomicUsize::new(0);
+    std::panic::set_hook(Box::new(|failure| {
+        if let Some(place) = failure.location()
+            && TOLD.fetch_add(1, Relaxed) < 20
+        {
+            eprintln!("incant-engine: failed at {}:{}", place.file(), place.line());
+        }
+    }));
     match serve() {
         Ok(()) => ExitCode::SUCCESS,
         // The host closed its end; there is nobody to tell.

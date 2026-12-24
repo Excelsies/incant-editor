@@ -199,3 +199,56 @@ größe = "vor"; // 你们好
 ---
 -größe = "⟦für⟧"; // ⟦你好⟧
 +größe = "⟦vor⟧"; // ⟦你们好⟧
+
+=== one of two lines is another one altogether
+total = price * count
+log(total)
+---
+total = price * amount
+send_mail(user, "x")
+---
+-total = price * ⟦count⟧
+-⟦log(total)⟧
++total = price * ⟦amount⟧
++⟦send_mail(user, "x")⟧
+
+=== two changed words with a blank between them read as one
+call(first, second, one two);
+---
+call(first, second, six ten);
+---
+-call(first, second, ⟦one two⟧);
++call(first, second, ⟦six ten⟧);
+
+=== a new function that starts and ends as the one after it
+/** Says it. */
+void a() {
+}
+
+/** Says it. */
+void c() {
+}
+---
+/** Says it. */
+void a() {
+}
+
+/** Says it. */
+void b() {
+}
+
+/** Says it. */
+void c() {
+}
+---
+ /** Says it. */
+ void a() {
+ }
+ 
++/** Says it. */
++void b() {
++}
++
+ /** Says it. */
+ void c() {
+ }

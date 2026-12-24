@@ -5,6 +5,8 @@ use crate::document::{Around, Document, Selection, Unit, class};
 
 /// Moving by characters and words goes no further than this at once.
 const MAX_STEPS: usize = 1000;
+/// The same for all cursors together, though each goes one step at least.
+const MAX_ALL_STEPS: usize = 100_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {
@@ -53,6 +55,7 @@ impl Document {
         let (mut columns, mut around) = (Vec::new(), Around::default());
         let known = self.goals.selections == self.selections();
         let mut moved = Vec::with_capacity(self.selections().len());
+        let steps = count.min(MAX_STEPS).min((MAX_ALL_STEPS / self.selections().len()).max(1));
         for (i, s) in self.selections().iter().enumerate() {
             let head = match motion {
                 // The arrow keys leave a selection at the side they point to.
@@ -63,8 +66,8 @@ impl Document {
                         s.range().start
                     }
                 }
-                Motion::Character => self.steps(&mut around, s.head, forward, Unit::Character, count.min(MAX_STEPS)),
-                Motion::Word => self.steps(&mut around, s.head, forward, Unit::Word, count.min(MAX_STEPS)),
+                Motion::Character => self.steps(&mut around, s.head, forward, Unit::Character, steps),
+                Motion::Word => self.steps(&mut around, s.head, forward, Unit::Word, steps),
                 Motion::LineEdge => self.line_edge(s.head, forward),
                 Motion::Line => {
                     let line = self.text().line_of(s.head);

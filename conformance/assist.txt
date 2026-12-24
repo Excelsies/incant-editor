@@ -973,6 +973,35 @@ abc
 ---
 matches 0-0 1-2 3-3
 
+=== a.txt a pattern whose start may be left out, before a word
+: find 4 -?\b\d+
+a - 5
+---
+matches 4-5
+
+=== a.txt a pattern with a mark that may be left out, twice
+: find 4 \$?\b\d+
+cost $ 5 and 6
+---
+matches 7-8 13-14
+
+=== a.txt a set does not hold a carriage return
+: find 4 [^a]+
+ab␍
+cd
+---
+matches 1-2 4-6
+
+=== a.txt nothing goes between the two characters of a line break
+: replace 4 0 ,?$¦\n\n => ;
+a,␍
+b,␍
+|
+---
+a;␍
+b;␍
+;|
+
 === a.txt an empty pattern matches nothing
 : find 4 
 abc

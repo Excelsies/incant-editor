@@ -1,5 +1,6 @@
 //! What differs between two texts, for a view of the changes: whole lines first, then the words in them.
 
+use crate::marks::Moved;
 use crate::reader::Reader;
 use crate::text::Text;
 use crate::version::{Block, Search, compare};
@@ -223,7 +224,7 @@ fn verified(old: &Text, new: &Text, blocks: &[Block], end: (usize, usize), ignor
 }
 
 /// Lines only added or only removed can often be taken one line earlier or later with the same result. Each such block
-/// goes where it starts with the line that is indented least, and with the last of those.
+/// goes where it starts with the line that is indented least, best after a blank one, and with the last of those.
 fn slide(old: &Text, new: &Text, blocks: &mut [Block], end: (usize, usize), ignore_blanks: bool) {
     let mut readers = [(Reader::new(old), Reader::new(old)), (Reader::new(new), Reader::new(new))];
     for i in 0..blocks.len() {
@@ -254,10 +255,17 @@ fn slide(old: &Text, new: &Text, blocks: &mut [Block], end: (usize, usize), igno
         if up + down == 0 {
             continue;
         }
-        let best = (own.0 - up..=own.0 + down).rev().min_by_key(|&start| indentation(text, start)).unwrap_or(own.0);
+        let best = (own.0 - up..=own.0 + down)
+            .rev()
+            .min_by_key(|&start| (indentation(text, start), !after_blank(text, start)))
+            .unwrap_or(own.0);
         let moved = |at: usize| at + best - own.0;
         blocks[i] = Block { a: (moved(a.0), moved(a.1)), b: (moved(b.0), moved(b.1)) };
     }
+}
+
+fn after_blank(text: &Text, line: usize) -> bool {
+    line == 0 || indentation(text, line - 1) == usize::MAX
 }
 
 /// Columns of blanks before a line's text; a blank line is worse to start with than any other.
@@ -274,7 +282,7 @@ fn indentation(text: &Text, line: usize) -> usize {
 }
 
 /// Where some lines are in their text, the break of the last one with them.
-fn bytes_of(text: &Text, lines: (usize, usize)) -> Range<usize> {
+pub(crate) fn bytes_of(text: &Text, lines: (usize, usize)) -> Range<usize> {
     let start = |line: usize| if line < text.line_count() { text.line_start(line) } else { text.len() };
     start(lines.0)..start(lines.1)
 }
@@ -303,8 +311,12 @@ fn kind(old: &Text, new: &Text, block: &Block) -> ChangeKind {
     }
 }
 
+/// Ranges of the old text, each with the one of the new text that took its place. Either may be empty.
+type Pairs = Vec<(Range<usize>, Range<usize>)>;
+
 /// The parts of the text that differ within a change, for both texts. As many lines on both sides are compared one by
-/// one. Lines that have little in common give nothing: all of them changed.
+/// one, and one that has little in common with its partner is given whole. When that is so for all of them, or the
+/// change is large, there is nothing: all of the lines changed.
 pub fn changed_words(
     old: &Text,
     new: &Text,
@@ -319,13 +331,51 @@ pub fn changed_words(
     if bytes_of(old, a).len() > MAX_WORDS_TEXT || bytes_of(new, b).len() > MAX_WORDS_TEXT {
         return found;
     }
+    let mut pairs = Vec::new();
+    let mut alike = false;
     if a.1 - a.0 == b.1 - b.0 {
         for (i, j) in (a.0..a.1).zip(b.0..b.1) {
             let (i, j) = (old.line_start(i)..old.line_end(i), new.line_start(j)..new.line_end(j));
-            words_between(old, i, new, j, ignore_blanks, &mut found);
+            match words_between(old, i.clone(), new, j.clone(), ignore_blanks, false) {
+                Some(words) => {
+                    alike = true;
+                    pairs.extend(words);
+                }
+                None => pairs.push((without_blanks(old, i), without_blanks(new, j))),
+            }
         }
-    } else {
-        words_between(old, bytes_of(old, a), new, bytes_of(new, b), ignore_blanks, &mut found);
+    } else if let Some(words) = words_between(old, bytes_of(old, a), new, bytes_of(new, b), ignore_blanks, false) {
+        alike = true;
+        pairs = words;
+    }
+    if alike {
+        for (was, is) in pairs {
+            found.0.extend(Some(was).filter(|range| !range.is_empty()));
+            found.1.extend(Some(is).filter(|range| !range.is_empty()));
+        }
+    }
+    found
+}
+
+/// A range of a line without the blanks at its edges.
+fn without_blanks(text: &Text, range: Range<usize>) -> Range<usize> {
+    let line = text.slice(range.clone());
+    let start = range.start + line.len() - line.trim_start().len();
+    start..start + line.trim().len()
+}
+
+/// What became of `old` when `new` took its place, in as small pieces as can be told, for whatever is tied to its text.
+pub(crate) fn pieces(old: &str, new: &str) -> Vec<Moved> {
+    let (old, new) = (Text::new(old), Text::new(new));
+    let mut found = Vec::new();
+    for change in changes(&old, &new, false) {
+        let (a, b) = ((change.old.start, change.old.end), (change.new.start, change.new.end));
+        let (a_all, b_all) = (bytes_of(&old, a), bytes_of(&new, b));
+        let small = a_all.len() <= MAX_WORDS_TEXT && b_all.len() <= MAX_WORDS_TEXT;
+        let words = if small { words_between(&old, a_all.clone(), &new, b_all.clone(), false, true) } else { None };
+        for (was, is) in words.unwrap_or_else(|| vec![(a_all, b_all)]) {
+            found.push(Moved { at: was.start, removed: was.len(), inserted: is.len() });
+        }
     }
     found
 }
@@ -368,41 +418,41 @@ fn words(text: &str, from: usize, ignore_blanks: bool) -> Words {
     found
 }
 
+/// The words that differ between two ranges; nothing when they have too little in common, unless `any` will do.
 fn words_between(
     old: &Text,
     a_range: Range<usize>,
     new: &Text,
     b_range: Range<usize>,
     ignore_blanks: bool,
-    found: &mut (Vec<Range<usize>>, Vec<Range<usize>>),
-) {
+    any: bool,
+) -> Option<Pairs> {
     let a = words(&old.slice(a_range.clone()), a_range.start, ignore_blanks);
     let b = words(&new.slice(b_range.clone()), b_range.start, ignore_blanks);
-    let Some(blocks) = compare(&mut Search::default(), &a.hashes, &b.hashes) else { return };
+    let blocks = compare(&mut Search::default(), &a.hashes, &b.hashes)?;
     let changed: usize = blocks.iter().map(|block| a.solid[block.a.1] - a.solid[block.a.0]).sum();
     let (all, other) = (a.solid[a.hashes.len()], b.solid[b.hashes.len()]);
     // Words and marks in common by chance would only be noise.
-    if (all - changed) * 2 < all.max(other) {
-        return;
+    if !any && (all - changed) * 2 < all.max(other) {
+        return None;
     }
     let mut joined: Vec<Block> = Vec::new();
     for block in blocks {
         match joined.last_mut() {
             // Only blanks between two changes read as one.
-            Some(last) if a.solid[last.a.1] == a.solid[block.a.0] && b.solid[last.b.1] == b.solid[block.b.0] => {
+            Some(last)
+                if !any && a.solid[last.a.1] == a.solid[block.a.0] && b.solid[last.b.1] == b.solid[block.b.0] =>
+            {
                 (last.a.1, last.b.1) = (block.a.1, block.b.1);
             }
             _ => joined.push(block),
         }
     }
-    for block in joined {
-        if block.a.0 < block.a.1 {
-            found.0.push(a.spans[block.a.0].start..a.spans[block.a.1 - 1].end);
-        }
-        if block.b.0 < block.b.1 {
-            found.1.push(b.spans[block.b.0].start..b.spans[block.b.1 - 1].end);
-        }
-    }
+    let range = |words: &Words, block: (usize, usize), end: usize| {
+        let start = words.spans.get(block.0).map_or(end, |span| span.start);
+        if block.0 < block.1 { start..words.spans[block.1 - 1].end } else { start..start }
+    };
+    Some(joined.iter().map(|block| (range(&a, block.a, a_range.end), range(&b, block.b, b_range.end))).collect())
 }
 
 #[cfg(test)]

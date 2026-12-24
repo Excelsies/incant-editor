@@ -428,8 +428,9 @@ fn a_document_the_engine_failed_on_is_never_saved_but_can_be_rescued() {
     let own = env!("CARGO_BIN_EXE_incant-engine").to_owned();
     let mut command = Command::new(own);
     let child = command.env("INCANT_FAULT", "1").stdin(Stdio::piped()).stdout(Stdio::piped());
-    let mut child = child.stderr(Stdio::null()).spawn().unwrap();
+    let mut child = child.stderr(Stdio::piped()).spawn().unwrap();
     let (input, output) = (child.stdin.take(), child.stdout.take().unwrap());
+    let mut told = child.stderr.take().unwrap();
     let mut host = Host { child, input, output };
     host.open(1, "a.txt", "one");
     host.open(2, "b.txt", "two");
@@ -442,6 +443,17 @@ fn a_document_the_engine_failed_on_is_never_saved_but_can_be_rescued() {
     assert_eq!((rescued.byte(), rescued.number(), rescued.text().as_str()), (4, u32::MAX as usize, "xone"));
     assert_eq!(host.ask(2, 1, &[]).byte(), 5);
     assert!(host.ask(5, 2, &[&text("x")]).rows().modified);
+    // Where it failed is told, but neither why nor any text, and only for the first failures.
+    for _ in 0..30 {
+        host.open(3, "c.txt", "three");
+        assert_eq!(host.ask(255, 3, &[]).error(), broken);
+        assert_eq!(host.ask(2, 3, &[]).byte(), 5);
+    }
+    drop(host.input.take());
+    let mut lines = String::new();
+    told.read_to_string(&mut lines).unwrap();
+    assert_eq!(lines.lines().count(), 20, "{lines}");
+    assert!(lines.lines().all(|line| line.starts_with("incant-engine: failed at crates/")), "{lines}");
 }
 
 /// Each took from three seconds to minutes when it was done cursor by cursor over the whole text.

@@ -265,17 +265,26 @@ fn comment_after(last: Last, breaks: usize, ends_line: bool) -> Last {
 
 type Formatter = fn(&mut Layout) -> Result<(), Fault>;
 
+fn formatter(language: &str) -> Option<Formatter> {
+    match language {
+        "JSON" => Some(json::format),
+        "XML" => Some(xml::format),
+        "CSS" => Some(css::format_css),
+        "SCSS" => Some(css::format_scss),
+        _ => None,
+    }
+}
+
+/// Whether [`Document::format`] lays out this language.
+pub fn has_formatter(language: &str) -> bool {
+    formatter(language).is_some()
+}
+
 impl Document {
     /// Reformats the text as one undo step; the cursors stay on their text. The error says on which line the text does
     /// not follow its language, or that it would grow by more than `room` bytes.
     pub fn format(&mut self, language: &str, room: usize, now_ms: u64) -> Result<Vec<LineEdit>, String> {
-        let formatter: Formatter = match language {
-            "JSON" => json::format,
-            "XML" => xml::format,
-            "CSS" => css::format_css,
-            "SCSS" => css::format_scss,
-            _ => return Err(format!("there is no formatter for {language}")),
-        };
+        let formatter = formatter(language).ok_or_else(|| format!("there is no formatter for {language}"))?;
         if u32::try_from(self.text().len()).is_err() {
             return Err("this file is too large to format".to_owned());
         }

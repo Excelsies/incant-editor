@@ -1,6 +1,9 @@
 use incant_core::changes::{Change, ChangeKind, MAX_CHANGES, changed_words, changes};
-use incant_core::document::Document;
+use incant_core::document::{Document, Selection};
+use incant_core::lines::LineAction;
 use incant_core::marks::{MAX_MARKS, Mark};
+use incant_core::motion::Motion;
+use incant_core::replace::Search;
 use incant_core::text::Text;
 
 struct Random(u64);
@@ -153,7 +156,9 @@ fn held(doc: &Document) -> Vec<(u32, String, bool)> {
 #[test]
 fn marks_stay_on_their_text() {
     let mut random = Random(0xA5A5_1234_9E37_79B9);
-    for _ in 0..3000 {
+    for round in 0..4000 {
+        // In half of the rounds nothing takes the place of other text.
+        let pure = round % 2 == 0;
         // Every byte of the text at the start is a different one, and what is typed is `-`.
         let start: String = ('A'..='Z').chain('a'..='z').collect();
         let mut doc = Document::open(start.as_bytes()).unwrap();
@@ -177,7 +182,8 @@ fn marks_stay_on_their_text() {
                         if to > doc.text().len() {
                             break;
                         }
-                        edits.push((from..to, "-".repeat(random.below(4))));
+                        let added = if pure && from < to { 0 } else { random.below(4) };
+                        edits.push((from..to, "-".repeat(added)));
                         at = to;
                     }
                     doc.replace(edits, step * 5000);
@@ -190,7 +196,7 @@ fn marks_stay_on_their_text() {
                 let now = text[m.start as usize..m.end as usize].to_owned();
                 // Everything of its text that was never taken away is in it, and nothing of the text around it.
                 let letters: String = now.chars().filter(|&c| c != '-').collect();
-                assert!(letters.chars().all(|c| own.contains(c)), "{now:?} is not of {own:?}");
+                assert!(!pure && m.changed || letters.chars().all(|c| own.contains(c)), "{now:?} is not of {own:?}");
                 if !m.changed {
                     assert_eq!(now, own);
                 }
@@ -245,4 +251,163 @@ fn marks_follow_a_text_that_is_replaced_as_a_whole() {
     assert_eq!(held(&doc), [(2, "\"a\"".to_owned(), false), (1, "true".to_owned(), false)]);
     doc.undo();
     assert_eq!(held(&doc), [(2, "\"a\"".to_owned(), false), (1, "true".to_owned(), false)]);
+}
+
+fn at(doc: &Document, needle: &str) -> usize {
+    doc.text().to_string().find(needle).unwrap()
+}
+
+fn marked(content: &str, needles: &[&str]) -> Document {
+    let mut doc = Document::open(content.as_bytes()).unwrap();
+    let mark = |(id, needle): (usize, &&str)| mark(at(&doc, needle), at(&doc, needle) + needle.len(), id as u32);
+    let marks: Vec<_> = needles.iter().enumerate().map(mark).collect();
+    assert!(doc.set_marks(1, &marks));
+    doc
+}
+
+fn by_id(doc: &Document) -> Vec<(String, bool)> {
+    let mut held = held(doc);
+    held.sort();
+    held.into_iter().map(|(_, text, changed)| (text, changed)).collect()
+}
+
+fn unchanged(texts: &[&str]) -> Vec<(String, bool)> {
+    texts.iter().map(|text| ((*text).to_owned(), false)).collect()
+}
+
+#[test]
+fn marks_stay_when_text_around_them_is_replaced() {
+    let search = Search { pattern: "foo", match_case: true, whole_words: false, regex: false };
+    let mut doc = marked("foo note foo\nfoo\nother\nfoo", &["note", "other", "note foo"]);
+    doc.replace_matches(search, "bar", false, usize::MAX, 0).unwrap();
+    let after = [("note".to_owned(), false), ("other".to_owned(), false), ("note bar".to_owned(), true)];
+    assert_eq!(by_id(&doc), after);
+    doc.undo();
+    assert_eq!(by_id(&doc)[..2], unchanged(&["note", "other"]));
+    doc.redo();
+    assert_eq!(by_id(&doc), after);
+}
+
+#[test]
+fn a_mark_holds_what_takes_the_place_of_its_text() {
+    let mut doc = marked("let foo = 1;", &["foo", "let foo", "foo = 1"]);
+    doc.replace(vec![(4..7, "count".to_owned())], 0);
+    let texts: Vec<_> = by_id(&doc).into_iter().map(|(text, _)| text).collect();
+    assert_eq!(texts, ["count", "let count", "count = 1"]);
+}
+
+#[test]
+fn marks_move_with_their_lines() {
+    let content = "fn a() {\n    one();\n    two();\n    three();\n}\n";
+    for down in [false, true] {
+        for line_break in ["\n", "\r\n"] {
+            let mut doc = marked(&content.replace('\n', line_break), &["one", "two();", "    three();", "}"]);
+            let start = at(&doc, "two");
+            doc.select(&[Selection { anchor: start, head: start }]);
+            let action = if down { LineAction::MoveDown } else { LineAction::MoveUp };
+            for _ in 0..2 {
+                doc.edit_touched_lines(action, 0);
+                assert_eq!(by_id(&doc), unchanged(&["one", "two();", "    three();", "}"]), "{down}");
+            }
+            doc.undo();
+            doc.undo();
+            assert_eq!(by_id(&doc), unchanged(&["one", "two();", "    three();", "}"]), "{down}");
+        }
+    }
+}
+
+#[test]
+fn marks_stay_when_a_formatter_changes_many_lines() {
+    let line = |i: usize, new: bool| match i % 4 {
+        0 if new => format!("  value_{i} = call({i}, new);\n"),
+        0 => format!("value_{i}=call({i});\n"),
+        _ => format!("keep_{i}();\n"),
+    };
+    let text = |new: bool| (0..10_000).map(|i| line(i, new)).collect::<String>();
+    let mut doc = marked(&text(false), &["keep_5001", "keep_9999();", "value_4000"]);
+    doc.replace_all(&text(true), usize::MAX, 0).unwrap();
+    assert_eq!(by_id(&doc), unchanged(&["keep_5001", "keep_9999();", "value_4000"]));
+    doc.undo();
+    assert_eq!(by_id(&doc), unchanged(&["keep_5001", "keep_9999();", "value_4000"]));
+}
+
+#[test]
+fn lines_that_are_there_twice_do_not_catch_a_mark() {
+    // The second `x` is gone; the mark on it is not put on the first.
+    let mut doc = Document::open(b"x\na\nx\nb\n").unwrap();
+    doc.set_marks(1, &[mark(4, 5, 1)]);
+    doc.replace(vec![(0..8, "x\nq\nr\ns\n".to_owned())], 0);
+    assert!(held(&doc)[0].2);
+}
+
+#[test]
+fn a_file_that_changed_is_taken_over_as_it_is() {
+    let mut random = Random(0x1234_5678_9ABC_DEF1);
+    let kinds = ["a\n", "b\r\n", "  c\n", "\n", "é b\n", "\r\n"];
+    for _ in 0..5000 {
+        let mut text = || {
+            let mut text = if random.below(4) == 0 { "\u{FEFF}".to_owned() } else { String::new() };
+            (0..random.below(9)).for_each(|_| text.push_str(kinds[random.below(kinds.len())]));
+            if random.below(2) == 0 { text + "end" } else { text }
+        };
+        let (old, new, other) = (text(), text(), text());
+        let mut doc = Document::open(old.as_bytes()).unwrap();
+        doc.insert("typed", 0);
+        let typed = doc.text().to_string();
+        for file in [&new, &other] {
+            doc.reload(file.as_bytes(), 0).unwrap();
+            assert_eq!(doc.file_pieces().collect::<String>(), *file, "{old:?}");
+            assert!(!doc.is_modified());
+        }
+        // Undo leads back, and then there is something to save.
+        while !doc.undo().is_empty() && doc.text().to_string() != typed {
+            assert!(doc.is_modified());
+        }
+        assert_eq!(doc.text().to_string(), typed);
+    }
+}
+
+#[test]
+fn selections_and_marks_stay_when_a_file_changed() {
+    let mut doc = marked("one\ntwo\nthree\nfour\n", &["three", "two"]);
+    let (three, four) = (at(&doc, "three"), at(&doc, "four"));
+    doc.select(&[Selection { anchor: three + 5, head: three }, Selection { anchor: four + 2, head: four + 2 }]);
+    doc.reload(b"zero\none\nthree\r\nfour more\n", 0).unwrap();
+    assert_eq!(by_id(&doc)[0], ("three".to_owned(), false));
+    let (three, four) = (at(&doc, "three"), at(&doc, "four"));
+    let expected = [Selection { anchor: three + 5, head: three }, Selection { anchor: four + 2, head: four + 2 }];
+    assert_eq!(doc.selections(), expected);
+    assert!(doc.reload(b"a\0b", 0).is_err());
+    assert!(doc.reload(b"\xFF", 0).is_err());
+    assert_eq!(doc.selections(), expected);
+}
+
+#[test]
+fn many_cursors_move_fewer_steps_at_once() {
+    let mut doc = Document::open("a".repeat(3000).as_bytes()).unwrap();
+    let moved = |doc: &mut Document, cursors: usize| {
+        let all: Vec<_> = (0..cursors).map(|at| Selection { anchor: at, head: at }).collect();
+        doc.select(&all);
+        doc.move_heads(true, Motion::Character, 5000, false);
+        doc.selections()[0].head
+    };
+    assert_eq!(moved(&mut doc, 1), 1000);
+    assert_eq!(moved(&mut doc, 100), 1000);
+    assert_eq!(moved(&mut doc, 200), 500);
+    assert_eq!(moved(&mut doc, 1500), 66);
+}
+
+#[test]
+fn the_start_of_a_line_is_read_without_the_rest() {
+    let content = format!("{}\nnext\r\n{}", "é".repeat(100_000), "z".repeat(50_000));
+    let text = Text::new(&content);
+    let (mut lines, mut line) = (text.lines_from(0), String::new());
+    assert!(lines.next_start(&mut line, 10));
+    assert!(line.len() > 10 && line.len() < 20_000 && "é".repeat(100_000).starts_with(&line), "{}", line.len());
+    assert_eq!(lines.offset(), 200_001);
+    assert!(lines.next_start(&mut line, 10));
+    assert_eq!((line.trim_end(), lines.offset()), ("next", 200_007));
+    assert!(lines.next_start(&mut line, 60_000));
+    assert_eq!(line.len(), 50_000);
+    assert!(!lines.next_start(&mut line, 10));
 }

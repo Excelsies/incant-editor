@@ -1,8 +1,9 @@
 //! An open file: its text, its cursors, and undo.
 
+use crate::changes::{bytes_of, changes};
 use crate::cluster;
 use crate::lines::Place;
-use crate::marks::{Mark, Moved, carry};
+use crate::marks::{Journey, Mark, Moved};
 use crate::motion::Goals;
 use crate::packed::Packed;
 use crate::text::Text;
@@ -338,6 +339,51 @@ impl Document {
         self.apply(edits, Kind::Other, now_ms)
     }
 
+    /// Takes over what the file holds now, byte for byte, as one undo step, and counts as saved. Only what differs
+    /// changes, so marks and selections stay on their text.
+    pub fn reload(&mut self, bytes: &[u8], now_ms: u64) -> Result<Vec<LineEdit>, OpenError> {
+        let file = Self::open(bytes)?;
+        let edits: Vec<_> = changes(&self.text, &file.text, false)
+            .into_iter()
+            .map(|change| {
+                let new = file.text.slice(bytes_of(&file.text, (change.new.start, change.new.end)));
+                (bytes_of(&self.text, (change.old.start, change.old.end)), new)
+            })
+            .collect();
+        let mut lines = Vec::new();
+        if !edits.is_empty() {
+            let primary = self.primary;
+            let backward: Vec<bool> = self.selections.iter().map(|s| s.head < s.anchor).collect();
+            let place = |(i, s): (usize, &Selection)| {
+                let range = s.range();
+                Mark { start: range.start as u32, end: range.end as u32, id: i as u32, layer: 0, changed: false }
+            };
+            let mut places: Vec<Mark> = self.selections.iter().enumerate().map(place).collect();
+            let moved = |(range, new): &(Range<usize>, String)| Moved {
+                at: range.start,
+                removed: range.len(),
+                inserted: new.len(),
+            };
+            let journey = Journey::new(&self.text, edits.iter().map(moved).collect(), &places);
+            lines = self.apply(edits, Kind::Other, now_ms);
+            journey.end(&self.text, &mut places);
+            places.sort_by_key(|place| place.id);
+            let selection = |(place, backward): (&Mark, bool)| {
+                let (start, end) = (place.start as usize, place.end as usize);
+                if backward { Selection { anchor: end, head: start } } else { Selection { anchor: start, head: end } }
+            };
+            self.land(places.iter().zip(backward).map(selection).collect(), primary, true);
+        }
+        (self.bom, self.line_break) = (file.bom, file.line_break);
+        self.saved = self.save_point();
+        Ok(lines)
+    }
+
+    /// Whether the file starts with a byte order mark, which is not part of the text.
+    pub fn has_byte_order_mark(&self) -> bool {
+        self.bom
+    }
+
     fn erase(&mut self, kind: Kind, now_ms: u64, mut reach: impl FnMut(&Self, usize) -> Range<usize>) -> Vec<LineEdit> {
         let plain = self.selections.iter().all(|s| s.is_empty());
         let mut edits: Vec<(Range<usize>, String)> = Vec::with_capacity(self.selections.len());
@@ -477,7 +523,10 @@ impl Document {
     }
 
     /// Puts the selections where an edit wants them; when it `changed` the text, redoing it puts them there too.
-    pub(crate) fn land(&mut self, selections: Vec<Selection>, primary: usize, changed: bool) {
+    pub(crate) fn land(&mut self, mut selections: Vec<Selection>, primary: usize, changed: bool) {
+        for s in &mut selections {
+            *s = Selection { anchor: self.text.clamp(s.anchor), head: self.text.clamp(s.head) };
+        }
         self.settle(selections, primary);
         if changed && let Some(last) = self.undo.back_mut().and_then(|step| step.transactions.last_mut()) {
             last.after.clone_from(&self.selections);
@@ -517,10 +566,13 @@ impl Document {
     }
 
     fn make(&mut self, transaction: &Transaction, forward: bool) -> Vec<LineEdit> {
-        if !self.marks.is_empty() {
-            carry(&mut self.marks, &transaction.moves(forward));
+        if self.marks.is_empty() {
+            return run(&mut self.text, transaction, forward);
         }
-        run(&mut self.text, transaction, forward)
+        let journey = Journey::new(&self.text, transaction.moves(forward), &self.marks);
+        let lines = run(&mut self.text, transaction, forward);
+        journey.end(&self.text, &mut self.marks);
+        lines
     }
 
     fn record(&mut self, transaction: Transaction, kind: Kind, now_ms: u64) {
@@ -679,4 +731,16 @@ fn word_after(line: &str, at: usize) -> usize {
     let word = rest.find(|c| class(c) != kind).unwrap_or(rest.len());
     let tail = &rest[word..];
     at + word + (tail.len() - tail.trim_start().len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selections_land_on_whole_characters_of_the_text() {
+        let mut doc = Document::open("aé".as_bytes()).unwrap();
+        doc.land(vec![Selection { anchor: 2, head: 9 }], 0, false);
+        assert_eq!(doc.selections(), [Selection { anchor: 1, head: 3 }]);
+    }
 }

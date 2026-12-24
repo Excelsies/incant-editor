@@ -6,6 +6,7 @@ use incant_core::brackets::{Partner, bracket_at};
 use incant_core::changes::{Change, ChangeKind, changed_words, changes};
 use incant_core::document::{Document, LineEdit, OpenError, Selection, StateId, Unit};
 use incant_core::folds::{FoldKind, folds};
+use incant_core::format::has_formatter;
 use incant_core::lines::LineAction;
 use incant_core::marks::Mark;
 use incant_core::motion::{Motion, Pick};
@@ -19,9 +20,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 /// Every operation there is.
-const OPERATIONS: [u8; 34] = [
+const OPERATIONS: [u8; 35] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32,
-    33, 34, 35,
+    33, 34, 35, 36,
 ];
 const MAX_ROW: usize = 20_000;
 const MAX_ROWS: usize = 2_000;
@@ -112,9 +113,11 @@ impl Session {
         let find = |number: usize| match self.documents.get(&number) {
             None => Err("no such document".to_owned()),
             Some(open) if open.broken => Err(BROKEN.to_owned()),
-            Some(open) => Ok(open.doc.text()),
+            Some(open) => Ok(&open.doc),
         };
         let (new, old) = (find(number)?, find(fields.number()?)?);
+        let marked = (old.has_byte_order_mark(), new.has_byte_order_mark());
+        let (new, old) = (new.text(), old.text());
         if operation == 34 {
             let ignore_blanks = fields.byte()? & 1 != 0;
             let found = changes(old, new, ignore_blanks);
@@ -130,6 +133,7 @@ impl Session {
                     ChangeKind::LineBreaks => 2,
                 });
             }
+            frame.byte(u8::from(marked.0) | u8::from(marked.1) << 1);
             return Ok(frame);
         }
         let mut lines = || -> Result<_, String> {
@@ -375,7 +379,10 @@ impl Session {
                     return Err("text cannot hold a zero byte".to_owned());
                 }
                 open.has_room(0)?;
-                let edits = open.doc.replace_matches(search(pattern, options), with, inside, now).map_err(refusal)?;
+                let edits = open
+                    .doc
+                    .replace_matches(search(pattern, options), with, inside, open.room(), now)
+                    .map_err(refusal)?;
                 open.follow_edits(edits);
             }
             31 => {
@@ -407,6 +414,14 @@ impl Session {
                     parts.push((fields.number()?, fields.number()?));
                 }
                 return open.read(request, &parts);
+            }
+            36 => {
+                let content = fields.bytes()?;
+                if content.len() > MAX_FILE {
+                    return Err("the file is too large".to_owned());
+                }
+                let edits = open.doc.reload(content, now).map_err(not_text)?;
+                open.follow_edits(edits);
             }
             // Tests see what a failure does.
             255 if std::env::var_os("INCANT_FAULT").is_some() => panic!("asked to fail"),
@@ -473,10 +488,14 @@ fn read(content: &[u8]) -> Result<Document, String> {
     if content.len() > MAX_FILE {
         return Err("the file is too large".to_owned());
     }
-    Document::open(content).map_err(|e| match e {
+    Document::open(content).map_err(not_text)
+}
+
+fn not_text(error: OpenError) -> String {
+    match error {
         OpenError::NotUtf8(at) => format!("not UTF-8 text (byte {at})"),
         OpenError::Binary(at) => format!("not a text file (zero byte at {at})"),
-    })
+    }
 }
 
 /// What this engine can do, so that a host can work with older and newer ones.
@@ -485,9 +504,11 @@ fn hello(request: usize) -> Frame {
     frame.text(env!("CARGO_PKG_VERSION"));
     frame.number(OPERATIONS.len());
     OPERATIONS.iter().for_each(|&operation| frame.byte(operation));
-    let names: Vec<_> = languages().iter().map(|language| language.name).collect();
-    frame.number(names.len());
-    names.iter().for_each(|name| frame.text(name));
+    frame.number(languages().len());
+    for language in languages() {
+        frame.text(language.name);
+        frame.byte(u8::from(has_formatter(language.name)) | u8::from(!language.line_comments.is_empty()) << 1);
+    }
     frame
 }
 
@@ -612,7 +633,7 @@ impl Open {
         let mut guessed = false;
         for at in first..last {
             let start = lines.offset();
-            lines.next_into(&mut line);
+            lines.next_start(&mut line, MAX_ROW);
             let cut = line.len() > MAX_ROW;
             if cut {
                 line.truncate(line.floor_char_boundary(MAX_ROW));
@@ -768,7 +789,7 @@ fn write_places(frame: &mut Frame, text: &Text, mut places: Vec<Place>) {
             next = number;
         }
         while next <= number {
-            lines.next_into(&mut line);
+            lines.next_start(&mut line, MAX_ROW);
             next += 1;
         }
         [start, end, number, depth].into_iter().for_each(|n| frame.number(n));
