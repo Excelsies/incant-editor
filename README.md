@@ -7,11 +7,14 @@ the editor with its own native interface, in its own colors and fonts. The engin
 third-party crate.
 
 It is used in [Luciole](https://github.com/Excelsies/luciole/tree/feat/incant-editor), a native Wayland file manager,
-for editing files and for showing what changed in them.
+for editing files and for showing what changed in them, and in OmniMux, an Electron application for running coding
+agents side by side, for editing files and for reviewing changes and merge requests.
 
 ## Screenshots
 
-In Luciole, which draws the editor in its own colors:
+Each application draws the editor with its own interface and in its own colors.
+
+### Luciole
 
 | Dark | Light |
 |---|---|
@@ -26,6 +29,22 @@ What changed in a file since the last commit:
 | Inline | Side by side |
 |---|---|
 | ![Changes shown inline](docs/screenshots/diff-inline.png) | ![Changes shown side by side](docs/screenshots/diff-side-by-side.png) |
+
+### OmniMux
+
+| Dark | Light |
+|---|---|
+| ![Editing a file beside a terminal in the dark theme](docs/screenshots/omnimux-editor-dark.png) | ![Editing a file beside a terminal in the light theme](docs/screenshots/omnimux-editor-light.png) |
+
+All uses of a name in a project:
+
+![A list over the editor with the eight places in four files where a function is used](docs/screenshots/omnimux-uses.png)
+
+The changes of a session with a note between the lines, and a merge request side by side:
+
+| Inline | Side by side |
+|---|---|
+| ![Changes of a session shown inline, with a note under a line](docs/screenshots/omnimux-diff-inline.png) | ![A merge request shown side by side](docs/screenshots/omnimux-diff-side-by-side.png) |
 
 ## What it does
 
