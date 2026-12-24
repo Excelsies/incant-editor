@@ -114,6 +114,8 @@ impl Journey {
             longer += change.inserted as isize - change.removed as isize;
         }
         let Finder { moves, kept, .. } = finder;
+        let grown = |changes: &[Moved]| changes.iter().map(|c| c.inserted as isize - c.removed as isize).sum::<isize>();
+        debug_assert_eq!(grown(&moves), grown(&self.changes), "a change was lost");
         let before = marks.to_vec();
         carry(marks, &moves);
         let lost = |mark: &Mark, before: &Mark| {
@@ -379,10 +381,9 @@ impl Finder<'_> {
             return;
         }
         let key = KEYS[level];
-        let a_keys: Vec<u64> = a.iter().map(|line| key(&part.old[line.clone()])).collect();
-        let b_keys: Vec<u64> = b.iter().map(|line| key(&part.new[line.clone()])).collect();
+        let keys = |text: &str, lines: &[Range<usize>]| lines.iter().map(|l| key(&text[l.clone()])).collect::<Vec<_>>();
         let mut blocks = Blocks(Vec::new());
-        aligned(&a_keys, &b_keys, &mut blocks, &mut self.tries);
+        aligned(&keys(&part.old, a), &keys(&part.new, b), &mut blocks, &mut self.tries);
         let (mut i, mut j) = (0, 0);
         for block in blocks.0 {
             self.same(part, &a[i..block.a.0], &b[j..block.b.0]);
@@ -416,7 +417,7 @@ impl Finder<'_> {
         if a.len().max(b.len()) > most || self.unlike.as_ref() == Some(&places) {
             return false;
         }
-        let alike = self.words(places.0.start, &part.old[a], &part.new[b], false);
+        let alike = self.noted(places.0.start, &part.old[a], &part.new[b], false);
         self.unlike = (!alike).then_some(places);
         alike
     }
@@ -445,9 +446,17 @@ impl Finder<'_> {
         }
     }
 
-    /// Notes what differs between a text at `at` and the one that took its place. Says no, and notes nothing, when they
-    /// have little in common, unless `any` likeness will do.
-    fn words(&mut self, at: usize, old: &str, new: &str, any: bool) -> bool {
+    /// Notes what differs between a text at `at` and the one that took its place: all of it when they have little in
+    /// common, unless `any` likeness will do.
+    fn words(&mut self, at: usize, old: &str, new: &str, any: bool) {
+        if !self.noted(at, old, new, any) {
+            self.moves.push(Moved::new(at, old.len(), new.len()));
+        }
+    }
+
+    /// The same, but notes nothing and says no when they have too little in common.
+    #[must_use]
+    fn noted(&mut self, at: usize, old: &str, new: &str, any: bool) -> bool {
         if old == new {
             return true;
         }

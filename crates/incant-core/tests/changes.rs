@@ -744,3 +744,50 @@ fn a_line_that_moved_is_found_though_another_one_like_it_stayed() {
     doc.replace(vec![(0..old.len(), new.to_owned())], 0);
     assert_eq!((by_id(&doc), doc.marks()[0].start), (unchanged(&["dup"]), 18));
 }
+
+#[test]
+fn no_mark_says_unchanged_on_another_text() {
+    let mut seed = 7u64;
+    let mut random = |below: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as usize % below
+    };
+    let words = ["größe", "über", "straße", "漢字", "alpha", "bravo", "delta", "(x)", "end;"];
+    let mut kept = 0;
+    // Both sides of the limits for blocks compared as one.
+    for lines in [3, 20, 110, 300].repeat(12) {
+        // Lines from only some of the words, so that a text may have little in common with the next one.
+        let mut body = |lines: usize| -> String {
+            let from = random(words.len());
+            (0..lines)
+                .map(|_| {
+                    let line: Vec<_> = (0..3 + random(5))
+                        .map(|_| format!("{}{}", words[(from + random(3)) % words.len()], random(9)))
+                        .collect();
+                    format!("    {};\n", line.join(" "))
+                })
+                .collect()
+        };
+        let (same, more) = (body(4), body(2));
+        let old = format!("{same}{}{same}", body(lines));
+        let new = format!("{more}{same}{}", body(lines + 7));
+        let places: Vec<usize> = old.char_indices().map(|(i, _)| i).collect();
+        let marks: Vec<_> = (0..80)
+            .map(|_| {
+                let first = random(places.len() - 9);
+                (places[first], places[first + 1 + random(8)])
+            })
+            .collect();
+        let doc = reloaded(&old, &new, &marks);
+        for m in doc.marks() {
+            let range = m.start as usize..m.end as usize;
+            assert!(new.is_char_boundary(range.start) && new.is_char_boundary(range.end), "{m:?}");
+            if !m.changed {
+                let (start, end) = marks[m.id as usize];
+                assert_eq!(new[range], old[start..end], "{m:?}");
+                kept += 1;
+            }
+        }
+    }
+    assert!(kept > 500, "{kept}");
+}
