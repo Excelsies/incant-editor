@@ -408,7 +408,8 @@ pub(crate) fn words(text: &str, from: usize, ignore_blanks: bool) -> Words {
     let (mut at, mut solid) = (0, 0);
     while at < bytes.len() {
         let (start, own) = (at, class(bytes[at]));
-        let mut hash = u64::from(own);
+        // Beside the byte, not over it: a `!` must not count as a blank.
+        let mut hash = u64::from(own) << 8;
         while at < bytes.len() && (at == start || own > 0 && class(bytes[at]) == own) {
             hash = hashed(hash, bytes[at]);
             at += 1;
@@ -454,6 +455,14 @@ fn words_between(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_two_characters_count_as_the_same_word() {
+        let mut found: Vec<u64> = (0..128u8).map(|b| words(&char::from(b).to_string(), 0, false).hashes[0]).collect();
+        found.sort_unstable();
+        found.dedup();
+        assert_eq!(found.len(), 128);
+    }
 
     #[test]
     fn lines_that_only_seem_equal_are_changes() {

@@ -25,6 +25,14 @@ if (first || second) return sum of(one, three);
 -if (first ⟦&&⟧ second) return ⟦total⟧(one, ⟦two⟧);
 +if (first ⟦||⟧ second) return ⟦sum of⟧(one, ⟦three⟧);
 
+=== a character and the blank in its place
+check(!first.done, second);
+---
+check( first.done, second);
+---
+-check(⟦!⟧first.done, second);
++check(⟦ ⟧first.done, second);
+
 === lines with little in common have no changed words
 the quick brown fox
 ---

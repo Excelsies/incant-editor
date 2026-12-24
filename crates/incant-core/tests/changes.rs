@@ -746,6 +746,14 @@ fn a_line_that_moved_is_found_though_another_one_like_it_stayed() {
 }
 
 #[test]
+fn a_mark_on_one_character_knows_that_a_blank_took_its_place() {
+    // With a second change in the line, so that its words are compared.
+    let (old, new) = ("if (!first.done(one, two)) return three;\n", "if ( first.done(one, six)) return three;\n");
+    let doc = reloaded(old, new, &all(old, "!"));
+    assert!(doc.marks().iter().all(|mark| mark.changed), "{:?}", held(&doc));
+}
+
+#[test]
 fn no_mark_says_unchanged_on_another_text() {
     let mut seed = 7u64;
     let mut random = |below: usize| {
