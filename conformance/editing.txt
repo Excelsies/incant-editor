@@ -494,3 +494,25 @@ two
 ---
 onex|␍
 two
+
+=== a.yaml comments in YAML: lines 2
+a:
+  ^- "b # c"
+
+    d: e|
+---
+a:
+  # ^- "b # c"
+
+  #   d: e|
+
+=== a.yaml taking them away again: lines 2
+a:
+  # ^- "b # c"
+
+  #   d: e|
+---
+a:
+  ^- "b # c"
+
+    d: e|

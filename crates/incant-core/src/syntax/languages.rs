@@ -614,6 +614,8 @@ static LANGUAGES: &[Language] = &[
         grammar: Grammar::Yaml,
         extensions: "yaml yml",
         file_names: ".clang-format .clang-tidy pnpm-lock.yaml",
+        line_comments: &["#"],
+        spaced_comments: true,
         quotes: &[block("\""), Quote { doubles: true, ..literal("'") }],
         constants: "true false null yes no on off ~",
         ignores_case: true,
