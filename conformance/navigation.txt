@@ -368,3 +368,108 @@ int ⟦3⟧shut(⟦?1⟧row_t ⟦4⟧row) { return ⟦?4⟧row; }
 === c.tsx calls in attributes
 import { ⟦1⟧merge } from "./merge"
 const ⟦2⟧Row = ({ ⟦3⟧name }) => <A b={⟦?1⟧merge(⟦?3⟧name)} c={⟦?1⟧merge(⟦?3⟧name)} />
+
+=== a.dart constructors, named parameters and accessors
+import 'a.dart' as ⟦1⟧a show ⟦2⟧Widget, ⟦3⟧State hide Key;
+typedef ⟦4⟧Handler = void Function(String name);
+mixin ⟦5⟧Logger on Object { void ⟦6⟧log(String ⟦7⟧text) => print(⟦?7⟧text); }
+class ⟦8⟧User with ⟦?5⟧Logger {
+  final String ⟦9⟧name;
+  static final ⟦10⟧one = ⟦?11⟧User('x');
+  const ⟦11⟧User(this.⟦?9⟧name, {required int ⟦12⟧age, ⟦?⟧Key? ⟦13⟧key = null});
+  User.⟦14⟧empty() : name = '';
+  String get ⟦15⟧title => 'a ${⟦?9⟧name} $⟦?9⟧name';
+  set ⟦16⟧size(int ⟦17⟧value) { ⟦?⟧log('${⟦?17⟧value}'); }
+  Future<void> ⟦18⟧load(⟦?4⟧Handler ⟦19⟧done) async {
+    final ⟦20⟧all = await fetch(⟦?19⟧done), ⟦21⟧n = 1;
+    for (final ⟦22⟧item in ⟦?20⟧all) { ⟦?⟧log(⟦?22⟧item); }
+    try { var ⟦23⟧x = ⟦?21⟧n; } on Exception catch (⟦24⟧e) { ⟦?⟧log(⟦?24⟧e); }
+    ⟦?20⟧all.map((⟦25⟧v) => ⟦?25⟧v + 1);
+  }
+}
+extension ⟦26⟧Blank on String { bool get ⟦27⟧blank => trim().isEmpty; }
+
+=== a.zig types as values, captures and parameters
+const ⟦1⟧std = @import("std");
+pub const ⟦2⟧Point = struct {
+    ⟦3⟧x: []const u8,
+    pub fn ⟦4⟧init(comptime ⟦5⟧T: type, ⟦6⟧x: ⟦?5⟧T) ⟦?2⟧Point { return .{ .x = ⟦?6⟧x }; }
+};
+const ⟦7⟧Kind = enum(u8) { ⟦8⟧a, ⟦9⟧b = 2 };
+const ⟦10⟧Value = union(enum) { ⟦11⟧int: i64, ⟦12⟧none: void };
+pub fn ⟦13⟧main(⟦14⟧list: []const u8) !void {
+    for (⟦?14⟧list, 0..) |⟦15⟧item, ⟦16⟧i| { use(⟦?15⟧item, ⟦?16⟧i); }
+    if (find(⟦?14⟧list)) |*⟦17⟧found| { ⟦?17⟧found.* = 1; } else |⟦18⟧err| { return ⟦?18⟧err; }
+    var ⟦19⟧p = ⟦?2⟧Point.⟦?4⟧init(u8, 1) catch |⟦20⟧e| return ⟦?20⟧e;
+    switch (⟦?19⟧p) { .int => |⟦21⟧n| use(⟦?21⟧n), else => ⟦?⟧n }
+}
+
+=== a.ex modules, functions and what a pattern binds
+defmodule My.⟦1⟧Cart do
+  alias My.{⟦2⟧Repo, ⟦3⟧Item}
+  import My.⟦4⟧Query, only: [from: 2]
+  def ⟦5⟧total(%⟦?1⟧Cart{items: ⟦6⟧items} = ⟦7⟧cart, ⟦8⟧rate \\ 1, _) do
+    ⟦9⟧sum = ⟦?6⟧items * ⟦?8⟧rate
+    {:ok, ⟦10⟧row} = ⟦?2⟧Repo.get(⟦?7⟧cart, sum: 1)
+    Enum.map(⟦?10⟧row, fn {⟦11⟧k, ⟦12⟧v}, ⟦13⟧acc ->
+      ⟦?11⟧k + ⟦?12⟧v + ⟦?13⟧acc + ⟦?9⟧sum
+    end)
+    if ⟦?14⟧valid?("#{⟦?9⟧sum}"), do: ⟦?⟧k
+  end
+  defp ⟦14⟧valid?(⟦15⟧x) when ⟦?15⟧x > 1, do: ⟦?15⟧x
+  def ⟦16⟧run(), do: ⟦?⟧sum
+end
+defprotocol ⟦17⟧Size do
+  def ⟦18⟧size(⟦19⟧data)
+end
+
+=== a.R functions given a name
+⟦1⟧limit <- 3
+⟦2⟧add_all <- function(⟦3⟧x, ⟦4⟧by.n = ⟦?1⟧limit) {
+  ⟦5⟧out <- ⟦?3⟧x + ⟦?4⟧by.n
+  for (⟦6⟧i in ⟦?5⟧out) { print(⟦?6⟧i) }
+  ⟦7⟧last = lapply(⟦?5⟧out, function(⟦8⟧v) ⟦?8⟧v * 2)
+  ⟦?7⟧last
+}
+⟦?2⟧add_all(1, by = 2); ⟦?⟧out
+
+=== a.pl subs, packages and variables of every sign
+use Foo::⟦1⟧Bar qw(a b);
+package My::⟦2⟧Cart;
+our $⟦3⟧LIMIT = 1; my ($⟦4⟧first, @⟦5⟧rest) = @ARGV;
+sub ⟦6⟧add {
+  my ($⟦7⟧self, %⟦8⟧args) = @_;
+  $⟦?7⟧self->⟦?9⟧log("$⟦?8⟧args{a} $⟦?4⟧first"); return $⟦?8⟧args{b} + $#⟦?5⟧rest + $⟦?3⟧LIMIT;
+}
+sub ⟦9⟧log { foreach my $⟦10⟧y (@_) { print $⟦?10⟧y, $⟦?⟧self; } }
+⟦?1⟧Bar->new; ⟦?6⟧add(1);
+
+=== a.ps1 functions, parameters and classes
+param([string]$⟦1⟧Name, [Parameter(Mandatory = $true)][int]$⟦2⟧Count = 5)
+$⟦3⟧total = 0; $script:⟦?⟧none
+$script:⟦4⟧seen = 1
+function ⟦5⟧Get-Thing {
+  param($⟦6⟧Path, [switch]$⟦7⟧Force)
+  $⟦8⟧items = Get-Item -Path $⟦?6⟧Path
+  foreach ($⟦9⟧item in $⟦?8⟧items) { "$⟦?9⟧item $($⟦?9⟧item.Name) $⟦?1⟧Name" }
+}
+function ⟦10⟧Add($⟦11⟧a, [int]$⟦12⟧b = 1) { $⟦?11⟧a + $⟦?12⟧b + $⟦?4⟧seen }
+class ⟦13⟧Shape {
+  [string]$⟦14⟧Label
+  [double] ⟦15⟧Area([int]$⟦16⟧scale) { return $this.⟦?14⟧Label * $⟦?16⟧scale }
+}
+enum ⟦17⟧Color {
+  ⟦18⟧Red
+  ⟦19⟧Green = 2
+}
+⟦?5⟧Get-Thing -Path $⟦?3⟧total; ⟦?10⟧Add 1 $⟦?2⟧Count
+
+=== a.proto messages, fields and services
+message ⟦1⟧User {
+  string ⟦2⟧name = 1;
+  repeated string ⟦3⟧message = 2;
+  map<string, ⟦?5⟧Kind> ⟦4⟧kinds = 3;
+  enum ⟦5⟧Kind { ⟦6⟧NONE = 0; ⟦7⟧ADMIN = 1; }
+  oneof ⟦8⟧contact { string ⟦9⟧email = 4; }
+}
+service ⟦10⟧Users { rpc ⟦11⟧Get (⟦?1⟧User) returns (stream ⟦?1⟧User); }

@@ -16,7 +16,7 @@ struct Word {
     first: bool,
     /// Whether a string or a number is right before it.
     literal: bool,
-    /// The byte of a word of one byte; `$` for the `${` that opens code in a string.
+    /// The byte of a word of one byte; `$` for the `${`, `#{` or `%{` that opens code in a string.
     mark: u8,
 }
 
@@ -102,7 +102,11 @@ impl Words {
             self.in_string = true;
             return;
         }
-        let mark = if bytes.len() == 1 || bytes == b"${" { bytes[0] } else { 0 };
+        let mark = match bytes {
+            [byte] => *byte,
+            [b'$' | b'#' | b'%', b'{'] => b'$',
+            _ => 0,
+        };
         let start = self.start as u32;
         let end = if is_bracket(t.kind, mark) { self.join(mark) } else { start + t.end };
         let (first, literal) = (self.first, self.literal);
@@ -344,6 +348,8 @@ impl<'a> Neighbors<'a> {
             },
             "C++" => matches!(word, "import" | "module") && ends,
             "Swift" => matches!(word, "open" | "actor" | "lazy" | "required") && (ends || next == "("),
+            // `string message = 1;`
+            "Protobuf" => next == "=",
             "PHP" => {
                 let pair = (self.before(2), self.before(1));
                 pair == ("-", ">") || (pair == (":", ":") && word != "class") || pair.1 == "function"
