@@ -1,6 +1,7 @@
 What editing requests do. Each case is a file name, a title and the requests, then the text before and after. `|` is
 the head of a selection and `^` its anchor; a head without an anchor is a plain cursor. ␍ is a carriage return.
 Requests are written as in docs/protocol.md: move direction unit count extend, erase direction unit, break, pick position unit add, lines action.
+One that ends in `refused` gets an error and changes nothing.
 
 === a.txt a character forward and over the line break: move 1 0 2 0
 o|n
@@ -183,6 +184,151 @@ c|
 x|
 ---
 # x|
+
+=== a.css lines without a mark of their own are wrapped at their least indent: lines 2
+  ^a {
+
+    b: c;  
+  }|
+---
+  /* ^a { */
+
+  /*   b: c; */  
+  /* }| */
+
+=== a.css wrapped lines are taken out again: lines 2
+  /* ^a { */
+
+    /*b: c;*/  
+  /*  } */|
+---
+  ^a {
+
+    b: c;  
+   }|
+
+=== a.html a line in markup, its break kept: lines 2
+<p>␍
+	o|ne␍
+</p>
+---
+<p>␍
+	<!-- o|ne -->␍
+</p>
+
+=== a.vue a whole component is markup: lines 2
+^<script>
+  let a = 1;
+</script>|
+---
+^<!-- <script> -->
+<!--   let a = 1; -->
+<!-- </script>| -->
+
+=== a.svelte a script in markup has its own comments: lines 2
+<script>
+  ^let a;
+  // b|
+</script>
+---
+<script>
+  // ^let a;
+  // // b|
+</script>
+
+=== a.html so does a style sheet: lines 2
+<style>
+  a| {}
+</style>
+---
+<style>
+  /* a| {} */
+</style>
+
+=== a.xml a comment in XML: lines 2
+<a>
+  <b/>|
+</a>
+---
+<a>
+  <!-- <b/>| -->
+</a>
+
+=== a.xml two dashes may not be in one: lines 2 refused
+<a b="--"/>|
+---
+<a b="--"/>|
+
+=== a.md a line of Markdown: lines 2
+- o|ne
+---
+<!-- - o|ne -->
+
+=== a.md code in Markdown has the comments of its language: lines 2
+```py
+x|
+```
+---
+```py
+# x|
+```
+
+=== a.html lines that are comments already stay as they are: lines 2
+^a
+<!-- b -->
+c|
+---
+^<!-- a -->
+<!-- b -->
+<!-- c| -->
+
+=== a.html and then all of them are taken out: lines 2, lines 2
+^a
+<!-- b -->
+c|
+---
+^a
+b
+c|
+
+=== a.css a comment in a part of the line is in the way: lines 2 refused
+^a {}
+b /* c */ {}|
+---
+^a {}
+b /* c */ {}|
+
+=== a.css a line inside a longer comment is left alone: lines 2 refused
+/*
+a|
+*/
+---
+/*
+a|
+*/
+
+=== a.html an attribute on its own line is left alone: lines 2 refused
+<a
+  b|>
+---
+<a
+  b|>
+
+=== a.css wrap at two cursors and undo in one step: lines 2, undo
+a| {}
+b {}
+c {|}
+---
+a| {}
+b {}
+c {|}
+
+=== a.css nothing on blank lines: lines 2
+a {}
+  |
+---
+a {}
+  |
 
 === a.txt move a line up, the file's last without a break: lines 3
 one␍

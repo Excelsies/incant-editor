@@ -67,6 +67,13 @@ selects the places it wants, and an insert then replaces them all in one undo st
 selection touches; with plain cursors only, indent goes in at the cursors, up to the next stop. By characters and words,
 `move` goes at most 1,000 at once, and fewer with more than 100 cursors.
 
+Toggling comments puts the mark for the rest of a line before every line, or takes it away when all of them have it. In
+a language without such a mark, such as CSS, HTML, XML and Markdown, every line becomes a comment of its own, as in
+`<!-- text -->`. Lines that are one already stay as they are, and when all of them are, the marks go. Lines in a script,
+a style sheet or a code block of Markdown get the comments of its language; the first line of each run of lines decides,
+so a script that is touched together with its opening tag is commented as HTML. Where a comment would break the code, or
+the marks of another one are in the way, the request gets an error that says so.
+
 When the engine fails on a document, every request for it gets an error but `close` and `rescue`; other documents are
 not affected. `rescue` answers with the text as it stands, which may miss part of the last edit: a host offers it as a
 copy and never writes it over the file. Its save number names no save. It also works on a document in good order: unlike
@@ -168,7 +175,7 @@ guess are sent again once they are known.
 | 7 blocks | list of blocks, list of targets |
 | 8 bracket | what `u8` (0 no bracket, 1 a pair, 2 no partner, 3 partner not within reach), position, partner |
 | 9 folds | list of folds |
-| 10 hello | version, list of operations, each `u8`, list of languages: name, abilities `u8` (bit 0: `format`, bit 1: comments to toggle) |
+| 10 hello | version, list of operations, each `u8`, list of languages: name, abilities `u8` (bit 0: `format`, bit 1: comments to toggle, of either kind) |
 | 11 marks | list of marks |
 | 12 lines | line count, list of parts: first line, list of rows, list of marks |
 | 13 changes | list of changes, byte order marks `u8` (bit 0: the older file starts with one, bit 1: the newer one does) |

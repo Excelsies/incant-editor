@@ -349,8 +349,11 @@ impl Session {
                     0 => LineAction::Indent,
                     1 => LineAction::Outdent,
                     2 => {
-                        let marks = open.highlighter.language().line_comments;
-                        LineAction::Comment(marks.first().ok_or("this language has no line comments")?)
+                        open.has_room(0)?;
+                        open.read_touched();
+                        let edits = open.doc.toggle_comments(&open.highlighter, open.room(), now)?;
+                        open.follow_edits(edits);
+                        return Ok(open.rows(request, number));
                     }
                     3 => LineAction::MoveUp,
                     4 => LineAction::MoveDown,
@@ -551,8 +554,9 @@ fn hello(request: usize) -> Frame {
     OPERATIONS.iter().for_each(|&operation| frame.byte(operation));
     frame.number(languages().len());
     for language in languages() {
+        let has_comments = !language.line_comments.is_empty() || language.block_comment.is_some();
         frame.text(language.name);
-        frame.byte(u8::from(has_formatter(language.name)) | u8::from(!language.line_comments.is_empty()) << 1);
+        frame.byte(u8::from(has_formatter(language.name)) | u8::from(has_comments) << 1);
     }
     frame
 }
@@ -822,6 +826,18 @@ impl Open {
     fn read_to(&mut self, at: usize) {
         if !self.highlighter.is_known(self.doc.text().line_of(at)) {
             self.highlighter.advance(self.doc.text(), SLICE);
+        }
+    }
+
+    /// Reads up to the last selection where the comment to toggle depends on what is open there.
+    fn read_touched(&mut self) {
+        let language = self.highlighter.language();
+        if language.line_comments.is_empty() && language.block_comment.is_some() {
+            let last = self.doc.selections().iter().map(|s| s.range().end).max().unwrap_or(0);
+            let last = self.doc.text().line_of(last);
+            while !self.highlighter.is_known(last) {
+                self.highlighter.advance(self.doc.text(), SLICE);
+            }
         }
     }
 

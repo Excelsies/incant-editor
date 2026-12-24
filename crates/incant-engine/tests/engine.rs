@@ -188,6 +188,47 @@ fn bad_requests_get_an_error_and_change_nothing() {
 }
 
 #[test]
+fn a_comment_that_would_break_the_code_is_refused() {
+    let page = "<div\n a>\n<!--\nb\n-->\n<style>\na {}\n</style>\n<script>\nlet a;\n</script>\nc <!-- d --> e\n";
+    let text = "> ```js\n> let a;\n\n```nim2\na\n```\n\n```js\nlet a;\n```\n";
+    let cases = [
+        ("a.html", page, 1..2, "a comment cannot stand inside a tag or a string"),
+        ("a.html", page, 3..4, "these lines are inside a comment"),
+        ("a.html", page, 6..8, "a script, style sheet or code block ends in these lines"),
+        ("a.html", page, 9..12, "a script, style sheet or code block ends in these lines"),
+        ("a.html", page, 11..12, "a comment in these lines is in the way"),
+        ("a.html", "a --!> b", 0..1, "a comment in these lines is in the way"),
+        ("a.xml", "<a b=\"--\"/>", 0..1, "a comment in XML cannot hold `--`"),
+        ("a.xml", "<![CDATA[\na\n]]>", 1..2, "a comment cannot stand inside a tag or a string"),
+        ("a.css", "a { b: \"*/\" }", 0..1, "a comment in these lines is in the way"),
+        ("a.css", "/*\n\na\n*/", 1..3, "these lines are inside a comment"),
+        ("a.md", text, 1..2, "the comments of this code are not known"),
+        ("a.md", text, 4..5, "the comments of this code are not known"),
+        ("a.md", text, 8..10, "a script, style sheet or code block ends in these lines"),
+    ];
+    let mut host = Host::start();
+    for (i, (name, content, lines, why)) in cases.into_iter().enumerate() {
+        host.open(i, name, content);
+        let start = |line: usize| content.split_inclusive('\n').take(line).map(str::len).sum::<usize>();
+        let (from, to) = (start(lines.start), start(lines.end));
+        host.ask(4, i, &[&number(1), &number(from), &number(to)]).rows();
+        assert_eq!(host.ask(19, i, &[&[2]]).error(), why, "{name} {lines:?}");
+        let rows = host.ask(3, i, &[&number(0), &number(1)]).rows();
+        assert_eq!((rows.modified, rows.selections), (false, vec![(from, to)]));
+    }
+    // One cursor in a style sheet and one in a script.
+    host.open(50, "a.html", page);
+    let (style, script) = (page.find("a {}").unwrap(), page.find("let").unwrap());
+    host.ask(4, 50, &[&number(2), &number(style), &number(style), &number(script), &number(script)]).rows();
+    assert_eq!(host.ask(19, 50, &[&[2]]).error(), "these lines need comments of different languages");
+    // Whether a line is in a comment is found out however far down it is.
+    let long = format!("/*\n{}", "word\n".repeat(60_000));
+    host.open(51, "a.css", &long);
+    host.ask(4, 51, &[&number(1), &number(long.len() - 2), &number(long.len() - 2)]).rows();
+    assert_eq!(host.ask(19, 51, &[&[2]]).error(), "these lines are inside a comment");
+}
+
+#[test]
 fn guessed_colors_are_sent_again_when_they_are_known() {
     let mut host = Host::start();
     let content = format!("/*\n{}", "word\n".repeat(60_000));
@@ -270,6 +311,10 @@ fn editing_conformance() {
                 "lines" => host.ask(19, count, &[&[n(1) as u8]]),
                 other => panic!("{other}"),
             };
+            if words.last() == Some(&"refused") {
+                reply.error();
+                continue;
+            }
             rows = reply.rows();
         }
         let mut saved = host.ask(13, count, &[]);

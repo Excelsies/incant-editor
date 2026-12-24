@@ -215,8 +215,14 @@ fn a_host_can_ask_what_the_engine_does() {
     let languages: Vec<(String, u8)> = (0..reply.number()).map(|_| (reply.text(), reply.byte())).collect();
     reply.end();
     // Bit 0 is a formatter, bit 1 a comment to toggle; what is said holds.
-    let extensions =
-        [("Rust", "rs", 2), ("JSON", "json", 3), ("CSS", "css", 0), ("SCSS", "scss", 3), ("Markdown", "md", 0)];
+    let extensions = [
+        ("Rust", "rs", 2),
+        ("JSON", "json", 3),
+        ("CSS", "css", 2),
+        ("SCSS", "scss", 3),
+        ("Markdown", "md", 2),
+        ("Diff", "diff", 0),
+    ];
     for (name, extension, can) in extensions {
         let said = languages.iter().find(|language| language.0 == name).unwrap().1;
         host.open(1, &format!("a.{extension}"), "a");

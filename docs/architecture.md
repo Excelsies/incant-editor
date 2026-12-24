@@ -29,6 +29,11 @@ Edits return `LineEdit`s, which the highlighter follows.
 text, and `search.rs` finds text. The step of an indent is read from the file's first 2,000 lines. The caret is the head
 of the selection that moved last.
 
+`comments.rs` toggles comments. Where a language has only comments with an end, these do not nest, so each line gets its
+own, and lines that hold a mark of another one are refused. The state at the first line of a run of lines says which
+language it is in and whether a comment may start there. The lines below need no look at theirs: a line that became a
+comment leaves the next one to start as it did.
+
 `typing.rs` does what one key does. To see whether a cursor is in a string it puts a mark there and colors the line. The
 document remembers the partners typing added until the cursor leaves them. `replace.rs` finds and replaces by regular
 expression; matches close to each other become one edit, which takes less memory than many.
