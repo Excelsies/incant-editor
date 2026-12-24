@@ -11,7 +11,17 @@ for editing files and for showing what changed in them.
 
 ## Screenshots
 
-What changed in a sample file since the last commit, in Luciole:
+In Luciole, which draws the editor in its own colors:
+
+| Dark | Light |
+|---|---|
+| ![Editing a file in the dark theme](docs/screenshots/editor-dark.png) | ![Editing a file in the light theme](docs/screenshots/editor-light.png) |
+
+All uses of a name in a project:
+
+![A list of the places in four files where a function is used](docs/screenshots/uses-dialog.png)
+
+What changed in a file since the last commit:
 
 | Inline | Side by side |
 |---|---|
@@ -23,7 +33,7 @@ What changed in a sample file since the last commit, in Luciole:
 - **Finding code:** where a name is declared, all its uses in a file or a project, and an outline of a file.
 - **Editing** with several cursors: undo and redo, partners for brackets and quotes, indentation, moving, copying and
   commenting lines, and folding.
-- **Find and replace** with regular expressions of its own, which cannot run away on a difficult pattern.
+- **Find and replace** with regular expressions of its own, which give up on a pattern that takes too long.
 - **Formatting** of JSON, XML, CSS, SCSS and Less. For other languages, an application runs the project's own formatter
   and hands over the result; cursors stay at their text.
 - **Comparing** two versions of a file down to the words, for inline and side-by-side views.
@@ -110,7 +120,8 @@ The program is then `target/release/incant-engine`.
 
 Build the [`feat/incant-editor`](https://github.com/Excelsies/luciole/tree/feat/incant-editor) branch of Luciole and
 start it with `INCANT_ENGINE` set to the full path of the program. The Show Changes button then appears for text files
-in a git repository. The editor is off until Settings, Views, Workbench, Incant Editor is switched on.
+in a git repository. The editor is off until Settings, Views, Workbench, Incant Editor is switched on; Luciole's own
+editor is used otherwise.
 
 ## Development
 
