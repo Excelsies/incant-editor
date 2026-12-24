@@ -2,6 +2,7 @@
 
 use super::languages::{Grammar, Interpolation, Language, fenced};
 use super::{Kind, Token};
+use std::sync::OnceLock;
 
 const DEPTH: usize = 6;
 
@@ -88,14 +89,30 @@ pub(super) enum Class {
 
 pub struct Lexer {
     pub(super) language: &'static Language,
-    // Lexers of the languages this one may hold.
-    pub(super) inner: Vec<Lexer>,
+    // The languages this one may hold.
+    pub(super) inner: Vec<Inner>,
     pub(super) classes: [Class; 256],
     // First bytes that may open a comment or a string.
     opens: [bool; 256],
     words: Vec<(&'static str, Kind)>,
     // Where the hash of a word leads: its place in `words` and one, or zero for none.
     slots: Vec<u16>,
+}
+
+/// A language inside another. Its lexer is made when the first line needs it, as most documents hold few of them.
+pub(super) struct Inner {
+    pub(super) language: &'static Language,
+    lexer: OnceLock<Box<Lexer>>,
+}
+
+impl Inner {
+    fn new(language: &'static Language) -> Self {
+        Self { language, lexer: OnceLock::new() }
+    }
+
+    pub(super) fn lexer(&self) -> &Lexer {
+        self.lexer.get_or_init(|| Box::new(Lexer::new(self.language)))
+    }
 }
 
 fn hash(text: &[u8], fold: bool) -> u32 {
@@ -162,9 +179,9 @@ impl Lexer {
         }
         let inner = match language.grammar {
             Grammar::Markup if language.embeds => {
-                ["js", "css"].iter().map(|word| Self::new(super::for_file(&format!("a.{word}")))).collect()
+                ["js", "css"].iter().map(|word| Inner::new(super::for_file(&format!("a.{word}")))).collect()
             }
-            Grammar::Markdown => fenced().map(Self::new).collect(),
+            Grammar::Markdown => fenced().map(Inner::new).collect(),
             _ => Vec::new(),
         };
         Self { language, inner, classes, opens, words, slots }

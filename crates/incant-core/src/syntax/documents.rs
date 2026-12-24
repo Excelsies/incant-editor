@@ -3,7 +3,7 @@
 
 use super::Kind;
 use super::languages::{Grammar, Language, for_fence};
-use super::lexer::{Class, Lexer, Sink, State};
+use super::lexer::{Class, Inner, Lexer, Sink, State};
 
 // Frame tags, below those of the code lexer.
 const TAG: u8 = 252; // inside `<...>`; value: what follows it
@@ -63,7 +63,7 @@ impl Lexer {
 
     /// Reads `text` from `at` with the lexer the frame below `depth` names, and keeps its state above that depth.
     fn embedded(&self, text: &str, at: usize, depth: usize, state: State, sink: &mut Sink) -> State {
-        let Some(lexer) = self.inner.get(state.frame(depth - 1).1 as usize) else {
+        let Some(lexer) = self.inner.get(state.frame(depth - 1).1 as usize).map(Inner::lexer) else {
             sink.add(text.as_bytes(), at, text.len(), Kind::String);
             return state;
         };
