@@ -1,29 +1,133 @@
 # Incant Editor
 
-A fast, embeddable text editor for code and documents. The engine is Rust with no third-party crates; each host
-application draws it with its own native frontend.
+A fast, light text editor for code and documents, made to be built into other applications.
 
-The engine stores text, edits it with several cursors, undoes and redoes, colors source code, finds where a name is
-declared and used in a file, and reformats JSON, XML and CSS. It runs as a program, `incant-engine`, that a host
-application talks to over a small [protocol](docs/protocol.md). There is no frontend yet.
+Incant is an engine, not a window: one small program that holds the text and does the work, while each application draws
+the editor with its own native interface, in its own colors and fonts. The engine is written in Rust without a single
+third-party crate.
 
-## Build and test
+It is used in [Luciole](https://github.com/Excelsies/luciole/tree/feat/incant-editor), a native Wayland file manager,
+for editing files and for showing what changed in them.
 
-Docker is the only requirement; the first run builds the toolchain image.
+## Screenshots
 
-```sh
-tools/cargo.sh test
-tools/cargo.sh clippy --all-targets -- -D warnings
+What changed in a sample file since the last commit, in Luciole:
+
+| Inline | Side by side |
+|---|---|
+| ![Changes shown inline](docs/screenshots/diff-inline.png) | ![Changes shown side by side](docs/screenshots/diff-side-by-side.png) |
+
+## What it does
+
+- **Colors** for 36 languages and file formats, from C, C++, Rust, Go, Java and TypeScript to Markdown, YAML and SQL.
+- **Finding code:** where a name is declared, all its uses in a file or a project, and an outline of a file.
+- **Editing** with several cursors: undo and redo, partners for brackets and quotes, indentation, moving, copying and
+  commenting lines, and folding.
+- **Find and replace** with regular expressions of its own, which cannot run away on a difficult pattern.
+- **Formatting** of JSON, XML, CSS, SCSS and Less. For other languages, an application runs the project's own formatter
+  and hands over the result; cursors stay at their text.
+- **Comparing** two versions of a file down to the words, for inline and side-by-side views.
+- **Markdown** as formatted blocks that an application draws natively, without a web view.
+- **Marks:** an application or its plugins can tie notes or findings to a range of text. They follow it through edits,
+  moved lines and reloads.
+
+What it does not do is listed under [Limits](docs/architecture.md#limits). It reads names, not types: it is not a
+language server.
+
+## Light on resources
+
+| | |
+|---|---|
+| The program | 1.1 MB, needs only the system's C runtime |
+| Memory with a 1 MB source file open | about 2.3 MB |
+| Memory with a 32 MB source file open | about 38 MB |
+| One keystroke in a 1 MB file | about 0.3 ms |
+| At rest | no processor time at all |
+
+Measured on Linux with the memory settings from the [protocol](docs/protocol.md). An application starts the engine with
+the first file and ends it with the last one, so it costs nothing while no file is open.
+
+## How it fits into an application
+
+```text
+ your application                          incant-engine
+ +-----------------------------+           +---------------------------+
+ | draws rows, cursors, marks  |  frames   | text, undo, colors,       |
+ | reads keys and the mouse    | <-------> | names, formatting,        |
+ | opens and saves files       |  stdin,   | comparing, Markdown       |
+ |                             |  stdout   |                           |
+ +-----------------------------+           +---------------------------+
 ```
 
-To read every source file under a folder and time the engine on it:
+The two talk in small binary frames over standard input and output, so an application can be written in any language and
+a failure of the engine does not take it down. The engine opens no files and uses no network: what it may read stays the
+application's decision. [docs/protocol.md](docs/protocol.md) describes every message.
+
+This opens a document, types into it and prints the result:
+
+```python
+import struct, subprocess
+
+engine = subprocess.Popen(["target/release/incant-engine"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+def number(value):
+    return struct.pack("<I", value)
+
+def string(text):
+    return number(len(text.encode())) + text.encode()
+
+def ask(request, operation, document, fields=b""):
+    frame = number(request) + bytes([operation]) + number(document) + fields
+    engine.stdin.write(number(len(frame)) + frame)
+    engine.stdin.flush()
+    size = struct.unpack("<I", engine.stdout.read(4))[0]
+    return engine.stdout.read(size)[5:]  # after the request's number and the kind of reply
+
+ask(1, 1, 1, string("hello.rs") + string("fn main() {}\n"))  # open
+ask(2, 4, 1, number(1) + number(11) + number(11))            # select: one cursor, inside the braces
+ask(3, 27, 1, string("\n"))                                  # type: Enter puts the brace on its own line
+ask(4, 27, 1, string("greet();"))
+print(ask(5, 13, 1)[8:].decode())                            # save: the text after its number and length
+```
+
+## Building
+
+With Rust (built and tested with 1.93):
+
+```sh
+cargo build --release
+```
+
+Or in a container, with Docker as the only requirement; the first run builds the image:
+
+```sh
+tools/cargo.sh build --release
+```
+
+The program is then `target/release/incant-engine`.
+
+### Trying it in Luciole
+
+Build the [`feat/incant-editor`](https://github.com/Excelsies/luciole/tree/feat/incant-editor) branch of Luciole and
+start it with `INCANT_ENGINE` set to the full path of the program. The Show Changes button then appears for text files
+in a git repository. The editor is off until Settings, Views, Workbench, Incant Editor is switched on.
+
+## Development
+
+```sh
+tools/cargo.sh test --workspace
+tools/cargo.sh clippy --workspace --all-targets -- -D warnings
+```
+
+`conformance/` holds the expected results as plain text, so another implementation of the engine can be held to the same
+ones. To read every source file under a folder and time the engine on it:
 
 ```sh
 INCANT_CORPUS=/path/to/code tools/cargo.sh run --release --example corpus /corpus
 ```
 
-See [docs/architecture.md](docs/architecture.md) for how it works and what it does not do.
+[docs/architecture.md](docs/architecture.md) explains how the engine works inside.
 
 ## License
 
-MIT
+[MIT](LICENSE)
