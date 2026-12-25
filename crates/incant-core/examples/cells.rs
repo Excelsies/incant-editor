@@ -67,21 +67,28 @@ fn main() {
             wrong += 1;
         }
     }
-    let mut emoji = 0;
+    let mut emoji = BTreeSet::new();
     for line in read("emoji-variation-sequences.txt").lines() {
         let Some((sequence, _)) = line.split_once(';').filter(|(s, _)| s.trim().ends_with("FE0F")) else { continue };
         let point = u32::from_str_radix(sequence.split_whitespace().next().expect("a code point"), 16);
         let base = char::from_u32(point.expect("a number")).expect("a character");
         let whole = if base.is_ascii() { format!("{base}\u{FE0F}\u{20E3}") } else { format!("{base}\u{FE0F}") };
-        emoji += 1;
+        emoji.insert(base);
         if cells::next(&whole, 0) != (whole.len(), 2) {
             println!("{whole} takes {:?}", cells::next(&whole, 0));
             wrong += 1;
         }
     }
-    assert!(emoji > 300, "only {emoji} sequences were found");
+    assert!(emoji.len() > 300, "only {} sequences were found", emoji.len());
+    for c in (' '..=char::MAX).filter(|c| !emoji.contains(c) && !matches!(c, '\u{200D}')) {
+        if cells::next(&format!("{c}\u{FE0F}"), 0).1 != cells::of(c) {
+            println!("{c} becomes an emoji, though it is not listed");
+            wrong += 1;
+        }
+    }
     if wrong > 0 {
-        println!("no cell: {:X?}\ntwo cells: {:X?}", ranges(&none), ranges(&wide));
+        let one = emoji.iter().map(|&c| c as u32).filter(|c| *c > 0x7F && !wide.contains(c)).collect();
+        println!("no cell: {:X?}\ntwo cells: {:X?}\nemoji: {:X?}", ranges(&none), ranges(&wide), ranges(&one));
         panic!("{wrong} characters differ from the data");
     }
     println!("all characters agree with the data; their number is {:#x}", cells::fingerprint());
