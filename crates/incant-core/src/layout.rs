@@ -1084,3 +1084,29 @@ impl<'a> Rows<'a> {
         self.end < self.body.len() || !self.is_last
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn long(parts: &[(u32, u32)]) -> Long {
+        let part = |&(bytes, last)| Part { bytes, rows: 1, last, is_early: true, indent: 4 };
+        Long { line: 0, rows: 1, parts: parts.iter().map(part).collect() }
+    }
+
+    /// Parts are long enough that neither happens in a layout. The rules hold all the same.
+    #[test]
+    fn a_row_is_made_whole_in_parts_of_any_size() {
+        let line = format!("    {}", "x".repeat(96));
+        let (text, wrap) = (Text::new(&line), Wrap::new(20, 4).unwrap());
+        // The first row of a line has no indent beside its own blanks, the others have.
+        assert_eq!(long(&[(20, 20), (80, 0)]).whole_row(wrap, &text, &(0..100), 0), (20, true));
+        assert_eq!(long(&[(40, 20), (60, 0)]).whole_row(wrap, &text, &(0..100), 0), (16, false));
+        // It takes a part that has just what it needs, and leaves nothing of it.
+        for (bytes, wanted) in [(29, &[119, 1, 30][..]), (30, &[120, 30]), (31, &[121, 29])] {
+            let mut long = long(&[(100, 10), (20, 5), (30, 5)]);
+            long.end_row(0, bytes);
+            assert_eq!(long.parts.iter().map(|part| part.bytes).collect::<Vec<_>>(), wanted);
+        }
+    }
+}

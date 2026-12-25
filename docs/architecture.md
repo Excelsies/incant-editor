@@ -95,9 +95,9 @@ the caret. Edits are followed in the turn they are made in. What an edit does to
 where in its lines it starts and ends.
 
 A layout of plain text takes 1 to 3 ms for 1 MB and 30 to 100 ms for 32 MB, the more the narrower its rows are. Text
-with many other characters or tabs takes 200 to 700 ms for 32 MB, and so do 32 million empty lines. A slice takes at
-most 7 ms of that. `examples/layout.rs` measures it. `rows.rs` moves cursors by rows. They ascend, so the rows of many
-are read once.
+with many other characters or tabs, such as Thai, Hindi or joined emoji, takes 0.2 to 1.6 s for 32 MB, and 32 million
+empty lines take 0.6 to 0.8 s. A slice takes 5 to 12 ms of that, and up to 20 ms on a busy machine. `examples/layout.rs`
+measures it. `rows.rs` moves cursors by rows. They ascend, so the rows of many are read once.
 
 ## Formatting
 
@@ -259,7 +259,8 @@ where rows end.
   wider or narrower; the host draws each in its cells.
 - An edit that touches most of a large laid out text counts it again in its own turn, about as long as a layout takes.
 - What goes by every cursor, hidden range or line is done in one go, and other documents wait for it: 100,000 cursors
-  that move by rows, as many hidden ranges, or an edit that adds lines to millions of others.
+  that move by rows, as many hidden ranges, or an edit that adds lines to millions of others. Cursors inside of one
+  character of very many marks each read all of it: 1,000 cursors in 1 MB of marks take 5 to 17 s for a step.
 - HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text.
 - Emphasis, links and code in Markdown are found within one line, and blocks made by indentation are read as text.
 - The rendered view of Markdown differs from CommonMark and GitHub in these ways: footnotes, alerts, math and emoji

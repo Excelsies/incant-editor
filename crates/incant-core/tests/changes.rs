@@ -1293,6 +1293,12 @@ fn no_cursor_lands_inside_of_a_joined_character() {
             }
         }
     }
+    // Also far in one of very many marks.
+    let marks = "\u{301}".repeat(400);
+    let mut doc = Document::open(format!("q {} q\n", "b".repeat(801)).as_bytes()).unwrap();
+    doc.select(&[Selection { anchor: 401, head: 401 }]);
+    doc.reload(format!("q e{marks} q\n").as_bytes(), 0).unwrap();
+    assert!([2, 3 + marks.len()].contains(&doc.caret()), "{}", doc.caret());
     // The letter stays, and an accent comes behind it.
     let mut doc = placed("cafe| a\n");
     doc.reload("cafe\u{301} a\n".as_bytes(), 0).unwrap();

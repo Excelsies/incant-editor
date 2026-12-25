@@ -76,9 +76,9 @@ language server.
 
 | | |
 |---|---|
-| The program | 1.1 MB, needs only the system's C runtime |
-| Memory with a 1 MB source file open | about 2.3 MB |
-| Memory with a 32 MB source file open | about 38 MB |
+| The program | 1.4 MB, needs only the system's C runtime |
+| Memory with a 1 MB source file open | about 2.8 MB |
+| Memory with a 32 MB source file open | about 45 MB |
 | One keystroke in a 1 MB file | about 0.3 ms |
 | At rest | no processor time at all |
 

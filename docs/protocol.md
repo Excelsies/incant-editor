@@ -177,7 +177,8 @@ end is at the end of the new text, and one inside is as far from the start as it
 text behind it is as it was: `sel|ect` becomes `SEL|ECT`. A cursor right between an operator, a comma or an opening
 bracket and what follows stays in front of that when blanks come between them: `x=|1` becomes `x = |1`. After these
 operations, `replace` and `change places`, none is inside of a character joined of several, such as a letter and its
-accent. Undo puts the cursors back to where they were, and redo to where they went.
+accent, unless that goes on for more than 1,000 bytes. Undo puts the cursors back to where they were, and redo to where
+they went.
 
 `tidy` is for a host that cleans a text before it saves, as one undo step. With bit 0 it takes away the blanks and tabs
 at line ends, but not those of a string or a text such as that behind `<<EOF` that goes on to the next line. With bit 1
@@ -333,8 +334,8 @@ means the document the request is for.
 
 The caret is the head of the selection that moved last; its line and its column in bytes let a host scroll to it when it
 is outside the rows. `find` gives at most 10,000 places. When bit 3 of its options is set, a `u8` follows the places: 1
-when there are more matches, else 0. Engines before this one ignore the bit and send no such byte. `copied` holds the selected texts joined by line breaks, or the
-whole lines of plain cursors when nothing is selected.
+when there are more matches, else 0. Engines before this one ignore the bit and send no such byte. `copied` holds the
+selected texts joined by line breaks, or the whole lines of plain cursors when nothing is selected.
 
 A fold is its first line, its last line and a kind `u8` (0 block, 1 comment, 2 imports, 3 section). To fold it, a host
 hides the lines after the first through the last. A closing bracket or tag stays in view below. Folds ascend, no two

@@ -377,7 +377,10 @@ fn nothing_is_left_of_a_layout_that_ended() {
             }
             // What names are goes by the colors that are known, and so by the rows that were on the screen.
             if operation == 39 {
-                continue;
+                for round in [&mut *laid_out, &mut *plain] {
+                    let open = round.session.documents.get_mut(&EDITED[0]).unwrap();
+                    open.highlighter.advance(open.doc.text(), usize::MAX);
+                }
             }
             let [one, other] = [laid_out, plain].map(|round| round.ask(operation, EDITED[0], &fields).unwrap());
             if one.kind != 17 {
@@ -388,4 +391,19 @@ fn nothing_is_left_of_a_layout_that_ended() {
         }
     }
     assert!(compared > 3000, "{compared} answers were compared");
+}
+
+/// Getting ready takes time for each line, also when next to none is left to count.
+#[test]
+fn a_layout_of_many_lines_is_counted_after_the_request() {
+    for (lines, waits) in [(100, false), (2000, true)] {
+        let mut session = Session::new();
+        let mut ask = |operation: u8, fields: &[u8]| {
+            session.answer(&[&number(1)[..], &[operation], &number(1), fields].concat()).unwrap();
+            session.documents[&1].is_counting()
+        };
+        ask(1, &[text("a.txt"), text(&"x\n".repeat(lines))].concat());
+        // All but the first line are hidden.
+        assert_eq!(ask(46, &[1, 20, 4, 0, 0, 5, 1, 1, lines, 0].map(number).concat()), waits, "{lines} lines");
+    }
 }

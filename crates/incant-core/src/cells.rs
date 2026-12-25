@@ -268,6 +268,9 @@ mod tests {
             ("Ⓜ\u{FE0F}", 2),
             ("a\u{200D}b", 2),
             ("\u{200D}👩", 2),
+            // Of a character of several parts, the one before the selector.
+            ("a\u{200D}❤\u{FE0F}", 2),
+            ("❤\u{301}\u{FE0F}", 1),
             ("a\u{200D}b\u{200D}c", 2),
         ];
         for (whole, cells) in cases {

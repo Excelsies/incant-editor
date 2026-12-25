@@ -454,6 +454,12 @@ fn marks_stand_on_the_character_before_them() {
         doc.insert("\u{200B}", 0);
         assert_eq!(steps(&doc), ends + 1, "{whole:?} behind a zero width space");
     }
+    // Marks for the direction of the text around them are places of their own.
+    for steers in ["\u{61C}", "\u{200E}", "\u{200F}"] {
+        let doc = Document::open(format!("a{steers}b").as_bytes()).unwrap();
+        assert_eq!(doc.after(1, Unit::Character), 1 + steers.len(), "{steers:?}");
+        assert_eq!(doc.after(0, Unit::Character), 1, "{steers:?}");
+    }
 }
 
 /// Backward, a mark that was typed by itself goes alone; an accent and what makes an emoji go with the rest.
