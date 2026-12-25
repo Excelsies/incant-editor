@@ -190,6 +190,8 @@ fn a_row_and_a_character_may_be_as_long_as_the_limit() {
     assert_eq!(wrap.end(&full, 0, 0), MAX_ROW);
     let longer = full.clone() + "\u{200B}x";
     assert_eq!(wrap.end(&longer, 0, 0), MAX_ROW);
+    // Nor does a blank, which may otherwise stand past the end of a row.
+    assert_eq!(wrap.end(&(full.clone() + " x"), 0, 0), MAX_ROW);
     // A letter and marks of 2 bytes, or one of 3 at the end, which does not fit any more.
     let letter = "e".to_owned() + &"\u{301}".repeat((cells::MAX_BYTES - 1) / 2);
     assert_eq!(letter.len(), cells::MAX_BYTES);

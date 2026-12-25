@@ -228,6 +228,10 @@ where rows end.
 - Columns in SQL, `read name` in shells and names declared by macros are not declared. Names in a Python comprehension
   belong to the function around it.
 - In C and C++, `a * b;` alone on a line reads as a pointer named `b`, as only the types could tell.
+- `find` with whole words, and `occurrence` after a plain cursor, end a word before a mark that is a character of its
+  own: `cafe` is also found in `cafe` followed by a combining accent, and a Thai letter before its vowel.
+- Whatever stands behind a zero width joiner belongs to the character before it, also a blank or a comma: the caret
+  passes over both at once, and erasing backward takes them together.
 - `uses` of a PHP property finds `$name` or `->name`, not both.
 - With tabs whose width does not divide the step of an indent, every step is tabs and blanks of its own: two steps are
   not made one run of tabs. Of `.editorconfig`, `charset` and `spelling_language` are not used.
@@ -260,7 +264,9 @@ where rows end.
 - An edit that touches most of a large laid out text counts it again in its own turn, about as long as a layout takes.
 - What goes by every cursor, hidden range or line is done in one go, and other documents wait for it: 100,000 cursors
   that move by rows, as many hidden ranges, or an edit that adds lines to millions of others. Cursors inside of one
-  character of very many marks each read all of it: 1,000 cursors in 1 MB of marks take 5 to 17 s for a step.
+  character of very many marks each read all of it: 1,000 cursors in 1 MB of marks take 5 to 20 s for a step. In the same
+  way, a step by words reads the whole word for each cursor: 1,000 cursors in one word of 18 KB take about 1 s, and
+  16,000 in one of 280 KB up to 40 s.
 - HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text.
 - Emphasis, links and code in Markdown are found within one line, and blocks made by indentation are read as text.
 - The rendered view of Markdown differs from CommonMark and GitHub in these ways: footnotes, alerts, math and emoji

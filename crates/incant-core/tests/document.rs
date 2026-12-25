@@ -498,6 +498,12 @@ fn erasing_backward_takes_what_was_typed_at_once() {
     }
 }
 
+#[test]
+fn a_word_goes_on_behind_a_joiner() {
+    let doc = Document::open("ab\u{200D}\u{1F469} cd".as_bytes()).unwrap();
+    assert_eq!((doc.after(0, Unit::Word), doc.before(9, Unit::Word)), (10, 0));
+}
+
 /// Words, what a pick takes and the word at a cursor start and end where the caret may stand.
 #[test]
 fn a_word_ends_with_the_marks_of_its_last_letter() {
