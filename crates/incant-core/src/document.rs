@@ -408,7 +408,13 @@ impl Document {
         let mut near = Stretch::default();
         self.erase(Kind::EraseBackward, now_ms, |doc, at| {
             let pair = unit == Unit::Character && at > 0 && doc.pairs.binary_search(&(at - 1, at)).is_ok();
-            doc.step_back(&mut near, at, unit)..at + usize::from(pair)
+            let mut start = doc.step_back(&mut near, at, unit);
+            if unit == Unit::Character && at - start > 1 {
+                // The end of it tells, up to 4 bytes for each of two letters or marks.
+                let end = doc.text.slice(doc.text.clamp(at.saturating_sub(8)).max(start)..at);
+                start = cluster::last_typed(&end).map_or(start, |last| at - last);
+            }
+            start..at + usize::from(pair)
         })
     }
 

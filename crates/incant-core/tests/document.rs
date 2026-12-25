@@ -446,6 +446,42 @@ fn marks_stand_on_the_character_before_them() {
     }
 }
 
+/// Backward, a mark that was typed by itself goes alone; an accent and what makes an emoji go with the rest.
+#[test]
+fn erasing_backward_takes_what_was_typed_at_once() {
+    let mut left = Vec::new();
+    let one_by_one = ["ที่", "น้", "ກີ່", "कु", "க்", "שָׁ", "בِّ", "ᄀ\u{1161}\u{11A8}", "ی\u{200C}", "क\u{200D}"];
+    for whole in one_by_one {
+        left.push((whole, whole.char_indices().next_back().unwrap().0));
+    }
+    let at_once = [
+        "e\u{301}",
+        "a\u{308}\u{301}",
+        "か\u{3099}",
+        "👩\u{200D}👩\u{200D}👧",
+        "👍🏽",
+        "🇫🇷",
+        "1\u{FE0F}\u{20E3}",
+        "❤\u{FE0F}",
+    ];
+    left.extend(at_once.map(|whole| (whole, 0)));
+    for (whole, rest) in left {
+        // At several cursors, the last one at the end of the text.
+        let mut doc = Document::open(format!("x{whole}|x{whole}").as_bytes()).unwrap();
+        let ends = [1 + whole.len(), 3 + 2 * whole.len()];
+        let cursors = ends.map(Selection::cursor);
+        doc.select(&cursors);
+        doc.erase_backward(Unit::Character, 0);
+        let kept = &whole[..rest];
+        assert_eq!(written(&doc), format!("x{kept}|x{kept}"), "{whole:?}");
+        // Forward, and with what a step selects, all of it goes.
+        let mut doc = Document::open(format!("x{whole}").as_bytes()).unwrap();
+        doc.select(&[Selection::cursor(1)]);
+        doc.erase_forward(Unit::Character, 0);
+        assert_eq!(written(&doc), "x", "{whole:?}");
+    }
+}
+
 #[test]
 fn a_word_longer_than_what_is_read_at_first_is_selected_whole() {
     let (before, word) = ("so ".repeat(2000), "é".repeat(5000));

@@ -132,6 +132,10 @@ both marks of such a pair when it is empty. A line break after an opening bracke
 one on a line of its own, and one after a colon at the end of a line of Python or YAML indents as well; a closing
 bracket on a blank line takes the indentation of the line of its opening one. All of it is undone like other typing.
 
+Backward, `erase` of one character takes a letter with its accents, a kana with its voice mark and an emoji of any parts
+at once. Of a letter with marks that are typed by themselves, as in Thai, Hindi, Hebrew or Arabic, it takes the last mark
+alone. Forward, and in `move`, a character is always whole.
+
 `replace` is one undo step, and the selections stay on their text; a place inside a match is as far from the start of
 the new text, at most at its end. In the new text of a regular expression, `$1` to `$9` are its groups, `$0` is the
 match and `$$` a dollar.

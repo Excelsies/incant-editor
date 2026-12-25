@@ -6,12 +6,26 @@ use crate::cells;
 use crate::reader::Reader;
 use crate::text::Text;
 
+/// Whether `c` belongs to the character before it.
 fn extends(c: char) -> bool {
+    completes(c) || (cells::of(c) == 0 && !steers(c))
+}
+
+/// Whether `c` makes one sign with what is before it: an accent, a voice mark of kana, or a part of an emoji. Other
+/// marks, such as the vowels of Thai, are typed as letters are.
+fn completes(c: char) -> bool {
     matches!(c as u32,
-        0x300..=0x36F | 0x483..=0x489 | 0x591..=0x5BD | 0x610..=0x61A | 0x64B..=0x65F | 0x1AB0..=0x1AFF
-        | 0x1DC0..=0x1DFF | 0x200D | 0x20D0..=0x20FF | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F | 0x1F3FB..=0x1F3FF
-        | 0xE0020..=0xE007F | 0xE0100..=0xE01EF)
-        || (cells::of(c) == 0 && !steers(c))
+        0x300..=0x36F | 0x483..=0x489 | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x200D | 0x20D0..=0x20FF | 0x3099..=0x309A
+        | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F | 0x1F3FB..=0x1F3FF | 0xE0020..=0xE007F | 0xE0100..=0xE01EF)
+}
+
+/// The bytes of the last letter or mark of a character that ends with `end`, when that is typed by itself; nothing when
+/// the character is one sign.
+pub(crate) fn last_typed(end: &str) -> Option<usize> {
+    let mut chars = end.chars().rev();
+    let (last, before) = (chars.next()?, chars.next()?);
+    let is_typed = |c: char| !completes(c) && (c.is_alphabetic() || extends(c));
+    (is_typed(last) || last == '\u{200D}' && is_typed(before)).then_some(last.len_utf8())
 }
 
 /// Whether `c` takes no cell because it only steers how the text around it is written.

@@ -439,6 +439,27 @@ d|e
 a|c
 |e
 
+=== a.txt backward, marks typed by themselves go one by one: erase 0 0
+ที่|นี่
+שָׁ|
+---
+ที|นี่
+שָ|
+
+=== a.txt an accent and the parts of an emoji go with the rest: erase 0 0
+café|s
+👩‍👧|!
+🇫🇷|
+---
+caf|s
+|!
+|
+
+=== a.txt forward, a character is whole: erase 1 0
+|ที่นี่
+---
+|นี่
+
 === a.txt erase the character after each cursor: erase 1 0
 ab|cd
 |e
