@@ -54,6 +54,8 @@ The changes of a session with a note between the lines, and a merge request side
 - **Editing** with several cursors, also one after another at the places that hold the same text: undo and redo,
   partners for brackets and quotes, indentation, moving, copying and commenting lines, and folding.
 - **Find and replace** with regular expressions of its own, which give up on a pattern that takes too long.
+- **Renaming:** a text is changed at the places given, in open files and others, or nowhere when one of them holds
+  another text by now.
 - **Formatting** of JSON, XML, CSS, SCSS and Less. For other languages, an application runs the project's own formatter
   and hands over the result; cursors stay at their text.
 - **Comparing** two versions of a file down to the words, for inline and side-by-side views.

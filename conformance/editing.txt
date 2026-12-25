@@ -1,7 +1,7 @@
 What editing requests do. Each case is a file name, a title and the requests, then the text before and after. `|` is
 the head of a selection and `^` its anchor; a head without an anchor is a plain cursor. ␍ is a carriage return.
 Requests are written as in docs/protocol.md: move direction unit count extend, erase direction unit, break, pick position unit add, lines action,
-occurrence action, go line column.
+occurrence action, go line column, change old new and the starts, where ⏎ is a line break.
 One that ends in `refused` gets an error and changes nothing.
 
 === a.txt a character forward and over the line break: move 1 0 2 0
@@ -663,3 +663,63 @@ tw|o
 ---
 one
 |two
+
+=== a.txt a name is changed at the places given, in any order: change foo bar2 13 0
+foo food foo foo|
+---
+bar2 food foo bar2|
+
+=== a.txt all places are one step: change a bb 0 2 4, undo
+a a a|
+---
+a a a|
+
+=== a.txt selections stay on their text: change foo longer 0 8
+foo ^foo |foo b|ar
+---
+longer ^foo |longer b|ar
+
+=== a.txt new line breaks are the document's: change a b⏎c 0
+|a␍
+a␍
+---
+|b␍
+c␍
+a␍
+
+=== a.txt nothing changes when one place holds another text: change foo bar 0 4 refused
+|foo fob foo
+---
+|foo fob foo
+
+=== a.txt nor when two places share text: change aa b 0 1 refused
+|aaa
+---
+|aaa
+
+=== a.txt nor when one is given twice: change a b 0 0 refused
+|aaa
+---
+|aaa
+
+=== a.txt nor past the end: change a b 2 3 refused
+|aaa
+---
+|aaa
+
+=== a.txt nor inside of a character: change é b 1 refused
+|éé
+---
+|éé
+
+=== a.txt nor inside of a line break: change ⏎ b 2 refused
+|a␍
+b
+---
+|a␍
+b
+
+=== a.txt text next to a place may be one too: change ab c 0 2 4
+ab^ab|ab
+---
+c^c|c

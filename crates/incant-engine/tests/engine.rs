@@ -329,6 +329,12 @@ fn editing_conformance() {
                 "pick" => host.ask(16, count, &[&number(n(1)), &[n(2) as u8, n(3) as u8]]),
                 "lines" => host.ask(19, count, &[&[n(1) as u8]]),
                 "occurrence" => host.ask(37, count, &[&[n(1) as u8]]),
+                "change" => {
+                    let starts: Vec<u8> =
+                        (3..words.len()).filter(|&i| words[i] != "refused").flat_map(|i| number(n(i))).collect();
+                    let (old, new) = (words[1].replace('⏎', "\n"), words[2].replace('⏎', "\n"));
+                    host.ask(41, count, &[&text(&old), &text(&new), &number(starts.len() / 4), &starts])
+                }
                 "go" => host.ask(38, count, &[&number(n(1)), &number(n(2))]),
                 other => panic!("{other}"),
             };

@@ -36,7 +36,8 @@ comment leaves the next one to start as it did.
 
 `typing.rs` does what one key does. To see whether a cursor is in a string it puts a mark there and colors the line. The
 document remembers the partners typing added until the cursor leaves them. `replace.rs` finds and replaces by regular
-expression; matches close to each other become one edit, which takes less memory than many.
+expression; matches close to each other become one edit, which takes less memory than many. Changes at places a host
+gives go the same way.
 
 `regex.rs` turns a pattern into a program of at most 4,000 instructions and follows all ways to match side by side, so
 the time is at most the text times the program. A search that takes more than 50 million steps and 16 for each byte of

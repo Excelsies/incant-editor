@@ -23,6 +23,12 @@ pub enum ReplaceError {
     /// The new text would be more than one step may put in.
     TooLarge,
     NothingSelected,
+    /// There is no text to look for at the places given.
+    NoText,
+    /// The first place that does not hold the text it should.
+    OtherText(usize),
+    /// The first place that starts inside the one before it.
+    Overlap(usize),
 }
 
 impl From<TooLong> for ReplaceError {
@@ -181,8 +187,8 @@ impl Places {
 }
 
 /// Makes one edit of those that have at most `near` bytes between them.
-fn joined(text: &Reader, edits: Vec<(Range<usize>, String)>, near: usize) -> Vec<(Range<usize>, String)> {
-    let mut out: Vec<(Range<usize>, String)> = Vec::new();
+fn joined(text: &Reader, edits: Edits, near: usize) -> Edits {
+    let mut out: Edits = Vec::new();
     for (range, new) in edits {
         match out.last_mut() {
             Some((last, all)) if range.start - last.end <= near => {
@@ -194,6 +200,69 @@ fn joined(text: &Reader, edits: Vec<(Range<usize>, String)>, near: usize) -> Vec
         }
     }
     out
+}
+
+/// Ranges in order, and the text for each.
+type Edits = Vec<(Range<usize>, String)>;
+
+/// Texts that take the place of others, gathered in order. Those near each other become one edit.
+struct Exchange<'a> {
+    text: Reader<'a>,
+    selections: &'a [Selection],
+    edits: Edits,
+    near: usize,
+    places: Places,
+}
+
+impl<'a> Exchange<'a> {
+    fn new(doc: &'a Document) -> Self {
+        let selections = doc.selections();
+        let old = selections.iter().flat_map(|s| [(s.range().start, !s.is_empty()), (s.range().end, false)]);
+        let places = Places { old: old.collect(), new: Vec::new(), grown: 0, gone: 0 };
+        Self { text: Reader::new(doc.text()), selections, edits: Vec::new(), near: NEAR, places }
+    }
+
+    /// Puts what `write` adds to a text in place of `range`, which must be behind the ones before it. `part` is text
+    /// at hand around it, with where that starts. Says no once more was put in than one step may.
+    fn put(&mut self, range: Range<usize>, part: (&str, usize), write: impl FnOnce(&mut String)) -> bool {
+        match self.edits.last_mut() {
+            Some((last, new)) if range.start - last.end <= self.near => {
+                match last.end.checked_sub(part.1) {
+                    Some(from) => new.push_str(&part.0[from..range.start - part.1]),
+                    None => self.text.copy(last.end, range.start, new),
+                }
+                last.end = range.end;
+            }
+            _ => {
+                while self.edits.len() >= MAX_EDITS {
+                    self.near *= 4;
+                    self.edits = joined(&self.text, std::mem::take(&mut self.edits), self.near);
+                }
+                self.edits.push((range.clone(), String::new()));
+            }
+        }
+        let Some((_, new)) = self.edits.last_mut() else { return false };
+        let before = new.len();
+        write(new);
+        let added = new.len() - before;
+        self.places.pass(range, added);
+        self.places.grown <= MAX_ADDED
+    }
+
+    /// The edits, and where the selections are after them. The text may grow by `room` bytes.
+    fn finish(mut self, room: usize) -> Result<(Edits, Vec<Selection>), ReplaceError> {
+        if self.places.grown > MAX_ADDED || self.places.grown > self.places.gone.saturating_add(room) {
+            return Err(ReplaceError::TooLarge);
+        }
+        self.places.pass(usize::MAX..usize::MAX, 0);
+        // Undo keeps these.
+        self.edits.iter_mut().for_each(|(_, new)| new.shrink_to_fit());
+        let after = self.selections.iter().zip(self.places.new.as_chunks::<2>().0).map(|(s, p)| {
+            let backward = s.head < s.anchor;
+            Selection { anchor: p[usize::from(backward)], head: p[usize::from(!backward)] }
+        });
+        Ok((self.edits, after.collect()))
+    }
 }
 
 impl Document {
@@ -238,63 +307,70 @@ impl Document {
             };
         }
 
-        let selections = self.selections().to_vec();
-        let old = selections.iter().flat_map(|s| [(s.range().start, !s.is_empty()), (s.range().end, false)]);
-        let mut places = Places { old: old.collect(), new: Vec::new(), grown: 0, gone: 0 };
-
-        let text = self.text();
-        let stored = Reader::new(text);
-        let (mut edits, mut added, mut near): (Vec<(Range<usize>, String)>, _, _) = (Vec::new(), 0, NEAR);
-        finder.all(text, &ranges, whole, |finder, part, start, found| {
-            let range = start + found.start..start + found.end;
-            match edits.last_mut() {
-                Some((last, new)) if range.start - last.end <= near => {
-                    match last.end.checked_sub(start) {
-                        Some(from) => new.push_str(&part[from..found.start]),
-                        None => stored.copy(last.end, range.start, new),
+        let mut exchange = Exchange::new(self);
+        finder.all(self.text(), &ranges, whole, |finder, part, start, found| {
+            exchange.put(start + found.start..start + found.end, (part, start), |new| {
+                for piece in &pieces {
+                    match (piece, &finder) {
+                        (Piece::Text(text), _) => new.push_str(text),
+                        (Piece::Group(n), Finder::Regex(matcher)) => {
+                            new.push_str(matcher.group(*n).map_or("", |group| &part[group]));
+                        }
+                        _ => {}
                     }
-                    last.end = range.end;
                 }
-                _ => {
-                    while edits.len() >= MAX_EDITS {
-                        near *= 4;
-                        edits = joined(&stored, std::mem::take(&mut edits), near);
-                    }
-                    edits.push((range.clone(), String::new()));
-                }
-            }
-            let Some((_, new)) = edits.last_mut() else { return false };
-            let before = new.len();
-            for piece in &pieces {
-                match (piece, &finder) {
-                    (Piece::Text(text), _) => new.push_str(text),
-                    (Piece::Group(n), Finder::Regex(matcher)) => {
-                        new.push_str(matcher.group(*n).map_or("", |group| &part[group]));
-                    }
-                    _ => {}
-                }
-            }
-            places.pass(range, new.len() - before);
-            added += new.len() - before;
-            added <= MAX_ADDED
+            })
         })?;
-        if added > MAX_ADDED || places.grown > places.gone.saturating_add(room) {
-            return Err(ReplaceError::TooLarge);
+        let made = exchange.finish(room)?;
+        Ok(self.exchange(made, now_ms))
+    }
+
+    /// Puts `new` in place of `old` at each of `starts`, given in any order, as one undo step. Nothing changes unless
+    /// all of them hold `old` and no two share text. The selections stay on their text, which may grow by `room` bytes.
+    pub fn change_places(
+        &mut self,
+        old: &str,
+        new: &str,
+        mut starts: Vec<usize>,
+        room: usize,
+        now_ms: u64,
+    ) -> Result<Vec<LineEdit>, ReplaceError> {
+        if old.is_empty() {
+            return Err(ReplaceError::NoText);
         }
+        starts.sort_unstable();
+        if let Some(pair) = starts.windows(2).find(|pair| pair[1] - pair[0] < old.len()) {
+            return Err(ReplaceError::Overlap(pair[1]));
+        }
+        let mut stored = Reader::new(self.text());
+        let splits =
+            |stored: &mut Reader, at: usize| at > 0 && stored.byte(at) == b'\n' && stored.byte(at - 1) == b'\r';
+        for &at in &starts {
+            let end = at.saturating_add(old.len());
+            let there = end <= stored.len() && stored.starts_with(at, old);
+            if !there || splits(&mut stored, at) || splits(&mut stored, end) {
+                return Err(ReplaceError::OtherText(at));
+            }
+        }
+        let new = self.with_line_breaks(new);
+        let mut exchange = Exchange::new(self);
+        for at in starts {
+            if !exchange.put(at..at + old.len(), ("", usize::MAX), |text| text.push_str(&new)) {
+                break;
+            }
+        }
+        let made = exchange.finish(room)?;
+        Ok(self.exchange(made, now_ms))
+    }
+
+    fn exchange(&mut self, made: (Edits, Vec<Selection>), now_ms: u64) -> Vec<LineEdit> {
+        let (edits, after) = made;
         if edits.is_empty() {
-            return Ok(Vec::new());
+            return Vec::new();
         }
-        places.pass(usize::MAX..usize::MAX, 0);
-        // Undo keeps these.
-        edits.iter_mut().for_each(|(_, new)| new.shrink_to_fit());
-        let after = selections.iter().zip(places.new.as_chunks::<2>().0).map(|(s, p)| {
-            let backward = s.head < s.anchor;
-            Selection { anchor: p[usize::from(backward)], head: p[usize::from(!backward)] }
-        });
-        let after = after.collect();
         let primary = self.primary();
         let lines = self.apply(edits, Kind::Other, now_ms);
         self.land(after, primary, !lines.is_empty());
-        Ok(lines)
+        lines
     }
 }

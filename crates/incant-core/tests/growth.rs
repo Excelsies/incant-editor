@@ -65,3 +65,19 @@ fn the_next_occurrence() {
 fn going_to_a_column() {
     grows("the end of a long line", MB / 2, |n| open(&"é".repeat(n / 2)), |doc| doc.go_to(0, usize::MAX));
 }
+
+#[test]
+fn changing_places() {
+    let change = |doc: &mut Document, old: &str, every: usize| {
+        let starts = (0..doc.text().len() / every).map(|i| i * every).collect();
+        drop(doc.change_places(old, "xy", starts, usize::MAX, 0));
+    };
+    grows("every other letter", MB / 2, |n| open(&"a ".repeat(n / 2)), |doc| change(doc, "a", 2));
+    let cursors = |n: usize| selected(&"a ".repeat(n * 5), (0..n).map(|i| (i * 10, i * 10 + 1)));
+    grows("at 10,000 cursors", 10_000, cursors, |doc| change(doc, "a", 10));
+    let long = |n: usize| open(&("a".repeat(n) + "b"));
+    grows("a long text that is not there twice", MB / 2, long, |doc| {
+        let old = "a".repeat(doc.text().len() / 2) + "b";
+        assert!(doc.change_places(&old, "x", vec![0], usize::MAX, 0).is_err());
+    });
+}

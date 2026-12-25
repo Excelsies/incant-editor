@@ -23,9 +23,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 /// Every operation there is.
-const OPERATIONS: [u8; 37] = [
+const OPERATIONS: [u8; 39] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32,
-    33, 34, 35, 36, 37, 38,
+    33, 34, 35, 36, 37, 38, 41, 42,
 ];
 const MAX_ROW: usize = 20_000;
 const MAX_ROWS: usize = 2_000;
@@ -249,6 +249,9 @@ impl Session {
         if operation == 30 {
             return Ok(hello(request));
         }
+        if operation == 42 {
+            return rewrite(request, fields);
+        }
         if matches!(operation, 34 | 35) {
             return self.compare(request, operation, number, fields);
         }
@@ -301,18 +304,12 @@ impl Session {
                 open.follow_edits(edits);
             }
             21 => {
-                let mut frame = Frame::new(request, 4);
                 // No save has this number, so a rescued text never counts as saved.
-                frame.number(u32::MAX as usize);
-                frame.pieces(open.doc.file_pieces().map(str::len).sum(), open.doc.file_pieces());
-                return Ok(frame);
+                return Ok(content(request, u32::MAX as usize, &open.doc));
             }
             13 => {
                 open.saves.push(open.doc.save_point());
-                let mut frame = Frame::new(request, 4);
-                frame.number(open.saves.len() - 1);
-                frame.pieces(open.doc.file_pieces().map(str::len).sum(), open.doc.file_pieces());
-                return Ok(frame);
+                return Ok(content(request, open.saves.len() - 1, &open.doc));
             }
             14 => {
                 let state = *open.saves.get(fields.number()?).ok_or("no such save")?;
@@ -476,6 +473,10 @@ impl Session {
                 let (line, column) = (fields.number()?, fields.number()?);
                 open.doc.go_to(line, column);
             }
+            41 => {
+                let edits = PlaceChange::read(fields)?.make(&mut open.doc, now)?;
+                open.follow_edits(edits);
+            }
             // Tests see what a failure does.
             255 if std::env::var_os("INCANT_FAULT").is_some() => panic!("asked to fail"),
             _ => return Err("no such operation".to_owned()),
@@ -607,6 +608,52 @@ fn scan(request: usize, name: &str, file: &str, content: &[u8]) -> Result<Frame,
     Ok(frame)
 }
 
+/// Texts to put in place of another one, at places given by their starts.
+struct PlaceChange<'a> {
+    old: &'a str,
+    new: &'a str,
+    starts: Vec<usize>,
+}
+
+impl<'a> PlaceChange<'a> {
+    fn read(fields: &mut Fields<'a>) -> Result<Self, String> {
+        let (old, new) = (fields.text()?, fields.text()?);
+        let mut starts = Vec::new();
+        for _ in 0..fields.number()? {
+            starts.push(fields.number()?);
+        }
+        Ok(Self { old, new, starts })
+    }
+
+    fn make(self, doc: &mut Document, now: u64) -> Result<Vec<LineEdit>, String> {
+        if self.new.contains('\0') {
+            return Err("text cannot hold a zero byte".to_owned());
+        }
+        doc.change_places(self.old, self.new, self.starts, room(doc), now).map_err(refusal)
+    }
+}
+
+/// The most one change may add to a document.
+fn room(doc: &Document) -> usize {
+    MAX_FILE.saturating_sub(doc.text().len()).min(MAX_PASTE)
+}
+
+/// Changes places in a file that is not open, and gives all of it.
+fn rewrite(request: usize, fields: &mut Fields) -> Result<Frame, String> {
+    let change = PlaceChange::read(fields)?;
+    let mut doc = read(fields.bytes()?)?;
+    change.make(&mut doc, 0)?;
+    Ok(content(request, 0, &doc))
+}
+
+/// All of a document as its file holds it.
+fn content(request: usize, save: usize, doc: &Document) -> Frame {
+    let mut frame = Frame::new(request, 4);
+    frame.number(save);
+    frame.pieces(doc.file_pieces().map(str::len).sum(), doc.file_pieces());
+    frame
+}
+
 impl Open {
     /// Whether `added` more bytes keep the document within its limits.
     fn has_room(&self, added: usize) -> Result<(), String> {
@@ -618,7 +665,7 @@ impl Open {
 
     /// The most one change may add.
     fn room(&self) -> usize {
-        MAX_FILE.saturating_sub(self.doc.text().len()).min(MAX_PASTE)
+        room(&self.doc)
     }
 
     fn can_outline(&self) -> Result<(), String> {
@@ -915,6 +962,9 @@ fn refusal(error: ReplaceError) -> String {
         ReplaceError::TooLong => "this pattern takes too long on this text".to_owned(),
         ReplaceError::TooLarge => "the new text would be too large".to_owned(),
         ReplaceError::NothingSelected => "nothing is selected".to_owned(),
+        ReplaceError::NoText => "there is no text to change".to_owned(),
+        ReplaceError::OtherText(at) => format!("the text at byte {at} is not the one to change"),
+        ReplaceError::Overlap(at) => format!("the place at byte {at} overlaps the one before it"),
     }
 }
 

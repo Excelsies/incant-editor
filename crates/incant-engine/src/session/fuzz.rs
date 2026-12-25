@@ -39,7 +39,7 @@ const KEYS: &[&str] = &["(", ")", "[", "]", "{", "}", "\"", "'", "`", "\n", "a",
 #[rustfmt::skip]
 const ASKED: &[u8] = &[
     3, 4, 4, 5, 5, 6, 7, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 22, 23, 24, 25, 26, 27, 27,
-    27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38,
+    27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 41, 41, 42,
 ];
 
 struct Random(u64);
@@ -161,6 +161,31 @@ fn number(value: usize) -> [u8; 4] {
 
 fn text(value: &str) -> Vec<u8> {
     [&number(value.len())[..], value.as_bytes()].concat()
+}
+
+/// Where `old` stands in a text, never overlapping.
+fn places(text: &str, old: &str) -> Vec<usize> {
+    text.match_indices(old).map(|(at, _)| at).collect()
+}
+
+/// The text after `change places` or `rewrite` with these fields; nothing when they have to be refused.
+fn changed_places(text: &str, own: &str, fields: &[u8]) -> Option<String> {
+    let mut fields = Fields(fields);
+    let (old, new) = (fields.text().ok()?, fields.text().ok()?);
+    let mut starts = (0..fields.number().ok()?).map(|_| fields.number()).collect::<Result<Vec<_>, _>>().ok()?;
+    starts.sort_unstable();
+    let new = new.replace("\r\n", "\n").replace('\r', "\n").replace('\n', own);
+    let inside = |at: usize| text[..at].ends_with('\r') && text[at..].starts_with('\n');
+    let (mut out, mut last) = (String::new(), 0);
+    for at in starts {
+        let end = at + old.len();
+        if at < last || old.is_empty() || text.get(at..end) != Some(old) || inside(at) || inside(end) {
+            return None;
+        }
+        out = out + &text[last..at] + &new;
+        last = end;
+    }
+    (!old.is_empty() && !new.contains('\0')).then(|| out + &text[last..])
 }
 
 /// The answer to a request.
@@ -305,6 +330,24 @@ impl Round {
             return Err("a request that ends early was answered".to_owned());
         }
         match operation {
+            41 if !ends_early && fields.len() >= 12 => {
+                let wanted = changed_places(&before.0, self.document().line_break(), &fields);
+                if (reply.kind != 0) != wanted.is_some() || after.0 != wanted.unwrap_or(before.0.clone()) {
+                    return Err(format!("places were changed to {:?}", after.0));
+                }
+            }
+            42 if !ends_early && fields.len() > 20 => {
+                let given = Fields(&reply.fields).number()? == 0 && reply.kind == 4;
+                let given = given.then(|| String::from_utf8(reply.fields[8..].to_vec()).unwrap());
+                // Places count from behind a byte order mark.
+                let body = before.0.strip_prefix('\u{feff}').unwrap_or(&before.0);
+                let mark = &before.0[..before.0.len() - body.len()];
+                let crlf = body.matches("\r\n").count() * 2 > body.matches('\n').count();
+                let own = if crlf { "\r\n" } else { "\n" };
+                if given != changed_places(body, own, &fields).map(|text| mark.to_owned() + &text) {
+                    return Err(format!("the rewritten file is {given:?}"));
+                }
+            }
             22 if reply.kind != 0 => self.check_format(&before.0, &after.0)?,
             36 if reply.kind != 0 => {
                 let file = Fields(&fields).bytes()?;
@@ -404,6 +447,21 @@ impl Round {
                 out.push(random.below(2) as u8);
             }
             37 => out.push(random.below(2) as u8),
+            41 | 42 => {
+                let old = random.part(&current, 6);
+                // Places that hold the text, most of the time all of them.
+                let mut starts: Vec<_> = if old.is_empty() { Vec::new() } else { places(&current, old) };
+                starts.retain(|_| !random.one_in(8));
+                if random.one_in(6) {
+                    starts.push(random.below(past));
+                }
+                let new: &str = random.of::<&str>(&["", "x", "é\n", "\r", "longer than it was", "\0"]);
+                out = [&text(old)[..], &text(new), &number(starts.len())].concat();
+                starts.iter().for_each(|&at| out.extend(number(at)));
+                if operation == 42 {
+                    out.extend(text(&current));
+                }
+            }
             38 => (0..2).for_each(|_| out.extend(number(random.below(40)))),
             _ => {}
         }

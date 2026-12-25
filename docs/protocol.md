@@ -55,6 +55,8 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 36 reload | content as a string | rows |
 | 37 occurrence | action `u8` (0 add the next, 1 leave the last one and add the next) | rows |
 | 38 go | line, column in characters | rows |
+| 41 change places | old text, new text, list of starts | rows |
+| 42 rewrite | old text, new text, list of starts, content as a string | content |
 
 `open` chooses the language by the file's name or extension. When those say nothing, the first line does, if it names an
 interpreter, as `#!/usr/bin/env python3`; `scan` goes by the same rule. The language stays as chosen until the document
@@ -105,8 +107,8 @@ request of the same kind with `a later request took its place`. A `find` that is
 is answered in its turn.
 
 A position inside a character or a line break counts as the one before it. A reply holds at most 10,000 places. A file
-over 256 MiB does not open, one paste adds at most 64 MiB over all cursors, and so do `format` and `replace all`.
-`follow` and `outline` refuse a file over 32 MiB.
+over 256 MiB does not open, one paste adds at most 64 MiB over all cursors, and so do `format`, `replace all`, `change
+places` and `rewrite`. `follow` and `outline` refuse a file over 32 MiB.
 
 `scan` finds the uses of a name in a file that is not open; its document number means nothing. A use that declares the
 name has the kind of what it declares. To find all uses in a project, a host starts a second engine, so that typing does
@@ -122,6 +124,13 @@ bracket on a blank line takes the indentation of the line of its opening one. Al
 
 `replace` is one undo step, and the selections stay on their text. In the new text of a regular expression, `$1` to `$9`
 are its groups, `$0` is the match and `$$` a dollar.
+
+`change places` puts the new text in place of the old one at every start given, as for renaming. The starts may come in
+any order, such as from `uses` and `scan`. Unless each of them holds the old text, byte for byte, and no two places
+share text, the request gets an error and nothing changes. An empty old text is refused. It is one undo step, and the
+selections stay on their text. `rewrite` does the same to a file that is not open and answers with all of it, with save
+number 0; its document number means nothing. Every byte beside the places stays, and starts count from behind a byte
+order mark, as those of `scan` do. New line breaks are those most lines of the file have.
 
 `bracket` is meant for every move of the caret: it finds the bracket at the position, else the one just before it, and
 its partner, looking no further than about 32 KiB of colored lines. `folds` reads the whole text, so a host asks some
