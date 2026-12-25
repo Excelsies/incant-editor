@@ -7,16 +7,23 @@
 use super::*;
 use incant_core::document::HISTORY_BYTES;
 use incant_core::syntax::{Language, Token, for_file};
+use std::fs::File;
+use std::io::{Read, Seek};
 use std::path::Path;
 use std::time::Duration;
 
 /// Rounds of a normal test run.
 const ROUNDS: u64 = 1000;
 const SEED: u64 = 1;
-/// The document that is edited, and one that keeps the text it started with, to compare with.
-const EDITED: usize = 1;
-const OLDER: usize = 2;
-const REQUEST: usize = 7;
+/// Two documents that are edited, the second one opened with the other line break. Then one that keeps the text the
+/// first one started with, and one that the engine failed on.
+const EDITED: [usize; 2] = [1, 2];
+const OLDER: usize = 3;
+const FAILED: usize = 4;
+/// Texts over this many bytes are made to take long.
+const LARGE: usize = 12_000;
+/// Processor time that no request, and no slice of reading, takes on the texts here, by far.
+const SLOW: Duration = Duration::from_millis(700);
 /// Reads of one slice that no text here needs.
 const ENDLESS: usize = 100_000;
 
@@ -65,6 +72,8 @@ const ASKED: &[u8] = &[
     27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 41, 41, 42,
     43, 43, 39, 39, 40, 40, 44, 44, 45,
 ];
+/// Those that change nothing. Some are sent before others are done, so that they wait or go by guessed colors.
+const READING: &[u8] = &[3, 3, 10, 10, 11, 11, 12, 12, 17, 18, 18, 18, 24, 25, 26, 32, 33, 34, 35, 39, 39];
 
 struct Random(u64);
 
@@ -113,6 +122,21 @@ impl Random {
             }
         }
         mixture
+    }
+
+    /// A text of many lines, of long ones, or of both, which shows what takes far too long.
+    fn large(&mut self, sources: &Sources) -> String {
+        let mut large = String::new();
+        for _ in 0..1 + self.below(3) {
+            let piece = match self.below(3) {
+                0 => "\n".to_owned(),
+                1 => self.of(&["a", "é", "foo ", "a.", "日本"]).to_string(),
+                _ => self.mixture(sources),
+            };
+            let size = [2_000, 30_000, 100_000][self.below(3)];
+            large.push_str(&piece.repeat(size / piece.len().max(1)));
+        }
+        large
     }
 
     /// The name of a file in any language.
@@ -183,6 +207,34 @@ fn number(value: usize) -> [u8; 4] {
     (value as u32).to_le_bytes()
 }
 
+/// Tells the processor time this thread took so far, so that a busy machine does not look like a slow request.
+struct Clock(Option<File>);
+
+impl Clock {
+    fn start() -> Self {
+        Self(File::open("/proc/thread-self/schedstat").ok())
+    }
+
+    fn now(&mut self) -> Duration {
+        // The system counts it when the thread stops running.
+        std::thread::yield_now();
+        self.used().unwrap_or_else(|| std::time::UNIX_EPOCH.elapsed().unwrap())
+    }
+
+    fn used(&mut self) -> Option<Duration> {
+        let (file, mut line) = (self.0.as_mut()?, [0; 60]);
+        file.rewind().ok()?;
+        let length = file.read(&mut line).ok()?;
+        str::from_utf8(&line[..length]).ok()?.split(' ').next()?.parse().ok().map(Duration::from_nanos)
+    }
+}
+
+/// The text with the other line break.
+fn turned(text: &str) -> String {
+    let plain = text.replace("\r\n", "\n");
+    if plain.len() < text.len() { plain } else { plain.replace('\n', "\r\n") }
+}
+
 fn text(value: &str) -> Vec<u8> {
     [&number(value.len())[..], value.as_bytes()].concat()
 }
@@ -218,43 +270,66 @@ struct Reply {
     fields: Vec<u8>,
 }
 
+/// A document that is edited.
+struct Edited {
+    /// The text that was opened.
+    first: String,
+    /// The text and the selections when all was last checked and well.
+    good: (String, Vec<Selection>),
+    /// About the most that undo may hold by now.
+    history: usize,
+}
+
 struct Round {
     session: Session,
     random: Random,
     name: String,
-    /// The text that was opened.
-    first: String,
-    /// The text and the selections when all was last checked and well, and the requests since then.
-    good: (String, Vec<Selection>),
+    edited: [Edited; 2],
+    /// Which of the two the next request is for.
+    own: usize,
+    /// The requests since all was last checked and well.
     since: Vec<String>,
     requests: usize,
-    /// About the most that undo may hold by now.
-    history: usize,
+    /// Those that have no answer yet.
+    waiting: Vec<usize>,
+    clock: Clock,
 }
 
 impl Round {
     fn new(seed: u64, sources: &Sources) -> Self {
         let mut random = Random::new(seed);
         let (name, first) = match random.below(8) {
+            _ if random.one_in(20) => (random.name(), random.large(sources)),
             0 => random.of(&sources.cases).clone(),
             1 => random.of(&sources.layouts).clone(),
             2 | 3 => {
                 let (name, text) = random.of(&sources.files);
                 let name = if random.one_in(2) { name.clone() } else { random.name() };
-                (name, random.part(text, 12_000).to_owned())
+                (name, random.part(text, LARGE).to_owned())
             }
             _ => {
                 let count = random.below(12);
                 (random.name(), (0..count).map(|_| random.mixture(sources)).collect())
             }
         };
-        let good = (first.clone(), Vec::new());
-        let (session, since) = (Session::new(), Vec::new());
-        Self { session, random, name, first, good, since, requests: 0, history: 0 }
+        let texts = [first.clone(), turned(&first)];
+        let edited = texts.map(|first| Edited { good: (first.clone(), Vec::new()), first, history: 0 });
+        let (since, waiting) = (Vec::new(), Vec::new());
+        Self {
+            session: Session::new(),
+            random,
+            name,
+            edited,
+            own: 0,
+            since,
+            requests: 0,
+            waiting,
+            clock: Clock::start(),
+        }
     }
 
     fn document(&self) -> &Document {
-        &self.session.documents[&EDITED].doc
+        &self.session.documents[&EDITED[self.own]].doc
     }
 
     fn text(&self) -> String {
@@ -262,37 +337,79 @@ impl Round {
     }
 
     fn run(&mut self, sources: &Sources) -> Result<(), String> {
-        for document in [EDITED, OLDER] {
-            let fields = [text(&self.name), text(&self.first)].concat();
+        let [first, second] = [0, 1].map(|i| self.edited[i].first.clone());
+        for (document, content) in [(EDITED[0], &first), (EDITED[1], &second), (OLDER, &first), (FAILED, &first)] {
+            let fields = [text(&self.name), text(content)].concat();
             if self.ask(1, document, &fields)?.kind != 1 {
                 return Err("the text does not open".to_owned());
             }
         }
+        self.session.documents.get_mut(&FAILED).unwrap().fail();
         // What the document calls its text is without a byte order mark.
-        self.first = self.text();
-        let steps = if self.first.len() > 4000 { 8 } else { 25 };
+        for own in [1, 0] {
+            self.own = own;
+            self.edited[own].first = self.text();
+        }
+        let steps = if first.len() > 4000 { 8 } else { 25 };
         for i in 0..steps {
             // Formatted before anything else, as edits soon leave a text that is refused.
             let format = i == 0 && has_formatter(for_file(&self.name).name);
             let operation = if format { 22 } else { *self.random.of(ASKED) };
+            self.own = usize::from(!format && self.random.one_in(4));
+            if first.len() > LARGE || self.random.one_in(4) {
+                self.ask_and_go_on(sources)?;
+            }
             self.step(operation, sources)?;
             // Colors are not read every time, so that edits also meet some that are out of date.
             let all = self.random.one_in(3);
             self.check(all)?;
         }
         self.check(true)?;
-        self.check_history()
+        for own in 0..2 {
+            self.own = own;
+            self.check_history()?;
+        }
+        Ok(())
+    }
+
+    /// Does part of the engine's work, which must not hold up the next request for long.
+    fn timed<T>(&mut self, work: impl FnOnce(&mut Session) -> T) -> Result<T, String> {
+        let before = self.clock.now();
+        let done = work(&mut self.session);
+        let took = self.clock.now().saturating_sub(before);
+        if took > SLOW { Err(format!("this held up others for {took:?}")) } else { Ok(done) }
+    }
+
+    /// Sends one request, and gives its number and what is said at once.
+    fn send(&mut self, operation: u8, document: usize, fields: &[u8]) -> Result<(usize, Vec<Frame>), String> {
+        self.requests += 1;
+        self.waiting.push(self.requests);
+        let shown = fields[..fields.len().min(2000)].escape_ascii();
+        self.since.push(format!("{operation} on {document}, {} bytes: b\"{shown}\"", fields.len()));
+        let frame = [&number(self.requests)[..], &[operation], &number(document), fields].concat();
+        Ok((self.requests, self.timed(|session| session.answer(&frame))??))
+    }
+
+    /// Requests that only read, one after another. The engine gets to little of what they leave to do before the next.
+    fn ask_and_go_on(&mut self, sources: &Sources) -> Result<(), String> {
+        for _ in 0..1 + self.random.below(4) {
+            let operation = *self.random.of(READING);
+            let fields = self.fields(operation, sources);
+            let (_, mut frames) = self.send(operation, EDITED[self.own], &fields)?;
+            for _ in 0..self.random.below(3) {
+                frames.extend(self.timed(Session::read_on)?.0);
+            }
+            self.take_in(frames, 0)?;
+        }
+        Ok(())
     }
 
     /// Sends one request and gives its answer, which may take some reading. An engine that failed is an error here.
     fn ask(&mut self, operation: u8, document: usize, fields: &[u8]) -> Result<Reply, String> {
-        self.requests += 1;
-        self.since.push(format!("{operation} on {document}: b\"{}\"", fields.escape_ascii()));
-        let frame = [&number(REQUEST)[..], &[operation], &number(document), fields].concat();
-        let mut frames = self.session.answer(&frame)?;
+        let (request, mut frames) = self.send(operation, document, fields)?;
         let mut reads = 0;
         loop {
-            let (more, busy) = self.session.read_on();
+            let (more, busy) = self.timed(Session::read_on)?;
             frames.extend(more);
             if !busy {
                 break;
@@ -302,6 +419,15 @@ impl Round {
                 return Err("reading does not end".to_owned());
             }
         }
+        let answer = self.take_in(frames, request)?;
+        if !self.waiting.is_empty() {
+            return Err(format!("no answer to {:?}", self.waiting));
+        }
+        answer.ok_or_else(|| "no answer".to_owned())
+    }
+
+    /// Checks that every reply answers a request that waits, and gives the one to `request`.
+    fn take_in(&mut self, frames: Vec<Frame>, wanted: usize) -> Result<Option<Reply>, String> {
         let mut answer = None;
         for frame in frames {
             let mut bytes = Vec::new();
@@ -316,22 +442,27 @@ impl Round {
             if request == 0 && kind == 2 {
                 continue;
             }
-            if request != REQUEST || answer.is_some() {
+            let Some(at) = self.waiting.iter().position(|&waits| waits == request) else {
                 return Err(format!("an answer too many, of kind {kind} to request {request}"));
+            };
+            self.waiting.remove(at);
+            if request == wanted {
+                answer = Some(Reply { kind, fields });
             }
-            answer = Some(Reply { kind, fields });
         }
-        answer.ok_or_else(|| "no answer".to_owned())
+        Ok(answer)
     }
 
     fn step(&mut self, mut operation: u8, sources: &Sources) -> Result<(), String> {
+        let own = EDITED[self.own];
         let mut fields = self.fields(operation, sources);
-        let mut ends_early = false;
+        let (mut ends_early, mut odd) = (false, false);
         if self.random.one_in(40) {
             // Also reaches operations that are not known here yet. A document that was closed has nothing to check.
             operation = *self.random.of(&OPERATIONS);
             operation = if operation == 2 { 30 } else { operation };
             fields = (0..self.random.below(20)).map(|_| self.random.below(5) as u8).collect();
+            odd = true;
         } else if !fields.is_empty() && self.random.one_in(40) {
             fields.truncate(self.random.below(fields.len()));
             ends_early = true;
@@ -340,18 +471,25 @@ impl Round {
         let typing = matches!(operation, 5 | 7 | 27);
         let apart = !typing || self.random.one_in(2);
         if typing && apart {
-            self.ask(13, EDITED, &[])?;
+            self.ask(13, own, &[])?;
         }
         let state = |round: &Self| (round.text(), round.document().selections().to_vec());
         let (before, marks) = (state(self), self.document().marks().to_vec());
-        let reply = self.ask(operation, EDITED, &fields)?;
+        let reply = self.ask(operation, own, &fields)?;
         let after = state(self);
-        self.history += if before.0 == after.0 { 0 } else { (before.0.len() + after.0.len()) * 64 };
+        self.edited[self.own].history += if before.0 == after.0 { 0 } else { (before.0.len() + after.0.len()) * 64 };
         if reply.kind == 0 && (after != before || self.document().marks() != marks) {
             return Err("a request that was refused changed something".to_owned());
         }
         if ends_early && reply.kind != 0 {
             return Err("a request that ends early was answered".to_owned());
+        }
+        let names_failed = || Fields(&fields).number() == Ok(FAILED);
+        if matches!(operation, 34 | 35 | 43) && !ends_early && !odd && names_failed() {
+            let said = [&text(OTHER_BROKEN)[..], &[0]].concat();
+            if reply.kind != 0 || reply.fields != said {
+                return Err(format!("the other document failed, and the answer is {:?}", reply.fields.escape_ascii()));
+            }
         }
         match operation {
             39 if reply.kind != 0 => self.check_names(&before.0, &fields, &reply.fields)?,
@@ -365,7 +503,7 @@ impl Round {
             }
             44 if reply.kind != 0 && !fields.is_empty() => {
                 self.check_tidy(&before.0, &after.0, fields[0])?;
-                let again = self.ask(44, 1, &fields)?;
+                let again = self.ask(44, own, &fields)?;
                 if again.kind == 0 || self.document().text().to_string() != after.0 {
                     return Err("tidying again changes the text".to_owned());
                 }
@@ -392,7 +530,7 @@ impl Round {
             22 if reply.kind != 0 => self.check_format(&before.0, &after.0)?,
             36 if reply.kind != 0 => {
                 let file = Fields(&fields).bytes()?;
-                let rescued = self.ask(21, EDITED, &[])?;
+                let rescued = self.ask(21, own, &[])?;
                 let mut held = Fields(&rescued.fields);
                 held.number()?;
                 if held.bytes()? != file || self.document().is_modified() {
@@ -403,7 +541,7 @@ impl Round {
         }
         if before.0 != after.0 && apart && !matches!(operation, 8 | 9) {
             for (operation, name, wanted) in [(8, "undo", &before), (9, "redo", &after)] {
-                self.ask(operation, EDITED, &[])?;
+                self.ask(operation, own, &[])?;
                 if state(self) != *wanted {
                     return Err(format!("{name} gives {:?} and not {wanted:?}", state(self)));
                 }
@@ -416,10 +554,19 @@ impl Round {
     fn fields(&mut self, operation: u8, sources: &Sources) -> Vec<u8> {
         let current = self.text();
         let past = current.len() + 3;
+        // One to compare with or to take lines from.
+        let other = match self.random.below(20) {
+            0 => self.random.below(6),
+            1 => FAILED,
+            2..8 => EDITED[1 - self.own],
+            _ => OLDER,
+        };
+        let other_lines = self.session.documents.get(&other).map_or(0, |open| open.doc.text().line_count());
+        let shown = if self.random.one_in(4) { self.document().text().line_count() + 3 } else { 60 };
         let random = &mut self.random;
         let mut out = Vec::new();
         match operation {
-            3 | 24 => (0..2).for_each(|_| out.extend(number(random.below(60)))),
+            3 | 24 => (0..2).for_each(|_| out.extend(number(random.below(shown)))),
             4 => {
                 let count = 1 + random.below(4);
                 out.extend(number(count));
@@ -483,7 +630,7 @@ impl Round {
                 (0..2).for_each(|_| out.extend([number(random.below(50)), number(random.below(20))].concat()));
             }
             34 | 35 => {
-                out.extend(number(OLDER));
+                out.extend(number(other));
                 (0..if operation == 35 { 4 } else { 0 }).for_each(|_| out.extend(number(random.below(12))));
                 out.push(random.below(2) as u8);
             }
@@ -491,8 +638,8 @@ impl Round {
             39 => out.extend(number(random.below(past))),
             40 => out = text(random.of::<&str>(&["name", "$name", "é", "", "a\nb"])),
             43 => {
-                out.extend(number(if random.one_in(20) { random.below(4) } else { OLDER }));
-                for count in [self.first.split_inclusive('\n').count(), current.split_inclusive('\n').count()] {
+                out.extend(number(other));
+                for count in [other_lines, current.split_inclusive('\n').count()] {
                     let first = random.below(count + 2);
                     out.extend([number(first), number(random.below(count + 3 - first))].concat());
                 }
@@ -576,9 +723,10 @@ impl Round {
         for number in &mut numbers {
             *number = fields.number()?;
         }
-        let [_, first, count, at, gone] = numbers;
+        let [other, first, count, at, gone] = numbers;
         let lines = |text| -> Vec<&str> { str::split_inclusive(text, '\n').collect() };
-        let (old, other) = (lines(before), lines(&self.first));
+        let other = self.session.documents[&other].doc.text().to_string();
+        let (old, other) = (lines(before), lines(&other));
         let part = |lines: &[&str], from: usize, to: usize| lines[from.min(lines.len())..to.min(lines.len())].concat();
         let (head, tail) = (part(&old, 0, at), part(&old, at + gone, usize::MAX));
         let middle = after.strip_prefix(&head).and_then(|rest| rest.strip_suffix(&tail));
@@ -600,7 +748,7 @@ impl Round {
         if solid(before) != solid(after) {
             return Err(format!("formatting changed more than blanks: {after:?}"));
         }
-        self.ask(22, EDITED, &[])?;
+        self.ask(22, EDITED[self.own], &[])?;
         if self.text() != after {
             return Err(format!("formatting {after:?} again gives {:?}", self.text()));
         }
@@ -609,7 +757,17 @@ impl Round {
 
     /// What must hold at any time; with `colors` also that those kept up to date are those of the text read anew.
     fn check(&mut self, colors: bool) -> Result<(), String> {
-        let open = self.session.documents.get_mut(&EDITED).unwrap();
+        for own in 0..2 {
+            self.check_document(own, colors)?;
+        }
+        if colors {
+            self.since.clear();
+        }
+        Ok(())
+    }
+
+    fn check_document(&mut self, own: usize, colors: bool) -> Result<(), String> {
+        let open = self.session.documents.get_mut(&EDITED[own]).unwrap();
         let (doc, content) = (&open.doc, open.doc.text());
         let whole = content.to_string();
         if whole.len() != content.len() || whole.matches('\n').count() + 1 != content.line_count() {
@@ -652,8 +810,7 @@ impl Round {
                 last = end;
             }
         }
-        self.good = (whole, doc.selections().to_vec());
-        self.since.clear();
+        self.edited[own].good = (whole, doc.selections().to_vec());
         Ok(())
     }
 
@@ -661,16 +818,16 @@ impl Round {
     fn check_history(&mut self) -> Result<(), String> {
         // A new change takes away what could be redone.
         let last = self.text() + ".";
-        self.ask(23, EDITED, &text(&last))?;
-        let (last, first) = (self.text(), self.first.clone());
+        self.ask(23, EDITED[self.own], &text(&last))?;
+        let (last, first) = (self.text(), self.edited[self.own].first.clone());
         // What undo holds is limited, and then the first steps are gone.
-        if self.history + last.len() * 128 > HISTORY_BYTES {
+        if self.edited[self.own].history + last.len() * 128 > HISTORY_BYTES {
             return Ok(());
         }
         let requests = self.requests;
         for (operation, name, wanted) in [(8, "undoing", &first), (9, "redoing", &last)] {
             for _ in 0..requests {
-                self.ask(operation, EDITED, &[])?;
+                self.ask(operation, EDITED[self.own], &[])?;
             }
             if self.text() != *wanted {
                 return Err(format!("{name} everything gives {:?} and not {wanted:?}", self.text()));
@@ -681,14 +838,14 @@ impl Round {
     }
 
     fn report(&self, seed: u64, failure: &str) -> String {
-        format!(
-            "{failure}\n\nINCANT_FUZZ_SEED={seed} repeats this.\nfile: {}\ntext before: {:?}\nselections before: {:?}\n\
-             requests since then, the last one failed:\n  {}\n",
-            self.name,
-            self.good.0,
-            self.good.1,
-            self.since.join("\n  ")
-        )
+        let mut report = format!("{failure}\n\nINCANT_FUZZ_SEED={seed} repeats this.\nfile: {}\n", self.name);
+        for (document, edited) in EDITED.iter().zip(&self.edited) {
+            let (text, selections) = &edited.good;
+            let start = &text[..text.floor_char_boundary(4000)];
+            report += &format!("text {document} before, of {} bytes: {start:?}\n", text.len());
+            report += &format!("selections {document} before: {selections:?}\n");
+        }
+        report + "requests since then, the last one failed:\n  " + &self.since.join("\n  ") + "\n"
     }
 }
 

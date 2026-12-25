@@ -1,4 +1,5 @@
 use incant_core::brackets::{Partner, REACH, bracket_at};
+use incant_core::complete::complete;
 use incant_core::document::{Document, LineEdit, Selection, Unit};
 use incant_core::folds::folds;
 use incant_core::regex::{Matcher, Pattern};
@@ -419,7 +420,7 @@ fn folds_are_apart_or_inside_each_other() {
 
 #[test]
 fn many_replacements_come_out_as_in_a_plain_string() {
-    for (gap, count) in [(3, 30_000), (100, 9_000), (300, 6_000), (5_000, 300)] {
+    for (gap, count) in [(1, 600_000), (3, 30_000), (100, 9_000), (300, 6_000), (5_000, 300)] {
         let source = format!("word{}\n", "-".repeat(gap)).repeat(count);
         let mut doc = Document::open(source.as_bytes()).unwrap();
         let at = source.len() / 2 / (gap + 5) * (gap + 5);
@@ -677,5 +678,24 @@ fn a_search_in_small_steps_finds_the_same() {
             let there = text.to_string().match_indices(pattern).map(|(i, m)| i..i + m.len()).collect::<Vec<_>>();
             assert_eq!(whole, there, "{pattern:?}");
         }
+    }
+}
+
+#[test]
+fn a_name_that_starts_out_of_reach_is_not_offered_in_part() {
+    const MOST: usize = 1024 * 1024;
+    let lines = (". ".repeat(500) + "\n").repeat(MOST / 1001);
+    for first in ["xhelo_far = 1", "xhelo_far"] {
+        let near = format!("\nhelo_near\n{lines}");
+        // As many bytes in the first line that it is cut behind the `x`.
+        let rest = MOST - (first.len() - 1) - near.len() - 4;
+        let text = format!("{first}{near}{}\nhel", " ".repeat(rest));
+        let at = text.len();
+        assert_eq!(&text[at - MOST..at - MOST + 8], "helo_far");
+        let text = Text::new(&text);
+        let mut colors = Highlighter::new(for_file("a.txt"), &text);
+        colors.advance(&text, usize::MAX);
+        let names: Vec<_> = complete(&text, &colors, at).names.into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["helo_near"]);
     }
 }

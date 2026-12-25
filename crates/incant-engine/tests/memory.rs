@@ -214,3 +214,48 @@ fn lines_that_do_not_fit_are_not_copied() {
     let peak = engine.memory("VmHWM");
     assert!(peak <= before, "{peak} KiB at most, and {before} before, for {kib} that do not fit");
 }
+
+#[test]
+fn a_replacement_that_grows_too_large_stops_early() {
+    let mut engine = Engine::start();
+    engine.open(1, "a.txt", "a\n".repeat(400).as_bytes());
+    let open = engine.memory("VmRSS");
+    let mib = 1024 * 1024;
+    let new = string(&vec![b'x'; mib]);
+    let starts: Vec<u8> = [400].into_iter().chain((0..400).map(|i| 2 * i)).flat_map(u32::to_le_bytes).collect();
+    let places = [&string(b"a")[..], &new, &starts].concat();
+    let all = [&string(b"a")[..], &[1], &new, &[0]].concat();
+    // 400 MiB in all, of which 64 are the most.
+    for (operation, fields) in [(41, places), (28, all)] {
+        let reply = engine.answer(operation, 1, &fields);
+        assert_eq!(String::from_utf8_lossy(&reply[9..reply.len() - 1]), "the new text would be too large");
+    }
+    let peak = engine.memory("VmHWM");
+    assert!(peak < open + 200 * 1024, "{peak} KiB at most, and {open} before");
+}
+
+#[test]
+fn a_document_at_its_largest_does_not_grow() {
+    let mut engine = Engine::start();
+    let line = [&[b'.'; 1022][..], b"a\n"].concat();
+    let mut content = line.repeat(256 * 1024);
+    content.truncate(content.len() - 2);
+    // One byte is left.
+    engine.open(1, "a.txt", &[&content[..], b"a"].concat());
+    let change = |new: &[u8]| [&string(b"a")[..], &string(new), &1u32.to_le_bytes(), &1022u32.to_le_bytes()].concat();
+    let mut refused = |operation: u8, fields: &[u8], why: &str| {
+        let reply = engine.answer(operation, 1, fields);
+        let said = if reply[4] == 0 { String::from_utf8_lossy(&reply[9..reply.len() - 1]) } else { "".into() };
+        assert_eq!(said, why, "operation {operation}");
+    };
+    let (new_text, document) = ("the new text would be too large", "the document would grow too large");
+    refused(41, &change(b"abc"), new_text);
+    refused(41, &change(b"ab"), "");
+    // None is.
+    refused(41, &change(b"ab"), new_text);
+    refused(44, &[2], document);
+    refused(41, &change(b"b"), "");
+    refused(8, &[], "");
+    refused(8, &[], "");
+    refused(44, &[2], "");
+}

@@ -110,9 +110,12 @@ fn all_that_takes_time_is_counted() {
     let read = |path: &str, content: &str| Style::read(&[(path, content.as_bytes())]);
     assert_eq!(read(&long, &"[]\n".repeat(1000)), Ok(Style::default()));
     assert_eq!(read(&long, &"[]\n".repeat(80_000)), Err(TooMuch));
-    // Lines without a name take little.
-    assert_eq!(read(&long, &"\n".repeat(256 * 1024)), Ok(Style::default()));
-    assert_eq!(read(&long, &"\n".repeat(256 * 1024 + 1)), Err(TooMuch));
+    // Lines without a name take little, but that adds up.
+    let lines = |names: usize, empty: usize| "[]\n".repeat(names) + &"\n".repeat(empty);
+    assert_eq!(read(&long, &lines(0, 256 * 1024)), Ok(Style::default()));
+    assert_eq!(read(&long, &lines(0, 256 * 1024 + 1)), Err(TooMuch));
+    assert_eq!(read(&long, &lines(2300, 1000)), Ok(Style::default()));
+    assert_eq!(read(&long, &lines(2300, 200_000)), Err(TooMuch));
 }
 
 #[test]
