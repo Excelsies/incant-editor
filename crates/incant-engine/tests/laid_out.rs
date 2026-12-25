@@ -120,11 +120,14 @@ impl Host {
 
     /// At rest, once all colors are read, the engine takes no time at all.
     fn comes_to_rest(&mut self) {
+        if !cfg!(target_os = "linux") {
+            // Elsewhere `time` goes by the clock, which never stands still. What is still counted has time to be told.
+            return std::thread::sleep(Duration::from_secs(2));
+        }
         let mut rests = || self.time(|_| std::thread::sleep(Duration::from_millis(300))).0 == 0.0;
         assert!((0..60).any(|_| rests()), "it goes on reading");
     }
 
-    /// The processor time the engine took so far.
     /// Milliseconds the engine works until `ask` is done.
     fn time<R>(&mut self, ask: impl FnOnce(&mut Self) -> R) -> (f64, R) {
         worked::time(self, |host| &host.0, ask)
