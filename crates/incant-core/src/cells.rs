@@ -47,6 +47,8 @@ fn may_join(rest: &[u8]) -> bool {
         [] | [..0xCC, ..] => false,
         // Dashes, quotation marks and dots.
         [0xE2, 0x80, 0x90..=0xA7, ..] => false,
+        // Tone marks, and the voice marks of kana.
+        [0xE3, 0x80, 0xAA..=0xAF, ..] | [0xE3, 0x82, 0x99 | 0x9A, ..] => true,
         [0xE3..=0xE9, ..] => false,
         _ => true,
     }

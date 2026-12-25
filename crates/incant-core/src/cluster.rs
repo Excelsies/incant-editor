@@ -1,6 +1,8 @@
 //! Boundaries of what a reader sees as one character: a letter with its accents, a flag, a joined emoji.
-//! Covers combining marks, variation selectors, skin tones, joiners and flags; Indic conjuncts and Hangul
-//! letters typed one by one count as separate characters.
+//! Covers the marks that take no cell, variation selectors, skin tones, joiners and flags. Indic conjuncts and marks with
+//! a cell of their own count as separate characters.
+
+use crate::cells;
 
 use crate::reader::Reader;
 use crate::text::Text;
@@ -10,6 +12,14 @@ fn extends(c: char) -> bool {
         0x300..=0x36F | 0x483..=0x489 | 0x591..=0x5BD | 0x610..=0x61A | 0x64B..=0x65F | 0x1AB0..=0x1AFF
         | 0x1DC0..=0x1DFF | 0x200D | 0x20D0..=0x20FF | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F | 0x1F3FB..=0x1F3FF
         | 0xE0020..=0xE007F | 0xE0100..=0xE01EF)
+        || (cells::of(c) == 0 && !steers(c))
+}
+
+/// Whether `c` takes no cell because it only steers how the text around it is written.
+fn steers(c: char) -> bool {
+    matches!(c as u32,
+        0x61C | 0x180E | 0x200B | 0x200E..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB
+        | 0x13430..=0x1343F | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0001)
 }
 
 fn is_flag_half(c: char) -> bool {

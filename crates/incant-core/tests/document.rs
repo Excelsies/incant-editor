@@ -419,6 +419,33 @@ fn a_step_in_a_line_costs_the_same_however_long_the_line_is() {
     });
 }
 
+/// A mark that takes no cell is no place for the caret, in any script; what only steers the text around it is one.
+#[test]
+fn marks_stand_on_the_character_before_them() {
+    let joined = ["ที่", "กำ", "हि", "க்", "שָׁ", "بِّ", "か\u{3099}", "ᄀ\u{1161}\u{11A8}", "e\u{301}", "x\u{200C}"];
+    for whole in joined {
+        // The last mark of "กำ" and "हि" takes a cell of its own.
+        let ends = match whole {
+            "กำ" | "हि" => 2,
+            _ => 1,
+        };
+        let mut doc = Document::open(whole.as_bytes()).unwrap();
+        let steps = |doc: &Document| {
+            let (mut at, mut steps) = (0, 0);
+            while at < doc.text().len() {
+                let next = doc.after(at, Unit::Character);
+                assert_eq!(doc.before(next, Unit::Character), at, "{whole:?}");
+                (at, steps) = (next, steps + 1);
+            }
+            steps
+        };
+        assert_eq!(steps(&doc), ends, "{whole:?}");
+        doc.select(&[Selection::cursor(0)]);
+        doc.insert("\u{200B}", 0);
+        assert_eq!(steps(&doc), ends + 1, "{whole:?} behind a zero width space");
+    }
+}
+
 #[test]
 fn a_word_longer_than_what_is_read_at_first_is_selected_whole() {
     let (before, word) = ("so ".repeat(2000), "é".repeat(5000));
