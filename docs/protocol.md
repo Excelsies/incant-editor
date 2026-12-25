@@ -160,19 +160,20 @@ text that did not end in one still does not.
 `tidy` is for a host that cleans a text before it saves, as one undo step. With bit 0 it takes away the blanks and tabs
 at line ends, but not those of a string or a text such as that behind `<<EOF` that goes on to the next line. With bit 1
 the text ends in one line break: more of them go, unless they are in a string, and one that is missing is added, but not
-to an empty text. The cursors stay at their text. In Markdown, two blanks at the end of a line break it, so a host may
-want to leave them there.
+to an empty text. A `\r` alone is part of its line: blanks before and behind it stay, and no break is added behind one
+at the end of the text, as the two would be one break. The cursors stay at their text. In Markdown, two blanks at the
+end of a line break it, so a host may want to leave them there.
 
 `configure` reads the `.editorconfig` files of a project, by the specification at
 [spec.editorconfig.org](https://spec.editorconfig.org), and says what they mean for this document. The engine opens no
 files: a host looks for one in the folder of the document's file and in each above it and sends all it finds; those
-above one that calls itself the root are passed over. Paths have `/` between folders. From then on the step of an
-indent and the break of new lines are what the files say, also after `reload`; what they do not say goes by the text. No
-text changes, and an empty list goes back to the text alone. CR is only reported: the engine does not take it for a line
+above one that calls itself the root are passed over. Paths have `/` between folders. From then on the step of an indent
+and the break of new lines are what the files say, also after `reload`; what they do not say goes by the text. No text
+changes, and an empty list goes back to the text alone. CR is only reported: the engine does not take it for a line
 break, so new lines keep the one the text has. Blanks at line ends and the break at the end are for the host, which asks
-for `tidy` before it saves. Steps and tabs of 0 or more than 64 columns count as not said. Files of more than 256 KiB
-together, a path over 4,096 characters and patterns that take more than about 10 ms get an error, and the settings stay
-as they were.
+for `tidy` before it saves. Steps and tabs of 0 or more than 64 columns count as not said. More than 1,000 files, files
+of more than 256 KiB together, a path over 4,096 characters and names of sections that take more than about 10 ms get an
+error, and the settings stay as they were.
 
 ### Building on the engine
 

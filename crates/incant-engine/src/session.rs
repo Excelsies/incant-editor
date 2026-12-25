@@ -8,7 +8,7 @@ use crate::wire::{Fields, Frame};
 use incant_core::brackets::{Partner, bracket_at};
 use incant_core::changes::{Change, ChangeKind, changed_words, changes};
 use incant_core::complete::complete;
-use incant_core::config::{LineBreak, Style, TooMuch};
+use incant_core::config::{LineBreak, MAX_FILES, Style, TooMuch};
 use incant_core::document::{Document, LineEdit, LinesError, OpenError, Selection, StateId, Unit};
 use incant_core::folds::{FoldKind, folds};
 use incant_core::format::has_formatter;
@@ -586,10 +586,13 @@ impl Session {
 fn read_style(fields: &mut Fields) -> Result<Style, String> {
     let mut files = Vec::new();
     for _ in 0..fields.number()? {
-        files.push((fields.text()?, String::from_utf8_lossy(fields.bytes()?)));
+        let file = (fields.text()?, fields.bytes()?);
+        // One more shows that there are too many.
+        if files.len() <= MAX_FILES {
+            files.push(file);
+        }
     }
-    let files = files.iter().map(|(path, content)| (*path, content.as_ref()));
-    Style::read(files).map_err(|TooMuch| "the project's settings are too large".to_owned())
+    Style::read(&files).map_err(|TooMuch| "the project's settings are too large".to_owned())
 }
 
 fn style_frame(request: usize, style: Style) -> Frame {

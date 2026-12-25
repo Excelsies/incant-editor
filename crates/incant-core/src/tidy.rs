@@ -29,9 +29,8 @@ impl Document {
     pub fn tidy(&mut self, blanks: bool, end: bool, highlighter: &mut Highlighter, now_ms: u64) -> Vec<LineEdit> {
         let text = self.text();
         let mut packed = Packed::default();
-        // The last line with more than blanks and where that ends, and the blanks to take away from there on.
-        let mut last = None;
-        let mut waiting: Vec<(usize, String)> = Vec::new();
+        // The last line with more than blanks and where that ends, and what is taken away before that.
+        let (mut last, mut before) = (None, packed.size());
         let mut lines = text.lines_from(0);
         let mut line = String::new();
         for number in 0..text.line_count() {
@@ -46,11 +45,10 @@ impl Document {
                 kept = line.len();
             }
             if kept > 0 {
-                waiting.drain(..).for_each(|(at, blanks)| packed.push(at, &blanks, ""));
-                last = Some((number, start + kept));
+                (last, before) = (Some((number, start + kept)), packed.size());
             }
             if kept < line.len() {
-                waiting.push((start + kept, line[kept..].to_owned()));
+                packed.push(start + kept, &line[kept..], "");
             }
         }
         // All that is left behind the last line is the first of its breaks, or a new one.
@@ -61,9 +59,9 @@ impl Document {
         if end && (is_one || !last.is_some_and(is_text)) {
             let first = tail.find('\n').map(|at| if tail[..at].ends_with('\r') { "\r\n" } else { "\n" });
             let new = if from == 0 || line.ends_with('\r') { "" } else { self.line_break() };
+            // The blanks on these lines go with them.
+            packed.cut(before);
             packed.push(from, &tail, first.unwrap_or(new));
-        } else {
-            waiting.drain(..).for_each(|(at, blanks)| packed.push(at, &blanks, ""));
         }
         packed.finish();
         self.change(packed, now_ms)

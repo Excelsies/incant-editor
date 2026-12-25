@@ -171,7 +171,7 @@ fn tidying() {
 #[test]
 fn reading_settings() {
     let ask = |(path, content): &mut (String, String)| {
-        Style::read([(path.as_str(), content.as_str())].into_iter()).unwrap();
+        Style::read(&[(path.as_str(), content.as_bytes())]).unwrap();
     };
     let ready = |unit: &str, last: &str, n: usize| ("a".repeat(2000), format!("[{}{last}]", unit.repeat(n)));
     grows("stars", 500, |n| ready("*a", "b", n), ask);

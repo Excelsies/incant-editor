@@ -20,8 +20,14 @@ impl Engine {
         Self(command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap())
     }
 
-    /// The reply to one request, after any rows sent before it.
+    /// The reply to one request, which must not be an error, after any rows sent before it.
     fn ask(&mut self, operation: u8, document: u32, fields: &[u8]) -> Vec<u8> {
+        let reply = self.answer(operation, document, fields);
+        assert_ne!(reply[4], 0, "{}", String::from_utf8_lossy(&reply[9..]));
+        reply
+    }
+
+    fn answer(&mut self, operation: u8, document: u32, fields: &[u8]) -> Vec<u8> {
         let body = [&7u32.to_le_bytes()[..], &[operation], &document.to_le_bytes(), fields].concat();
         self.0.stdin.as_mut().unwrap().write_all(&string(&body)).unwrap();
         loop {
@@ -31,7 +37,6 @@ impl Engine {
             let mut reply = vec![0; u32::from_le_bytes(length) as usize];
             output.read_exact(&mut reply).unwrap();
             if reply[..4] == 7u32.to_le_bytes() {
-                assert_ne!(reply[4], 0, "{}", String::from_utf8_lossy(&reply[9..]));
                 return reply;
             }
         }
@@ -161,4 +166,34 @@ fn a_host_that_does_not_read_is_held_up_and_nothing_is_lost() {
     }
     writer.join().unwrap();
     assert_eq!(replies, 600);
+}
+
+#[test]
+fn tidying_many_lines_takes_little_for_each() {
+    for last in ["", "a"] {
+        let file = "  \n".repeat(8 * 1024 * 1024 / 3) + last;
+        let mut engine = Engine::start();
+        engine.open(1, "a.txt", file.as_bytes());
+        let (open, kib) = (engine.memory("VmRSS"), file.len() / 1024);
+        engine.ask(44, 1, &[3]);
+        let peak = engine.memory("VmHWM");
+        assert!(peak < open + kib * 14, "{peak} KiB at most, and {open} before, for a file of {kib}");
+    }
+}
+
+#[test]
+fn settings_that_are_too_large_are_not_copied() {
+    let mut engine = Engine::start();
+    engine.open(1, "a.txt", b"");
+    let kib = 32 * 1024;
+    let open = engine.memory("VmRSS");
+    // None of it is UTF-8, so that it would become three times as long.
+    let one = [&1u32.to_le_bytes()[..], &string(b"a"), &string(&vec![0xFF; kib * 1024])].concat();
+    assert_eq!(engine.answer(45, 1, &one)[4], 0);
+    // Files without anything in them, as many as fit.
+    let many = [string(b""), string(b"")].concat().repeat(kib * 1024 / 8);
+    let many = [&(kib as u32 * 1024 / 8).to_le_bytes()[..], &many].concat();
+    assert_eq!(engine.answer(45, 1, &many)[4], 0);
+    let peak = engine.memory("VmHWM");
+    assert!(peak < open + kib * 3 / 2, "{peak} KiB at most, and {open} before, for a request of {kib}");
 }

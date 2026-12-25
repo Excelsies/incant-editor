@@ -63,6 +63,17 @@ impl Packed {
         self.spans.iter().map(moved)
     }
 
+    /// How many changes there are, and the bytes of their text, to forget those added later.
+    pub(crate) fn size(&self) -> (usize, usize) {
+        (self.spans.len(), self.text.len())
+    }
+
+    /// Forgets all changes but the first ones, those there were at this size.
+    pub(crate) fn cut(&mut self, size: (usize, usize)) {
+        self.spans.truncate(size.0);
+        self.text.truncate(size.1);
+    }
+
     pub(crate) fn finish(&mut self) {
         self.spans.shrink_to_fit();
         self.text.shrink_to_fit();

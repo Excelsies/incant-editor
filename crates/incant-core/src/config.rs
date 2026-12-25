@@ -9,6 +9,11 @@ const MAX_NAME: usize = 4096;
 const MAX_STEPS: usize = 10_000_000;
 /// Bytes of all files together.
 const MAX_CONTENT: usize = 256 * 1024;
+/// Files that are looked at.
+pub const MAX_FILES: usize = 1000;
+/// Steps for a line, and more for one with the name of a section.
+const LINE: usize = 10;
+const SECTION: usize = 50;
 /// Steps for each byte of a name, which has to be split into its parts first.
 const SPLIT: usize = 80;
 /// Steps for a digit of a number.
@@ -44,18 +49,30 @@ pub struct TooMuch;
 
 impl Style {
     /// Reads what files say, the nearest one first, each given with the path below its folder of the file it is about.
-    pub fn read<'a>(files: impl Iterator<Item = (&'a str, &'a str)>) -> Result<Self, TooMuch> {
+    /// Not all of them are UTF-8, and a character that is not is no name's.
+    pub fn read(files: &[(&str, &[u8])]) -> Result<Self, TooMuch> {
+        if files.len() > MAX_FILES {
+            return Err(TooMuch);
+        }
         let (mut steps, mut left) = (MAX_STEPS, MAX_CONTENT);
-        let mut said: HashMap<String, &str> = HashMap::new();
+        let mut said: HashMap<String, String> = HashMap::new();
         for (path, content) in files {
+            // Nothing is copied before its size is known.
             left = left.checked_sub(content.len()).ok_or(TooMuch)?;
+            if path.len() > MAX_NAME * char::MAX_LEN_UTF8 {
+                return Err(TooMuch);
+            }
             let path: Vec<char> = path.chars().collect();
             if path.len() > MAX_NAME {
                 return Err(TooMuch);
             }
+            steps = steps.checked_sub(path.len()).ok_or(TooMuch)?;
+            let content = String::from_utf8_lossy(content);
+            let content = content.as_ref();
             let mut own: HashMap<String, &str> = HashMap::new();
             let (mut is_root, mut section) = (false, None);
             for line in content.strip_prefix('\u{FEFF}').unwrap_or(content).lines() {
+                steps = steps.checked_sub(LINE + line.len()).ok_or(TooMuch)?;
                 let line = line.trim();
                 if line.starts_with([';', '#']) {
                     continue;
@@ -75,7 +92,7 @@ impl Style {
                 }
             }
             for (key, value) in own {
-                said.entry(key).or_insert(value);
+                said.entry(key).or_insert_with(|| value.to_owned());
             }
             if is_root {
                 break;
@@ -134,7 +151,8 @@ enum Part {
 
 /// Whether a path is one that a section's name stands for.
 fn matches(name: &str, path: &[char], steps: &mut usize) -> Result<bool, TooMuch> {
-    *steps = steps.checked_sub(name.len() * SPLIT).ok_or(TooMuch)?;
+    // Even an empty name goes over the path once.
+    *steps = steps.checked_sub(SECTION + name.len() * SPLIT + path.len()).ok_or(TooMuch)?;
     let mut parts = parts(name);
     let anchored = parts.iter().any(|part| matches!(part, Part::Char('/') | Part::Folders));
     if anchored && parts[0] == Part::Char('/') {

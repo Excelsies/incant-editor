@@ -68,16 +68,28 @@ impl Host {
         assert_eq!((self.rescued(document), self.ask(3, document, &numbers(&[0, 5]))), (before, rows));
     }
 
-    /// Milliseconds a request takes, the best of a few tries, each after `ready`.
+    /// Processor time the engine took so far, in milliseconds, all of its threads together.
+    fn worked(&self) -> Option<f64> {
+        let threads = std::fs::read_dir(format!("/proc/{}/task", self.0.id())).ok()?;
+        let used = threads.map(|thread| {
+            let line = std::fs::read_to_string(thread.ok()?.path().join("schedstat")).ok()?;
+            line.split(' ').next()?.parse::<f64>().ok()
+        });
+        used.sum::<Option<f64>>().map(|nanoseconds| nanoseconds / 1e6)
+    }
+
+    /// Milliseconds a request takes, the best of a few tries, each after `ready`. On a busy machine the engine waits for
+    /// others, which does not count.
     fn time(&mut self, what: &str, operation: u8, document: usize, fields: &[u8], ready: &[(u8, Vec<u8>)]) -> f64 {
         let tries = (0..5).map(|_| {
             for (operation, fields) in ready {
                 self.ask(*operation, document, fields);
             }
-            let start = Instant::now();
+            let (start, worked) = (Instant::now(), self.worked());
             let (kind, reply) = self.ask(operation, document, fields);
             assert_ne!(kind, 0, "{what}: {}", String::from_utf8_lossy(&reply));
-            start.elapsed().as_secs_f64() * 1e3
+            let passed = start.elapsed().as_secs_f64() * 1e3;
+            self.worked().zip(worked).map_or(passed, |(after, before)| passed.min(after - before))
         });
         let best = tries.min_by(f64::total_cmp).unwrap();
         println!("{what}: {best:.2} ms");
@@ -393,6 +405,10 @@ fn settings_that_cannot_be_read_change_nothing() {
     assert_eq!(host.error(45, 1, &settings(&"a".repeat(4000), &stars)), too_large);
     // So could these, but there are too many to split into their parts.
     assert_eq!(host.error(45, 1, &settings("b", &"[*.{java,kt,c,h}]\n".repeat(14_000))), too_large);
+    assert_eq!(host.error(45, 1, &settings(&"a".repeat(4000), &"[]\n".repeat(80_000))), too_large);
+    let many = [&number(1001)[..], &[text("a.txt"), text("")].concat().repeat(1001)].concat();
+    assert_eq!(host.error(45, 1, &many), too_large);
+    assert_eq!(host.error(45, 1, &many[..many.len() - 1]), "the request ends early");
     // The first settings still hold.
     host.ask(4, 1, &selections([(1, 1)].into_iter()));
     host.ask(6, 1, &[]);
@@ -431,6 +447,8 @@ fn configuring_holds_up_nobody() {
         ("one of many after another", &long, format!("[{}b]", "{a,aa}".repeat(400))),
         ("numbers", &"1".repeat(4000), format!("[{}b]", "{1..99999}".repeat(100))),
         ("brackets without partners", "src/main/java/Foo.java", "[[[[{{{{\\\\]\n".repeat(8_000)),
+        ("names without letters", &long, "[]\n".repeat(2_300)),
+        ("empty lines", &long, "\n".repeat(256 * 1024)),
         ("sets", &long, format!("[{}b]", "*[!b-z]".repeat(500))),
         ("100 kB of names", "src/main/java/Foo.java", "[*.{java,kt,c,h}]\n".repeat(6_000)),
     ];

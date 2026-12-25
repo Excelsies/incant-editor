@@ -1,6 +1,6 @@
 //! The names of sections in `.editorconfig` files, against a matcher that tries every way there is.
 
-use incant_core::config::Style;
+use incant_core::config::{MAX_FILES, Style, TooMuch};
 
 struct Random(u64);
 
@@ -74,9 +74,55 @@ fn names_of_sections_stand_for_the_files_that_every_way_to_read_them_gives() {
         };
         let want = plain.iter().any(own);
         let content = format!("[{name}]\nindent_size=3");
-        let style = Style::read([(path.as_str(), content.as_str())].into_iter()).unwrap();
+        let style = Style::read(&[(path.as_str(), content.as_bytes())]).unwrap();
         assert_eq!(style.indent == Some(3), want, "[{name}] and {path}");
         found[usize::from(want)] += 1;
     }
     assert!(found[0] > 10_000 && found[1] > 10_000, "{found:?}");
+}
+
+fn indent(path: &str, name: &str) -> Result<Option<usize>, TooMuch> {
+    Style::read(&[(path, format!("[{name}]\nindent_size=3").as_bytes())]).map(|style| style.indent)
+}
+
+#[test]
+fn names_and_paths_have_a_longest_length() {
+    assert_eq!(indent(&"é".repeat(4096), "*"), Ok(Some(3)));
+    assert_eq!(indent(&"é".repeat(4097), "*"), Err(TooMuch));
+    // One of many, so that a name this long is quick to look at.
+    let name = |length: usize| format!("{{{},a}}", "b,".repeat(length / 2 - 2) + &"b".repeat(length % 2));
+    assert_eq!((name(4096).len(), name(4097).len()), (4096, 4097));
+    assert_eq!(indent("a", &name(4096)), Ok(Some(3)));
+    // It is passed over, and what it says does not count.
+    assert_eq!(indent("a", &name(4097)), Ok(None));
+}
+
+#[test]
+fn all_that_takes_time_is_counted() {
+    let long = "a".repeat(4000);
+    // A set is looked at in every place, a number is read in every place, and an empty name goes over the path too.
+    assert_eq!(indent(&long, &format!("*[{}]", "b".repeat(2000))), Ok(None));
+    assert_eq!(indent(&long, &format!("*[{}]", "b".repeat(4000))), Err(TooMuch));
+    let digits = "1".repeat(4000);
+    let numbers = |count: usize| "*{1..9223372036854775807}".repeat(count);
+    assert_eq!(indent(&digits, &numbers(10)), Ok(Some(3)));
+    assert_eq!(indent(&digits, &numbers(60)), Err(TooMuch));
+    let read = |path: &str, content: &str| Style::read(&[(path, content.as_bytes())]);
+    assert_eq!(read(&long, &"[]\n".repeat(1000)), Ok(Style::default()));
+    assert_eq!(read(&long, &"[]\n".repeat(80_000)), Err(TooMuch));
+    // Lines without a name take little.
+    assert_eq!(read(&long, &"\n".repeat(256 * 1024)), Ok(Style::default()));
+    assert_eq!(read(&long, &"\n".repeat(256 * 1024 + 1)), Err(TooMuch));
+}
+
+#[test]
+fn files_are_not_without_number() {
+    let own = b"[*]\nindent_size=3";
+    let files = |path: &'static str, count: usize| {
+        let mut files = vec![(path, &b""[..]); count - 1];
+        files.push(("a", own));
+        Style::read(&files).map(|style| style.indent)
+    };
+    assert_eq!(files("a", MAX_FILES), Ok(Some(3)));
+    assert_eq!(files("a", MAX_FILES + 1), Err(TooMuch));
 }
