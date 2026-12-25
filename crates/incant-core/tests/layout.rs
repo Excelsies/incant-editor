@@ -77,6 +77,11 @@ fn check(layout: &mut Layout, text: &Text, below: &[usize], every: usize) {
             let end = wrap.end(row, column, found.indent());
             let own = column + found.text().len();
             assert!(own <= end && row[column..].starts_with(found.text()), "row {number} at {column}: {own} {end}");
+            if own < end {
+                let mut edges =
+                    wrap.characters(&row[column..end], found.indent()).map(|(range, ..)| column + range.end);
+                assert!(edges.any(|edge| edge == own), "row {number} at {column} cuts a character at {own}");
+            }
             places.push(found.position());
             number += 1;
             column = own;
@@ -285,4 +290,131 @@ fn what_the_edits_of_a_change_do_to_a_place() {
     let edits = doc.insert("xy", 0);
     let places = [(0, 1), (0, 2), (0, 3), (1, 1), (2, 1), (2, 2), (2, 5), (3, 0)].map(|place| moved(&edits, place));
     assert_eq!(places, [(0, 1), (0, 2), (0, 2), (0, 2), (0, 2), (0, 4), (0, 7), (1, 0)]);
+}
+
+/// Where the rows of a text start.
+fn starts(layout: &mut Layout, text: &Text) -> Vec<usize> {
+    let mut rows = layout.rows_from(text, 0, Purpose::View);
+    let mut starts = vec![rows.position()];
+    while rows.go_on() {
+        starts.push(rows.position());
+    }
+    starts
+}
+
+/// The starts of the rows around those of the first parts.
+fn near_parts(starts: &[usize]) -> Vec<usize> {
+    let near = |part: usize| starts.partition_point(|&at| at < part * LONG);
+    [1, 2].into_iter().flat_map(|part| starts[near(part) - 2..near(part) + 2].iter().copied()).collect()
+}
+
+#[test]
+fn a_part_starts_with_a_character_after_every_edit() {
+    let (flags, family) = ("🇦🇧".repeat(3 * LONG / 8), "👩‍👩‍👧".repeat(3 * LONG / 18));
+    let wrap = Wrap::new(60, 4).unwrap();
+    let texts = ["nothingbutletters".repeat(12_000), "日本語".repeat(20_000), flags, family, "e\u{301}".repeat(65_000)];
+    for source in texts {
+        let mut doc = Document::open(source.as_bytes()).unwrap();
+        let mut layout = counted(wrap, doc.text(), &[], &[], None);
+        let near = near_parts(&starts(&mut layout, doc.text()));
+        for at in near {
+            // What joins the character before it, or the one behind it, or shifts the halves of flags.
+            for (at, text) in [
+                (at, "\u{301}"),
+                (at, "\u{200D}"),
+                (at, "\u{FE0F}"),
+                (at, "\u{1F1E8}"),
+                (at + 9, "\u{1F1E8}"),
+                (at.saturating_sub(500), "\u{1F1E8}"),
+                (at, "x\u{200D}"),
+                (at, "x\u{301}"),
+            ] {
+                doc.select(&[Selection::cursor(at)]);
+                let mut edits = doc.insert(text, 0);
+                for takes_back in [false, true] {
+                    if takes_back {
+                        edits = doc.undo();
+                    }
+                    layout.edited(&edits);
+                    assert!(layout.advance(doc.text(), usize::MAX));
+                    check(&mut layout, doc.text(), &[], 499);
+                }
+            }
+        }
+    }
+}
+
+/// Text goes so that a mark comes to stand where a part starts, and whole parts go, which leaves none to count.
+#[test]
+fn a_part_starts_with_a_character_after_text_went() {
+    let wrap = Wrap::new(60, 4).unwrap();
+    let plain = "nothingbutletters".repeat(16_000);
+    let mut layout = counted(wrap, Document::open(plain.as_bytes()).unwrap().text(), &[], &[], None);
+    let near = near_parts(&starts(&mut layout, Document::open(plain.as_bytes()).unwrap().text()));
+    for &from in &near {
+        for &to in near.iter().filter(|&&to| to >= from) {
+            let mut source = plain.clone();
+            source.insert(to, '\u{301}');
+            let mut doc = Document::open(source.as_bytes()).unwrap();
+            let mut layout = counted(wrap, doc.text(), &[], &[], None);
+            for (anchor, head) in [(from, to), (from - 1, to)] {
+                doc.select(&[Selection { anchor, head }]);
+                layout.edited(&doc.insert("", 0));
+                assert!(layout.advance(doc.text(), usize::MAX));
+                check(&mut layout, doc.text(), &[], 499);
+                layout.edited(&doc.undo());
+                assert!(layout.advance(doc.text(), usize::MAX));
+                check(&mut layout, doc.text(), &[], 499);
+            }
+        }
+    }
+}
+
+/// Rows that edits left short, or that end where a row must not, are those of the text again once it is laid out anew.
+#[test]
+fn laying_out_again_gives_what_the_text_does() {
+    let mut random = Random(3);
+    let mut early = 0;
+    for piece in ["some words in a row, ", "nothingbutletters", "日本「語", "e\u{301}", "🇦🇧🇨"] {
+        let source = format!("before\n{}\nafter\n", piece.repeat(5 * LONG / piece.len()));
+        let mut doc = Document::open(source.as_bytes()).unwrap();
+        let wrap = Wrap::new(20, 4).unwrap();
+        let mut layout = counted(wrap, doc.text(), &[], &[], None);
+        for _ in 0..40 {
+            for _ in 0..3 {
+                let at = random.below(doc.text().len());
+                doc.select(&[Selection::cursor(at)]);
+                let breaks = random.below(3) == 0;
+                let edits = if breaks { doc.insert_line_break(0) } else { doc.insert("xyz「", 0) };
+                layout.edited(&edits);
+                // Few breaks stay, as they would soon leave no long line.
+                if if breaks { random.below(20) > 0 } else { random.below(4) == 0 } {
+                    layout.edited(&doc.undo());
+                }
+                assert!(layout.advance(doc.text(), usize::MAX));
+            }
+            let from_text = starts(&mut counted(wrap, doc.text(), &[], &[], None), doc.text());
+            early += usize::from(starts(&mut layout, doc.text()) != from_text);
+            layout = counted(wrap, doc.text(), &[(2, 2)], &[], Some(&layout));
+            layout = counted(wrap, doc.text(), &[], &[], Some(&layout));
+            assert!(starts(&mut layout, doc.text()) == from_text, "{piece} laid out again");
+        }
+    }
+    assert!(early > 20, "{early} with rows that end early");
+}
+
+/// A key in a long line counts the part it is in, and no more.
+#[test]
+fn a_key_in_a_long_line_counts_one_part() {
+    for piece in ["some words in a row, ", "nothingbutletters", "日本語"] {
+        let mut doc = Document::open(piece.repeat(20 * LONG / piece.len()).as_bytes()).unwrap();
+        let mut layout = counted(Wrap::new(20, 4).unwrap(), doc.text(), &[], &[], None);
+        for key in 0..20 {
+            doc.select(&[Selection::cursor(5 * LONG + key)]);
+            layout.edited(&doc.insert("x", 0));
+            // One turn counts one part, and the next finds that nothing is left.
+            layout.advance(doc.text(), 1);
+            assert!(layout.advance(doc.text(), 1), "key {key} in {piece}");
+        }
+    }
 }
