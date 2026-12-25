@@ -275,6 +275,12 @@ drawn over the character before it.
 **Caret.** A position where a row ends belongs to the row below. A place in hidden lines counts as in the last row above
 them.
 
+Only motion by rows passes over hidden lines. `move` by characters or words or to an end of the document, `go`,
+`occurrence`, `select`, `pick`, `undo` and whatever else places a cursor may lead into them. The engine leaves them
+hidden, as the folds are the host's: a host that finds the caret line in one of its folds has to open that fold and lay
+out again without it. Until then, replies give the caret's own position and line, and as its row the last one above the
+hidden lines.
+
 **Motion.** `move` by lines goes by rows, passes over hidden lines and keeps the column in cells. The line edge is the
 row's edge first, then the line's. Forward, the edge of a row that goes on is before its last character, which is the
 blank after a word. `pick` of a line, `copy`, `lines` and `erase` act on whole lines as ever.

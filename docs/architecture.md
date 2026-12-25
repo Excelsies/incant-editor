@@ -79,17 +79,20 @@ of the languages in a Markdown or HTML file are made when a line first needs the
 
 ## Rows of a set width
 
-A host may ask for lines broken into rows. `cells.rs` says how many cells a character takes, from two tables made of
-Unicode 18.0.0: the characters that take none and those that take two. `examples/cells.rs` compares every character with
-Unicode's files, and a test notices when the tables change. `wrap.rs` finds where a row ends, from nothing but its text
-and its indent. Text of plain bytes, as most is, needs no look at single characters.
+A host may ask for lines broken into rows. `cells.rs` says how many cells a character takes, from three tables made of
+Unicode 18.0.0: the characters that take none, those that take two, and those that a selector turns into emoji.
+`examples/cells.rs` compares every character with Unicode's files, and a test notices when the tables change. `wrap.rs`
+finds where a row ends, from nothing but its text and its indent. Text of plain bytes, as most is, needs no look at
+single characters.
 
 `Layout` counts the rows of every line and keeps the count alone, in a byte: 0 is a hidden line, and 255 stands for a
 line in a short list. Where rows end is read again when they are asked for. A line over 64 KiB is counted in parts, each
-of which starts a row, so a key costs one line or one part, however long the line is. The rows above a line are added up
-from the nearest place that is known: the start, the end, or what was looked for last on the screen or for the caret.
-Edits are followed in the turn they are made in. What an edit does to places is in `LineEdit`, which says where in its
-lines it starts and ends.
+of which starts a row, so a key costs one line or one part, however long the line is. The last row of a part is read
+again with the text behind it when either changes, and ends as it would without parts, unless the next part would have
+to be counted for that alone. It then ends early, and a new layout counts the line on from there. The rows above a line
+are added up from the nearest place that is known: the start, the end, or what was looked for last on the screen or for
+the caret. Edits are followed in the turn they are made in. What an edit does to places is in `LineEdit`, which says
+where in its lines it starts and ends.
 
 A layout of plain text takes 1 to 3 ms for 1 MB and 30 to 100 ms for 32 MB, the more the narrower its rows are. Text
 with many other characters or tabs takes 200 to 700 ms for 32 MB, and so do 32 million empty lines. A slice takes at
@@ -251,6 +254,8 @@ where rows end.
 - A character's cells are those of Unicode. Those whose width it calls ambiguous take one, and a font may draw others
   wider or narrower; the host draws each in its cells.
 - An edit that touches most of a large laid out text counts it again in its own turn, about as long as a layout takes.
+- What goes by every cursor, hidden range or line is done in one go, and other documents wait for it: 100,000 cursors
+  that move by rows, as many hidden ranges, or an edit that adds lines to millions of others.
 - HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text.
 - Emphasis, links and code in Markdown are found within one line, and blocks made by indentation are read as text.
 - The rendered view of Markdown differs from CommonMark and GitHub in these ways: footnotes, alerts, math and emoji
