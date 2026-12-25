@@ -4,46 +4,13 @@ use incant_core::document::{Document, Selection};
 use incant_core::layout::{LONG, Layout, Purpose};
 use incant_core::motion::Motion;
 use incant_core::wrap::Wrap;
-use std::time::Duration;
 
-/// The processor time this test took so far, so that a busy machine does not fail it.
-fn now() -> Duration {
-    // The kernel counts it when a thread stops running, and else a thousand times a second or less often.
-    std::thread::yield_now();
-    let own = std::fs::read_to_string("/proc/thread-self/schedstat").ok();
-    let used = own.and_then(|line| line.split(' ').next()?.parse().ok());
-    used.map_or_else(|| std::time::UNIX_EPOCH.elapsed().unwrap(), Duration::from_nanos)
-}
+#[path = "support/clock.rs"]
+mod clock;
 
-/// Times two amounts of work in turns, the best of a few tries each, and compares them. Others on the machine can make
-/// some of the tries slow, but not all of many.
-fn compare(what: &str, mut small: impl FnMut() -> Duration, mut large: impl FnMut() -> Duration) {
-    let mut best = (Duration::MAX, Duration::MAX);
-    for turn in 1.. {
-        best = (best.0.min(small()), best.1.min(large()));
-        let grows = best.1 >= best.0 * 3 + BADLY_MEASURED;
-        assert!(!grows || turn < 40, "{what}: {best:?}");
-        if !grows && turn >= 5 {
-            break;
-        }
-    }
-    println!("{what}: {best:.2?}");
-}
-
-fn time<T>(mut value: T, ask: impl Fn(&mut T)) -> Duration {
-    let start = now();
-    ask(&mut value);
-    now() - start
-}
-
-/// Times `ask` on what `ready` makes for a size of `n` and of twice that.
-fn grows<T>(what: &str, n: usize, ready: impl Fn(usize) -> T, ask: impl Fn(&mut T)) {
-    compare(what, || time(ready(n), &ask), || time(ready(2 * n), &ask));
-}
+use clock::{compare, grows};
 
 const MB: usize = 1_000_000;
-/// What takes next to no time is measured badly.
-const BADLY_MEASURED: Duration = Duration::from_millis(4);
 
 /// Texts of `n` bytes that differ in where rows end and in what that costs.
 fn texts(n: usize) -> Vec<(&'static str, String)> {
@@ -94,18 +61,18 @@ fn counting() {
 fn following_an_edit_at_many_cursors() {
     for (name, piece) in [("lines", "some text\n"), ("one line", "some text "), ("hidden lines", "\nab\n")] {
         for with in ["x", "\n"] {
-            let once = |n: usize| {
+            let ready = |n: usize| {
                 let mut doc = open(&piece.repeat(n));
                 let hidden = if name == "hidden lines" { n } else { 0 };
-                let mut layout = counted(&doc, 80, &(0..hidden).map(|i| (2 * i, 2 * i)).collect::<Vec<_>>());
+                let layout = counted(&doc, 80, &(0..hidden).map(|i| (2 * i, 2 * i)).collect::<Vec<_>>());
                 doc.select(&(0..n).map(|i| Selection::cursor(i * piece.len() + 2)).collect::<Vec<_>>());
                 let edits = doc.insert(with, 0);
-                time(&mut layout, |layout| {
-                    layout.edited(&edits);
-                    layout.advance(doc.text(), usize::MAX);
-                })
+                (doc, layout, edits)
             };
-            compare(&format!("{name}, {with:?}"), || once(10_000), || once(20_000));
+            grows(&format!("{name}, {with:?}"), 10_000, ready, |(doc, layout, edits)| {
+                layout.edited(edits);
+                layout.advance(doc.text(), usize::MAX);
+            });
         }
     }
 }
@@ -129,7 +96,7 @@ fn a_key_in_a_long_line() {
             }
         };
         // The part at hand is of up to twice the length, and the line's other parts are passed over.
-        compare(&format!("fifty keys in {name}"), || time(ready(4), ask), || time(ready(40), ask));
+        compare(&format!("fifty keys in {name}"), [4, 40], ready, ask);
     }
 }
 

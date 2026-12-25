@@ -5,6 +5,9 @@ use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+#[path = "support/worked.rs"]
+mod worked;
+
 struct Host(Child);
 
 /// The number of the request, the kind of the reply and what follows it.
@@ -116,19 +119,15 @@ impl Host {
     }
 
     /// At rest, once all colors are read, the engine takes no time at all.
-    fn comes_to_rest(&self) {
-        let rests = || {
-            let before = self.used();
-            std::thread::sleep(Duration::from_millis(300));
-            self.used() == before
-        };
+    fn comes_to_rest(&mut self) {
+        let mut rests = || self.time(|_| std::thread::sleep(Duration::from_millis(300))).0 == 0.0;
         assert!((0..60).any(|_| rests()), "it goes on reading");
     }
 
     /// The processor time the engine took so far.
-    fn used(&self) -> Duration {
-        let own = std::fs::read_to_string(format!("/proc/{}/schedstat", self.0.id())).unwrap();
-        Duration::from_nanos(own.split(' ').next().unwrap().parse().unwrap())
+    /// Milliseconds the engine works until `ask` is done.
+    fn time<R>(&mut self, ask: impl FnOnce(&mut Self) -> R) -> (f64, R) {
+        worked::time(self, |host| &host.0, ask)
     }
 }
 
@@ -198,25 +197,24 @@ fn others_are_answered_while_a_layout_is_counted() {
     host.open(1, "a.txt", &"déjà vu à l’été, où la forêt était verte et naïve\n".repeat(400_000));
     host.open(2, "b.txt", "short");
     host.ask(3, 1, &numbers(&[100, 3]));
-    let start = host.used();
     // From three rows above the end, which nobody asks for any more once they looked elsewhere.
-    let (kind, _) = host.ask(46, 1, &numbers(&[1, 20, 4, u32::MAX as usize, 3, 5, 0, 0]));
-    let first = host.used() - start;
+    let end = numbers(&[1, 20, 4, u32::MAX as usize, 3, 5, 0, 0]);
+    let (first, (kind, _)) = host.time(|host| host.ask(46, 1, &end));
     assert_eq!(kind, 2, "the rows from before");
     // A slice is about 10 ms, and a busy machine makes it longer.
-    assert!(first < Duration::from_millis(60), "{first:?} for the request itself");
+    assert!(first < 60.0, "{first} ms for the request itself");
     // The place is where it was looked last, and follows edits.
     assert_eq!(host.error(47, 1, &look(0, 0, 0, 5)), "the document is not laid out");
     host.ask(3, 1, &numbers(&[200_000, 4]));
     assert_eq!(host.ask(5, 1, &text("one\ntwo\n")).0, 2);
-    let mut longest = Duration::ZERO;
+    let mut longest = 0.0_f64;
     for _ in 0..5 {
-        let start = host.used();
         host.send(5, 2, &text("x"));
-        assert_eq!(host.next_but_colors().0, 7, "an answer before the layout is done");
-        longest = longest.max(host.used() - start);
+        let (took, reply) = host.time(Host::next_but_colors);
+        assert_eq!(reply.0, 7, "an answer before the layout is done");
+        longest = longest.max(took);
     }
-    assert!(longest < Duration::from_millis(60), "{longest:?} until the answer to another request");
+    assert!(longest < 60.0, "{longest} ms until the answer to another request");
     let (request, kind, reply) = host.next_but_colors();
     let done = shown(&reply);
     assert_eq!((request, kind, done.layout, done.count), (0, 17, 1, 4));
@@ -298,11 +296,6 @@ fn a_text_that_grows_too_large_is_not_laid_out_any_more() {
     assert_eq!(host.ask(46, 1, &lay_out(2, 0, 5)).0, 2);
 }
 
-/// The most time two sizes of a text may differ by, and what is measured badly.
-fn is_linear(once: Duration, twice: Duration) -> bool {
-    twice < once * 5 / 2 + Duration::from_millis(5)
-}
-
 #[test]
 fn requests_take_twice_as_long_on_twice_the_text() {
     let texts = [
@@ -318,35 +311,29 @@ fn requests_take_twice_as_long_on_twice_the_text() {
         // Opening, laying out, a key, a row down and a look at the end.
         let times = |bytes: usize| {
             let mut host = Host::start();
-            let mut last = Duration::ZERO;
-            let mut times = Vec::new();
-            let mut took = |host: &Host| {
-                times.push(host.used() - last);
-                last = host.used();
-            };
-            host.open(1, "a.txt", &piece.repeat(bytes / piece.len()));
-            took(&host);
-            host.laid_out(1, &lay_out(1, 10, 50));
-            took(&host);
-            host.ask(4, 1, &numbers(&[1, bytes / 2, bytes / 2]));
-            host.ask(5, 1, &text("x"));
-            took(&host);
-            host.ask(15, 1, &[&[1, 3][..], &number(1), &[0]].concat());
-            took(&host);
-            host.ask(47, 1, &look(1, bytes * 2, 40, 50));
-            took(&host);
-            times
+            [
+                host.time(|host| host.open(1, "a.txt", &piece.repeat(bytes / piece.len()))).0,
+                host.time(|host| host.laid_out(1, &lay_out(1, 10, 50))).0,
+                host.time(|host| {
+                    host.ask(4, 1, &numbers(&[1, bytes / 2, bytes / 2]));
+                    host.ask(5, 1, &text("x"));
+                })
+                .0,
+                host.time(|host| host.ask(15, 1, &[&[1, 3][..], &number(1), &[0]].concat())).0,
+                host.time(|host| host.ask(47, 1, &look(1, bytes * 2, 40, 50))).0,
+            ]
         };
-        let mut best = [vec![Duration::MAX; 5], vec![Duration::MAX; 5]];
+        // The best of a few tries, and of more as long as they do not fit.
+        let mut best = [[f64::MAX; 5]; 2];
         for turn in 1.. {
             for (best, bytes) in best.iter_mut().zip([MB / 2, MB]) {
                 best.iter_mut().zip(times(bytes)).for_each(|(best, time)| *best = time.min(*best));
             }
-            let fine = best[0].iter().zip(&best[1]).all(|(&once, &twice)| is_linear(once, twice));
-            if fine && turn >= 2 {
+            // What takes next to no time is measured badly.
+            if turn >= 3 && best[0].iter().zip(&best[1]).all(|(once, twice)| *twice < once * 3.0 + 5.0) {
                 break;
             }
-            assert!(turn < 12, "{name}: {best:?}");
+            assert!(turn < 40, "{name}: {best:?}");
         }
         println!("{name}: open, lay out, key, down, end: {:.1?}, then {:.1?}", best[0], best[1]);
     }

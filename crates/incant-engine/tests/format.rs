@@ -166,14 +166,15 @@ fn a_large_file_is_formatted_in_little_memory() {
         let mut host = Host::start();
         host.ask(1, 1, &[text("a.json"), text(content)].concat());
         host.edit(3, 1, &[number(0), number(60)].concat()).unwrap();
-        let open = kib(&host, "VmRSS");
+        // What it holds is without the parts of the program itself that are in memory, which the system chooses.
+        let (open, held) = (kib(&host, "VmRSS"), kib(&host, "RssAnon"));
         let peak_open = kib(&host, "VmHWM");
         let (operation, fields) = new.map_or((22, Vec::new()), |new| (23, text(&new)));
         host.edit(operation, 1, &fields).unwrap();
         // A reply is freed after it is sent; the next answer comes later than that.
         host.edit(3, 1, &[number(0), number(60)].concat()).unwrap();
-        let (peak, after) = (kib(&host, "VmHWM"), kib(&host, "VmRSS"));
-        assert!(after < open + stays, "case {i}: {after} KiB after, {open} before");
+        let (peak, after) = (kib(&host, "VmHWM"), kib(&host, "RssAnon"));
+        assert!(after < held + stays, "case {i}: {after} KiB after, {held} before");
         assert!(peak <= peak_open.max(open + needs), "case {i}: {peak} KiB at most, {open} before");
     }
 }
