@@ -6,6 +6,7 @@ pub mod changes;
 pub mod cluster;
 mod comments;
 pub mod complete;
+pub mod config;
 pub mod document;
 pub mod folds;
 pub mod format;

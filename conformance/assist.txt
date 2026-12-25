@@ -1,11 +1,10 @@
 What typing, finding, replacing, brackets and folds answer. Each case is a file name and a title, one request on each
-line that starts with a colon, the text before, and the text after or the answer to the last request. `|` is the head
-of a selection and `^` its anchor, as in editing.txt; ¦ is a plain bar and ␍ a carriage return. Requests are named
-after docs/protocol.md: type and insert take the rest of the line, where ⏎ is a line break; replace takes options,
-scope, the pattern, ` => ` and the new text; find takes options and the pattern; complete asks at the first cursor, and
-name is put name. Answers are `none`, `pair`, `single`
-or `unknown` with positions; folds as first line, last line and kind; matches as start and end; names as
-the start and end of what is there, then each with its kind.
+line that starts with a colon, the text before, and the text after or the answer to the last request. `|` is the head of
+a selection and `^` its anchor, as in editing.txt; ¦ is a plain bar and ␍ a carriage return. Requests are named after
+docs/protocol.md: type and insert take the rest of the line, where ⏎ is a line break; replace takes options, scope, the
+pattern, ` => ` and the new text; find takes options and the pattern; complete asks at the first cursor, and name is put
+name. Answers are `none`, `pair`, `single` or `unknown` with positions; folds as first line, last line and kind; matches
+as start and end; names as the start and end of what is there, then each with its kind.
 
 === a.js an opening bracket brings its partner
 : type (

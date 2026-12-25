@@ -27,7 +27,8 @@ Edits return `LineEdit`s, which the highlighter follows.
 
 `motion.rs` moves cursors and picks words and lines, `lines.rs` edits whole lines and keeps the selections on their
 text, `search.rs` finds text, and `occurrence.rs` selects one place after another that holds the same. The step of an
-indent is read from the file's first 2,000 lines. The caret is the head of the selection that moved last.
+indent is what the project says, else it is read from the file's first 2,000 lines. The caret is the head of the
+selection that moved last.
 
 `comments.rs` toggles comments. Where a language has only comments with an end, these do not nest, so each line gets its
 own, and lines that hold a mark of another one are refused. The state at the first line of a run of lines says which
@@ -46,6 +47,12 @@ after about 10 ms.
 
 `tidy.rs` cleans line ends. Whether a blank is in a string is told by the colors, which are read only as far as the last
 line that depends on them.
+
+`config.rs` reads `.editorconfig` files. A section's name is matched by moving all places in the path that it may have
+come to at once, part by part. So the time is the length of the name times that of the path, also with many stars or
+brackets in brackets, and a count of steps ends it when both are very long. `*`, `?` and sets are those of the
+specification; as its tests ask, a set with a slash in it is plain text, `[a-z]` is a range, and `**/` also stands for
+no folder.
 
 `regex.rs` turns a pattern into a program of at most 4,000 instructions and follows all ways to match side by side, so
 the time is at most the text times the program. A search that takes more than 50 million steps and 16 for each byte of
@@ -185,6 +192,8 @@ they are what another implementation of the engine has to pass.
   belong to the function around it.
 - In C and C++, `a * b;` alone on a line reads as a pointer named `b`, as only the types could tell.
 - `uses` of a PHP property finds `$name` or `->name`, not both.
+- With tabs whose width does not divide the step of an indent, every step is tabs and blanks of its own: two steps are
+  not made one run of tabs. Of `.editorconfig`, `charset` and `spelling_language` are not used.
 - Names to complete with may be missing where a search is cut short: far away in a file with many long lines, and past
   the first 100,000 bytes of a line. Names over 1,000 bytes are not offered.
 - Outline steps are short except on one very long line: its tokens are read at once, about 15 ms for 1 MB.

@@ -327,7 +327,7 @@ fn editing_conformance() {
             let words: Vec<_> = step.split(' ').collect();
             let n = |i: usize| words[i].parse::<usize>().unwrap();
             let reply = match words[0] {
-                "insert" => host.ask(5, count, &[&text(words[1])]),
+                "insert" => host.ask(5, count, &[&text(&words[1].replace('⏎', "\n"))]),
                 "break" => host.ask(6, count, &[]),
                 "erase" => host.ask(7, count, &[&[n(1) as u8, n(2) as u8]]),
                 "undo" => host.ask(8, count, &[]),
@@ -345,6 +345,12 @@ fn editing_conformance() {
                 "take" => {
                     let lines: Vec<u8> = (1..5).flat_map(|i| number(n(i))).collect();
                     host.ask(43, count, &[&number(OTHERS + count), &lines])
+                }
+                "config" => {
+                    let says = format!("[*]\n{}", words[1..].join("\n"));
+                    let files = if words.len() > 1 { vec![("a", says.as_str())] } else { vec![] };
+                    assert_eq!(host.ask(45, count, &[&settings(&files)]).byte(), 16);
+                    host.ask(3, count, &[&number(0), &number(1)])
                 }
                 "tidy" => host.ask(44, count, &[&[n(1) as u8]]),
                 "go" => host.ask(38, count, &[&number(n(1)), &number(n(2))]),
@@ -607,4 +613,63 @@ fn a_search_says_whether_there_are_more_matches_when_asked() {
         }
     }
     assert_eq!(host.ask(18, 1, &[&text(""), &[8]]).0.last(), Some(&0));
+}
+
+/// Fields of `configure` for files given as in editorconfig.txt.
+fn settings(files: &[(&str, &str)]) -> Vec<u8> {
+    let fields: Vec<_> = files.iter().flat_map(|(path, content)| [text(path), text(content)].concat()).collect();
+    let count = files.len();
+    [&number(count)[..], &fields].concat()
+}
+
+/// What a reply of `configure` says, in the words of editorconfig.txt.
+fn style(host: &mut Host, files: &[(&str, &str)]) -> String {
+    let mut reply = host.ask(45, 1, &[&settings(files)]);
+    assert_eq!(reply.byte(), 16);
+    let kind = ["-", "tabs", "spaces"][reply.byte() as usize];
+    let mut columns = || Some(reply.number()).filter(|&n| n > 0).map_or("-".to_owned(), |n| n.to_string());
+    let (size, tab) = (columns(), columns());
+    let line_break = ["-", "lf", "crlf", "cr"][reply.byte() as usize];
+    let trims = ["-", "go", "stay"][reply.byte() as usize];
+    let ends = ["-", "yes", "no"][reply.byte() as usize];
+    format!("{kind} {size} {tab} {line_break} {trims} {ends}")
+}
+
+#[test]
+fn editorconfig_conformance() {
+    let data = include_str!("../../../conformance/editorconfig.txt");
+    let (cases, patterns) = data.split_once("\n=== patterns\n").unwrap();
+    let mut host = Host::start();
+    host.open(1, "a.txt", "");
+    let mut wrong = Vec::new();
+    for case in cases.split("\n=== ").skip(1) {
+        let (title, body) = case.split_once('\n').unwrap();
+        let (files, want) = body.trim_end().rsplit_once("---\n").unwrap();
+        let files: Vec<_> = files.split("@ ").skip(1).map(|file| file.split_once('\n').unwrap()).collect();
+        let got = style(&mut host, &files);
+        if got != want {
+            wrong.push(format!("{title}\n  got  {got}\n  want {want}"));
+        }
+        let ends: Vec<_> = files.iter().map(|(path, content)| (*path, content.replace('\n', "\r\n"))).collect();
+        let ends: Vec<_> = ends.iter().map(|(path, content)| (*path, content.as_str())).collect();
+        assert_eq!(style(&mut host, &ends), got, "{title}, with other line breaks");
+    }
+    for line in patterns.lines().filter(|line| !line.starts_with('?')) {
+        // The paths come after the last bracket that a blank follows and that is not one of them.
+        let end = line.find("] ").map(|end| if line.starts_with("[ ") { line.find(" ] ").unwrap() + 1 } else { end });
+        let (pattern, paths) = line.split_at(end.unwrap() + 1);
+        let content = format!("{pattern}\nindent_size = 5");
+        let mut want = true;
+        for path in paths.split_whitespace() {
+            if path == "!" {
+                want = false;
+                continue;
+            }
+            let got = style(&mut host, &[(&path.replace('␠', " "), &content)]) == "- 5 5 - - -";
+            if got != want {
+                wrong.push(format!("{pattern} {} {path}", if got { "matches" } else { "does not match" }));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }

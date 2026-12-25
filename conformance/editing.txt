@@ -1,11 +1,11 @@
-What editing requests do. Each case is a file name, a title and the requests, then the text before and after. `|` is
-the head of a selection and `^` its anchor; a head without an anchor is a plain cursor. ␍ is a carriage return.
-Requests are written as in docs/protocol.md: move direction unit count extend, erase direction unit, break, pick position unit add, lines action,
-occurrence action, go line column, change old new and the starts, where ⏎ is a line break,
-take first and count in the other text, first and count in this one. The other text then stands between the two,
-tidy options. In the texts ␠ is a blank at the end of a line, which some editors would take away, and ⏎ a line break at
-the end.
-One that ends in `refused` gets an error and changes nothing.
+What editing requests do. Each case is a file name, a title and the requests, then the text before and after. `|` is the
+head of a selection and `^` its anchor; a head without an anchor is a plain cursor. ␍ is a carriage return. Requests are
+written as in docs/protocol.md: move direction unit count extend, erase direction unit, break, pick position unit add,
+lines action, occurrence action, go line column, change old new and the starts, where ⏎ is a line break, take first and
+count in the other text, first and count in this one. The other text then stands between the two, tidy options, config
+and what the section of an .editorconfig file says; nothing when there is no such file. In the texts ␠ is a blank at the
+end of a line, which some editors would take away, and ⏎ a line break at the end. One that ends in `refused` gets an
+error and changes nothing.
 
 === a.txt a character forward and over the line break: move 1 0 2 0
 o|n
@@ -1010,3 +1010,118 @@ b␠
 |a⏎
 ---
 |a⏎
+
+=== a.txt the project's step goes before what the text shows: config indent_size=2, lines 0
+a
+    b
+^c|
+---
+a
+    b
+^  c|
+
+=== a.txt also with cursors, up to the next stop: config indent_style=space indent_size=3, lines 0
+a|
+---
+a  |
+
+=== a.txt tabs stay when only their number is said: config indent_size=2, lines 0
+a
+	b
+^c|
+---
+a
+	b
+^	c|
+
+=== a.txt blanks take the place of tabs when they are asked for: config indent_style=space, lines 0
+a
+	b
+^c|
+---
+a
+	b
+^    c|
+
+=== a.txt and tabs that of blanks: config indent_style=tab, lines 0
+a
+  b
+|c
+---
+a
+  b
+	|c
+
+=== a.txt a step may take several tabs: config indent_style=tab indent_size=8 tab_width=4, lines 0
+|a
+---
+		|a
+
+=== a.txt and blanks for the rest: config indent_style=tab indent_size=4 tab_width=3, lines 0
+|a
+---
+	 |a
+
+=== a.txt a step back takes as much: config indent_style=tab indent_size=8 tab_width=4, lines 1
+			^a
+	b
+         c|
+---
+	^a
+b
+ c|
+
+=== a.txt and with blanks: config indent_style=space indent_size=3, lines 1
+    ^a
+ b
+		c|
+---
+ ^a
+b
+	c|
+
+=== a.js a new block is as far in: config indent_size=3, insert {, break
+|
+---
+{
+|
+
+=== a.txt new lines get the project's break: config end_of_line=crlf, break, insert x⏎y
+a|
+b
+---
+a␍
+x␍
+y|
+b
+
+=== a.txt or the other one: config end_of_line=lf, break
+a␍
+b|
+---
+a␍
+b
+|
+
+=== a.txt a carriage return cannot break lines here: config end_of_line=cr, break
+a|
+---
+a
+|
+
+=== a.txt without a file it goes by the text again: config end_of_line=crlf indent_size=2, config, break, lines 0
+a|
+---
+a
+    |
+
+=== a.txt what is said stays when an edit is undone: config end_of_line=crlf, break, undo, break
+a|
+---
+a␍
+|
+
+=== a.txt configuring is no step: insert x, config end_of_line=crlf, undo
+a|
+---
+a|

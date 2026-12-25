@@ -2,6 +2,7 @@
 
 use crate::changes::{bytes_of, changes};
 use crate::cluster;
+use crate::config::{LineBreak, Style};
 use crate::journey::{Ends, Journey};
 use crate::lines::Place;
 use crate::marks::{Mark, Moved};
@@ -212,6 +213,8 @@ pub struct Document {
     pub(crate) goals: Goals,
     // The selections were words at plain cursors, and those added since, so more are looked for as whole words.
     pub(crate) whole_words: bool,
+    // What the project says, which goes before what the text shows.
+    pub(crate) style: Style,
     // Opening marks and the closing ones typing added for them, ascending, while a cursor is between the two.
     pub(crate) pairs: Vec<(usize, usize)>,
     pub(crate) marks: Vec<Mark>,
@@ -244,6 +247,7 @@ impl Document {
             primary: 0,
             goals: Goals::default(),
             whole_words: false,
+            style: Style::default(),
             pairs: Vec::new(),
             marks: Vec::new(),
             undo: VecDeque::new(),
@@ -267,7 +271,17 @@ impl Document {
 
     /// The line break most lines use, which new lines get.
     pub fn line_break(&self) -> &'static str {
-        self.line_break
+        match self.style.line_break {
+            Some(LineBreak::Lf) => "\n",
+            Some(LineBreak::CrLf) => "\r\n",
+            // A `\r` alone does not end a line here, so it cannot be put in as one that does.
+            Some(LineBreak::Cr) | None => self.line_break,
+        }
+    }
+
+    /// Takes over what a project says about its files. What it does not say goes by the text, as before.
+    pub fn configure(&mut self, style: Style) {
+        self.style = style;
     }
 
     /// Ascending, never touching. There is always at least one.
@@ -353,7 +367,7 @@ impl Document {
             let before = range.start - self.text.line_start(line);
             let text = self.text.slice(range.start - before..range.start - before + before.min(MAX_INDENT));
             let blanks = text.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count();
-            (range, format!("{}{}", self.line_break, &text[..blanks]))
+            (range, format!("{}{}", self.line_break(), &text[..blanks]))
         });
         let edits = edits.collect();
         self.apply(edits, Kind::Other, now_ms)
@@ -434,13 +448,13 @@ impl Document {
         let old = self.lines(lines.clone()).ok_or(LinesError::NotThere)?;
         let range = bytes_of(&self.text, (lines.start, lines.end));
         // A `\r` alone is part of its line.
-        let mut new = new.replace("\r\n", "\n").replace('\n', self.line_break);
+        let mut new = new.replace("\r\n", "\n").replace('\n', self.line_break());
         if !new.is_empty() {
             if range.start == self.text.len() && !self.text.ends_with_break() {
-                new.insert_str(0, self.line_break);
+                new.insert_str(0, self.line_break());
             }
             if range.end < self.text.len() && !new.ends_with('\n') {
-                new.push_str(self.line_break);
+                new.push_str(self.line_break());
             }
         }
         if new.len() > old.len().saturating_add(room) {
@@ -536,7 +550,7 @@ impl Document {
         if !text.contains(['\n', '\r']) {
             return text.to_owned();
         }
-        text.replace("\r\n", "\n").replace('\r', "\n").replace('\n', self.line_break)
+        text.replace("\r\n", "\n").replace('\r', "\n").replace('\n', self.line_break())
     }
 
     pub(crate) fn apply(&mut self, edits: Vec<(Range<usize>, String)>, kind: Kind, now_ms: u64) -> Vec<LineEdit> {

@@ -20,6 +20,29 @@ const REQUEST: usize = 7;
 /// Reads of one slice that no text here needs.
 const ENDLESS: usize = 100_000;
 
+/// Parts of `.editorconfig` files.
+const SETTINGS: [&str; 19] = [
+    "[",
+    "]",
+    "[*]\n",
+    "[*.js]\n",
+    "{a,b}",
+    "**/",
+    "/",
+    "{1..3}",
+    "*",
+    "=",
+    "\n",
+    "\r\n",
+    "\\",
+    "unset",
+    "indent_style=tab\n",
+    "indent_size=3\ntab_width=2\n",
+    "indent_style=space\n",
+    "end_of_line=crlf\n",
+    "end_of_line=lf\n",
+];
+
 /// What opens, closes, escapes or breaks something in one language or another, and characters of many sizes.
 #[rustfmt::skip]
 const PIECES: &[&str] = &[
@@ -40,7 +63,7 @@ const KEYS: &[&str] = &["(", ")", "[", "]", "{", "}", "\"", "'", "`", "\n", "a",
 const ASKED: &[u8] = &[
     3, 4, 4, 5, 5, 6, 7, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 22, 23, 24, 25, 26, 27, 27,
     27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 41, 41, 42,
-    43, 43, 39, 39, 40, 40, 44, 44,
+    43, 43, 39, 39, 40, 40, 44, 44, 45,
 ];
 
 struct Random(u64);
@@ -332,6 +355,14 @@ impl Round {
         }
         match operation {
             39 if reply.kind != 0 => self.check_names(&before.0, &fields, &reply.fields)?,
+            45 if reply.kind != 0 => {
+                let same = before.0 == after.0 && before.1 == after.1;
+                let line_break = self.document().line_break();
+                let said = reply.fields[9];
+                if !same || reply.fields.len() != 12 || (said == 1 || said == 2) && said as usize != line_break.len() {
+                    return Err(format!("wrong settings: {:?}", reply.fields));
+                }
+            }
             44 if reply.kind != 0 && !fields.is_empty() => {
                 self.check_tidy(&before.0, &after.0, fields[0])?;
                 let again = self.ask(44, 1, &fields)?;
@@ -482,6 +513,15 @@ impl Round {
                 }
             }
             44 => out.push(random.below(4) as u8),
+            45 => {
+                let count = random.below(3);
+                out.extend(number(count));
+                for _ in 0..count {
+                    let mut content = String::new();
+                    (0..random.below(12)).for_each(|_| content.push_str(random.of::<&str>(&SETTINGS)));
+                    out.extend([text(random.of::<&str>(&["a.js", "b/a.js", ""])), text(&content)].concat());
+                }
+            }
             38 => (0..2).for_each(|_| out.extend(number(random.below(40)))),
             _ => {}
         }

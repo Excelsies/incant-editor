@@ -1,5 +1,6 @@
 //! Edits of whole lines. Each acts on every line a selection touches, and the selections stay on their text.
 
+use crate::config::Style;
 use crate::document::{Document, LineEdit, Selection};
 use std::ops::Range;
 
@@ -46,7 +47,8 @@ impl Document {
                 let edits = self.selections().iter().map(|s| {
                     let start = self.text().line_start(self.text().line_of(s.head));
                     let wide = self.text().slice(start..s.head).chars().count();
-                    let text = if unit == "\t" { unit.clone() } else { " ".repeat(unit.len() - wide % unit.len()) };
+                    let text =
+                        if unit.starts_with('\t') { unit.clone() } else { " ".repeat(unit.len() - wide % unit.len()) };
                     (s.range(), text)
                 });
                 let edits = edits.collect();
@@ -57,10 +59,13 @@ impl Document {
                 self.edit_starts(now_ms, |line| (!line.is_empty()).then(|| (0..0, unit.clone())))
             }
             LineAction::Outdent => {
-                let unit = self.indent_unit().len().max(1);
+                let unit = self.indent_unit();
+                let tabs = blanks(unit.trim_end_matches(' ')).max(1);
+                let wide = self.style.indent.unwrap_or(unit.len());
                 self.edit_starts(now_ms, |line| {
-                    let spaces = line.bytes().take(unit).take_while(|&b| b == b' ').count();
-                    let width = if line.starts_with('\t') { 1 } else { spaces };
+                    let run = |most, blank| line.bytes().take(most).take_while(|&b| b == blank).count();
+                    let width =
+                        if line.starts_with(&unit) { unit.len() } else { run(tabs, b'\t').max(run(wide, b' ')) };
                     (width > 0).then(|| (0..width, String::new()))
                 })
             }
@@ -99,8 +104,23 @@ impl Document {
         self.selections().iter().map(place).collect()
     }
 
-    /// What one step of indentation is in this file.
+    /// What one step of indentation is in this file: what the project says, else what the text shows.
     pub(crate) fn indent_unit(&self) -> String {
+        let Style { tabs, indent, tab_width, .. } = self.style;
+        if tabs == Some(true) {
+            let (Some(indent), Some(tab)) = (indent, tab_width) else { return "\t".to_owned() };
+            // As many tabs as fit, and blanks for the rest.
+            return "\t".repeat(indent / tab) + &" ".repeat(indent % tab);
+        }
+        let shown = if tabs.is_none() || indent.is_none() { self.shown_indent_unit() } else { String::new() };
+        if shown.starts_with('\t') && tabs.is_none() {
+            return shown;
+        }
+        let shown = if shown.starts_with(' ') { shown.len() } else { 4 };
+        " ".repeat(indent.unwrap_or(shown))
+    }
+
+    fn shown_indent_unit(&self) -> String {
         let (mut tabs, mut spaces, mut steps, mut previous) = (0, 0, [0usize; 9], 0usize);
         let (mut lines, mut line) = (self.text().lines_from(0), String::new());
         for _ in 0..SAMPLE {

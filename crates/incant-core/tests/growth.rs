@@ -1,6 +1,7 @@
 //! Requests on the text that costs them most take about twice as long when it is twice as long.
 
 use incant_core::complete::complete;
+use incant_core::config::Style;
 use incant_core::document::{Document, Selection};
 use incant_core::syntax::{Highlighter, for_file};
 use std::time::Duration;
@@ -143,4 +144,20 @@ fn tidying() {
         (doc, highlighter)
     };
     grows("a cursor on every line", 10_000, marks, ask);
+}
+
+#[test]
+fn reading_settings() {
+    let ask = |(path, content): &mut (String, String)| {
+        Style::read([(path.as_str(), content.as_str())].into_iter()).unwrap();
+    };
+    let ready = |unit: &str, last: &str, n: usize| ("a".repeat(2000), format!("[{}{last}]", unit.repeat(n)));
+    grows("stars", 500, |n| ready("*a", "b", n), ask);
+    grows("pairs of stars", 500, |n| ready("**a", "b", n), ask);
+    grows("one of two, again and again", 300, |n| ready("{a,aa}", "b", n), ask);
+    grows("brackets in brackets", 500, |n| ready("{", &("a".to_owned() + &",b}".repeat(n)), n), ask);
+    grows("a longer path", 1000, |n| ("a".repeat(n), format!("[{}b]", "*{a,aa}".repeat(200))), ask);
+    grows("many names", 5000, |n| ("a/b.c".to_owned(), "[*.{c,h}]\nindent_size=4\n".repeat(n)), ask);
+    grows("brackets that stay open", 2000, |n| ready("[{", "", n), ask);
+    grows("backslashes", 2000, |n| ready("\\", "", n), ask);
 }

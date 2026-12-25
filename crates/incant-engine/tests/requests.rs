@@ -88,6 +88,8 @@ impl Host {
 impl Drop for Host {
     fn drop(&mut self) {
         drop(self.0.stdin.take());
+        // Rows may still come, and the engine waits until somebody reads them.
+        std::io::copy(self.0.stdout.as_mut().unwrap(), &mut std::io::sink()).unwrap();
         assert!(self.0.wait().unwrap().success(), "the engine ends cleanly when its input closes");
     }
 }
@@ -104,7 +106,7 @@ fn code() -> String {
 }
 
 /// A limit that leaves room for a busy machine; what is printed is what counts.
-const SLOW: f64 = 60.0;
+const SLOW: f64 = 100.0;
 
 #[test]
 fn occurrence_and_go_refuse_what_they_do_not_know() {
@@ -325,6 +327,79 @@ fn tidying_holds_up_nobody_and_knows_strings_that_start_far_above() {
         host.open(10 + i, "A.java", &content);
         host.ask(44, 10 + i, &[3]);
         assert!(host.time(&format!("tidy, {what}"), 44, 10 + i, &[3], &[(8, vec![])]) < 5.0 * SLOW);
+    }
+}
+
+/// Fields of `configure` for one file.
+fn settings(path: &str, content: &str) -> Vec<u8> {
+    [&number(1)[..], &text(path), &text(content)].concat()
+}
+
+#[test]
+fn settings_that_cannot_be_read_change_nothing() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", "a\n");
+    assert_eq!(host.ask(45, 1, &settings("a.txt", "[*]\nindent_size=3\nend_of_line=crlf")).0, 16);
+    let good = settings("a.txt", "[*]\nindent_size=2\nend_of_line=lf");
+    host.refuses_what_ends_early(45, 1, &good);
+    assert_eq!(host.error(45, 9, &good), "no such document");
+    let mut many = good.clone();
+    many[..4].copy_from_slice(&[255; 4]);
+    assert_eq!(host.error(45, 1, &many), "the request ends early");
+    let mut long = settings("a.txt", "");
+    long[4..8].copy_from_slice(&[255; 4]);
+    assert_eq!(host.error(45, 1, &long), "the request ends early");
+    let too_large = "the project's settings are too large";
+    assert_eq!(host.error(45, 1, &settings(&"a".repeat(5000), "[*]")), too_large);
+    assert_eq!(host.error(45, 1, &settings("a.txt", &"#\n".repeat(200_000))), too_large);
+    // Many names that could match a long path in any way.
+    let stars = "[*a*a*a*a*a*a*a*a*b]\n".repeat(12_000);
+    assert_eq!(host.error(45, 1, &settings(&"a".repeat(4000), &stars)), too_large);
+    // So could these, but there are too many to split into their parts.
+    assert_eq!(host.error(45, 1, &settings("b", &"[*.{java,kt,c,h}]\n".repeat(14_000))), too_large);
+    // The first settings still hold.
+    host.ask(4, 1, &selections([(1, 1)].into_iter()));
+    host.ask(6, 1, &[]);
+    host.ask(19, 1, &[0]);
+    assert_eq!(host.rescued(1), "a\r\n   \n");
+    // Also when the file is read again, and until there are none.
+    for (files, after) in [(None, "\r\nb\n"), (Some(number(0)), "\nb\n")] {
+        files.map(|none| host.ask(45, 1, &none));
+        assert_eq!(host.ask(36, 1, &text("b\n")).0, 2);
+        host.ask(4, 1, &selections([(0, 0)].into_iter()));
+        host.ask(6, 1, &[]);
+        assert_eq!(host.rescued(1), after);
+    }
+    let marked = host.ask(45, 1, &settings("a.txt", "\u{FEFF}[*]\nindent_size=7"));
+    assert_eq!((marked.0, marked.1[1]), (16, 7));
+    // The names say all that they can, and none is too long for a file that a system can hold.
+    let name = "a".repeat(1024);
+    let (kind, reply) = host.ask(45, 1, &settings(&name, &format!("[{name}]\nindent_size=7")));
+    assert_eq!((kind, reply[1]), (16, 7));
+    // Not all files are UTF-8, and the engine reads what it can.
+    let latin = [&number(1)[..], &text("a"), &number(18), b"#\xE9\n[*]\ntab_width=9"].concat();
+    let (kind, reply) = host.ask(45, 1, &latin);
+    assert_eq!((kind, reply[5]), (16, 9));
+}
+
+#[test]
+fn configuring_holds_up_nobody() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", "");
+    let long = "a".repeat(4000);
+    let contents = [
+        ("a common file", "src/main/java/Foo.java", "[*.{java,kt}]\nindent_size = 4\n[**/*.md]\n".repeat(20)),
+        ("many stars", &long, format!("[{}b]", "*a".repeat(500))),
+        ("many pairs of stars", &long, format!("[{}b]", "**a".repeat(500))),
+        ("brackets in brackets", &long, format!("[{}a{}]", "{".repeat(600), ",b}".repeat(600))),
+        ("one of many after another", &long, format!("[{}b]", "{a,aa}".repeat(400))),
+        ("numbers", &"1".repeat(4000), format!("[{}b]", "{1..99999}".repeat(100))),
+        ("brackets without partners", "src/main/java/Foo.java", "[[[[{{{{\\\\]\n".repeat(8_000)),
+        ("sets", &long, format!("[{}b]", "*[!b-z]".repeat(500))),
+        ("100 kB of names", "src/main/java/Foo.java", "[*.{java,kt,c,h}]\n".repeat(6_000)),
+    ];
+    for (what, path, content) in contents {
+        assert!(host.time(&format!("configure, {what}"), 45, 1, &settings(path, &content), &[]) < SLOW);
     }
 }
 

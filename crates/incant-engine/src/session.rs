@@ -8,6 +8,7 @@ use crate::wire::{Fields, Frame};
 use incant_core::brackets::{Partner, bracket_at};
 use incant_core::changes::{Change, ChangeKind, changed_words, changes};
 use incant_core::complete::complete;
+use incant_core::config::{LineBreak, Style, TooMuch};
 use incant_core::document::{Document, LineEdit, LinesError, OpenError, Selection, StateId, Unit};
 use incant_core::folds::{FoldKind, folds};
 use incant_core::format::has_formatter;
@@ -25,9 +26,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 /// Every operation there is.
-const OPERATIONS: [u8; 43] = [
+const OPERATIONS: [u8; 44] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32,
-    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
+    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45,
 ];
 const MAX_ROW: usize = 20_000;
 const MAX_ROWS: usize = 2_000;
@@ -516,6 +517,11 @@ impl Session {
                 let edits = open.doc.tidy(options & 1 != 0, options & 2 != 0, &mut open.highlighter, now);
                 open.follow_edits(edits);
             }
+            45 => {
+                let style = read_style(fields)?;
+                open.doc.configure(style);
+                return Ok(style_frame(request, style));
+            }
             // Tests see what a failure does.
             255 if std::env::var_os("INCANT_FAULT").is_some() => panic!("asked to fail"),
             _ => return Err("no such operation".to_owned()),
@@ -574,6 +580,33 @@ impl Session {
         });
         (replies, true)
     }
+}
+
+/// Reads what `.editorconfig` files say about a file.
+fn read_style(fields: &mut Fields) -> Result<Style, String> {
+    let mut files = Vec::new();
+    for _ in 0..fields.number()? {
+        files.push((fields.text()?, String::from_utf8_lossy(fields.bytes()?)));
+    }
+    let files = files.iter().map(|(path, content)| (*path, content.as_ref()));
+    Style::read(files).map_err(|TooMuch| "the project's settings are too large".to_owned())
+}
+
+fn style_frame(request: usize, style: Style) -> Frame {
+    let choice = |yes: Option<bool>| yes.map_or(0, |yes| if yes { 1 } else { 2 });
+    let mut frame = Frame::new(request, 16);
+    frame.byte(choice(style.tabs));
+    frame.number(style.indent.unwrap_or(0));
+    frame.number(style.tab_width.unwrap_or(0));
+    frame.byte(match style.line_break {
+        None => 0,
+        Some(LineBreak::Lf) => 1,
+        Some(LineBreak::CrLf) => 2,
+        Some(LineBreak::Cr) => 3,
+    });
+    frame.byte(choice(style.trims));
+    frame.byte(choice(style.ends));
+    frame
 }
 
 /// The first line and the line count of a part of a text.

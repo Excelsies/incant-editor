@@ -61,6 +61,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 42 rewrite | old text, new text, list of starts, content as a string | content |
 | 43 take | the other document, first line and line count in it, first line and line count in this one | rows |
 | 44 tidy | options `u8` (bit 0: blanks at line ends, bit 1: one line break at the end of the text) | rows |
+| 45 configure | list of: the file's path below the folder of that `.editorconfig`, its content as a string; the nearest first | style |
 
 `open` chooses the language by the file's name or extension. When those say nothing, the first line does, if it names an
 interpreter, as `#!/usr/bin/env python3`; `scan` goes by the same rule. The language stays as chosen until the document
@@ -151,13 +152,24 @@ time after typing stops.
 `format` lays out JSON, XML, CSS, SCSS and Less by the engine's own rules; other languages get an error, and so does a
 text that does not follow its language, with the line where it stops doing so. For a project's own formatter, a host
 saves the content, runs the formatter and sends the result as `replace all`. Both change only what differs, as one undo
-step, and leave the cursors on their text. New lines get the document's line break, and a text that did not end in one
-still does not.
+step, and leave the cursors on their text. New lines get the document's line break, or the one from `configure`, and a
+text that did not end in one still does not.
 
 `tidy` is for a host that cleans a text before it saves, as one undo step. With bit 0 it takes away the blanks and tabs
 at line ends, but not those of a string that goes on to the next line. With bit 1 the text ends in one line break: more
 of them go, unless they are in a string, and one that is missing is added, but not to an empty text. The cursors stay at
 their text. In Markdown, two blanks at the end of a line break it, so a host may want to leave them there.
+
+`configure` reads the `.editorconfig` files of a project, by the specification at
+[spec.editorconfig.org](https://spec.editorconfig.org), and says what they mean for this document. The engine opens no
+files: a host looks for one in the folder of the document's file and in each above it and sends all it finds; those
+above one that calls itself the root are passed over. Paths have `/` between folders. From then on the step of an
+indent and the break of new lines are what the files say, also after `reload`; what they do not say goes by the text. No
+text changes, and an empty list goes back to the text alone. CR is only reported: the engine does not take it for a line
+break, so new lines keep the one the text has. Blanks at line ends and the break at the end are for the host, which asks
+for `tidy` before it saves. Steps and tabs of 0 or more than 64 columns count as not said. Files of more than 256 KiB
+together, a path over 4,096 characters and patterns that take more than about 10 ms get an error, and the settings stay
+as they were.
 
 ### Building on the engine
 
@@ -228,6 +240,7 @@ guess are sent again once they are known.
 | 13 changes | list of changes, byte order marks `u8` (bit 0: the older file starts with one, bit 1: the newer one does) |
 | 14 words | list of start and end in the older document, the same in the newer one |
 | 15 names | start and end of the part of a name before the position, list of text and kind `u8` as in a row |
+| 16 style | indentation `u8` (0 not said, 1 tabs, 2 spaces), its size, tab width (each 0 not said), line break `u8` (0 not said, 1 LF, 2 CRLF, 3 CR), blanks at line ends `u8` (0 not said, 1 take away, 2 leave), line break at the end `u8` (0 not said, 1 yes, 2 no) |
 
 The caret is the head of the selection that moved last; its line and its column in bytes let a host scroll to it when it
 is outside the rows. `find` gives at most 10,000 places. When bit 3 of its options is set, a `u8` follows the places: 1
