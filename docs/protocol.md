@@ -83,9 +83,9 @@ selection touches; with plain cursors only, indent goes in at the cursors, up to
 `occurrence` selects one place more that holds the same text. A plain cursor first becomes the word it touches. After
 that, the next place behind the selection made last, and around the end of the text, is added and becomes the caret;
 action 1 takes it in place of the last one. Case matters, and only whole words count when the first was a word at a
-plain cursor, until something else changes the selections. Places that share characters with a selection are passed
-over. When none is left, nothing changes. `go` leaves one cursor at a character of a line; what is past the end of the
-line or the text goes to its end.
+plain cursor, until something else changes the text or sets the selections, even to the same ones. Places that share
+characters with a selection are passed over. When none is left, nothing changes. `go` leaves one cursor at a character
+of a line; what is past the end of the line or the text goes to its end.
 
 Toggling comments puts the mark for the rest of a line before every line, or takes it away when all of them have it. In
 a language without such a mark, such as CSS, HTML, XML and Markdown, every line becomes a comment of its own, as in
@@ -198,8 +198,9 @@ needs. It gives at most 2,000 lines, with every part counted as one at least.
 and either may be edited. Lines are compared with their breaks. `changed words` gives the ranges that differ in the
 lines of one change; a line that has little in common with its partner is one range. With no range on either side, a
 change of kind text is one of whole lines: they have too little in common, or are too large to compare. For the other
-kinds it means that only line breaks differ, or only blanks when those are ignored. A host asks for the changes in view
-only. A comparison takes about as long as opening both texts, so while someone types a host waits for a pause.
+kinds it means that only line breaks differ, or only blanks when those are ignored. When two texts differ in nothing but
+breaks, each line is compared with the one in its place, so every change is of that kind. A host asks for the changes in
+view only. A comparison takes about as long as opening both texts, so while someone types a host waits for a pause.
 
 When a file changed on disk and its document has no changes of its own, a host sends what the file holds now as
 `reload`. The document is then that file to the byte, line breaks and byte order mark with it, and counts as saved.
@@ -210,9 +211,10 @@ the document's own line breaks, so the text may differ from what was sent.
 from `compare`, it undoes that change; asked of the older document, with the sides the other way round, it accepts it.
 Either side may have no lines: its first line is then where they would be. The lines get this document's line break, so
 a change of line breaks only stays. A line taken from the end of a text gets a break when another line follows it, and
-so does a last line without one when lines come behind it. Selections and marks stay on their text. Lines that a
-document does not have are refused, and so is a document that takes from itself. A host goes through several changes
-from the last to the first, as each moves the lines below it.
+so does a last line without one when lines come behind it. When such a line ends in a lone `\r`, an added `\n` makes one
+break of the two. Selections and marks stay on their text. Lines that a document does not have are refused, and so is a
+document that takes from itself. A host goes through several changes from the last to the first, as each moves the lines
+below it.
 
 ### Regular expressions
 
@@ -246,6 +248,9 @@ guess are sent again once they are known.
 | 14 words | list of start and end in the older document, the same in the newer one |
 | 15 names | start and end of the part of a name before the position, list of text and kind `u8` as in a row |
 | 16 style | indentation `u8` (0 not said, 1 tabs, 2 spaces), its size, tab width (each 0 not said), line break `u8` (0 not said, 1 LF, 2 CRLF, 3 CR), blanks at line ends `u8` (0 not said, 1 take away, 2 leave), line break at the end `u8` (0 not said, 1 yes, 2 no) |
+
+When the engine failed on the other document that a request names, the message says so and the reason is 0, as 1 always
+means the document the request is for.
 
 The caret is the head of the selection that moved last; its line and its column in bytes let a host scroll to it when it
 is outside the rows. `find` gives at most 10,000 places. When bit 3 of its options is set, a `u8` follows the places: 1

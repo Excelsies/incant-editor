@@ -197,3 +197,20 @@ fn settings_that_are_too_large_are_not_copied() {
     let peak = engine.memory("VmHWM");
     assert!(peak < open + kib * 3 / 2, "{peak} KiB at most, and {open} before, for a request of {kib}");
 }
+
+#[test]
+fn lines_that_do_not_fit_are_not_copied() {
+    let mut engine = Engine::start();
+    let kib = 80 * 1024;
+    engine.open(1, "a.txt", b"a\n");
+    engine.open(2, "b.txt", &b"words of a line\n".repeat(kib * 1024 / 16));
+    // From here on, as opening took room of its own.
+    std::fs::write(format!("/proc/{}/clear_refs", engine.0.id()), "5").unwrap();
+    let before = engine.memory("VmRSS") + kib / 2;
+    let all = kib as u32 * 64;
+    let fields: Vec<u8> = [2, 0, all, 0, 1].into_iter().flat_map(u32::to_le_bytes).collect();
+    let reply = engine.answer(43, 1, &fields);
+    assert_eq!(String::from_utf8_lossy(&reply[9..reply.len() - 1]), "the document would grow too large");
+    let peak = engine.memory("VmHWM");
+    assert!(peak <= before, "{peak} KiB at most, and {before} before, for {kib} that do not fit");
+}

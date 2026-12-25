@@ -40,6 +40,7 @@ const MAX_PASTE: usize = 64 * 1024 * 1024;
 /// The largest file whose declarations are read; that takes several times its size in memory.
 const MAX_OUTLINE: usize = 32 * 1024 * 1024;
 const BROKEN: &str = "the engine failed on this document; it can only be rescued or closed";
+const OTHER_BROKEN: &str = "the engine failed on the other document; it can only be rescued or closed";
 const CHANGED: &str = "the text changed";
 const REPLACED: &str = "a later request took its place";
 const CLOSED: &str = "the document was closed";
@@ -173,19 +174,34 @@ impl Session {
         }
     }
 
-    /// Lines of another document for this one.
-    fn taken(&self, number: usize, fields: &mut Fields) -> Result<String, String> {
-        self.find(number)?;
+    /// The document a request names beside its own one. Its failure is not that of the request's document, for which a
+    /// host would take the reason that goes with [`BROKEN`].
+    fn find_other(&self, number: usize) -> Result<&Document, String> {
+        let broken = self.documents.get(&number).is_some_and(|open| open.broken);
+        if broken { Err(OTHER_BROKEN.to_owned()) } else { self.find(number) }
+    }
+
+    /// Lines of another document for this one, and those they take the place of.
+    fn taken(&self, number: usize, fields: &mut Fields) -> Result<(String, Range<usize>), String> {
+        let doc = self.find(number)?;
         let other = fields.number()?;
         if other == number {
             return Err("a document takes no lines from itself".to_owned());
         }
-        self.find(other)?.lines(lines(fields)?).ok_or_else(|| NO_LINES.to_owned())
+        let (other, new, old) = (self.find_other(other)?, lines(fields)?, lines(fields)?);
+        let (Some(added), Some(removed)) = (other.size_of(new.clone()), doc.size_of(old.clone())) else {
+            return Err(NO_LINES.to_owned());
+        };
+        // Before they are copied. Their breaks may become a byte shorter each.
+        if added.saturating_sub(new.len()) > removed.saturating_add(room(doc)) {
+            return Err(TOO_LARGE.to_owned());
+        }
+        Ok((other.lines(new).unwrap_or_default(), old))
     }
 
     /// What changed from another document to this one.
     fn compare(&self, request: usize, operation: u8, number: usize, fields: &mut Fields) -> Result<Frame, String> {
-        let (new, old) = (self.find(number)?, self.find(fields.number()?)?);
+        let (new, old) = (self.find(number)?, self.find_other(fields.number()?)?);
         let marked = (old.has_byte_order_mark(), new.has_byte_order_mark());
         let (new, old) = (new.text(), old.text());
         if operation == 34 {
@@ -268,7 +284,7 @@ impl Session {
         if matches!(operation, 34 | 35) {
             return self.compare(request, operation, number, fields);
         }
-        let taken = if operation == 43 { self.taken(number, fields)? } else { String::new() };
+        let (taken, replaced) = if operation == 43 { self.taken(number, fields)? } else { Default::default() };
         let open = self.documents.get_mut(&number).ok_or("no such document")?;
         if open.broken && !matches!(operation, 2 | 21) {
             return Err(BROKEN.to_owned());
@@ -504,7 +520,7 @@ impl Session {
                 open.follow_edits(edits);
             }
             43 => {
-                let edits = open.doc.replace_lines(lines(fields)?, &taken, open.room(), now);
+                let edits = open.doc.replace_lines(replaced, &taken, open.room(), now);
                 let edits = edits.map_err(|error| match error {
                     LinesError::NotThere => NO_LINES,
                     LinesError::TooLarge => TOO_LARGE,

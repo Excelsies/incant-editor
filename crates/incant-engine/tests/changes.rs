@@ -200,7 +200,7 @@ fn changes_conformance() {
             wrong.push(format!("{title}\n{got}"));
         }
     }
-    assert_eq!(count, 19);
+    assert_eq!(count, 20);
     assert!(wrong.is_empty(), "{} of {count} are wrong\n\n{}", wrong.len(), wrong.join("\n"));
 }
 

@@ -531,6 +531,15 @@ fn a_document_the_engine_failed_on_is_never_saved_but_can_be_rescued() {
     assert_eq!(host.ask(255, 1, &[]).error(), broken);
     assert_eq!(host.ask(5, 1, &[&text("x")]).error(), broken);
     assert_eq!(host.ask(13, 1, &[]).error(), broken);
+    // A request for another document that names this one says so, with the reason of any refusal.
+    for (operation, fields) in [(34, &[0][..]), (35, &[0; 17]), (43, &[0; 16])] {
+        for (document, other, reason) in [(1, 2, 1), (2, 1, 0)] {
+            let mut reply = host.ask(operation, document, &[&number(other), fields]);
+            assert_eq!(reply.byte(), 0);
+            let said = if document == 1 { broken.to_owned() } else { broken.replace("this", "the other") };
+            assert_eq!((reply.text(), reply.byte()), (said, reason), "operation {operation}");
+        }
+    }
     let mut rescued = host.ask(21, 1, &[]);
     assert_eq!((rescued.byte(), rescued.number(), rescued.text().as_str()), (4, u32::MAX as usize, "xone"));
     assert_eq!(host.ask(2, 1, &[]).byte(), 5);

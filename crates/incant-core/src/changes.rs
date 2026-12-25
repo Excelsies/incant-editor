@@ -34,11 +34,15 @@ pub struct Change {
 }
 
 /// The changed lines, in order, with at least one unchanged line between two changes. A line is compared with its
-/// break, unless `ignore_blanks`, and the end of a text that ends in a break is no line of its own.
+/// break, unless `ignore_blanks`, and the end of a text that ends in a break is no line of its own. They are the fewest,
+/// unless only breaks differ in all of the texts: then each line is compared with the one in its place.
 pub fn changes(old: &Text, new: &Text, ignore_blanks: bool) -> Vec<Change> {
     let (a, b) = (hashes(old, ignore_blanks), hashes(new, ignore_blanks));
     let mut blocks = Blocks(Vec::new());
-    aligned(&a, &b, &mut blocks, &mut { MAX_FAILED });
+    // Where the same lines have breaks of both kinds, the fewest changes may pair a line with another one.
+    if ignore_blanks || !only_breaks(old, 0, new, 0, (a.len(), b.len())) {
+        aligned(&a, &b, &mut blocks, &mut { MAX_FAILED });
+    }
     let mut blocks = verified(old, new, &blocks.0, (a.len(), b.len()), ignore_blanks);
     if blocks.len() > MAX_CHANGES {
         blocks.truncate(MAX_CHANGES);
@@ -290,24 +294,27 @@ pub(crate) fn bytes_of(text: &Text, lines: (usize, usize)) -> Range<usize> {
     start(lines.0)..start(lines.1)
 }
 
+/// Whether as many lines from two places on, of which `count` says how many, are the same but for their breaks.
+fn only_breaks(old: &Text, mut old_at: usize, new: &Text, mut new_at: usize, count: (usize, usize)) -> bool {
+    let (mut a, mut b) = (Reader::new(old), Reader::new(new));
+    count.0 == count.1
+        && (0..count.0).all(|_| {
+            let ((a_end, a_next), (b_end, b_next)) = (a.line(old_at), b.line(new_at));
+            let equal = same(&mut a, old_at..a_end, &mut b, new_at..b_end, false);
+            (old_at, new_at) = (a_next.unwrap_or(a_end), b_next.unwrap_or(b_end));
+            equal
+        })
+}
+
 fn kind(old: &Text, new: &Text, block: &Block) -> ChangeKind {
     let (a_range, b_range) = (bytes_of(old, block.a), bytes_of(new, block.b));
     if a_range.is_empty() || b_range.is_empty() {
         return ChangeKind::Text;
     }
-    let (mut a, mut b) = (Reader::new(old), Reader::new(new));
-    let count = block.a.1 - block.a.0;
-    let (mut a_at, mut b_at) = (a_range.start, b_range.start);
-    let only_breaks = count == block.b.1 - block.b.0
-        && (0..count).all(|_| {
-            let ((a_end, a_next), (b_end, b_next)) = (a.line(a_at), b.line(b_at));
-            let equal = same(&mut a, a_at..a_end, &mut b, b_at..b_end, false);
-            (a_at, b_at) = (a_next.unwrap_or(a_end), b_next.unwrap_or(b_end));
-            equal
-        });
-    if only_breaks {
+    let count = (block.a.1 - block.a.0, block.b.1 - block.b.0);
+    if only_breaks(old, a_range.start, new, b_range.start, count) {
         ChangeKind::LineBreaks
-    } else if same(&mut a, a_range, &mut b, b_range, true) {
+    } else if same(&mut Reader::new(old), a_range, &mut Reader::new(new), b_range, true) {
         ChangeKind::Blanks
     } else {
         ChangeKind::Text

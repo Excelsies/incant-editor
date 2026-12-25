@@ -260,3 +260,27 @@ void c() {
  /** Says it. */
  void c() {
  }
+
+=== the same lines with breaks of both kinds
+␍
+␍
+a
+a␍
+b
+---
+
+
+a
+a
+b
+---
+(line breaks)
+-
+-
++
++
+ a
+(line breaks)
+-a
++a
+ b

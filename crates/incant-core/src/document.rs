@@ -433,8 +433,17 @@ impl Document {
 
     /// Some lines with their breaks, counted as [`changes`] does; nothing when the text has fewer.
     pub fn lines(&self, lines: Range<usize>) -> Option<String> {
+        self.range_of(lines).map(|range| self.text.slice(range))
+    }
+
+    /// How many bytes [`Document::lines`] gives.
+    pub fn size_of(&self, lines: Range<usize>) -> Option<usize> {
+        self.range_of(lines).map(|range| range.len())
+    }
+
+    fn range_of(&self, lines: Range<usize>) -> Option<Range<usize>> {
         let there = lines.start <= lines.end && lines.end <= self.text.line_count();
-        there.then(|| self.text.slice(bytes_of(&self.text, (lines.start, lines.end))))
+        there.then(|| bytes_of(&self.text, (lines.start, lines.end)))
     }
 
     /// Puts `new`, lines of another text, in place of some of this one, as one undo step. Either may be none. The lines
@@ -447,8 +456,7 @@ impl Document {
         room: usize,
         now_ms: u64,
     ) -> Result<Vec<LineEdit>, LinesError> {
-        let old = self.lines(lines.clone()).ok_or(LinesError::NotThere)?;
-        let range = bytes_of(&self.text, (lines.start, lines.end));
+        let range = self.range_of(lines).ok_or(LinesError::NotThere)?;
         // A `\r` alone is part of its line.
         let mut new = new.replace("\r\n", "\n").replace('\n', self.line_break());
         if !new.is_empty() {
@@ -459,10 +467,10 @@ impl Document {
                 new.push_str(self.line_break());
             }
         }
-        if new.len() > old.len().saturating_add(room) {
+        if new.len() > range.len().saturating_add(room) {
             return Err(LinesError::TooLarge);
         }
-        if old == new {
+        if range.len() == new.len() && self.text.slice(range.clone()) == new {
             return Ok(Vec::new());
         }
         Ok(self.exchange_lines(vec![(range, new)], now_ms))

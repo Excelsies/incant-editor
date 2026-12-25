@@ -62,6 +62,7 @@ impl Clock {
 fn changes_lead_from_the_old_text_to_the_new_one() {
     let mut random = Random(0x9E37_79B9_7F4A_7C15);
     let kinds = ["a\n", "b\n", "  a\n", "\ta\n", "\n", "a\r\n", "}\n", "    }\n", "é b\n"];
+    let mut only_breaks = 0;
     for round in 0..20_000 {
         let mut text = || {
             let mut text: String = (0..random.below(14)).map(|_| kinds[random.below(kinds.len())]).collect();
@@ -70,7 +71,10 @@ fn changes_lead_from_the_old_text_to_the_new_one() {
             }
             text
         };
-        let (old, new) = (text(), text());
+        let (old, mut new) = (text(), text());
+        if round % 8 == 1 {
+            new = old.lines().map(|line| line.to_owned() + ["\n", "\r\n"][random.below(2)]).collect();
+        }
         let ignore = round % 2 == 0;
         let same = |line: &&str| if ignore { solid(line) } else { (*line).to_owned() };
         let (a, b) = (lines(&old), lines(&new));
@@ -99,8 +103,14 @@ fn changes_lead_from_the_old_text_to_the_new_one() {
             (i, j) = (change.old.end, change.new.end);
         }
         let (a, b): (Vec<_>, Vec<_>) = (a.iter().map(same).collect(), b.iter().map(same).collect());
-        assert_eq!(changed, a.len() + b.len() - 2 * common(&a, &b), "not the fewest: {old:?} {new:?} {found:?}");
+        if !ignore && old.lines().eq(new.lines()) {
+            only_breaks += usize::from(found.len() > 1);
+            assert!(found.iter().all(|change| change.kind == ChangeKind::LineBreaks), "{old:?} {new:?} {found:?}");
+        } else {
+            assert_eq!(changed, a.len() + b.len() - 2 * common(&a, &b), "not the fewest: {old:?} {new:?} {found:?}");
+        }
     }
+    assert!(only_breaks > 1000, "{only_breaks}");
 }
 
 #[test]
