@@ -1,6 +1,6 @@
 //! Selecting the places that hold the same text, one after another.
 
-use crate::document::{Around, Document, Selection, is_word};
+use crate::document::{Document, Selection, Stretch, is_word};
 use crate::search::Literal;
 use std::ops::Range;
 
@@ -30,14 +30,14 @@ impl Document {
 
     /// Selects the word at every plain cursor that touches one, and says whether there was any.
     fn select_words(&mut self) -> bool {
-        let (mut line, mut found) = (Around::default(), None::<Range<usize>>);
+        let (mut near, mut found) = (Stretch::default(), None::<Range<usize>>);
         let mut all = self.selections().to_vec();
         let mut any = false;
         for s in all.iter_mut().filter(|s| s.is_empty()) {
             // Many cursors may be in one long word.
             if found.as_ref().is_none_or(|word| word.end < s.head) {
-                self.read_around(&mut line, s.head);
-                found = Some(line.word(s.head));
+                let (start, end) = self.look_near(&mut near, s.head, |near, local| near.whole(local, word_touching));
+                found = Some(start..end);
             }
             let Some(word) = found.as_ref().filter(|word| !word.is_empty()) else { continue };
             *s = Selection { anchor: word.start, head: word.end };
@@ -113,12 +113,8 @@ impl Document {
     }
 }
 
-impl Around {
-    /// The word that `at`, a place in this line, is in or touches; empty when there is none.
-    fn word(&self, at: usize) -> Range<usize> {
-        let (before, after) = self.text().split_at((at - self.start()).min(self.text().len()));
-        let start = before.trim_end_matches(is_word).len();
-        let end = before.len() + after.len() - after.trim_start_matches(is_word).len();
-        self.start() + start..self.start() + end
-    }
+/// The word that `at` is in or touches in `text`; empty when there is none.
+fn word_touching(text: &str, at: usize) -> (usize, usize) {
+    let (before, after) = text.split_at(at);
+    (before.trim_end_matches(is_word).len(), text.len() - after.trim_start_matches(is_word).len())
 }

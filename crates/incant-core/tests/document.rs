@@ -1,7 +1,11 @@
 use incant_core::cluster;
 use incant_core::document::{Document, HISTORY_BYTES, OpenError, Selection, Unit};
+use incant_core::motion::Pick;
 use incant_core::search::find;
 use incant_core::text::Text;
+
+#[path = "support/clock.rs"]
+mod clock;
 
 struct Random(u64);
 
@@ -56,6 +60,9 @@ fn random_edits_match_a_plain_string(seeds: std::ops::RangeInclusive<u64>) {
             let has_break = start + body.len() < plain.len();
             let body = if has_break { body.strip_suffix('\r').unwrap_or(body) } else { body };
             assert_eq!(text.line(line), body);
+            assert_eq!(text.line_end(line), start + body.len());
+            let before = plain[..at].rfind('\n').map_or(0, |i| i + 1);
+            assert_eq!(text.line_at(at), (text.line_of(at), before));
         }
         assert_eq!(text.to_string(), plain);
     }
@@ -325,4 +332,100 @@ fn undo_and_redo_bring_back_the_cursor_that_moved_last() {
     doc.replace_all("one\n2\nthree\n", usize::MAX, 5000).unwrap();
     doc.undo();
     assert_eq!((whole(&doc).as_str(), doc.caret()), ("xyone\nxytwo\nxythree\n", 2));
+}
+
+/// Where the unit around `at` starts or ends in a line that is read whole.
+fn in_whole_line(line: &str, at: usize, unit: Unit, forward: bool) -> usize {
+    let class = |c: char| (c.is_whitespace(), c.is_alphanumeric() || c == '_');
+    let same = |a: char, b: char| class(a) == class(b);
+    match (unit, forward) {
+        (Unit::Character, true) => cluster::next(line, at),
+        (Unit::Character, false) => (0..at).rev().find(|&i| line.is_char_boundary(i) && starts(line, i)).unwrap_or(0),
+        (Unit::Word, true) => {
+            let first = line[at..].chars().next().unwrap();
+            let word = line[at..].find(|c| !same(c, first)).map_or(line.len(), |i| at + i);
+            line[word..].find(|c: char| !c.is_whitespace()).map_or(line.len(), |i| word + i)
+        }
+        (Unit::Word, false) => {
+            let body = line[..at].trim_end();
+            let Some(last) = body.chars().next_back() else { return 0 };
+            body.rfind(|c| !same(c, last)).map_or(0, |i| i + body[i..].chars().next().unwrap().len_utf8())
+        }
+        (Unit::Line, true) => line.len(),
+        (Unit::Line, false) => 0,
+    }
+}
+
+/// Whether a character starts at `at`, going by all of them from the line's start.
+fn starts(line: &str, at: usize) -> bool {
+    let mut from = 0;
+    while from < at {
+        from = cluster::next(line, from);
+    }
+    from == at
+}
+
+#[test]
+fn steps_in_a_long_line_are_those_of_a_line_read_whole() {
+    // Runs longer than what is read around a cursor at first.
+    let runs = ["é".repeat(900), "日本".repeat(500), "🇫🇷".repeat(300), " ".repeat(1500), "a\u{301}".repeat(700)];
+    let runs =
+        runs.into_iter().chain(["x".repeat(3000), "👩‍👩‍👧".repeat(200), "\u{301}".repeat(800), "one, two ".repeat(150)]);
+    let runs: Vec<String> = runs.collect();
+    let mut random = Random(77);
+    for _ in 0..12 {
+        let line: String = (0..5).map(|_| runs[random.below(runs.len())].as_str()).collect();
+        let doc = Document::open(format!("above\r\n{line}\r\nbelow").as_bytes()).unwrap();
+        for _ in 0..20 {
+            let at = boundary(&line, random.below(line.len() + 1));
+            for unit in [Unit::Character, Unit::Word, Unit::Line] {
+                if at > 0 {
+                    assert_eq!(doc.before(7 + at, unit), 7 + in_whole_line(&line, at, unit, false), "{unit:?} {at}");
+                }
+                if at < line.len() {
+                    assert_eq!(doc.after(7 + at, unit), 7 + in_whole_line(&line, at, unit, true), "{unit:?} {at}");
+                }
+            }
+        }
+        for unit in [Unit::Character, Unit::Word, Unit::Line] {
+            assert_eq!((doc.before(7, unit), doc.after(7 + line.len(), unit)), (5, 9 + line.len()));
+        }
+    }
+}
+
+#[test]
+fn a_word_is_picked_whole_however_long_it_is() {
+    let line = format!("one {}, two", "é".repeat(5000));
+    let mut doc = Document::open(line.as_bytes()).unwrap();
+    for (at, wanted) in [(5000, 4..10_004), (1, 0..3), (10_004, 10_004..10_005), (line.len(), 10_006..line.len())] {
+        doc.pick(at, Pick::Word, false);
+        assert_eq!(doc.selections()[0].range(), wanted);
+    }
+}
+
+#[test]
+fn a_step_in_a_line_costs_the_same_however_long_the_line_is() {
+    let ready = |mib: usize| {
+        let doc = Document::open("some words, 日本 ".repeat((mib << 20) / 19).as_bytes()).unwrap();
+        let at = doc.text().clamp(doc.text().len() / 2);
+        (doc, at)
+    };
+    clock::compare("steps in a line", [1, 4], ready, |(doc, at)| {
+        for _ in 0..5000 {
+            for unit in [Unit::Character, Unit::Word] {
+                std::hint::black_box((doc.before(*at, unit), doc.after(*at, unit)));
+            }
+        }
+    });
+}
+
+#[test]
+fn a_word_longer_than_what_is_read_at_first_is_selected_whole() {
+    let (before, word) = ("so ".repeat(2000), "é".repeat(5000));
+    let mut doc = Document::open(format!("{before}{word} so").as_bytes()).unwrap();
+    for at in [before.len(), before.len() + word.len() / 2, before.len() + word.len()] {
+        doc.select(&[Selection { anchor: at, head: at }]);
+        doc.add_occurrence(false);
+        assert_eq!(doc.selections(), [Selection { anchor: before.len(), head: before.len() + word.len() }]);
+    }
 }

@@ -69,18 +69,26 @@ pub fn next(line: &str, at: usize) -> usize {
 
 /// The start of the character that ends at `at`; 0 when there is none.
 pub fn previous(line: &str, at: usize) -> usize {
+    previous_in(line, at).0
+}
+
+/// The same in part of a line, and whether that is sure whatever stands before the part.
+pub(crate) fn previous_in(part: &str, at: usize) -> (usize, bool) {
     // Flags pair from the start of their run, so the search begins where no character can span.
-    let mut start = at;
-    for (i, c) in line[..at].char_indices().rev() {
+    let (mut start, mut sure) = (at, false);
+    let mut before = part[..at].char_indices().rev().peekable();
+    while let Some((i, c)) = before.next() {
         start = i;
-        if c.is_ascii() {
+        let begins = !extends(c) && !is_flag_half(c) && before.peek().is_some_and(|(_, c)| *c != '\u{200D}');
+        if c.is_ascii() || begins {
+            sure = true;
             break;
         }
     }
     loop {
-        let end = next(line, start);
+        let end = next(part, start);
         if end >= at || end == start {
-            return start;
+            return (start, sure);
         }
         start = end;
     }

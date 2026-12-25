@@ -1,7 +1,7 @@
 //! Moving the cursors, picking words and lines, and what copying takes.
 
 use crate::cluster;
-use crate::document::{Around, Document, Selection, Unit, class};
+use crate::document::{Document, Selection, Stretch, Unit, class};
 
 /// Moving by characters and words goes no further than this at once.
 const MAX_STEPS: usize = 1000;
@@ -52,7 +52,7 @@ fn byte_of(line: &str, column: usize) -> usize {
 impl Document {
     /// Moves every head by `count` units; the anchors follow unless `extend`.
     pub fn move_heads(&mut self, forward: bool, motion: Motion, count: usize, extend: bool) {
-        let (mut columns, mut around) = (Vec::new(), Around::default());
+        let (mut columns, mut near) = (Vec::new(), Stretch::default());
         let known = self.goals.selections == self.selections();
         let mut moved = Vec::with_capacity(self.selections().len());
         let steps = count.min(MAX_STEPS).min((MAX_ALL_STEPS / self.selections().len()).max(1));
@@ -66,8 +66,8 @@ impl Document {
                         s.range().start
                     }
                 }
-                Motion::Character => self.steps(&mut around, s.head, forward, Unit::Character, steps),
-                Motion::Word => self.steps(&mut around, s.head, forward, Unit::Word, steps),
+                Motion::Character => self.steps(&mut near, s.head, forward, Unit::Character, steps),
+                Motion::Word => self.steps(&mut near, s.head, forward, Unit::Word, steps),
                 Motion::LineEdge => self.line_edge(s.head, forward),
                 Motion::Line => {
                     let line = self.text().line_of(s.head);
@@ -109,7 +109,11 @@ impl Document {
         if forward {
             return self.text().line_end(line);
         }
-        let (start, text) = (self.text().line_start(line), self.text().line(line));
+        let (start, mut text) = (self.text().line_start(line), String::new());
+        self.text().lines_from(line).next_start(&mut text, 1024);
+        if text.trim_start().is_empty() {
+            text = self.text().line(line);
+        }
         let first = start + text.len() - text.trim_start().len();
         if at == first { start } else { first }
     }
@@ -133,9 +137,9 @@ impl Document {
         let picked = match what {
             Pick::Cursor => Selection::cursor(at),
             Pick::Word => {
-                let (start, text) = (self.text().line_start(line), self.text().line(line));
-                let word = word_at(&text, (at - start).min(text.len()));
-                Selection { anchor: start + word.0, head: start + word.1 }
+                let (anchor, head) =
+                    self.look_near(&mut Stretch::default(), at, |near, local| near.whole(local, word_at));
+                Selection { anchor, head }
             }
             Pick::Line => Selection { anchor: self.text().line_start(line), head: self.line_after(line) },
             Pick::Document => Selection { anchor: 0, head: self.text().len() },

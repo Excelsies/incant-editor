@@ -217,12 +217,33 @@ impl Text {
         before + self.chunks[chunk].as_bytes()[..local].iter().filter(|&&b| b == b'\n').count()
     }
 
+    /// The line of `offset` and where that starts.
+    pub fn line_at(&self, offset: usize) -> (usize, usize) {
+        let (chunk, local) = self.locate(offset);
+        let last_break =
+            |chunk: usize, to: usize| self.chunks[chunk].as_bytes()[..to].iter().rposition(|&b| b == b'\n');
+        let before: usize = self.sizes[..chunk].iter().map(|s| s.breaks).sum();
+        let line = before + self.chunks[chunk].as_bytes()[..local].iter().filter(|&&b| b == b'\n').count();
+        let mut start = offset - local;
+        if let Some(at) = last_break(chunk, local) {
+            return (line, start + at + 1);
+        }
+        for (i, size) in self.sizes[..chunk].iter().enumerate().rev() {
+            start -= size.bytes;
+            if size.breaks > 0 {
+                return (line, start + last_break(i, size.bytes).map_or(0, |at| at + 1));
+            }
+        }
+        (line, 0)
+    }
+
     /// The offset where the text of `line` ends, before its line break.
     pub fn line_end(&self, line: usize) -> usize {
-        let start = self.line_start(line);
-        let mut text = String::new();
-        self.lines_from(line).next_into(&mut text);
-        start + text.len()
+        if line >= self.breaks {
+            return self.len;
+        }
+        let end = self.line_start(line + 1) - 1;
+        end - usize::from(end > 0 && self.byte(end - 1) == Some(b'\r'))
     }
 
     /// The text of `line` without its line break; empty past the last line.

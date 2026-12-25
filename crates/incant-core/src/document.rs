@@ -90,23 +90,20 @@ pub(crate) enum Kind {
     Other,
 }
 
-/// One line, kept while cursors on it are read one after another.
+/// Bytes read on either side of a cursor, and more only where they do not show what is asked.
+const REACH: usize = 1024;
+
+/// Part of a line, kept while cursors near each other are read one after another.
 #[derive(Default)]
-pub(crate) struct Around {
+pub(crate) struct Stretch {
+    // Of the line it is in.
     number: usize,
     start: usize,
     text: String,
+    // Whether the line starts and ends with it.
+    starts: bool,
+    ends: bool,
     read: bool,
-}
-
-impl Around {
-    pub(crate) fn start(&self) -> usize {
-        self.start
-    }
-
-    pub(crate) fn text(&self) -> &str {
-        &self.text
-    }
 }
 
 pub(crate) struct Change {
@@ -378,17 +375,17 @@ impl Document {
 
     /// Erases what is selected, or one unit before each plain cursor. A mark goes with the partner typing gave it.
     pub fn erase_backward(&mut self, unit: Unit, now_ms: u64) -> Vec<LineEdit> {
-        let mut line = Around::default();
+        let mut near = Stretch::default();
         self.erase(Kind::EraseBackward, now_ms, |doc, at| {
             let pair = unit == Unit::Character && at > 0 && doc.pairs.binary_search(&(at - 1, at)).is_ok();
-            doc.step_back(&mut line, at, unit)..at + usize::from(pair)
+            doc.step_back(&mut near, at, unit)..at + usize::from(pair)
         })
     }
 
     /// Erases what is selected, or one unit after each plain cursor.
     pub fn erase_forward(&mut self, unit: Unit, now_ms: u64) -> Vec<LineEdit> {
-        let mut line = Around::default();
-        self.erase(Kind::EraseForward, now_ms, |doc, at| at..doc.step_on(&mut line, at, unit))
+        let mut near = Stretch::default();
+        self.erase(Kind::EraseForward, now_ms, |doc, at| at..doc.step_on(&mut near, at, unit))
     }
 
     /// Replaces several stretches of text as one undo step. They must be ascending and must not overlap.
@@ -494,13 +491,13 @@ impl Document {
 
     /// Where the unit before `at` starts.
     pub fn before(&self, at: usize, unit: Unit) -> usize {
-        self.step_back(&mut Around::default(), at, unit)
+        self.step_back(&mut Stretch::default(), at, unit)
     }
 
     /// `count` units forward or back from `at`.
-    pub(crate) fn steps(&self, line: &mut Around, mut at: usize, forward: bool, unit: Unit, count: usize) -> usize {
+    pub(crate) fn steps(&self, near: &mut Stretch, mut at: usize, forward: bool, unit: Unit, count: usize) -> usize {
         for _ in 0..count {
-            let next = if forward { self.step_on(line, at, unit) } else { self.step_back(line, at, unit) };
+            let next = if forward { self.step_on(near, at, unit) } else { self.step_back(near, at, unit) };
             if next == at {
                 break;
             }
@@ -509,46 +506,74 @@ impl Document {
         at
     }
 
-    pub(crate) fn read_around(&self, line: &mut Around, at: usize) {
-        if !line.read || at < line.start || at > line.start + line.text.len() {
-            line.number = self.text.line_of(at);
-            line.start = self.text.line_start(line.number);
-            line.text = self.text.line(line.number);
-            line.read = true;
+    /// Reads up to `reach` bytes of the line on either side of `at`.
+    fn read_near(&self, near: &mut Stretch, at: usize, reach: usize) {
+        let (number, first) = self.text.line_at(at);
+        let mut from = at.saturating_sub(reach).max(first);
+        while !self.text.is_char_boundary(from) {
+            from -= 1;
+        }
+        let to = self.text.clamp(at.saturating_add(reach)).max(at);
+        *near = Stretch { number, start: from, text: self.text.slice(from..to), ..Stretch::default() };
+        let end = near.text[at - from..].find('\n').map(|end| at - from + end);
+        if let Some(end) = end {
+            near.text.truncate(end);
+            near.text.truncate(near.text.strip_suffix('\r').map_or(end, str::len).max(at - from));
+        }
+        (near.starts, near.ends, near.read) = (from == first, end.is_some() || to == self.text.len(), true);
+    }
+
+    /// What `look` finds in a stretch of the line around `at`, given `at` in it. The stretch grows until `look` finds
+    /// something.
+    pub(crate) fn look_near<T>(&self, near: &mut Stretch, at: usize, look: impl Fn(&Stretch, usize) -> Option<T>) -> T {
+        let mut reach = REACH;
+        if !near.read || at < near.start || at > near.start + near.text.len() {
+            self.read_near(near, at, reach);
+        }
+        loop {
+            if let Some(found) = look(near, at - near.start) {
+                return found;
+            }
+            assert!(!(near.starts && near.ends), "a whole line shows everything");
+            self.read_near(near, at, reach);
+            reach = reach.saturating_mul(4);
         }
     }
 
-    fn step_back(&self, line: &mut Around, at: usize, unit: Unit) -> usize {
-        self.read_around(line, at);
-        if at == line.start {
-            return if line.number == 0 { 0 } else { self.text.line_end(line.number - 1) };
-        }
-        let local = (at - line.start).min(line.text.len());
-        line.start
-            + match unit {
-                Unit::Character => cluster::previous(&line.text, local),
-                Unit::Word => word_before(&line.text, local),
-                Unit::Line => 0,
+    fn step_back(&self, near: &mut Stretch, at: usize, unit: Unit) -> usize {
+        self.look_near(near, at, |near, local| {
+            if local == 0 && near.starts {
+                return Some(if near.number == 0 { 0 } else { self.text.line_end(near.number - 1) });
             }
+            let (start, sure) = match unit {
+                Unit::Character => cluster::previous_in(&near.text, local),
+                Unit::Word => {
+                    let start = word_before(&near.text, local);
+                    (start, start > 0)
+                }
+                Unit::Line => return Some(self.text.line_start(near.number)),
+            };
+            (sure || near.starts).then_some(near.start + start)
+        })
     }
 
     /// Where the unit after `at` ends.
     pub fn after(&self, at: usize, unit: Unit) -> usize {
-        self.step_on(&mut Around::default(), at, unit)
+        self.step_on(&mut Stretch::default(), at, unit)
     }
 
-    fn step_on(&self, line: &mut Around, at: usize, unit: Unit) -> usize {
-        self.read_around(line, at);
-        let local = at - line.start;
-        if local >= line.text.len() {
-            return self.text.line_start(line.number + 1);
-        }
-        line.start
-            + match unit {
-                Unit::Character => cluster::next(&line.text, local),
-                Unit::Word => word_after(&line.text, local),
-                Unit::Line => line.text.len(),
+    fn step_on(&self, near: &mut Stretch, at: usize, unit: Unit) -> usize {
+        self.look_near(near, at, |near, local| {
+            if local == near.text.len() {
+                return near.ends.then(|| self.text.line_start(near.number + 1));
             }
+            let end = match unit {
+                Unit::Character => cluster::next(&near.text, local),
+                Unit::Word => word_after(&near.text, local),
+                Unit::Line => return Some(self.text.line_end(near.number)),
+            };
+            (end < near.text.len() || near.ends).then_some(near.start + end)
+        })
     }
 
     /// `text` with the document's own line breaks.
@@ -823,6 +848,15 @@ fn normalized(mut selections: Vec<Selection>) -> Vec<Selection> {
         }
     }
     out
+}
+
+impl Stretch {
+    /// What `find` finds around a place in it, a start and an end; nothing when it may go on outside.
+    pub(crate) fn whole(&self, at: usize, find: impl Fn(&str, usize) -> (usize, usize)) -> Option<(usize, usize)> {
+        let (start, end) = find(&self.text, at);
+        let whole = (start > 0 || self.starts) && (end < self.text.len() || self.ends);
+        whole.then_some((self.start + start, self.start + end))
+    }
 }
 
 #[derive(PartialEq, Eq)]
