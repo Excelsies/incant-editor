@@ -584,10 +584,11 @@ impl Round {
         let middle = after.strip_prefix(&head).and_then(|rest| rest.strip_suffix(&tail));
         // Line breaks are the document's own, and one may be needed on either side.
         let plain = |text: &str| text.replace('\r', "");
-        let (middle, wanted) = (middle.map(plain), plain(&part(&other, first, first + count)));
+        let wanted = part(&other, first, first + count);
+        let middle = middle.map(plain);
         let start = if head.is_empty() || head.ends_with('\n') || wanted.is_empty() { "" } else { "\n" };
         let end = if tail.is_empty() || wanted.is_empty() || wanted.ends_with('\n') { "" } else { "\n" };
-        if middle != Some(format!("{start}{wanted}{end}")) {
+        if middle != Some(plain(&format!("{start}{wanted}{end}"))) {
             return Err(format!("the lines taken are {middle:?} and not {wanted:?}"));
         }
         Ok(())
