@@ -172,7 +172,7 @@ impl Lexer {
     ) -> usize {
         // A code block in a Markdown quote has its mark before the line.
         let starts = at == 0 || (from == at && matches!(line[at - 1], b' ' | b'>'));
-        let embedded = sink.embedded;
+        let embedded = sink.outer > 0;
         let mut close = |mark: Option<usize>, kind: Kind| {
             let end = mark.unwrap_or(line.len());
             if mark.is_some() {

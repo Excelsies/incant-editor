@@ -1004,20 +1004,185 @@ String "
 String E
 
 === a.sh strings deeper than what is remembered come out even
-a="$(b "$(c "$(d "$e")")")"; f 'g'
+a="$(b "$(c "$(d "$(e "$(f "$(g $h "$i")")")")")")"; j 'k'
 ---
 Name a
 String "
 Name b
 String "
 Name c
-String "$(d "
+String "
+Name d
+String "
 Name e
+String "
+Name f
+String "$(
+Name g
+String  $
+Name h
+String  
+String "
+Name i
 String ")"
 String "
 String "
+String "
+String "
+String "
+Name j
+String 'k'
+
+=== a.js names in strings four deep
+const view = (items, open) => `<div>${open ? `<ul>${items.map(item => `<li>${`<b>${item}</b>`}</li>`)}</ul>` : ""}</div>`; a
+---
+Keyword const
+Name view
+Name items
+Name open
+String `<div>
+Name open
+String `<ul>
+Name items
+Function map
+Name item
+String `<li>
+String `<b>
+Name item
+String </b>`
+String </li>`
+String </ul>`
+String ""
+String </div>`
+Name a
+
+=== a.js names in code that is nested too deep to be read
+`a${`b${`c${`d${`e${`f${g({ h: 'i j' }, if /k/ \` l.m) + n}`}`}`}`}`}`; o 'p'
+---
+String `a
+String `b
+String `c
+String `d
+String `e
+String `f${
+Name g
+String ({ 
+Name h
+String : '
+Name i
+String  
+Name j
+String ' }, if /
+Name k
+String / \` 
+Name l
+String .
+Name m
+String ) + 
+Name n
+String }`
+String `
+String `
+String `
+String `
+String `
+Name o
+String 'p'
+
+=== a.kt a string that ends with its line, and the code in it
+"${a("${b
+c } d "e"
+---
+String "
+Function a
+String "
+Name b
+Name c
+Name d
+String "e"
+
+=== a.js strings five deep over several lines
+`${`${`${`${`
+  ${a} "
+`}`}`}
+b' ${c}`} "`
+d
+---
+String `
+String `
+String `
+String `
+String `
+String   
+Name a
+String  "
+String `
+String `
+String `
+String b' 
+Name c
+String `
+String  "`
+Name d
+
+=== a.html strings in a script, as deep as they are remembered
+<script>
+`${`${`${`${`${a} "
+`}`}`} '`}`; b
+</script>
+<p id="c">
+---
+Keyword script
+String `
+String `
+String `
+String `
+String `${
+Name a
+String } "
+String `
+String `
+String `
+String  '`
+String `
+Name b
+Keyword script
+Keyword p
+Property id
+String "c"
+
+=== a.py strings in strings
+f"{a(f"{b(f"{c}")}")}" rf"{d(rf"{e(rf"{f}")}")}" "{g}" f"{h(f"{i} {j}")} {k}"
+---
+String f"
+Function a
+String f"
+Function b
+String f"
+Name c
+String "
+String "
+String "
+String rf"
+Function d
+String rf"
+Function e
+String rf"{
 Name f
-String 'g'
+String }"
+String "
+String "
+String "{g}"
+String f"
+Function h
+String f"
+Name i
+String  
+Name j
+String "
+String  
+Name k
+String "
 
 === a.dockerfile dockerfile texts
 RUN <<EOF cat << x
