@@ -91,8 +91,10 @@ from the nearest place that is known: the start, the end, or what was looked for
 Edits are followed in the turn they are made in. What an edit does to places is in `LineEdit`, which says where in its
 lines it starts and ends.
 
-A layout of plain text takes about 1 ms for 1 MB and 40 ms for 32 MB, and up to ten times that with other characters.
-`examples/layout.rs` measures it. `rows.rs` moves cursors by rows. They ascend, so the rows of many are read once.
+A layout of plain text takes 1 to 3 ms for 1 MB and 30 to 100 ms for 32 MB, the more the narrower its rows are. Text
+with many other characters or tabs takes 200 to 700 ms for 32 MB, and so do 32 million empty lines. A slice takes at
+most 7 ms of that. `examples/layout.rs` measures it. `rows.rs` moves cursors by rows. They ascend, so the rows of many
+are read once.
 
 ## Formatting
 

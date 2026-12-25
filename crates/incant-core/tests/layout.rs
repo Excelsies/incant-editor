@@ -418,3 +418,18 @@ fn a_key_in_a_long_line_counts_one_part() {
         }
     }
 }
+
+/// Turns of the same work count about as much of a text as they take time for, whatever its lines are like.
+#[test]
+fn work_is_what_lines_rows_and_bytes_cost() {
+    let turns = |piece: &str, width: usize| {
+        let doc = Document::open(piece.repeat((4 << 20) / piece.len()).as_bytes()).unwrap();
+        let mut layout = Layout::new(Wrap::new(width, 4).unwrap(), doc.text().line_count(), &[], &[], None);
+        (1..).find(|_| layout.advance(doc.text(), 10_000)).unwrap()
+    };
+    // A line has a cost of its own, a longer one a higher one, and rows add to it.
+    let (empty, short, long) = (turns("\n", 1000), turns("let a = 1;\n", 1000), turns(&("x".repeat(990) + "\n"), 1000));
+    assert!(empty > 5 * short && short > 2 * long && long > 20, "{empty} {short} {long}");
+    let (narrow, wide) = (turns("some words in a row, ", 10), turns("some words in a row, ", 1000));
+    assert!(narrow > 2 * wide, "{narrow} {wide}");
+}

@@ -331,7 +331,7 @@ impl Layout {
         place
     }
 
-    /// Counts lines for about as long as `work` steps of 10 ns take; true when all are counted.
+    /// Counts lines for about as long as `work` steps of 10 to 20 ns take; true when all are counted.
     pub fn advance(&mut self, text: &Text, work: usize) -> bool {
         debug_assert_eq!(self.rows.len(), text.line_count());
         let mut left = work;
@@ -373,7 +373,7 @@ impl Layout {
                     left = left.saturating_sub(1 + bytes / 1024);
                     break;
                 } else if self.wrap.is_short(body) {
-                    left -= 1;
+                    left = left.saturating_sub(2 + body.len() / 16);
                     1
                 } else {
                     let count = self.wrap.count(body, true, self.wrap.indent(body), usize::MAX);

@@ -22,7 +22,7 @@ pub struct Count {
     pub bytes: usize,
     /// The bytes of the last row.
     pub last: usize,
-    /// What it cost, in steps of about 10 ns.
+    /// What it cost, in steps of 10 to 20 ns.
     pub steps: usize,
 }
 
@@ -185,13 +185,13 @@ impl Wrap {
                 last = end_of_plain(&text.as_bytes()[at..], self.width - indent);
                 (at, rows) = (at + last, rows + 1);
             }
-            return Count { rows, bytes: at, last, steps: 1 + at / 16 };
+            return Count { rows, bytes: at, last, steps: 2 * rows + at / 16 };
         }
         while rows == 0 || at < text.len() && at < enough {
             let end = self.end(text, at, if starts && rows == 0 { 0 } else { indent });
             (at, rows, last) = (end, rows + 1, end - at);
         }
-        Count { rows, bytes: at, last, steps: 1 + at }
+        Count { rows, bytes: at, last, steps: 2 * rows + at }
     }
 
     /// Goes over the characters of a row: the start and the end of each, the cells before it and its own.

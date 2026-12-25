@@ -15,9 +15,10 @@ const TOO_LARGE_TO_LAY_OUT: &str = "the text is too large to lay out";
 /// Lines whose first row below a reply gives, and ranges of hidden lines.
 const MAX_BELOW: usize = 1_000;
 const MAX_HIDDEN: usize = 100_000;
-/// Steps of counting in the request itself, about 8 ms, which is enough for most files, and at once after that. Tests
-/// also see what comes in between on small texts.
+/// Steps of counting in the request itself, about 8 ms, which is enough for most files, and at once after that. A new
+/// layout of many lines takes some of it. Tests also see what comes in between on small texts.
 const FIRST_COUNT: usize = if cfg!(test) { 60 } else { 600_000 };
+const LINES_IN_A_STEP: usize = 32;
 const COUNT_SLICE: usize = if cfg!(test) { 30 } else { 300_000 };
 
 /// The layouts of a document: the one replies show, and the one that is counted to take its place.
@@ -108,7 +109,7 @@ impl Open {
         let layout = Layout::new(wrap, text.line_count(), &hidden, &below, last);
         let place = (line, text.clamp(at) - start);
         laid_out.coming = Some(Coming { number, layout, place, above, count: count.min(MAX_ROWS) });
-        self.count_on(FIRST_COUNT);
+        self.count_on(FIRST_COUNT.saturating_sub(self.doc.text().line_count() / LINES_IN_A_STEP));
         Ok(())
     }
 
