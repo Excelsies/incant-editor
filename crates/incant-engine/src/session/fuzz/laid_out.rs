@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::session::laid_out::Shown;
-use incant_core::layout::{Layout, Purpose};
+use crate::session::laid_out::{MAX_BELOW, MAX_HIDDEN};
+use incant_core::layout::{LONG, Layout, Purpose};
 
 /// A row as the layout has it.
 struct Row {
@@ -87,15 +88,31 @@ impl Round {
         let hidden: Vec<_> = (0..lines).filter(|&line| layout.is_hidden(line)).map(|line| (line, line)).collect();
         let mut anew = Layout::new(wrap, lines, &hidden, &[], None);
         anew.advance(text, usize::MAX);
-        let counts = |layout: &Layout| (0..lines).map(|line| layout.rows_of(line)).collect::<Vec<_>>();
-        if counts(layout) != counts(&anew) || layout.len() != anew.len() || rows.len() != layout.len() {
+        // Lines in several parts have a few rows more after edits, until they are laid out again.
+        let long: Vec<_> = (0..lines).map(|line| text.line_end(line) - text.line_start(line) > LONG).collect();
+        let counts = |layout: &Layout| {
+            let count =
+                |line: usize| if long[line] { usize::from(layout.is_hidden(line)) } else { layout.rows_of(line) };
+            (0..lines).map(count).collect::<Vec<_>>()
+        };
+        if counts(layout) != counts(&anew) || rows.len() != layout.len() || layout.len() < anew.len() {
             return Err(format!("{:?} rows and not {:?}, {} in all", counts(layout), counts(&anew), layout.len()));
+        }
+        if long.contains(&true) {
+            let mut again = Layout::new(wrap, lines, &hidden, &[], Some(layout));
+            again.advance(text, usize::MAX);
+            if again.len() != anew.len() {
+                return Err(format!("{} rows once laid out again, and not {}", again.len(), anew.len()));
+            }
         }
         if layout.rows_below().iter().any(|&row| row == 0 || row > rows.len()) {
             return Err(format!("rows below lines at {:?} of {}", layout.rows_below(), rows.len()));
         }
         // Rows joined are the lines that are shown, in order.
         let mut joined = vec![String::new(); lines];
+        let mut whole = (usize::MAX, String::new());
+        // Each row of a long line would be looked for from the start of its part.
+        let every = if rows.len() > 2000 { 97 } else { 1 };
         for (number, row) in rows.iter().enumerate() {
             let wrong = |what: &str| Err(format!("row {number} {what}: {:?} at {}", row.text, row.start));
             if layout.is_hidden(row.line) {
@@ -104,7 +121,19 @@ impl Round {
             if row.start != text.line_start(row.line) + joined[row.line].len() || text.clamp(row.start) != row.start {
                 return wrong("starts elsewhere");
             }
+            let column = joined[row.line].len();
             joined[row.line].push_str(&row.text);
+            if long[row.line] {
+                // It ends where the text says, or before that at the edge of a character.
+                if whole.0 != row.line {
+                    whole = (row.line, text.line(row.line));
+                }
+                let end = wrap.end(&whole.1, column, row.indent);
+                let mut edges = wrap.characters(&whole.1[column..end], row.indent).map(|(range, ..)| range.end);
+                if row.text.len() != end - column && !edges.any(|edge| edge == row.text.len()) {
+                    return wrong("cuts a character or is too long");
+                }
+            }
             let characters: Vec<_> = wrap.characters(&row.text, row.indent).collect();
             let cells = characters.last().map_or(row.indent, |(_, before, cells)| before + cells);
             let blank = row.text.ends_with([' ', '\t']);
@@ -113,7 +142,7 @@ impl Round {
             }
             // What follows a blank or fills the row is a word that had no room.
             let letters = |c: &char| c.is_ascii_alphanumeric();
-            if row.goes_on {
+            if row.goes_on && !long[row.line] {
                 let next = &rows[number + 1];
                 let word = next.text.chars().take_while(letters).count();
                 // Joined letters are one character of two cells, and a row may end beside those.
@@ -129,6 +158,9 @@ impl Round {
                 }
             }
             let last = characters.last().map_or(0, |(range, ..)| range.start);
+            if number % every > 0 {
+                continue;
+            }
             for at in [row.start, row.start + last] {
                 if layout.row_of(text, at, Purpose::Caret) != number {
                     return wrong(&format!("does not hold its place {at}"));
@@ -181,7 +213,13 @@ impl Round {
         for _ in 0..fields.number()? {
             (0..2).try_for_each(|_| fields.number().map(drop))?;
         }
-        (0..6).try_for_each(|_| fields.number().map(drop))?;
+        let caret = fields.number()?;
+        (0..4).try_for_each(|_| fields.number().map(drop))?;
+        // The last row that starts at or before it, which is the one above when its line is hidden.
+        let (number, wanted) = (fields.number()?, rows.partition_point(|row| row.start <= caret) - 1);
+        if (caret, number) != (open.doc.caret(), wanted) {
+            return Err(format!("the caret at {caret} is in row {number} and not {wanted}"));
+        }
         for _ in 0..fields.number()? {
             fields.number()?;
         }
@@ -264,6 +302,15 @@ impl Round {
         Ok(())
     }
 
+    /// Whether `lay out` with these fields has to be refused for the length of a list.
+    pub(super) fn has_too_many(fields: &[u8]) -> bool {
+        let count =
+            |at: usize| fields.get(at..at + 4).map_or(0, |n| u32::from_le_bytes(n.try_into().unwrap()) as usize);
+        let (width, hidden) = (count(4), count(24));
+        // A width of 0 ends the layout, whatever comes after it.
+        width > 0 && (hidden > MAX_HIDDEN || count(28 + hidden * 8) > MAX_BELOW)
+    }
+
     /// What `lay out` and `look` take. Now and then it is not allowed, or lies past the end.
     pub(super) fn laid_out_fields(&mut self, operation: u8) -> Vec<u8> {
         let (bytes, lines) = (self.document().text().len(), self.document().text().line_count());
@@ -278,14 +325,19 @@ impl Round {
         let width = *random.of(&[0, 5, 10, 11, 12, 15, 20, 30, 60, 1000]);
         out.extend([number(random.below(20)), number(width), number(random.below(20))].concat());
         out.extend([number(random.below(bytes + 9)), number(random.below(5)), number(random.below(60))].concat());
-        let count = if random.one_in(2) { 0 } else { random.below(5) };
+        // Lists at their limits and just over them.
+        let count = match random.below(300) {
+            0 => MAX_HIDDEN + random.below(2),
+            1..150 => 0,
+            _ => random.below(5),
+        };
         out.extend(number(count));
         for _ in 0..count {
             let (first, more) = (random.below(lines + 3), random.below(5));
             let last = if random.one_in(20) { first.saturating_sub(more) } else { first + more };
             out.extend([number(first), number(last)].concat());
         }
-        let count = random.below(4);
+        let count = if random.one_in(100) { MAX_BELOW + random.below(2) } else { random.below(4) };
         out.extend(number(count));
         (0..count).for_each(|_| out.extend(number(random.below(lines + 3))));
         out

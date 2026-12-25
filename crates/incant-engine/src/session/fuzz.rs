@@ -8,6 +8,7 @@ mod laid_out;
 
 use super::*;
 use incant_core::document::HISTORY_BYTES;
+use incant_core::layout::LONG;
 use incant_core::syntax::{Language, Token, for_file};
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -305,6 +306,14 @@ impl Round {
         let mut random = Random::new(seed);
         let (name, first) = match random.below(8) {
             _ if random.one_in(20) => (random.name(), random.large(sources)),
+            // Few, as they take long: a line that is laid out in several parts, between others.
+            _ if random.one_in(60) => {
+                let part =
+                    random.mixture(sources).replace(['\r', '\n'], "") + *random.of(&["x", " ", "日", "🇦", "e\u{301}"]);
+                let bytes = LONG + random.below(3 * LONG);
+                let line = part.repeat(bytes / part.len());
+                (random.name(), [random.mixture(sources), line, random.mixture(sources)].join("\n"))
+            }
             0 => random.of(&sources.cases).clone(),
             1 => random.of(&sources.layouts).clone(),
             2 | 3 => {
@@ -422,6 +431,9 @@ impl Round {
             frames.extend(more);
             // An answer to the next request may come before all is read, or a layout counted.
             let answered = |&request: &usize| frames.iter().any(|frame| frame.request() == request);
+            if !busy && self.timed(Session::read_on)?.1 {
+                return Err("it goes on after it came to rest".to_owned());
+            }
             if !busy || self.waiting.iter().all(answered) && self.random.one_in(4) {
                 break;
             }
@@ -513,6 +525,7 @@ impl Round {
             }
         }
         match operation {
+            46 if reply.kind != 0 && Self::has_too_many(&fields) => return Err("a list was too long".to_owned()),
             39 if reply.kind != 0 => self.check_names(&before.0, &fields, &reply.fields)?,
             45 if reply.kind != 0 => {
                 let same = before.0 == after.0 && before.1 == after.1;
