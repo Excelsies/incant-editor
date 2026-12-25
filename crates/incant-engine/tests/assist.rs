@@ -2,7 +2,9 @@
 
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::time::Instant;
+
+#[path = "support/worked.rs"]
+mod worked;
 
 struct Host {
     child: Child,
@@ -227,9 +229,7 @@ fn best_and_middle(mut times: Vec<f64>) -> (f64, f64) {
 }
 
 fn timed(host: &mut Host, operation: u8, fields: &[&[u8]]) -> (f64, Reply) {
-    let start = Instant::now();
-    let reply = host.ask(operation, 1, fields);
-    (start.elapsed().as_secs_f64() * 1e3, reply)
+    worked::time(host, |host| &host.child, |host| host.ask(operation, 1, fields))
 }
 
 /// Lines of code, about 1.2 MB, with one long block around all of them.
@@ -290,11 +290,10 @@ fn a_request_over_a_large_file_does_not_take_long() {
 fn a_search_without_end_is_refused() {
     let mut host = Host::start();
     host.open(1, "a.txt", &"a".repeat(1_000_000));
-    let start = Instant::now();
-    let mut reply = host.ask(18, 1, &[&text("(?:a?){900}b"), &[4]]);
-    println!("refused after {:.1} s", start.elapsed().as_secs_f64());
+    let (time, mut reply) = timed(&mut host, 18, &[&text("(?:a?){900}b"), &[4]]);
+    println!("refused after {:.1} s", time / 1e3);
     assert_eq!((reply.byte(), reply.text().as_str()), (0, "this pattern takes too long on this text"));
-    assert!(start.elapsed().as_secs() < 30);
+    assert!(time < 30_000.0);
 }
 
 #[test]

@@ -3,7 +3,9 @@
 
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
-use std::time::Instant;
+
+#[path = "support/worked.rs"]
+mod worked;
 
 struct Host(Child);
 
@@ -68,16 +70,6 @@ impl Host {
         assert_eq!((self.rescued(document), self.ask(3, document, &numbers(&[0, 5]))), (before, rows));
     }
 
-    /// Processor time the engine took so far, in milliseconds, all of its threads together.
-    fn worked(&self) -> Option<f64> {
-        let threads = std::fs::read_dir(format!("/proc/{}/task", self.0.id())).ok()?;
-        let used = threads.map(|thread| {
-            let line = std::fs::read_to_string(thread.ok()?.path().join("schedstat")).ok()?;
-            line.split(' ').next()?.parse::<f64>().ok()
-        });
-        used.sum::<Option<f64>>().map(|nanoseconds| nanoseconds / 1e6)
-    }
-
     /// Milliseconds a request takes, the best of a few tries, each after `ready`. On a busy machine the engine waits for
     /// others, which does not count.
     fn time(&mut self, what: &str, operation: u8, document: usize, fields: &[u8], ready: &[(u8, Vec<u8>)]) -> f64 {
@@ -85,11 +77,10 @@ impl Host {
             for (operation, fields) in ready {
                 self.ask(*operation, document, fields);
             }
-            let (start, worked) = (Instant::now(), self.worked());
-            let (kind, reply) = self.ask(operation, document, fields);
+            let (time, (kind, reply)) =
+                worked::time(self, |host| &host.0, |host| host.ask(operation, document, fields));
             assert_ne!(kind, 0, "{what}: {}", String::from_utf8_lossy(&reply));
-            let passed = start.elapsed().as_secs_f64() * 1e3;
-            self.worked().zip(worked).map_or(passed, |(after, before)| passed.min(after - before))
+            time
         });
         let best = tries.min_by(f64::total_cmp).unwrap();
         println!("{what}: {best:.2} ms");

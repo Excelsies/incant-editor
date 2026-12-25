@@ -39,24 +39,8 @@ fn common(a: &[String], b: &[String]) -> usize {
     row[b.len()]
 }
 
-/// The processor time this test took so far, so that a busy machine does not fail it.
-struct Clock(std::time::Duration);
-
-impl Clock {
-    fn start() -> Self {
-        Self(Self::now())
-    }
-
-    fn now() -> std::time::Duration {
-        let own = std::fs::read_to_string("/proc/thread-self/schedstat").ok();
-        let used = own.and_then(|line| line.split(' ').next()?.parse().ok());
-        used.map_or_else(|| std::time::UNIX_EPOCH.elapsed().unwrap(), std::time::Duration::from_nanos)
-    }
-
-    fn elapsed(&self) -> std::time::Duration {
-        Self::now() - self.0
-    }
-}
+#[path = "support/clock.rs"]
+mod clock;
 
 #[test]
 fn changes_lead_from_the_old_text_to_the_new_one() {
@@ -139,11 +123,8 @@ fn texts_without_a_common_line_do_not_take_long() {
     let text = |version: usize| {
         (0..400_000).map(|i| format!("{}\n", (i * 7919 + version) % 5000 * 2 + version)).collect::<String>()
     };
-    let (old, new) = (Text::new(&text(0)), Text::new(&text(1)));
-    let start = Clock::start();
-    let found = changes(&old, &new, false);
-    assert_eq!(found.len(), 1);
-    assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
+    let ready = || (Text::new(&text(0)), Text::new(&text(1)));
+    clock::within("changes", 3000, ready, |(old, new)| assert_eq!(changes(old, new, false).len(), 1));
 }
 
 #[test]
@@ -154,12 +135,8 @@ fn many_stretches_with_nothing_in_common_do_not_take_long() {
         n => format!("{}\n", n * 2 + version),
     };
     let text = |version: usize| (0..1_000_000).map(|i| line(i, version)).collect::<String>();
-    let (old, new) = (Text::new(&text(0)), Text::new(&text(1)));
-    let start = Clock::start();
-    let found = changes(&old, &new, false);
-    println!("{:?}", start.elapsed());
-    assert_eq!(found.len(), 400);
-    assert!(start.elapsed().as_millis() < 1500, "{:?}", start.elapsed());
+    let ready = || (Text::new(&text(0)), Text::new(&text(1)));
+    clock::within("changes", 1500, ready, |(old, new)| assert_eq!(changes(old, new, false).len(), 400));
 }
 
 #[test]
@@ -532,18 +509,19 @@ fn marks_and_selections_stay_when_every_line_changes() {
         "first\n".to_owned() + &lines(6000, "\n").replace(',', ";").replace("  ", "    "),
     ];
     for new in texts {
-        let started = Clock::start();
-        let mut doc = reloaded(&old, &new, &values);
-        for _ in 0..2 {
-            assert_eq!(doc.marks().len(), values.len());
-            for m in doc.marks() {
-                let expected = if (m.id as usize) < 1200 { "}" } else { "value" };
-                assert_eq!(doc.text().slice(m.start as usize..m.end as usize), expected);
-                assert!(!m.changed);
+        let ask = |(): &mut ()| {
+            let mut doc = reloaded(&old, &new, &values);
+            for _ in 0..2 {
+                assert_eq!(doc.marks().len(), values.len());
+                for m in doc.marks() {
+                    let expected = if (m.id as usize) < 1200 { "}" } else { "value" };
+                    assert_eq!(doc.text().slice(m.start as usize..m.end as usize), expected);
+                    assert!(!m.changed);
+                }
+                doc.undo();
             }
-            doc.undo();
-        }
-        assert!(started.elapsed().as_millis() < 3000, "{:?}", started.elapsed());
+        };
+        clock::within("reload and undo", 3000, || (), ask);
         // The cursor is on the same bracket, though there are many of them.
         let mut doc = Document::open(old.as_bytes()).unwrap();
         let (place, nth) = (all(&old, "}")[700].0, all(&new, "}")[700].0);
@@ -647,15 +625,16 @@ fn a_large_file_with_other_line_breaks_keeps_its_marks() {
     let text = |line_break: &str| (0..700_000).map(|i| line(i) + line_break).collect::<String>();
     let (old, new) = (text("\r\n"), text("\n"));
     let marks: Vec<_> = all(&old, "line 7 ").iter().map(|m| (m.0, m.1 - 1)).collect();
-    let started = Clock::start();
     // Every line below the first is one further down.
     let new = format!("first\n{new}");
-    let doc = reloaded(&old, &new, &marks);
-    for (m, place) in doc.marks().iter().zip(all(&new, "line 7 ")) {
-        assert_eq!((m.start as usize, m.end as usize, m.changed), (place.0, place.1 - 1, false));
-    }
-    assert_eq!(doc.marks().len(), 700);
-    assert!(started.elapsed().as_millis() < 6000, "{:?}", started.elapsed());
+    let ask = |(): &mut ()| {
+        let doc = reloaded(&old, &new, &marks);
+        for (m, place) in doc.marks().iter().zip(all(&new, "line 7 ")) {
+            assert_eq!((m.start as usize, m.end as usize, m.changed), (place.0, place.1 - 1, false));
+        }
+        assert_eq!(doc.marks().len(), 700);
+    };
+    clock::within("reload", 6000, || (), ask);
 }
 
 #[test]
@@ -686,12 +665,13 @@ fn many_marks_do_not_make_undo_slow() {
     // On one line each, and over many.
     for (count, far) in [(60_000, 0), (15_000, 14_000)] {
         let marks: Vec<_> = (0..count).map(|i| (starts[i].0, starts[i + far].1)).collect();
-        let started = Clock::start();
-        let mut doc = reloaded(&old, &new, &marks);
-        assert!(doc.marks().iter().all(|m| !m.changed && m.start < m.end));
-        doc.undo();
-        assert!(doc.marks().iter().all(|m| !m.changed && m.start < m.end));
-        assert!(started.elapsed().as_millis() < 4000, "{:?}", started.elapsed());
+        let ask = |(): &mut ()| {
+            let mut doc = reloaded(&old, &new, &marks);
+            assert!(doc.marks().iter().all(|m| !m.changed && m.start < m.end));
+            doc.undo();
+            assert!(doc.marks().iter().all(|m| !m.changed && m.start < m.end));
+        };
+        clock::within("reload and undo", 4000, || (), ask);
     }
 }
 

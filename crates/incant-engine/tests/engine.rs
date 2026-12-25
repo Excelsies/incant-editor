@@ -3,7 +3,9 @@
 
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::time::Instant;
+
+#[path = "support/worked.rs"]
+mod worked;
 
 struct Host {
     child: Child,
@@ -270,13 +272,8 @@ fn a_keystroke_in_a_large_file_is_answered_quickly() {
     host.open(1, "A.java", &content);
     host.ask(3, 1, &[&number(10_000), &number(60)]).rows();
     host.ask(4, 1, &[&number(1), &number(590_000), &number(590_000)]).rows();
-    let mut times: Vec<_> = (0..500)
-        .map(|_| {
-            let start = Instant::now();
-            host.ask(5, 1, &[&text("k")]);
-            start.elapsed().as_secs_f64() * 1e3
-        })
-        .collect();
+    let mut times: Vec<_> =
+        (0..500).map(|_| worked::time(&mut host, |host| &host.child, |host| host.ask(5, 1, &[&text("k")])).0).collect();
     times.sort_by(f64::total_cmp);
     println!("1.2 MB, 60 rows: p50 {:.2} ms, p99 {:.2} ms, max {:.2} ms", times[250], times[495], times[499]);
     assert!(times[250] < 4.0, "half of the keystrokes took over {:.2} ms", times[250]);
@@ -565,16 +562,23 @@ fn many_cursors_and_long_lines_stay_usable() {
     let mut host = Host::start();
     host.open(1, "a.txt", &"a\n".repeat(200_000));
     host.open(2, "b.txt", &"word ".repeat(200_000));
-    let started = Instant::now();
-    select_all_starts(&mut host, 1, 10_000, 4);
-    for (operation, fields) in [(6, vec![]), (19, vec![3]), (19, vec![4]), (19, vec![5]), (8, vec![]), (19, vec![6])] {
-        host.ask(operation, 1, &[&fields]).rows();
-    }
-    select_all_starts(&mut host, 2, 10_000, 5);
-    host.ask(7, 2, &[&[1, 0]]).rows();
-    select_all_starts(&mut host, 2, 100, 5);
-    host.ask(15, 2, &[&[1, 0], &number(1000), &[0]]).rows();
-    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    let (time, ()) = worked::time(
+        &mut host,
+        |host| &host.child,
+        |host| {
+            select_all_starts(host, 1, 10_000, 4);
+            for (operation, fields) in
+                [(6, vec![]), (19, vec![3]), (19, vec![4]), (19, vec![5]), (8, vec![]), (19, vec![6])]
+            {
+                host.ask(operation, 1, &[&fields]).rows();
+            }
+            select_all_starts(host, 2, 10_000, 5);
+            host.ask(7, 2, &[&[1, 0]]).rows();
+            select_all_starts(host, 2, 100, 5);
+            host.ask(15, 2, &[&[1, 0], &number(1000), &[0]]).rows();
+        },
+    );
+    assert!(time < 20_000.0, "{time} ms");
 }
 
 #[test]
