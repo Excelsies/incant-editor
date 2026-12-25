@@ -54,6 +54,7 @@ impl Host {
     fn start() -> Self {
         let own = env!("CARGO_BIN_EXE_incant-engine").to_owned();
         let mut command = Command::new(std::env::var("INCANT_ENGINE").unwrap_or(own));
+        command.env("INCANT_FAULT", "1").stderr(Stdio::null());
         Self(command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap())
     }
 
@@ -198,7 +199,8 @@ fn others_are_answered_while_a_layout_is_counted() {
     host.open(2, "b.txt", "short");
     host.ask(3, 1, &numbers(&[100, 3]));
     let start = host.used();
-    let (kind, _) = host.ask(46, 1, &lay_out(1, 20, 5));
+    // From three rows above the end, which nobody asks for any more once they looked elsewhere.
+    let (kind, _) = host.ask(46, 1, &numbers(&[1, 20, 4, u32::MAX as usize, 3, 5, 0, 0]));
     let first = host.used() - start;
     assert_eq!(kind, 2, "the rows from before");
     // A slice is about 10 ms, and a busy machine makes it longer.
@@ -229,6 +231,40 @@ fn others_are_answered_while_a_layout_is_counted() {
     host.send(5, 2, &text("x"));
     assert_eq!(host.receive().0, 7);
     host.comes_to_rest();
+}
+
+/// Replies hold at most 2,000 rows, whichever request asks for more.
+#[test]
+fn a_reply_holds_so_many_rows_and_no_more() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", &"x\n".repeat(5000));
+    let all = u32::MAX as usize;
+    assert_eq!(host.laid_out(1, &lay_out(1, 20, all)).count, 2000);
+    assert_eq!(shown(&host.ask(47, 1, &look(0, 100, 0, all)).1).count, 2000);
+    assert_eq!(shown(&host.ask(3, 1, &numbers(&[200, all])).1).count, 2000);
+    // Also one that comes later, and was looked for before.
+    host.open(2, "b.txt", &"déjà vu à l’été, où la forêt était verte et naïve\n".repeat(400_000));
+    host.laid_out(2, &lay_out(1, 20, 5));
+    assert_eq!(shown(&host.ask(46, 2, &lay_out(2, 30, 5)).1).layout, 1);
+    assert_eq!(shown(&host.ask(47, 2, &look(0, 100, 0, all)).1).layout, 1);
+    let (_, kind, reply) = host.next_but_colors();
+    let coming = shown(&reply);
+    assert_eq!((kind, coming.layout, coming.count), (17, 2, 2000));
+}
+
+#[test]
+fn a_document_the_engine_failed_on_is_not_laid_out_any_more() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", &"déjà vu à l’été, où la forêt était verte et naïve\n".repeat(400_000));
+    host.open(2, "b.txt", "short");
+    let broken = "the engine failed on this document; it can only be rescued or closed";
+    // While it is counted, of which nobody hears again.
+    assert_eq!(host.ask(46, 1, &lay_out(1, 20, 5)).0, 2);
+    assert_eq!(host.error(255, 1, &[]), broken);
+    host.comes_to_rest();
+    host.send(5, 2, &text("x"));
+    assert_eq!(host.receive().0, 7, "the first that comes");
+    assert_eq!(host.error(47, 1, &look(0, 0, 0, 5)), broken);
 }
 
 /// Colors at the end of a large file take much longer than its rows, and a view can do without them for that long.

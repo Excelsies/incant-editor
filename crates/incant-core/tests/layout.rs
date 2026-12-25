@@ -180,20 +180,26 @@ fn edits_leave_what_a_count_from_the_start_gives() {
             // The rows looked for last are remembered, and edits before them move them.
             layout.row_of(doc.text(), random.below(doc.text().len() + 1), Purpose::Caret);
             layout.rows_from(doc.text(), random.below(layout.len()), Purpose::View);
-            let edits = edit(&mut random, &mut doc);
-            layout.edited(&edits);
+            let mut edits = Vec::new();
+            // Another change may come before the first is counted.
+            for _ in 0..1 + usize::from(step % 4 == 0) {
+                let change = edit(&mut random, &mut doc);
+                layout.edited(&change);
+                // A line that is joined to another one is that one from then on.
+                let moved = |line: usize| change.iter().fold((line, 0), |place, edit| edit.moved(place)).0;
+                below.iter_mut().for_each(|line| *line = moved(*line));
+                edits.push(change);
+            }
             // A count that is not over is picked up where it was, edits between or not.
             if step % 3 > 0 {
                 while !layout.advance(doc.text(), 1 + random.below(50)) {}
             }
-            let moved = |line: usize| edits.iter().fold((line, 0), |place, edit| edit.moved(place)).0;
-            below.iter_mut().for_each(|line| *line = moved(*line));
             assert!(layout.advance(doc.text(), usize::MAX));
             check_near(&mut layout, doc.text(), &mut random);
             check(&mut layout, doc.text(), &below, 1);
             // What no edit touched is hidden as before.
-            if edits.iter().all(|edit| edit.removed == 0 && edit.inserted == 0) {
-                let touched = |line: usize| edits.iter().any(|edit| edit.first == line);
+            if edits.iter().flatten().all(|edit| edit.removed == 0 && edit.inserted == 0) {
+                let touched = |line: usize| edits.iter().flatten().any(|edit| edit.first == line);
                 let mut runs = before.chunk_by(|a, b| a + 1 == *b);
                 assert!(
                     runs.all(|run| run.iter().all(|&line| layout.is_hidden(line) != run.iter().any(|&l| touched(l))))
@@ -308,6 +314,33 @@ fn near_parts(starts: &[usize]) -> Vec<usize> {
     [1, 2].into_iter().flat_map(|part| starts[near(part) - 2..near(part) + 2].iter().copied()).collect()
 }
 
+/// Laid out again, the rows are those of the text itself.
+fn check_again(layout: &Layout, text: &Text) {
+    let mut again = counted(layout.wrap(), text, &[], &[], Some(layout));
+    let mut anew = counted(layout.wrap(), text, &[], &[], None);
+    assert!(starts(&mut again, text) == starts(&mut anew, text), "{} cells: rows end early", layout.wrap().width());
+}
+
+/// The parts that stay can be whole ones, of which the last row of one and the first of the next have room in one now.
+#[test]
+fn a_whole_part_goes() {
+    let wrap = Wrap::new(20, 4).unwrap();
+    let mut doc = Document::open("abcdefghi abcdefghijklmnopqrs ".repeat(5 * LONG / 30).as_bytes()).unwrap();
+    let mut layout = counted(wrap, doc.text(), &[], &[], None);
+    let near = near_parts(&starts(&mut layout, doc.text()));
+    for (i, &anchor) in near.iter().enumerate() {
+        for &head in &near[i + 1..] {
+            doc.select(&[Selection { anchor, head }]);
+            layout.edited(&doc.insert("", 0));
+            assert!(layout.advance(doc.text(), usize::MAX));
+            check(&mut layout, doc.text(), &[], 499);
+            check_again(&layout, doc.text());
+            doc.undo();
+            layout = counted(wrap, doc.text(), &[], &[], None);
+        }
+    }
+}
+
 #[test]
 fn a_part_starts_with_a_character_after_every_edit() {
     let (flags, family) = ("🇦🇧".repeat(3 * LONG / 8), "👩‍👩‍👧".repeat(3 * LONG / 18));
@@ -362,9 +395,11 @@ fn a_part_starts_with_a_character_after_text_went() {
                 layout.edited(&doc.insert("", 0));
                 assert!(layout.advance(doc.text(), usize::MAX));
                 check(&mut layout, doc.text(), &[], 499);
+                check_again(&layout, doc.text());
                 layout.edited(&doc.undo());
                 assert!(layout.advance(doc.text(), usize::MAX));
                 check(&mut layout, doc.text(), &[], 499);
+                check_again(&layout, doc.text());
             }
         }
     }
@@ -416,6 +451,13 @@ fn a_key_in_a_long_line_counts_one_part() {
             layout.advance(doc.text(), 1);
             assert!(layout.advance(doc.text(), 1), "key {key} in {piece}");
         }
+        // Laying out again counts from where a row ends early, and nothing when none does.
+        let mut last = counted(layout.wrap(), doc.text(), &[], &[], Some(&layout));
+        for _ in 0..2 {
+            let mut again = Layout::new(layout.wrap(), 1, &[], &[], Some(&last));
+            assert!(again.advance(doc.text(), 1), "{piece} is counted again");
+            last = again;
+        }
     }
 }
 
@@ -432,4 +474,107 @@ fn work_is_what_lines_rows_and_bytes_cost() {
     assert!(empty > 5 * short && short > 2 * long && long > 20, "{empty} {short} {long}");
     let (narrow, wide) = (turns("some words in a row, ", 10), turns("some words in a row, ", 1000));
     assert!(narrow > 2 * wide, "{narrow} {wide}");
+}
+
+/// The rows of a layout that is not touched by edits are those of the lines, parts or not.
+fn check_exact(layout: &mut Layout, text: &Text) {
+    let mut wanted = Vec::new();
+    for line in (0..text.line_count()).filter(|&line| !layout.is_hidden(line)) {
+        let (mut at, whole) = (text.line_start(line), text.line(line));
+        for row in rows_of(layout.wrap(), &whole) {
+            wanted.push(at);
+            at += row.len();
+        }
+    }
+    assert_eq!(layout.len(), wanted.len());
+    assert!(starts(layout, text) == wanted);
+}
+
+#[test]
+fn parts_end_where_rows_of_any_width_do() {
+    for piece in ["nothingbutletters", "日本「語", "some words in a row, ", "\u{200B}"] {
+        let doc = Document::open(piece.repeat(4 * LONG / piece.len()).as_bytes()).unwrap();
+        for width in [10, 61, 200, 999] {
+            check_exact(&mut counted(Wrap::new(width, 4).unwrap(), doc.text(), &[], &[], None), doc.text());
+        }
+    }
+}
+
+/// Lines of many rows, in parts or not, are hidden and shown again.
+#[test]
+fn long_lines_are_hidden_and_shown() {
+    let source = format!("one\n{}\ntwo\n{}\nthree", "ab ".repeat(9000), "nothingbutletters".repeat(9000));
+    let doc = Document::open(source.as_bytes()).unwrap();
+    let wrap = Wrap::new(20, 4).unwrap();
+    let mut layout = counted(wrap, doc.text(), &[], &[4], None);
+    for hidden in [&[(1, 1)][..], &[(3, 3)], &[(1, 3)], &[], &[(2, 3)], &[(3, 4)], &[]] {
+        layout = counted(wrap, doc.text(), hidden, &[4], Some(&layout));
+        check_exact(&mut layout, doc.text());
+        assert_eq!(layout.rows_below(), [layout.len()], "{hidden:?}");
+    }
+}
+
+/// What was counted for another text is of no use.
+#[test]
+fn a_layout_takes_over_only_what_has_as_many_lines() {
+    let wrap = Wrap::new(20, 4).unwrap();
+    let texts = ["a\nb", "a\nb\nsome words that take two rows\n", "a"].map(|t| Document::open(t.as_bytes()).unwrap());
+    let mut last = counted(wrap, texts[0].text(), &[], &[], None);
+    for doc in &texts {
+        last = counted(wrap, doc.text(), &[], &[], Some(&last));
+        check_exact(&mut last, doc.text());
+    }
+}
+
+/// Only the first row of a line has no indent, so a part that starts a line now, or does no more, is counted again. Its
+/// text starts with the line's own blanks here, which leaves the indent as it is.
+#[test]
+fn a_part_becomes_the_start_of_a_line() {
+    let piece = " abcdefghi  abcdef";
+    let mut starts_like_the_line = 0;
+    for width in (10..30).step_by(3) {
+        let mut doc = Document::open(piece.repeat(3 * LONG / piece.len()).as_bytes()).unwrap();
+        let mut layout = counted(Wrap::new(width, 4).unwrap(), doc.text(), &[], &[], None);
+        for at in near_parts(&starts(&mut layout, doc.text())) {
+            let next = doc.text().slice(at..at + 2);
+            starts_like_the_line += usize::from(next.starts_with(' ') && next != "  ");
+            for breaks in [true, false] {
+                doc.select(&[Selection { anchor: if breaks { at } else { 0 }, head: at }]);
+                layout.edited(&doc.insert(if breaks { "\n" } else { "" }, 0));
+                assert!(layout.advance(doc.text(), usize::MAX));
+                check(&mut layout, doc.text(), &[], 499);
+                check_again(&layout, doc.text());
+                layout.edited(&doc.undo());
+                assert!(layout.advance(doc.text(), usize::MAX));
+                check(&mut layout, doc.text(), &[], 499);
+                check_again(&layout, doc.text());
+            }
+        }
+    }
+    assert!(starts_like_the_line > 5, "{starts_like_the_line}");
+}
+
+/// What edits leave of parts does not pile up, and what comes behind a line counts alone.
+#[test]
+fn parts_stay_few_and_large() {
+    let mut doc = Document::open(["nothingbutletters".repeat(20_000), "end".to_owned()].join("\n").as_bytes()).unwrap();
+    let mut layout = counted(Wrap::new(20, 4).unwrap(), doc.text(), &[], &[], None);
+    let (before, line) = (layout.bytes(), doc.text().line_end(0));
+    doc.select(&[Selection { anchor: line, head: line + 1 }]);
+    layout.edited(&doc.insert("", 0));
+    layout.advance(doc.text(), 1);
+    assert!(layout.advance(doc.text(), 1), "a line behind another counts more than one part");
+    check(&mut layout, doc.text(), &[], 499);
+    // A line break leaves some of a part on each side, and they stay apart when it goes.
+    let mut random = Random(7);
+    for _ in 0..300 {
+        let at = random.below(doc.text().len());
+        for (range, new) in [(at..at, "\n"), (at..at + 1, "")] {
+            doc.select(&[Selection { anchor: range.start, head: range.end }]);
+            layout.edited(&doc.insert(new, 0));
+            assert!(layout.advance(doc.text(), usize::MAX));
+        }
+    }
+    check(&mut layout, doc.text(), &[], 499);
+    assert!(layout.bytes() < before + 100, "{before} bytes became {}", layout.bytes());
 }

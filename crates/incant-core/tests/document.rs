@@ -1,6 +1,6 @@
 use incant_core::cluster;
 use incant_core::document::{Document, HISTORY_BYTES, OpenError, Selection, Unit};
-use incant_core::motion::Pick;
+use incant_core::motion::{Motion, Pick};
 use incant_core::search::find;
 use incant_core::text::Text;
 
@@ -454,5 +454,21 @@ fn a_word_longer_than_what_is_read_at_first_is_selected_whole() {
         doc.select(&[Selection { anchor: at, head: at }]);
         doc.add_occurrence(false);
         assert_eq!(doc.selections(), [Selection { anchor: before.len(), head: before.len() + word.len() }]);
+    }
+}
+
+#[test]
+fn the_start_of_a_line_is_behind_any_number_of_blanks() {
+    for blanks in [5, 1023, 1024, 1025, 100_000] {
+        for text in ["x", ""] {
+            let mut doc = Document::open(format!("a\n{}{text}\n", " ".repeat(blanks)).as_bytes()).unwrap();
+            doc.select(&[Selection::cursor(2 + blanks + text.len())]);
+            let mut edge = || {
+                doc.move_heads(false, Motion::LineEdge, 1, false);
+                doc.selections()[0].head
+            };
+            let first = [edge(), edge()];
+            assert_eq!(first, if text.is_empty() { [2, 2 + blanks] } else { [2 + blanks, 2] }, "{blanks} blanks");
+        }
     }
 }

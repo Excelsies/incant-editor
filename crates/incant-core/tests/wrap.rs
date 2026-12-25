@@ -21,8 +21,8 @@ fn rows(wrap: Wrap, line: &str) -> Vec<(usize, &str)> {
         rows.push((own, &line[at..end]));
         at = end;
     }
-    let count = wrap.count(line, true, indent, usize::MAX);
-    assert_eq!((count.rows, count.bytes), (rows.len(), line.len()));
+    let count = wrap.count(line, true, indent);
+    assert_eq!((count.rows, count.last), (rows.len(), rows.last().unwrap().1.len()));
     assert!(!wrap.is_short(line) || rows.len() == 1, "{line:?} is not short");
     rows
 }
@@ -179,4 +179,23 @@ fn a_width_or_tab_out_of_bounds_is_none() {
     let cases = [(9, 4), (1001, 4), (0, 4), (80, 0), (80, 17), (usize::MAX, 4)];
     assert!(cases.iter().all(|&(width, tab)| Wrap::new(width, tab).is_none()));
     assert!(Wrap::new(10, 16).is_some() && Wrap::new(1000, 1).is_some());
+}
+
+#[test]
+fn a_row_and_a_character_may_be_as_long_as_the_limit() {
+    let wrap = Wrap::new(10, 4).unwrap();
+    // 3 bytes each and 4 for the last, all without a cell.
+    let full = "\u{200B}".repeat((MAX_ROW - 4) / 3) + "\u{1D173}";
+    assert_eq!(full.len(), MAX_ROW);
+    assert_eq!(wrap.end(&full, 0, 0), MAX_ROW);
+    let longer = full.clone() + "\u{200B}x";
+    assert_eq!(wrap.end(&longer, 0, 0), MAX_ROW);
+    // A letter and marks of 2 bytes, or one of 3 at the end, which does not fit any more.
+    let letter = "e".to_owned() + &"\u{301}".repeat((cells::MAX_BYTES - 1) / 2);
+    assert_eq!(letter.len(), cells::MAX_BYTES);
+    for more in ["", "x", "\u{301}", "\u{E31}"] {
+        assert_eq!(cells::next(&(letter.clone() + more), 0), (cells::MAX_BYTES, 1), "{more:?}");
+    }
+    let shorter = &letter[..letter.len() - 2];
+    assert_eq!(cells::next(&(shorter.to_owned() + "\u{E31}"), 0), (cells::MAX_BYTES - 2, 1));
 }

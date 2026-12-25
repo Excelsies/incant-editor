@@ -27,11 +27,13 @@ struct Part {
     // The bytes of its last row, and whether that ends where the next part starts though there is room for more.
     last: u32,
     is_early: bool,
+    // The indent it was counted with, which is that of its line.
+    indent: u16,
 }
 
 impl Part {
     fn to_count(bytes: usize) -> Self {
-        Self { bytes: bytes as u32, rows: 0, last: 0, is_early: false }
+        Self { bytes: bytes as u32, rows: 0, last: 0, is_early: false, indent: 0 }
     }
 
     fn waits(&self) -> bool {
@@ -44,8 +46,6 @@ impl Part {
 struct Long {
     line: usize,
     rows: usize,
-    // The indent its parts were counted with.
-    indent: usize,
     // Only of a line over `LONG`.
     parts: Vec<Part>,
 }
@@ -366,7 +366,7 @@ impl Layout {
                 let Some((body, bytes)) = lines.next_piece(&mut buffer, LONG) else { break };
                 let rows = if bytes > LONG {
                     let parts = vec![Part::to_count(bytes)];
-                    let long = Long { line, rows: 1, indent: usize::MAX, parts };
+                    let long = Long { line, rows: 1, parts };
                     let at = self.long.partition_point(|long| long.line < line);
                     self.long.insert(at, long);
                     self.rows[line] = LISTED;
@@ -376,7 +376,7 @@ impl Layout {
                     left = left.saturating_sub(2 + body.len() / 16);
                     1
                 } else {
-                    let count = self.wrap.count(body, true, self.wrap.indent(body), usize::MAX);
+                    let count = self.wrap.count(body, true, self.wrap.indent(body));
                     left = left.saturating_sub(count.steps);
                     count.rows
                 };
@@ -384,7 +384,7 @@ impl Layout {
                     self.rows[line] = rows as u8;
                 } else {
                     self.rows[line] = LISTED;
-                    found.push(Long { line, rows, indent: 0, parts: Vec::new() });
+                    found.push(Long { line, rows, parts: Vec::new() });
                 }
                 self.total += rows - 1;
                 line += 1;
@@ -420,7 +420,7 @@ impl Layout {
         let long = &mut self.long[at];
         if bytes <= LONG {
             let body = text.slice(start..start + bytes);
-            let Count { rows, steps, .. } = self.wrap.count(&body, true, self.wrap.indent(&body), usize::MAX);
+            let Count { rows, steps, .. } = self.wrap.count(&body, true, self.wrap.indent(&body));
             self.total = self.total + rows - long.rows;
             if rows < LISTED as usize {
                 self.rows[line] = rows as u8;
@@ -432,10 +432,8 @@ impl Layout {
         }
         // As many blanks as could matter are at hand, each a byte.
         let indent = self.wrap.indent(&text.slice(start..text.clamp(start + 1000)));
-        if long.indent != indent {
-            long.indent = indent;
-            long.parts.iter_mut().for_each(|part| part.rows = 0);
-        }
+        let other = |part: &&mut Part| part.indent as usize != indent;
+        long.parts.iter_mut().filter(other).for_each(|part| *part = Part::to_count(part.bytes as usize));
         long.fit(bytes);
         let mut spent = 1 + bytes / LONG;
         let line_text = start..start + bytes;
@@ -446,19 +444,21 @@ impl Layout {
         if let Some(i) = long.parts.iter().position(Part::waits) {
             let from = start + long.parts[..i].iter().map(|part| part.bytes as usize).sum::<usize>();
             let own = long.parts[i].bytes as usize;
-            let (enough, to) = if own > MAX_PART { (LONG, text.clamp(from + LONG + AHEAD)) } else { (own, from + own) };
+            // The last row may go on in the next part, and is made whole before that is counted.
+            let to = if own > MAX_PART { text.clamp(from + LONG) } else { from + own };
             let body = text.slice(from..to);
-            let Count { rows, bytes: end, last, steps } = self.wrap.count(&body, i == 0, indent, enough);
-            long.parts[i] = Part { bytes: end as u32, rows: rows as u32, last: last as u32, is_early: false };
-            if end < own {
-                long.parts.insert(i + 1, Part::to_count(own - end));
+            let Count { rows, last, steps } = self.wrap.count(&body, i == 0, indent);
+            let (bytes, rows, last) = (body.len() as u32, rows as u32, last as u32);
+            long.parts[i] = Part { bytes, rows, last, is_early: false, indent: indent as u16 };
+            if body.len() < own {
+                long.parts.insert(i + 1, Part::to_count(own - body.len()));
             }
             spent += steps;
             if long.parts.get(i + 1).is_some_and(|next| !next.waits()) {
                 // The next part stays as it is when the row can end here, if early, so that a key does not count all
                 // that follows.
                 let (end, can_end) = long.whole_row(self.wrap, text, &line_text, i);
-                long.parts[i].is_early = end != last;
+                long.parts[i].is_early = end != last as usize;
                 if !can_end {
                     long.parts[i + 1].rows = 0;
                 }
@@ -609,17 +609,16 @@ impl Layout {
         let (mut line, mut column, mut number) = (lines.old.start, 0, lines.new.start);
         // Whether text went between the last part and the next one.
         let mut cut = false;
-        let mut finish = |number: usize, line: usize, parts: Vec<Part>| {
+        let mut finish = |number: usize, parts: Vec<Part>| {
             if parts.iter().any(|part| part.rows > 0) {
-                let indent = self.long_at(line).map_or(usize::MAX, |at| self.long[at].indent);
-                new.push(Long { line: number, rows: 1, indent, parts });
+                new.push(Long { line: number, rows: 1, parts });
             }
         };
         for edit in edits {
             self.copy_parts(line, column..edit.column, &mut cut, &mut parts);
             cut = true;
             if edit.inserted > 0 {
-                finish(number, line, std::mem::take(&mut parts));
+                finish(number, std::mem::take(&mut parts));
                 number += edit.inserted;
             }
             let put = if edit.inserted > 0 { edit.new_end } else { edit.new_end - edit.column };
@@ -629,12 +628,11 @@ impl Layout {
             (line, column) = (edit.first + edit.removed, edit.old_end);
         }
         self.copy_parts(line, column..usize::MAX, &mut cut, &mut parts);
-        finish(number, line, parts);
+        finish(number, parts);
     }
 
-    /// Adds what a line had in this range of its bytes. A part that is cut has to be counted, and so has one that
-    /// starts a line now or does no more, as only the first row has no indent. The first one behind a cut is as well, as
-    /// its first character may belong to the one before it.
+    /// Adds what a line had in this range of its bytes. A part that is cut has to be counted. So has the first
+    /// one behind a cut: its first character may belong to the one before it, and it may start a line now or do no more.
     fn copy_parts(&self, line: usize, range: Range<usize>, cut: &mut bool, parts: &mut Vec<Part>) {
         let own = self.parts(line);
         if own.is_empty() && range.end < usize::MAX && !range.is_empty() {
@@ -645,8 +643,8 @@ impl Layout {
             let end = at + part.bytes as usize;
             let (from, to) = (at.max(range.start), end.min(range.end));
             if from < to {
-                let is_whole = from == at && to == end && (at == 0) == parts.is_empty();
-                let behind_cut = std::mem::take(cut) && !parts.is_empty();
+                let behind_cut = std::mem::take(cut);
+                let is_whole = from == at && to == end;
                 parts.push(if is_whole && !behind_cut { *part } else { Part::to_count(to - from) });
             }
             at = end;
@@ -729,7 +727,7 @@ impl Long {
         let last = self.parts[part].last as usize;
         let start = end - last;
         let body = text.slice(start..text.clamp(start + AHEAD).min(line.end));
-        let indent = if start == line.start { 0 } else { self.indent };
+        let indent = if start == line.start { 0 } else { self.parts[part].indent as usize };
         let whole = wrap.end(&body, 0, indent);
         let mut edges = wrap.characters(&body[..whole], indent).map(|(range, ..)| range.end);
         (whole, edges.any(|edge| edge == last))

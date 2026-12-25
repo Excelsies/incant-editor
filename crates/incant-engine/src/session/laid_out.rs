@@ -13,8 +13,8 @@ use incant_core::wrap::Wrap;
 const MAX_LAID_OUT: usize = 32 * 1024 * 1024;
 const TOO_LARGE_TO_LAY_OUT: &str = "the text is too large to lay out";
 /// Lines whose first row below a reply gives, and ranges of hidden lines.
-const MAX_BELOW: usize = 1_000;
-const MAX_HIDDEN: usize = 100_000;
+pub(super) const MAX_BELOW: usize = 1_000;
+pub(super) const MAX_HIDDEN: usize = 100_000;
 /// Steps of counting in the request itself, about 8 ms, which is enough for most files, and at once after that. A new
 /// layout of many lines takes some of it. Tests also see what comes in between on small texts.
 const FIRST_COUNT: usize = if cfg!(test) { 60 } else { 600_000 };
