@@ -1,8 +1,10 @@
 //! Replaces the whole text by another version of it, such as the output of a formatter, and changes only the lines
 //! that differ.
 
+use crate::changes::MAX_FAILED;
 use crate::document::{Document, LineEdit};
 use crate::packed::{MAX_CHANGE, Packed};
+use crate::pairing::{Lines, paired};
 use crate::reader::Reader;
 
 /// Lines or words removed and added past which two texts count as unrelated.
@@ -20,11 +22,14 @@ pub(crate) struct Block {
 }
 
 /// A block of lines with its bytes. When it holds the last line, `last` is set.
+#[derive(Clone, Copy)]
 struct Stretch {
     lines: Block,
     old: (usize, usize),
     new: (usize, usize),
     last: bool,
+    // Whether each line is the one in the same place but for its blanks.
+    paired: bool,
 }
 
 impl Document {
@@ -43,17 +48,9 @@ impl Document {
             return None;
         }
         let mut fresh = Reader::over(vec![new]);
-        let stretches = stretches(&mut old, &mut fresh, self.text().line_count());
-        if stretches.is_empty() {
+        let mut changes = self.changes_to(&mut fresh, false);
+        if changes.is_empty() {
             return Some(Vec::new());
-        }
-        let mut changes = Packed::default();
-        for stretch in &stretches {
-            if only_blanks_differ(&mut old, &mut fresh, stretch) {
-                change_blanks(&mut old, &mut fresh, stretch, self.line_break(), &mut changes);
-            } else {
-                change_lines(&mut old, &mut fresh, stretch, self.line_break(), &mut changes);
-            }
         }
         changes.finish();
         if changes.outgrows(room) {
@@ -61,21 +58,45 @@ impl Document {
         }
         Some(self.change(changes, now_ms))
     }
+
+    /// What turns the text into `new`: byte for byte when `exact`, else lines keep their breaks or get the document's.
+    pub(crate) fn changes_to(&self, new: &mut Reader, exact: bool) -> Packed {
+        let mut old = Reader::new(self.text());
+        let mut changes = Packed::default();
+        let line_break = (!exact).then(|| self.line_break());
+        for stretch in &stretches(&mut old, new, self.text().line_count(), exact) {
+            if stretch.paired || only_blanks_differ(&mut old, new, stretch) {
+                let breaks = match line_break {
+                    None => Breaks::Exact,
+                    Some(_) if stretch.paired => Breaks::Kept,
+                    Some(line_break) => Breaks::Are(line_break),
+                };
+                change_blanks(&mut old, new, stretch, breaks, &mut changes);
+            } else if let Some(line_break) = line_break {
+                change_lines(&mut old, new, stretch, line_break, &mut changes);
+            } else {
+                change_bytes(&mut old, new, stretch, &mut changes);
+            }
+        }
+        changes
+    }
 }
 
-/// The lines that differ, in order.
-fn stretches(old: &mut Reader, new: &mut Reader, old_lines: usize) -> Vec<Stretch> {
+/// The lines that differ, in order; those with other breaks too when `exact`. Those in which only blanks do are apart
+/// from others.
+fn stretches(old: &mut Reader, new: &mut Reader, old_lines: usize, exact: bool) -> Vec<Stretch> {
     let new_lines = 1 + (0..new.len()).filter(|&i| new.byte(i) == b'\n').count();
     let fewest = old_lines.min(new_lines);
+    let line = |text: &mut Reader, at: usize| line_at(text, at, exact);
     // The lines both start with, and where the first other one starts.
     let (mut head, mut a, mut b) = (0, 0, 0);
     while head < fewest {
-        let ((a_end, a_next), (b_end, b_next)) = (old.line(a), new.line(b));
+        let ((a_end, a_next), (b_end, b_next)) = (line(old, a), line(new, b));
         if !same(old, new, (a, a_end), (b, b_end)) {
             break;
         }
         head += 1;
-        (a, b) = (a_next.unwrap_or(old.len()), b_next.unwrap_or(new.len()));
+        (a, b) = (a_next, b_next);
     }
     if head == old_lines && head == new_lines {
         return Vec::new();
@@ -86,7 +107,7 @@ fn stretches(old: &mut Reader, new: &mut Reader, old_lines: usize) -> Vec<Stretc
         // The break before the last such line.
         let cut = usize::from(tail > 0);
         let (a_start, b_start) = (line_start(old, a_tail - cut), line_start(new, b_tail - cut));
-        let (a_end, b_end) = (old.line(a_start).0, new.line(b_start).0);
+        let (a_end, b_end) = (line(old, a_start).0, line(new, b_start).0);
         if !same(old, new, (a_start, a_end), (b_start, b_end)) {
             break;
         }
@@ -94,34 +115,43 @@ fn stretches(old: &mut Reader, new: &mut Reader, old_lines: usize) -> Vec<Stretc
         (a_tail, b_tail) = (a_start, b_start);
     }
     let whole = Block { a: (head, old_lines - tail), b: (head, new_lines - tail) };
-    let all = Stretch { lines: whole, old: (a, a_tail), new: (b, b_tail), last: tail == 0 };
+    let all = Stretch { lines: whole, old: (a, a_tail), new: (b, b_tail), last: tail == 0, paired: false };
     let (a_count, b_count) = (old_lines - tail - head, new_lines - tail - head);
-    if a_count == 0 || b_count == 0 || a_count.abs_diff(b_count) > MAX_EDITS || a_count + b_count > MAX_LINES {
+    if a_count == 0 || b_count == 0 || a_count + b_count > MAX_LINES {
         return vec![all];
     }
-    let (a_hashes, b_hashes) = (line_hashes(old, a, a_count), line_hashes(new, b, b_count));
-    let Some(blocks) = compare(&mut Search::default(), &a_hashes, &b_hashes) else { return vec![all] };
-    drop((a_hashes, b_hashes));
-    let mut found = Vec::with_capacity(blocks.len());
-    let (mut line, end) = (0, (a_count, b_count));
-    for block in blocks.iter().chain([&Block { a: (end.0, end.0), b: (end.1, end.1) }]) {
-        // Equal hashes are a hint; the lines decide.
-        while line < block.a.0 {
-            let ((a_end, a_next), (b_end, b_next)) = (old.line(a), new.line(b));
-            if !same(old, new, (a, a_end), (b, b_end)) {
-                return vec![all];
-            }
-            (a, b) = (a_next.unwrap_or(old.len()), b_next.unwrap_or(new.len()));
-            line += 1;
+    // Most often every line is indented anew; then there is nothing to look for.
+    if a_count == b_count && pass(old, new, (a, b), a_count, exact).is_some() {
+        return vec![Stretch { paired: true, ..all }];
+    }
+    let numbers = |text: &mut Reader, mut at: usize, count: usize| {
+        let mut lines = Lines::with_capacity(count);
+        for _ in 0..count {
+            let (end, next) = line(text, at);
+            lines.push((at..end).map(|i| text.byte(i)));
+            at = next;
         }
+        lines
+    };
+    let blocks = paired(&numbers(old, a, a_count), &numbers(new, b, b_count), &mut { MAX_FAILED });
+    let mut found = Vec::with_capacity(blocks.len());
+    let (mut at, end) = ((0, 0), (a_count, b_count));
+    for block in blocks.iter().chain([&Block { a: (end.0, end.0), b: (end.1, end.1) }]) {
+        // The lines that stay. Equal numbers are a hint; the lines decide.
+        let Some((a_next, b_next, blanks)) = pass(old, new, (a, b), block.a.0 - at.0, exact) else { return vec![all] };
+        if blanks {
+            let lines = Block { a: (head + at.0, head + block.a.0), b: (head + at.1, head + block.b.0) };
+            found.push(Stretch { lines, old: (a, a_next), new: (b, b_next), last: false, paired: true });
+        }
+        (a, b) = (a_next, b_next);
         let (old_start, new_start) = (a, b);
-        (block.a.0..block.a.1).for_each(|_| a = old.line(a).1.unwrap_or(old.len()));
-        (block.b.0..block.b.1).for_each(|_| b = new.line(b).1.unwrap_or(new.len()));
-        line = block.a.1;
+        (block.a.0..block.a.1).for_each(|_| a = line(old, a).1);
+        (block.b.0..block.b.1).for_each(|_| b = line(new, b).1);
+        at = (block.a.1, block.b.1);
         if block.a.0 < block.a.1 || block.b.0 < block.b.1 {
             let lines = Block { a: (head + block.a.0, head + block.a.1), b: (head + block.b.0, head + block.b.1) };
             let last = tail == 0 && (block.a.1, block.b.1) == end;
-            found.push(Stretch { lines, old: (old_start, a), new: (new_start, b), last });
+            found.push(Stretch { lines, old: (old_start, a), new: (new_start, b), last, paired: false });
         }
     }
     found
@@ -131,28 +161,75 @@ fn same(old: &mut Reader, new: &mut Reader, a: (usize, usize), b: (usize, usize)
     a.1 - a.0 == b.1 - b.0 && (0..a.1 - a.0).all(|i| old.byte(a.0 + i) == new.byte(b.0 + i))
 }
 
+fn same_but_for_blanks(old: &mut Reader, new: &mut Reader, a: (usize, usize), b: (usize, usize)) -> bool {
+    let (mut i, mut j) = (a.0, b.0);
+    loop {
+        while i < a.1 && is_blank(old.byte(i)) {
+            i += 1;
+        }
+        while j < b.1 && is_blank(new.byte(j)) {
+            j += 1;
+        }
+        if i == a.1 || j == b.1 || old.byte(i) != new.byte(j) {
+            return i == a.1 && j == b.1;
+        }
+        (i, j) = (i + 1, j + 1);
+    }
+}
+
+/// Passes `count` lines in both texts that are the same but for their blanks. Gives where they end, and whether blanks
+/// differ in them, breaks counting only when `exact`; nothing when they are not the same.
+fn pass(
+    old: &mut Reader,
+    new: &mut Reader,
+    (mut a, mut b): (usize, usize),
+    mut count: usize,
+    exact: bool,
+) -> Option<(usize, usize, bool)> {
+    let mut differ = false;
+    let skips = |text: &mut Reader, at: &mut usize, differ: &mut bool| {
+        let byte = text.byte(*at);
+        let skips = is_blank(byte) && byte != b'\n';
+        if skips {
+            *differ |= exact || byte != b'\r' || text.byte(*at + 1) != b'\n';
+            *at += 1;
+        }
+        skips
+    };
+    while count > 0 {
+        // Behind the end of a text this is 0.
+        let (x, y) = (old.byte(a), new.byte(b));
+        // The `\r` of a break is not one that stands alone.
+        let is_other = x == b'\r' && (old.byte(a + 1) == b'\n') != (new.byte(b + 1) == b'\n');
+        if x == y && x != 0 && !is_other {
+            (a, b) = (a + 1, b + 1);
+            count -= usize::from(x == b'\n');
+        } else if !skips(old, &mut a, &mut differ) && !skips(new, &mut b, &mut differ) {
+            if ![0, b'\n'].contains(&x) || ![0, b'\n'].contains(&y) {
+                return None;
+            }
+            // The last line of one of them.
+            differ |= exact && x != y;
+            (a, b) = (a + usize::from(x != 0), b + usize::from(y != 0));
+            count -= 1;
+        }
+    }
+    Some((a, b, differ))
+}
+
+/// Where the line at `at` ends, behind its break only when `exact`, and where the next one starts.
+fn line_at(text: &mut Reader, at: usize, exact: bool) -> (usize, usize) {
+    let (end, next) = text.line(at);
+    let next = next.unwrap_or(text.len());
+    (if exact { next } else { end }, next)
+}
+
 /// Where the line that holds `at`, or ends there, starts.
 fn line_start(text: &mut Reader, mut at: usize) -> usize {
     while at > 0 && text.byte(at - 1) != b'\n' {
         at -= 1;
     }
     at
-}
-
-const HASH_SEED: u64 = 0xCBF2_9CE4_8422_2325;
-
-fn hashed(hash: u64, byte: u8) -> u64 {
-    (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3)
-}
-
-fn line_hashes(text: &mut Reader, mut at: usize, count: usize) -> Vec<u64> {
-    let mut hashes = Vec::with_capacity(count);
-    for _ in 0..count {
-        let (end, next) = text.line(at);
-        hashes.push((at..end).fold(HASH_SEED, |hash, i| hashed(hash, text.byte(i))));
-        at = next.unwrap_or(text.len());
-    }
-    hashes
 }
 
 /// The fewest removals and additions that turn `a` into `b`, by Myers' method in the form that keeps no trace; nothing
@@ -260,46 +337,52 @@ fn only_blanks_differ(old: &mut Reader, new: &mut Reader, s: &Stretch) -> bool {
     if s.lines.a.0 == s.lines.a.1 || s.lines.b.0 == s.lines.b.1 {
         return false;
     }
-    let (mut a, mut b) = (s.old.0, s.new.0);
-    loop {
-        while a < s.old.1 && is_blank(old.byte(a)) {
-            a += 1;
-        }
-        while b < s.new.1 && is_blank(new.byte(b)) {
-            b += 1;
-        }
-        if a == s.old.1 || b == s.new.1 || old.byte(a) != new.byte(b) {
-            return a == s.old.1 && b == s.new.1;
-        }
-        (a, b) = (a + 1, b + 1);
-    }
+    same_but_for_blanks(old, new, s.old, s.new)
+}
+
+/// What becomes of line breaks among other blanks.
+#[derive(Clone, Copy)]
+enum Breaks<'a> {
+    /// They are those of the new text.
+    Exact,
+    /// They stay, as there are the same lines.
+    Kept,
+    Are(&'a str),
 }
 
 /// Turns a stretch in which only blanks differ into changes of those blanks.
-fn change_blanks(old: &mut Reader, new: &mut Reader, s: &Stretch, line_break: &str, changes: &mut Packed) {
+fn change_blanks(old: &mut Reader, new: &mut Reader, s: &Stretch, breaks: Breaks, changes: &mut Packed) {
     let (mut a, mut b) = (s.old.0, s.new.0);
     let (mut have, mut want, mut removed) = (String::new(), String::new(), String::new());
+    // The character behind blanks, or a break that stays.
+    let behind = |text: &mut Reader, at: usize, end: usize| {
+        let is_two = text.byte(at) == b'\r' && text.byte(at + 1) == b'\n';
+        (at + 1 + usize::from(is_two)).min(end)
+    };
     while a < s.old.1 || b < s.new.1 {
         let start = a;
-        a = read_blanks(old, a, s.old.1, line_break, &mut have);
-        b = read_blanks(new, b, s.new.1, line_break, &mut want);
+        a = read_blanks(old, a, s.old.1, breaks, &mut have);
+        b = read_blanks(new, b, s.new.1, breaks, &mut want);
         if have != want {
             removed.clear();
             old.copy(start, a, &mut removed);
             changes.push(start, &removed, &want);
         }
-        (a, b) = ((a + 1).min(s.old.1), (b + 1).min(s.new.1));
+        (a, b) = (behind(old, a, s.old.1), behind(new, b, s.new.1));
     }
 }
 
-/// Puts the blanks at `at` in `out`, with the document's line breaks, and gives their end.
-fn read_blanks(text: &mut Reader, mut at: usize, end: usize, line_break: &str, out: &mut String) -> usize {
+/// Puts the blanks at `at` in `out`, up to a break that stays, and gives their end.
+fn read_blanks(text: &mut Reader, mut at: usize, end: usize, breaks: Breaks, out: &mut String) -> usize {
     out.clear();
     while at < end && is_blank(text.byte(at)) {
-        match text.byte(at) {
-            b'\n' => out.push_str(line_break),
-            b'\r' if at + 1 < end && text.byte(at + 1) == b'\n' => {}
-            byte => out.push(byte as char),
+        let byte = text.byte(at);
+        let is_break = byte == b'\n' || byte == b'\r' && at + 1 < end && text.byte(at + 1) == b'\n';
+        match breaks {
+            Breaks::Kept if is_break => break,
+            Breaks::Are(_) if is_break && byte == b'\r' => {}
+            Breaks::Are(line_break) if is_break => out.push_str(line_break),
+            _ => out.push(byte as char),
         }
         at += 1;
     }
@@ -346,6 +429,20 @@ fn change_lines(old: &mut Reader, new: &mut Reader, s: &Stretch, line_break: &st
         from = to;
     }
     put(old, from, end, &mut inserted, changes);
+}
+
+/// The same with every byte as it is. The lines go in whole, so that one that moved is known by its text.
+fn change_bytes(old: &mut Reader, new: &mut Reader, s: &Stretch, changes: &mut Packed) {
+    let ((mut from, end), (mut at, last)) = (s.old, s.new);
+    let mut removed = String::new();
+    while from < end || at < last {
+        let to = old.boundary(end.min(from + MAX_CHANGE));
+        let piece = new.boundary(last.min(at + MAX_CHANGE));
+        removed.clear();
+        old.copy(from, to, &mut removed);
+        changes.put(from, &removed, |out| new.copy(at, piece, out));
+        (from, at) = (to, piece);
+    }
 }
 
 /// Replaces the old text from `from` to `to` by `inserted`, and empties it.

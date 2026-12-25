@@ -417,7 +417,7 @@ impl Document {
         }
         let primary = self.primary();
         let lines = self.apply(edits, Kind::Other, now_ms);
-        self.land(after, primary, !lines.is_empty());
+        self.land_on_characters(after, primary, !lines.is_empty());
         lines
     }
 }

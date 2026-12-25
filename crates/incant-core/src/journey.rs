@@ -5,9 +5,11 @@
 //! is paired in order. The words of two lines are compared only when a range starts or ends in the old one. A range
 //! whose text went away is then looked for on the lines the edit put in somewhere else.
 
-use crate::changes::{Blocks, MAX_FAILED, Words, aligned, hashed, is_blank, words};
+use crate::changes::{Blocks, MAX_FAILED, Words, aligned, hashed, words};
+use crate::cluster;
 use crate::document::Selection;
 use crate::marks::{Mark, Moved, carry};
+use crate::pairing::{Lines, paired};
 use crate::reader::Reader;
 use crate::text::Text;
 use crate::version::{Block, Search, compare};
@@ -93,7 +95,7 @@ impl Journey {
             edges: &edges,
             search: Search::with(MAX_STEPS),
             tries: MAX_FAILED,
-            levels: KEYS.len(),
+            levels: 2,
             moves: Vec::with_capacity(self.changes.len()),
             kept: Vec::new(),
             unlike: None,
@@ -233,15 +235,16 @@ impl Ends {
         let moves = self.journey.end(text, all, &mut self.marks);
         self.marks.sort_unstable_by_key(|mark| mark.id);
         let count = self.backward.len() * 2;
-        let mut found = Vec::with_capacity(self.marks.len());
+        let (mut found, mut reader) = (Vec::with_capacity(self.marks.len()), Reader::new(text));
         for part in [0..count, count..self.marks.len()] {
             let mut replaced = Replaced { moves: &moves, longer: 0 };
             let ends = self.marks[part.clone()].iter().zip(&self.places[part]);
             found.extend(ends.map(|(mark, &(at, side))| match side {
                 Side::Last => text.len(),
-                _ if mark.start == mark.end => text.clamp(replaced.place(at)),
-                Side::Before => mark.start as usize,
-                Side::Behind => mark.end as usize,
+                _ if mark.start == mark.end => cluster::edge(text, &mut reader, replaced.place(at), false),
+                Side::Before => cluster::edge(text, &mut reader, mark.start as usize, false),
+                // An accent may have come behind it.
+                Side::Behind => cluster::edge(text, &mut reader, mark.end as usize, true),
             }));
         }
         let selection = |(i, &backward): (usize, &bool)| {
@@ -262,11 +265,16 @@ impl Ends {
 }
 
 /// Whether an operator, a comma or an opening bracket stands right before `at`, and right behind it neither a blank nor
-/// a closing bracket. Whoever types there goes on in front of that, also when blanks come between the two.
+/// a closing bracket. Whoever types there goes on in front of that, also when blanks come between the two. The `++` or
+/// `--` behind a value is a part of it.
 fn is_behind_operator(text: &mut Reader, at: usize) -> bool {
     at > 0
         && at < text.len()
-        && b"=+-*/%<>&|!?:,;({[".contains(&text.byte(at - 1))
+        && b"=+-*/%<>&|^~!?:,;({[".contains(&text.byte(at - 1))
+        && !(at > 2
+            && matches!(text.byte(at - 1), b'+' | b'-')
+            && text.byte(at - 1) == text.byte(at - 2)
+            && matches!(text.byte(at - 3), b')' | b']' | b'_' | b'$' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | 0x80..))
         && !matches!(text.byte(at), b' ' | b'\t' | b'\r' | b'\n' | b')' | b']' | b'}')
 }
 
@@ -425,7 +433,7 @@ struct Finder<'a> {
     search: Search,
     // What is left of the time for large blocks of lines with little in common.
     tries: usize,
-    // How many of the `KEYS` are used.
+    // One for lines matched without blanks, and one more for those matched by letters.
     levels: usize,
     moves: Vec<Moved>,
     // Where lines that stayed are before the edit and after it.
@@ -435,18 +443,35 @@ struct Finder<'a> {
     cursors: bool,
 }
 
-/// How much of two lines has to be the same for them to be matched.
-const KEYS: [fn(&str) -> u64; 3] = [
-    |line| hash(line.bytes()),
-    |line| hash(line.bytes().filter(|&b| !is_blank(b) && b != b'\n')),
-    |line| hash(line.bytes().filter(|b| b.is_ascii_alphanumeric() || !b.is_ascii())),
-];
+/// A number for the letters and digits of a line, whatever their case.
+fn letters(line: &str) -> u64 {
+    hash(line.bytes().filter(|b| b.is_ascii_alphanumeric() || !b.is_ascii()).map(|b| b.to_ascii_lowercase()))
+}
 
 impl Finder<'_> {
     fn lines(&mut self, part: &Part) {
-        let (a, b) = (lines_of(&part.old), lines_of(&part.new));
-        self.levels = if part.old.len().max(part.new.len()) > MAX_MATCHED { 2 } else { KEYS.len() };
+        let (mut a, mut b) = (lines_of(&part.old), lines_of(&part.new));
+        self.levels = if part.old.len().max(part.new.len()) > MAX_MATCHED { 1 } else { 2 };
+        // Blanks before the text that goes on behind the change are no line of it.
+        let blanks = |text: &str, lines: &mut Vec<Range<usize>>| {
+            let is_start = |line: &mut Range<usize>| text[line.clone()].bytes().all(|b| matches!(b, b' ' | b'\t'));
+            lines.pop_if(is_start).unwrap_or(text.len()..text.len())
+        };
+        let ends_line = |text: &str, lines: &[Range<usize>]| {
+            lines
+                .last()
+                .is_none_or(|last| text[last.clone()].trim_end_matches([' ', '\t']).is_empty() || text.ends_with('\n'))
+        };
+        let mut rest = None;
+        if ends_line(&part.old, &a) && ends_line(&part.new, &b) {
+            rest = Some((blanks(&part.old, &mut a), blanks(&part.new, &mut b)));
+        }
         self.matched(part, 0, &a, &b, 0);
+        if let Some((a, b)) = rest
+            && part.old[a.clone()] != part.new[b.clone()]
+        {
+            self.moves.push(Moved::between(part.at + a.start, &part.old[a], &part.new[b]));
+        }
     }
 
     /// `at` is where the lines `a` are in the old text, or would be.
@@ -455,15 +480,26 @@ impl Finder<'_> {
             return self.in_order(part, at, a, b);
         }
         // Lines that were split or joined have the same letters as only one of them.
-        if level == 2 && a.len() != b.len() && self.as_one(part, a, b) {
+        if level == 1 && a.len() != b.len() && self.as_one(part, a, b) {
             return;
         }
-        let key = KEYS[level];
-        let keys = |text: &str, lines: &[Range<usize>]| lines.iter().map(|l| key(&text[l.clone()])).collect::<Vec<_>>();
-        let mut blocks = Blocks(Vec::new());
-        aligned(&keys(&part.old, a), &keys(&part.new, b), &mut blocks, &mut self.tries);
+        let blocks = if level == 0 {
+            let lines = |text: &str, lines: &[Range<usize>]| {
+                let mut found = Lines::with_capacity(lines.len());
+                lines.iter().for_each(|line| found.push(text[line.clone()].bytes()));
+                found
+            };
+            paired(&lines(&part.old, a), &lines(&part.new, b), &mut self.tries)
+        } else {
+            let keys = |text: &str, lines: &[Range<usize>]| {
+                lines.iter().map(|l| letters(&text[l.clone()])).collect::<Vec<_>>()
+            };
+            let mut blocks = Blocks(Vec::new());
+            aligned(&keys(&part.old, a), &keys(&part.new, b), &mut blocks, &mut self.tries);
+            blocks.0
+        };
         let (mut i, mut j) = (0, 0);
-        for block in blocks.0 {
+        for block in blocks {
             self.same(part, &a[i..block.a.0], &b[j..block.b.0]);
             let at = a.get(block.a.0).map_or(a[a.len() - 1].end, |line| line.start);
             self.matched(part, at, &a[block.a.0..block.a.1], &b[block.b.0..block.b.1], level + 1);
@@ -544,7 +580,7 @@ impl Finder<'_> {
             self.moves.push(whole);
             return true;
         }
-        let (a, b) = (words(old, 0, self.cursors), words(new, 0, self.cursors));
+        let (a, b) = (words(old, 0, self.cursors, self.cursors), words(new, 0, self.cursors, self.cursors));
         let Some(blocks) = compare(&mut self.search, &a.hashes, &b.hashes) else {
             if any {
                 self.moves.push(whole);

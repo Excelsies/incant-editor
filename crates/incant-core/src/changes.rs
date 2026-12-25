@@ -400,8 +400,9 @@ impl Words {
     }
 }
 
-/// Words, runs of blanks unless they are ignored, and every other character by itself.
-pub(crate) fn words(text: &str, from: usize, ignore_blanks: bool) -> Words {
+/// Words, runs of blanks unless they are ignored, and every other character by itself. Letters may differ in case when
+/// that is ignored.
+pub(crate) fn words(text: &str, from: usize, ignore_blanks: bool, ignore_case: bool) -> Words {
     let mut found = Words { hashes: Vec::new(), spans: Vec::new(), solid: vec![0] };
     let bytes = text.as_bytes();
     let class = |b: u8| -> u8 {
@@ -418,7 +419,7 @@ pub(crate) fn words(text: &str, from: usize, ignore_blanks: bool) -> Words {
         // Beside the byte, not over it: a `!` must not count as a blank.
         let mut hash = u64::from(own) << 8;
         while at < bytes.len() && (at == start || own > 0 && class(bytes[at]) == own) {
-            hash = hashed(hash, bytes[at]);
+            hash = hashed(hash, if ignore_case { bytes[at].to_ascii_lowercase() } else { bytes[at] });
             at += 1;
         }
         if own == 1 && ignore_blanks {
@@ -440,8 +441,8 @@ fn words_between(
     b_range: Range<usize>,
     ignore_blanks: bool,
 ) -> Option<Pairs> {
-    let a = words(&old.slice(a_range.clone()), a_range.start, ignore_blanks);
-    let b = words(&new.slice(b_range.clone()), b_range.start, ignore_blanks);
+    let a = words(&old.slice(a_range.clone()), a_range.start, ignore_blanks, false);
+    let b = words(&new.slice(b_range.clone()), b_range.start, ignore_blanks, false);
     let blocks = compare(&mut Search::default(), &a.hashes, &b.hashes)?;
     if a.has_little_in_common(&b, &blocks) {
         return None;
@@ -465,7 +466,8 @@ mod tests {
 
     #[test]
     fn no_two_characters_count_as_the_same_word() {
-        let mut found: Vec<u64> = (0..128u8).map(|b| words(&char::from(b).to_string(), 0, false).hashes[0]).collect();
+        let mut found: Vec<u64> =
+            (0..128u8).map(|b| words(&char::from(b).to_string(), 0, false, false).hashes[0]).collect();
         found.sort_unstable();
         found.dedup();
         assert_eq!(found.len(), 128);

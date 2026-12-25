@@ -2,6 +2,9 @@
 //! Covers combining marks, variation selectors, skin tones, joiners and flags; Indic conjuncts and Hangul
 //! letters typed one by one count as separate characters.
 
+use crate::reader::Reader;
+use crate::text::Text;
+
 fn extends(c: char) -> bool {
     matches!(c as u32,
         0x300..=0x36F | 0x483..=0x489 | 0x591..=0x5BD | 0x610..=0x61A | 0x64B..=0x65F | 0x1AB0..=0x1AFF
@@ -11,6 +14,35 @@ fn extends(c: char) -> bool {
 
 fn is_flag_half(c: char) -> bool {
     matches!(c as u32, 0x1F1E6..=0x1F1FF)
+}
+
+/// Bytes of a line read on each side to find a character that goes over a place.
+const MAX_REACH: usize = 1000;
+
+/// The nearest place where a cursor may stand, at the start or at the `end` of the character that `at` is in, and in
+/// front of a line break. `reader` reads `text`, as looking a place up there takes longer.
+pub(crate) fn edge(text: &Text, reader: &mut Reader, at: usize, end: bool) -> usize {
+    let at = reader.boundary(at.min(reader.len()));
+    if at == 0 || reader.byte(at - 1).is_ascii() && reader.byte(at).is_ascii() {
+        let splits = at > 0 && reader.byte(at - 1) == b'\r' && reader.byte(at) == b'\n';
+        return at - usize::from(splits);
+    }
+    // Most other places are between two characters of which none joins another one, too.
+    let near = text.slice(text.clamp(at - at.min(4))..at);
+    let last = near.chars().next_back();
+    let joins =
+        text.slice(at..text.clamp(at + 4)).chars().next().is_some_and(|c| {
+            extends(c) || last == Some('\u{200D}') || is_flag_half(c) && last.is_some_and(is_flag_half)
+        });
+    if !joins {
+        return at;
+    }
+    let line = text.line_of(at);
+    let from = text.clamp(at.saturating_sub(MAX_REACH)).max(text.line_start(line));
+    let line = text.slice(from..text.clamp(at + MAX_REACH).min(text.line_end(line)).max(at));
+    let start = previous(&line, at - from);
+    let stop = next(&line, start);
+    from + if end || stop == at - from { stop } else { start }
 }
 
 /// The end of the character that starts at `at`; the end of `line` when there is none.

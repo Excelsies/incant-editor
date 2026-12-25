@@ -95,12 +95,17 @@ and one empty line between items stay.
 A formatted text is formatted again without a change: when the step read from the file differs from the one its first
 indented line shows, a text that is right by the latter is left alone.
 
-`version.rs` compares another version of the text line by line, by Myers' method without a trace, and gives up past
-2,000 lines removed or added; then everything between the first and the last difference is replaced. Where only blanks
-differ, only those are stored. `journey.rs` finds the cursors again. `packed.rs` holds the
-changes of both in one undo step, 12 bytes each besides their text, and makes those near each other in one edit.
+`version.rs` turns the text into another version of it, for `replace all` and `reload`. It compares them line by line,
+by Myers' method without a trace; past 2,000 lines removed or added, the lines that each text has once divide it into
+parts. `pairing.rs` decides which lines are the same: those that are but for their blanks, so that a bracket is not
+taken for one of another level when the indentation changes. Of the ways to pair as many lines, one that leaves more of
+them equal is better, and brackets and blank lines alone do not part a change. Where only blanks differ, only those are
+stored. `journey.rs` finds the cursors again. `packed.rs` holds the changes of both in one undo step, 12 bytes each
+besides their text, and makes those near each other in one edit.
 
-Either takes 6 to 40 ms for 1 MB, and about 1 s at most for 32 MB.
+Formatting takes 6 to 40 ms for 1 MB, and about 1 s at most for 32 MB. Replacing the whole text and reloading take 15 to
+20 ms for 1 MB when one line changed and 60 to 110 ms when most did, up to 0.5 s with 20,000 cursors, and 0.3 to 1.8 s
+for 20 MB.
 
 ## Navigation
 
@@ -135,19 +140,19 @@ Opening takes twice the file for a moment, as the request holds it too. The bloc
 each and then read, so a line said to be the same is the same. Lines only added or removed are shown where they read
 best: starting with the line indented least, after a blank one if there is one.
 
-Lines taken from another document, and what differs in a file that is read again, are exchanged as whole lines.
+Lines taken from another document are exchanged as whole lines.
 
 `marks.rs` moves the ranges of hosts along with each edit. The places that `replace` and `change places` put text in are
 kept one by one, so ranges follow each of them exactly. When an edit puts in much of what it takes away, as moving lines
 or a formatter does, and a range starts or ends in that, `journey.rs` finds out what became of it: it matches lines as
-they are, then without blanks. A small block that is left is compared by words across its lines, which finds lines that
-were split, joined or edited beside new ones; what has too little in common for that is matched by letters and digits,
+`pairing.rs` does. A small block that is left is compared by words across its lines, which finds lines that were split,
+joined or edited beside new ones; what has too little in common for that is matched by letters and digits in any case,
 and the rest is paired in order. Words are compared only where a range needs it. A range whose text is gone is looked
 for on lines that went away in one place and came in another. Cursors go the same way when the whole text is replaced, a
 file is reloaded or lines are taken, tied to the character beside them. Words are compared without the blanks between
-them for these, and as many words that took the place of others are paired one by one, so that a cursor whose character
-is gone keeps its place in its word. The time for all of this is limited; past it lines are paired in order. In changes
-over 8 MiB, lines are matched with and without blanks only.
+them and in any case for these, and as many words that took the place of others are paired one by one, so that a cursor
+whose character is gone keeps its place in its word. The time for all of this is limited; past it lines are paired in
+order. In changes over 8 MiB, lines are matched without their blanks only.
 
 ## Slow requests
 
@@ -205,6 +210,8 @@ they are what another implementation of the engine has to pass.
   parts for a name while colors are a guess.
 - An edit that brings a `\r` and a `\n` together moves a mark that starts or ends between them to before the `\r`, and
   undo leaves it there.
+- When a block gets another one around it, a cursor on a bracket alone on its line may go to one beside it: which of
+  several such lines is new cannot be told.
 - When lines are split, joined or emptied and most of their words replaced, all in one edit, a cursor may end up beside
   another word near its place.
 - When `replace` puts text in at more than 500,000 places, those near each other count as one change, and marks between

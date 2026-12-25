@@ -18,6 +18,7 @@ pub mod motion;
 pub mod navigation;
 mod occurrence;
 mod packed;
+mod pairing;
 mod reader;
 pub mod regex;
 pub mod replace;

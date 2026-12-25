@@ -1,6 +1,6 @@
 //! An open file: its text, its cursors, and undo.
 
-use crate::changes::{bytes_of, changes};
+use crate::changes::bytes_of;
 use crate::cluster;
 use crate::config::{LineBreak, Style};
 use crate::journey::{self, Ends, Journey};
@@ -8,6 +8,7 @@ use crate::lines::Place;
 use crate::marks::{Mark, Moved};
 use crate::motion::Goals;
 use crate::packed::Packed;
+use crate::reader::Reader;
 use crate::text::Text;
 use crate::typing::follow;
 use std::collections::VecDeque;
@@ -399,16 +400,11 @@ impl Document {
     /// changes, so marks and selections stay on their text.
     pub fn reload(&mut self, bytes: &[u8], now_ms: u64) -> Result<Vec<LineEdit>, OpenError> {
         let file = Self::open(bytes)?;
-        let edits: Vec<_> = changes(&self.text, &file.text, false)
-            .into_iter()
-            .map(|change| {
-                let new = file.text.slice(bytes_of(&file.text, (change.new.start, change.new.end)));
-                (bytes_of(&self.text, (change.old.start, change.old.end)), new)
-            })
-            .collect();
+        let mut changes = self.changes_to(&mut Reader::new(&file.text), true);
         let mut lines = Vec::new();
-        if !edits.is_empty() {
-            lines = self.exchange_lines(edits, now_ms);
+        if !changes.is_empty() {
+            changes.finish();
+            lines = self.change(changes, now_ms);
             if let Some(step) = self.undo.back_mut() {
                 step.file = Some([(self.bom, self.line_break), (file.bom, file.line_break)]);
             }
@@ -620,6 +616,16 @@ impl Document {
         lines
     }
 
+    /// The same, and beside whole characters: the text around them may be another one now.
+    pub(crate) fn land_on_characters(&mut self, mut selections: Vec<Selection>, primary: usize, changed: bool) {
+        let mut reader = Reader::new(&self.text);
+        for s in &mut selections {
+            let mut edge = |at: usize| cluster::edge(&self.text, &mut reader, at, false);
+            *s = Selection { anchor: edge(s.anchor), head: edge(s.head) };
+        }
+        self.land(selections, primary, changed);
+    }
+
     /// Puts the selections where an edit wants them; when it `changed` the text, redoing it puts them there too.
     pub(crate) fn land(&mut self, mut selections: Vec<Selection>, primary: usize, changed: bool) {
         for s in &mut selections {
@@ -671,7 +677,7 @@ impl Document {
         let mut transaction =
             Transaction { changes: Vec::new(), packed, exact: true, before, after: Cursors::default() };
         let lines = self.make(&transaction, true);
-        self.land(after, self.primary, false);
+        self.land_on_characters(after, self.primary, false);
         follow(&mut self.pairs, transaction.moves(true), &self.selections);
         transaction.after = self.cursors();
         self.record(transaction, Kind::Other, now_ms);

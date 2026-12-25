@@ -163,11 +163,13 @@ step, and leave the cursors on their text. New lines get the document's line bre
 text that did not end in one still does not.
 
 Where `format`, `replace all`, `tidy`, `take` or `reload` change the text around a cursor or an end of a selection, it
-stays with the letter beside it, also when only the blanks there change. When that letter is replaced too, a place
-before the replaced text stays before it, one at its end is at the end of the new text, and one inside is as far from
-the start as it was, at most at the end, unless the text behind it is as it was: `sel|ect` becomes `SEL|ECT`. A cursor
-right between an operator, a comma or an opening bracket and what follows stays in front of that when blanks come
-between them: `x=|1` becomes `x = |1`. Undo puts the cursors back to where they were, and redo to where they went.
+stays with the letter beside it, also when only the blanks there change, as when lines are indented anew or a block gets
+another one around it. When that letter is replaced too, a place before the replaced text stays before it, one at its
+end is at the end of the new text, and one inside is as far from the start as it was, at most at the end, unless the
+text behind it is as it was: `sel|ect` becomes `SEL|ECT`. A cursor right between an operator, a comma or an opening
+bracket and what follows stays in front of that when blanks come between them: `x=|1` becomes `x = |1`. After these
+operations, `replace` and `change places`, none is inside of a character joined of several, such as a letter and its
+accent. Undo puts the cursors back to where they were, and redo to where they went.
 
 `tidy` is for a host that cleans a text before it saves, as one undo step. With bit 0 it takes away the blanks and tabs
 at line ends, but not those of a string or a text such as that behind `<<EOF` that goes on to the next line. With bit 1
