@@ -1,7 +1,8 @@
 //! What one keystroke does: partners for brackets and quotes, and the indentation of new lines.
 
 use crate::brackets::{Partner, REACH, opener_before, opens, partner_of};
-use crate::document::{Change, Document, Kind as Step, LineEdit, Selection, is_word};
+use crate::document::{Document, Kind as Step, LineEdit, Selection, is_word};
+use crate::marks::Moved;
 use crate::syntax::{Grammar, Highlighter, Kind, Token};
 use crate::text::Text;
 use std::ops::Range;
@@ -177,18 +178,19 @@ fn blanks(text: &str) -> usize {
 }
 
 /// Keeps `pairs` on their marks through `changes`, and forgets those whose mark is gone or that no cursor is in.
-pub(crate) fn follow(pairs: &mut Vec<(usize, usize)>, changes: &[Change], selections: &[Selection]) {
+pub(crate) fn follow(pairs: &mut Vec<(usize, usize)>, changes: impl Iterator<Item = Moved>, selections: &[Selection]) {
     if pairs.is_empty() {
         return;
     }
+    let changes: Vec<_> = changes.collect();
     let mut moved = Vec::with_capacity(changes.len() + 1);
     moved.push(0isize);
-    for change in changes {
-        moved.push(moved[moved.len() - 1] + change.inserted.len() as isize - change.removed.len() as isize);
+    for change in &changes {
+        moved.push(moved[moved.len() - 1] + change.inserted as isize - change.removed as isize);
     }
     let place = |at: usize| {
         let before = changes.partition_point(|c| c.at <= at);
-        let gone = before > 0 && changes[before - 1].at + changes[before - 1].removed.len() > at;
+        let gone = before > 0 && changes[before - 1].at + changes[before - 1].removed > at;
         (!gone).then(|| at.wrapping_add_signed(moved[before]))
     };
     pairs.retain_mut(|pair| {

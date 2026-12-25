@@ -133,9 +133,10 @@ are its groups, `$0` is the match and `$$` a dollar.
 `change places` puts the new text in place of the old one at every start given, as for renaming. The starts may come in
 any order, such as from `uses` and `scan`. Unless each of them holds the old text, byte for byte, and no two places
 share text, the request gets an error and nothing changes. An empty old text is refused. It is one undo step, and the
-selections stay on their text. `rewrite` does the same to a file that is not open and answers with all of it, with save
-number 0; its document number means nothing. Every byte beside the places stays, and starts count from behind a byte
-order mark, as those of `scan` do. New line breaks are those most lines of the file have.
+selections and marks stay on their text, as a mark around the old text is around the new one. `rewrite` does the same to
+a file that is not open and answers with all of it, with save number 0; its document number means nothing. Every byte
+beside the places stays, and starts count from behind a byte order mark, as those of `scan` do. New line breaks are
+those most lines of the file have.
 
 `complete` answers with the part of a name before the position and with the names of the document that start with it,
 nearest first and 50 at most, each with what it is at its nearest place. The name at the position itself does not count,

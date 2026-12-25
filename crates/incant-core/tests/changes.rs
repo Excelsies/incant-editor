@@ -226,6 +226,67 @@ fn marks_stay_on_their_text() {
 }
 
 #[test]
+fn marks_follow_each_place_that_changes() {
+    let mut doc = Document::open(b"f;x;f").unwrap();
+    doc.set_marks(1, &[mark(0, 1, 1), mark(2, 3, 2)]);
+    doc.change_places("f", "a\nb", vec![0, 4], usize::MAX, 0).unwrap();
+    assert_eq!(held(&doc), [(1, "a\nb".to_owned(), true), (2, "x".to_owned(), false)]);
+    doc.undo();
+    assert_eq!(held(&doc), [(1, "f".to_owned(), true), (2, "x".to_owned(), false)]);
+
+    let mut random = Random(0x1357_9BDF_0246_8ACE);
+    let mut seen = [0; 3];
+    for round in 0..20_000 {
+        let start: String = (0..random.below(30)).map(|_| ["f", "x", ";", "\n", " "][random.below(5)]).collect();
+        let old = ["f", "x", ";", "fx", "\n", " x"][random.below(6)];
+        let new = ["g", "a\nb", "", "ff", "x;x", "f", "\n"][random.below(7)];
+        let all: Vec<_> = start.match_indices(old).map(|(at, _)| at).collect();
+        let some: Vec<_> = all.iter().copied().filter(|_| random.below(3) > 0).collect();
+        let ends = |random: &mut Random| [random.below(start.len() + 1), random.below(start.len() + 1)];
+        let marks: Vec<_> = (0..5).map(|id| (id, ends(&mut random))).collect();
+        let marks: Vec<_> = marks.into_iter().map(|(id, [a, b])| mark(a.min(b), a.max(b), id)).collect();
+        let mut doc = Document::open(start.as_bytes()).unwrap();
+        assert!(doc.set_marks(1, &marks));
+        // Asked for by their places, or found by a search.
+        let places = if round % 2 == 0 {
+            doc.change_places(old, new, some.clone(), usize::MAX, 0).unwrap();
+            some
+        } else {
+            let search = Search { pattern: old, match_case: true, whole_words: false, regex: false };
+            doc.replace_matches(search, new, false, usize::MAX, 0).unwrap();
+            all
+        };
+        let where_now = |doc: &Document, id: u32| *doc.marks().iter().find(|m| m.id == id).unwrap();
+        let mut whole = Vec::new();
+        for own in &marks {
+            let (from, to) = (own.start as usize, own.end as usize);
+            let inside = |&&at: &&usize| from <= at && at + old.len() <= to;
+            // What becomes of a mark that holds a part of a place is a matter of taste.
+            if places.iter().any(|&at| at < to && at + old.len() > from && !inside(&&at)) {
+                continue;
+            }
+            let after = |end: usize| {
+                let before = places.iter().filter(|&&at| at + old.len() <= end).count();
+                end + before * new.len() - before * old.len()
+            };
+            let changed = old != new && places.iter().any(|at| inside(&at));
+            let now = where_now(&doc, own.id);
+            let wanted = Mark { changed, ..mark(after(from), after(to), own.id) };
+            assert_eq!(now, wanted, "{own:?} in {start:?}, {old:?} to {new:?} at {places:?}");
+            seen[usize::from(changed)] += 1;
+            whole.push(*own);
+        }
+        doc.undo();
+        for own in whole.iter().filter(|_| !new.is_empty()) {
+            let now = where_now(&doc, own.id);
+            assert_eq!((now.start, now.end), (own.start, own.end), "{start:?}, {old:?} to {new:?} at {places:?}");
+            seen[2] += 1;
+        }
+    }
+    assert!(seen.iter().all(|&count| count > 5_000), "{seen:?}");
+}
+
+#[test]
 fn text_at_the_edges_of_a_mark_stays_outside() {
     let mut doc = Document::open(b"one two three").unwrap();
     doc.set_marks(1, &[mark(4, 7, 1), mark(7, 7, 2)]);

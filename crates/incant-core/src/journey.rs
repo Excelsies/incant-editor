@@ -248,6 +248,13 @@ fn beside(text: &Text, at: usize, starts: bool) -> (Range<usize>, Side) {
     }
 }
 
+/// Moves the marks along with changes that are known one by one, so that nothing has to be looked for. `text` is that
+/// after them.
+pub(crate) fn follow(text: &Text, changes: &[Moved], marks: &mut [Mark]) {
+    carry(marks, changes);
+    settle(text, marks, changes);
+}
+
 /// Where marks start and end, ascending.
 fn edges(marks: &[Mark]) -> Vec<u32> {
     let mut edges: Vec<u32> = marks.iter().flat_map(|m| [m.start, m.end]).collect();

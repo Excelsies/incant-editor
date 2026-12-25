@@ -137,7 +137,8 @@ best: starting with the line indented least, after a blank one if there is one.
 
 Lines taken from another document, and what differs in a file that is read again, are exchanged as whole lines.
 
-`marks.rs` moves the ranges of hosts along with each edit. When an edit puts in much of what it takes away, as moving
+`marks.rs` moves the ranges of hosts along with each edit. The places that `replace` and `change places` put text in are
+kept one by one, so ranges follow each of them exactly. When an edit puts in much of what it takes away, as moving
 lines or a formatter does, and a range starts or ends in that, `journey.rs` finds out what became of it: it matches
 lines as they are, then without blanks. A small block that is left is compared by words across its lines, which finds
 lines that were split, joined or edited beside new ones; what has too little in common for that is matched by letters
@@ -200,6 +201,8 @@ they are what another implementation of the engine has to pass.
 - To `complete`, words in a script without blanks between them, such as Chinese and Japanese, are one name up to the
   next mark. Emoji end a name, also where a language allows them in one. `complete` and `put name` may take different
   parts for a name while colors are a guess.
+- When `replace` puts text in at more than 500,000 places, those near each other count as one change, and marks between
+  them are looked for by their text.
 - `tidy` on a large file that was just opened and `take` of many thousand lines in a document with many marks hold up
   other requests in proportion to their size.
 - Outline steps are short except on one very long line: its tokens are read at once, about 15 ms for 1 MB.

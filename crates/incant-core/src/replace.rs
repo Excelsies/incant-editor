@@ -1,6 +1,7 @@
 //! Finding by regular expression, and replacing.
 
 use crate::document::{Document, Kind, LineEdit, Selection};
+use crate::packed::Packed;
 use crate::reader::Reader;
 use crate::regex::{GROUPS, Matcher, Pattern, PatternError, TooLong};
 use crate::search::{Finding, Literal, after_character, find};
@@ -8,6 +9,8 @@ use crate::text::Text;
 use std::ops::Range;
 use std::rc::Rc;
 
+/// Places that are kept one by one, so that marks follow each of them. Of more than these only what shares an edit is.
+const MAX_PLACES: usize = 500_000;
 /// Matches closer than this share an edit, which takes less memory than one for each.
 const NEAR: usize = 64;
 /// Edits one replacement makes; past them, matches further apart share one.
@@ -205,10 +208,19 @@ fn joined(text: &Reader, edits: Edits, near: usize) -> Edits {
 /// Ranges in order, and the text for each.
 type Edits = Vec<(Range<usize>, String)>;
 
-/// Texts that take the place of others, gathered in order. Those near each other become one edit.
+/// What is to change, as one of the two, and the selections after it.
+struct Made {
+    packed: Packed,
+    edits: Edits,
+    after: Vec<Selection>,
+}
+
+/// Texts that take the place of others, gathered in order.
 struct Exchange<'a> {
     text: Reader<'a>,
     selections: &'a [Selection],
+    packed: Packed,
+    // Used in place of those when there are many. Those near each other become one edit.
     edits: Edits,
     near: usize,
     places: Places,
@@ -219,12 +231,27 @@ impl<'a> Exchange<'a> {
         let selections = doc.selections();
         let old = selections.iter().flat_map(|s| [(s.range().start, !s.is_empty()), (s.range().end, false)]);
         let places = Places { old: old.collect(), new: Vec::new(), grown: 0, gone: 0 };
-        Self { text: Reader::new(doc.text()), selections, edits: Vec::new(), near: NEAR, places }
+        let packed = Packed::default();
+        Self { text: Reader::new(doc.text()), selections, packed, edits: Vec::new(), near: NEAR, places }
     }
 
     /// Puts what `write` adds to a text in place of `range`, which must be behind the ones before it. `part` is text
     /// at hand around it, with where that starts. Says no once more was put in than one step may.
     fn put(&mut self, range: Range<usize>, part: (&str, usize), write: impl FnOnce(&mut String)) -> bool {
+        if self.edits.is_empty() && self.packed.size().0 < MAX_PLACES {
+            let mut copied = String::new();
+            let removed = match range.start.checked_sub(part.1) {
+                Some(from) => &part.0[from..from + range.len()],
+                None => {
+                    self.text.copy(range.start, range.end, &mut copied);
+                    &copied
+                }
+            };
+            let added = self.packed.put(range.start, removed, write);
+            self.places.pass(range, added);
+            return self.places.grown <= MAX_ADDED;
+        }
+        self.share_edits();
         match self.edits.last_mut() {
             Some((last, new)) if range.start - last.end <= self.near => {
                 match last.end.checked_sub(part.1) {
@@ -249,19 +276,39 @@ impl<'a> Exchange<'a> {
         self.places.grown <= MAX_ADDED
     }
 
-    /// The edits, and where the selections are after them. The text may grow by `room` bytes.
-    fn finish(mut self, room: usize) -> Result<(Edits, Vec<Selection>), ReplaceError> {
+    /// Goes on with edits in place of the changes so far.
+    fn share_edits(&mut self) {
+        let packed = std::mem::take(&mut self.packed);
+        for (range, new) in packed.changes() {
+            match self.edits.last_mut() {
+                Some((last, all)) if range.start - last.end <= self.near => {
+                    self.text.copy(last.end, range.start, all);
+                    all.push_str(new);
+                    last.end = range.end;
+                }
+                _ => self.edits.push((range, new.to_owned())),
+            }
+            while self.edits.len() > MAX_EDITS {
+                self.near *= 4;
+                self.edits = joined(&self.text, std::mem::take(&mut self.edits), self.near);
+            }
+        }
+    }
+
+    /// The changes, and where the selections are after them. The text may grow by `room` bytes.
+    fn finish(mut self, room: usize) -> Result<Made, ReplaceError> {
         if self.places.grown > MAX_ADDED || self.places.grown > self.places.gone.saturating_add(room) {
             return Err(ReplaceError::TooLarge);
         }
         self.places.pass(usize::MAX..usize::MAX, 0);
         // Undo keeps these.
         self.edits.iter_mut().for_each(|(_, new)| new.shrink_to_fit());
+        self.packed.finish();
         let after = self.selections.iter().zip(self.places.new.as_chunks::<2>().0).map(|(s, p)| {
             let backward = s.head < s.anchor;
             Selection { anchor: p[usize::from(backward)], head: p[usize::from(!backward)] }
         });
-        Ok((self.edits, after.collect()))
+        Ok(Made { packed: self.packed, edits: self.edits, after: after.collect() })
     }
 }
 
@@ -363,10 +410,10 @@ impl Document {
         Ok(self.exchange(made, now_ms))
     }
 
-    fn exchange(&mut self, made: (Edits, Vec<Selection>), now_ms: u64) -> Vec<LineEdit> {
-        let (edits, after) = made;
+    fn exchange(&mut self, made: Made, now_ms: u64) -> Vec<LineEdit> {
+        let Made { packed, edits, after } = made;
         if edits.is_empty() {
-            return Vec::new();
+            return self.change_exactly(packed, after, now_ms);
         }
         let primary = self.primary();
         let lines = self.apply(edits, Kind::Other, now_ms);

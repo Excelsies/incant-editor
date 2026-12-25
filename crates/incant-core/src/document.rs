@@ -3,7 +3,7 @@
 use crate::changes::{bytes_of, changes};
 use crate::cluster;
 use crate::config::{LineBreak, Style};
-use crate::journey::{Ends, Journey};
+use crate::journey::{self, Ends, Journey};
 use crate::lines::Place;
 use crate::marks::{Mark, Moved};
 use crate::motion::Goals;
@@ -118,8 +118,10 @@ pub(crate) struct Change {
 struct Transaction {
     // Ascending and apart from each other.
     changes: Vec<Change>,
-    // Used in place of those for a change of the whole text.
+    // Used in place of those for many changes, as of the whole text.
     packed: Packed,
+    // Each change is what somebody asked for, and not what is left of a comparison: marks follow it to the letter.
+    exact: bool,
     before: Cursors,
     after: Cursors,
 }
@@ -310,7 +312,7 @@ impl Document {
             selections.iter().map(|s| Selection { anchor: self.text.clamp(s.anchor), head: self.text.clamp(s.head) });
         let before = std::mem::take(&mut self.selections);
         self.settle(clamped.collect(), primary);
-        follow(&mut self.pairs, &[], &self.selections);
+        follow(&mut self.pairs, std::iter::empty(), &self.selections);
         if before != self.selections {
             self.group_open = false;
         }
@@ -570,11 +572,12 @@ impl Document {
         }
         let before = self.cursors();
         self.settle(after, self.primary);
-        follow(&mut self.pairs, &changes, &self.selections);
-        if changes.is_empty() {
+        let after = Cursors::default();
+        let mut transaction = Transaction { changes, packed: Packed::default(), exact: false, before, after };
+        follow(&mut self.pairs, transaction.moves(true), &self.selections);
+        if transaction.changes.is_empty() {
             return Vec::new();
         }
-        let mut transaction = Transaction { changes, packed: Packed::default(), before, after: Cursors::default() };
         let lines = self.make(&transaction, true);
         // Erasing what stands between a `\r` and a `\n` makes one break of them.
         for s in &mut self.selections {
@@ -640,7 +643,8 @@ impl Document {
             return Vec::new();
         }
         let before = self.cursors();
-        let mut transaction = Transaction { changes: Vec::new(), packed, before, after: Cursors::default() };
+        let after = Cursors::default();
+        let mut transaction = Transaction { changes: Vec::new(), packed, exact: false, before, after };
         let ends = Ends::new(&self.text, &self.selections, || transaction.moves(true));
         let lines = self.make(&transaction, true);
         self.settle(ends.end(&self.text, transaction.moves(true)), self.primary);
@@ -650,9 +654,30 @@ impl Document {
         lines
     }
 
+    /// Makes many changes as one undo step, of which each is meant as it is. `after` are the selections in the new text.
+    pub(crate) fn change_exactly(&mut self, packed: Packed, after: Vec<Selection>, now_ms: u64) -> Vec<LineEdit> {
+        if packed.is_empty() {
+            return Vec::new();
+        }
+        let before = self.cursors();
+        let mut transaction =
+            Transaction { changes: Vec::new(), packed, exact: true, before, after: Cursors::default() };
+        let lines = self.make(&transaction, true);
+        self.land(after, self.primary, false);
+        follow(&mut self.pairs, transaction.moves(true), &self.selections);
+        transaction.after = self.cursors();
+        self.record(transaction, Kind::Other, now_ms);
+        lines
+    }
+
     fn make(&mut self, transaction: &Transaction, forward: bool) -> Vec<LineEdit> {
         if self.marks.is_empty() {
             return run(&mut self.text, transaction, forward);
+        }
+        if transaction.exact {
+            let lines = run(&mut self.text, transaction, forward);
+            journey::follow(&self.text, &transaction.moves(forward).collect::<Vec<_>>(), &mut self.marks);
+            return lines;
         }
         let journey = Journey::new(&self.text, transaction.moves(forward), &self.marks);
         let lines = run(&mut self.text, transaction, forward);

@@ -4,6 +4,7 @@
 use crate::document::LineEdit;
 use crate::marks::Moved;
 use crate::text::Text;
+use std::ops::Range;
 
 /// Text that one edit replaces at most, unless a single change is larger.
 pub(crate) const MAX_CHANGE: usize = 64 * 1024;
@@ -57,6 +58,32 @@ impl Packed {
         self.spans.push(Span { at: at as u32, removed, inserted });
     }
 
+    /// Adds the change of `removed`, at `at`, into what `write` puts behind a text, whole as it is, unless that is the
+    /// same. Gives the length of the new text.
+    pub(crate) fn put(&mut self, at: usize, removed: &str, write: impl FnOnce(&mut String)) -> usize {
+        let from = self.text.len();
+        self.text.push_str(removed);
+        let middle = self.text.len();
+        write(&mut self.text);
+        let inserted = self.text.len() - middle;
+        if self.text[from..middle] == self.text[middle..] {
+            self.text.truncate(from);
+        } else {
+            self.spans.push(Span { at: at as u32, removed: removed.len() as u32, inserted: inserted as u32 });
+        }
+        inserted
+    }
+
+    /// Each change as the place of what it removes and the new text.
+    pub(crate) fn changes(&self) -> impl Iterator<Item = (Range<usize>, &str)> {
+        let mut read = 0;
+        self.spans.iter().map(move |span| {
+            let middle = read + span.removed as usize;
+            read = middle + span.inserted as usize;
+            (span.at as usize..(span.at + span.removed) as usize, &self.text[middle..read])
+        })
+    }
+
     /// Each change with its place in the text before all of them.
     pub(crate) fn moves(&self) -> impl Iterator<Item = Moved> {
         let moved = |s: &Span| Moved::new(s.at as usize, s.removed as usize, s.inserted as usize);
@@ -81,7 +108,7 @@ impl Packed {
 
     /// Makes the changes, or takes them back. Changes near each other go in one edit, the last ones first.
     pub(crate) fn run(&self, text: &mut Text, forward: bool) -> Vec<LineEdit> {
-        let near = (text.len() >> 13).max(256);
+        let near = (text.len() >> 12).max(256);
         let mut edits = Vec::new();
         // The end of the spans still to do and of their text, and how much longer those before make the text.
         let (mut last, mut stored) = (self.spans.len(), self.text.len());

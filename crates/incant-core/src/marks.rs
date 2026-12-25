@@ -123,7 +123,8 @@ pub(crate) fn carry(marks: &mut [Mark], changes: &[Moved]) {
             None => end,
             Some(i) => {
                 let (c, off) = (&changes[i], end - changes[i].at);
-                let behind = off > c.removed || inside(c);
+                // An empty mark right behind it stays there.
+                let behind = off > c.removed || off == c.removed && start == end || inside(c);
                 mark.changed |= inside(c);
                 place(i, if behind { c.inserted + off - c.removed } else { c.end(off) })
             }
