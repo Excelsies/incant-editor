@@ -40,7 +40,7 @@ const KEYS: &[&str] = &["(", ")", "[", "]", "{", "}", "\"", "'", "`", "\n", "a",
 const ASKED: &[u8] = &[
     3, 4, 4, 5, 5, 6, 7, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 22, 23, 24, 25, 26, 27, 27,
     27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 41, 41, 42,
-    43, 43,
+    43, 43, 39, 39, 40, 40,
 ];
 
 struct Random(u64);
@@ -331,6 +331,7 @@ impl Round {
             return Err("a request that ends early was answered".to_owned());
         }
         match operation {
+            39 if reply.kind != 0 => self.check_names(&before.0, &fields, &reply.fields)?,
             43 if reply.kind != 0 => self.check_taken(&before.0, &after.0, &fields)?,
             41 if !ends_early && fields.len() >= 12 => {
                 let wanted = changed_places(&before.0, self.document().line_break(), &fields);
@@ -449,6 +450,8 @@ impl Round {
                 out.push(random.below(2) as u8);
             }
             37 => out.push(random.below(2) as u8),
+            39 => out.extend(number(random.below(past))),
+            40 => out = text(random.of::<&str>(&["name", "$name", "é", "", "a\nb"])),
             43 => {
                 out.extend(number(if random.one_in(20) { random.below(4) } else { OLDER }));
                 for count in [self.first.split_inclusive('\n').count(), current.split_inclusive('\n').count()] {
@@ -477,6 +480,26 @@ impl Round {
         out
     }
 
+    /// The names given start with what is before the position, stand somewhere in the text, and come once each.
+    fn check_names(&self, text: &str, asked: &[u8], names: &[u8]) -> Result<(), String> {
+        let (at, mut names) = (Fields(asked).number()?, Fields(names));
+        let (start, end) = (names.number()?, names.number()?);
+        let part = text.get(start..end).ok_or("a wrong part of a name")?;
+        let mut given = Vec::new();
+        for _ in 0..names.number()? {
+            given.push(names.text()?);
+            if names.byte()? > 13 {
+                return Err("a name of a wrong kind".to_owned());
+            }
+        }
+        let fits = |name: &&str| name.starts_with(part) && !name.is_empty() && text.contains(*name);
+        let once = (1..given.len()).all(|i| !given[..i].contains(&given[i]));
+        if end != self.document().text().clamp(at) || given.len() > 50 || !given.iter().all(fits) || !once {
+            return Err(format!("wrong names for {part:?} at {start}: {given:?}"));
+        }
+        Ok(())
+    }
+
     /// The lines taken stand where they should, between the others.
     fn check_taken(&self, before: &str, after: &str, fields: &[u8]) -> Result<(), String> {
         let mut fields = Fields(fields);
@@ -491,11 +514,11 @@ impl Round {
         let (head, tail) = (part(&old, 0, at), part(&old, at + gone, usize::MAX));
         let middle = after.strip_prefix(&head).and_then(|rest| rest.strip_suffix(&tail));
         // Line breaks are the document's own, and one may be needed on either side.
-        let plain = |text: &str| text.replace("\r\n", "\n");
+        let plain = |text: &str| text.replace('\r', "");
         let (middle, wanted) = (middle.map(plain), plain(&part(&other, first, first + count)));
         let start = if head.is_empty() || head.ends_with('\n') || wanted.is_empty() { "" } else { "\n" };
         let end = if tail.is_empty() || wanted.is_empty() || wanted.ends_with('\n') { "" } else { "\n" };
-        if middle != Some(plain(&format!("{start}{wanted}{end}"))) {
+        if middle != Some(format!("{start}{wanted}{end}")) {
             return Err(format!("the lines taken are {middle:?} and not {wanted:?}"));
         }
         Ok(())

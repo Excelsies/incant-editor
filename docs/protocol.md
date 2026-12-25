@@ -55,6 +55,8 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 36 reload | content as a string | rows |
 | 37 occurrence | action `u8` (0 add the next, 1 leave the last one and add the next) | rows |
 | 38 go | line, column in characters | rows |
+| 39 complete | position | names |
+| 40 put name | text | rows |
 | 41 change places | old text, new text, list of starts | rows |
 | 42 rewrite | old text, new text, list of starts, content as a string | content |
 | 43 take | the other document, first line and line count in it, first line and line count in this one | rows |
@@ -108,8 +110,8 @@ request of the same kind with `a later request took its place`. A `find` that is
 is answered in its turn.
 
 A position inside a character or a line break counts as the one before it. A reply holds at most 10,000 places. A file
-over 256 MiB does not open, one paste adds at most 64 MiB over all cursors, and so do `format`, `replace all`, `change
-places` and `rewrite`. `follow` and `outline` refuse a file over 32 MiB.
+over 256 MiB does not open, one paste adds at most 64 MiB over all cursors, and so do `format`, `replace all`, `put
+name`, `take`, `change places` and `rewrite`. `follow` and `outline` refuse a file over 32 MiB.
 
 `scan` finds the uses of a name in a file that is not open; its document number means nothing. A use that declares the
 name has the kind of what it declares. To find all uses in a project, a host starts a second engine, so that typing does
@@ -132,6 +134,14 @@ share text, the request gets an error and nothing changes. An empty old text is 
 selections stay on their text. `rewrite` does the same to a file that is not open and answers with all of it, with save
 number 0; its document number means nothing. Every byte beside the places stays, and starts count from behind a byte
 order mark, as those of `scan` do. New line breaks are those most lines of the file have.
+
+`complete` answers with the part of a name before the position and with the names of the document that start with it,
+nearest first and 50 at most, each with what it is at its nearest place. The name at the position itself does not
+count, but one that is the same elsewhere does. With nothing before the position all names fit, and in a number none
+do. Words of comments, strings and running text are given only when the position is in one. Case matters. The search
+looks at most 1 MiB each way and ends sooner when about 10 ms are up, so far names may be missing. Keywords are not
+names; an application that offers them has a list of its own. `put name` takes the chosen one: at every cursor it
+replaces the part of a name before it, and what is selected, as one undo step. What stands behind a cursor stays.
 
 `bracket` is meant for every move of the caret: it finds the bracket at the position, else the one just before it, and
 its partner, looking no further than about 32 KiB of colored lines. `folds` reads the whole text, so a host asks some
@@ -211,6 +221,7 @@ guess are sent again once they are known.
 | 12 lines | line count, list of parts: first line, list of rows, list of marks |
 | 13 changes | list of changes, byte order marks `u8` (bit 0: the older file starts with one, bit 1: the newer one does) |
 | 14 words | list of start and end in the older document, the same in the newer one |
+| 15 names | start and end of the part of a name before the position, list of text and kind `u8` as in a row |
 
 The caret is the head of the selection that moved last; its line and its column in bytes let a host scroll to it when it
 is outside the rows. `find` gives at most 10,000 places. When bit 3 of its options is set, a `u8` follows the places: 1

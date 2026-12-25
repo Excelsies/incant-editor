@@ -39,6 +39,11 @@ document remembers the partners typing added until the cursor leaves them. `repl
 expression; matches close to each other become one edit, which takes less memory than many. Changes at places a host
 gives go the same way.
 
+`complete.rs` goes from the cursor outward line by line, the nearer side first, and stops when no farther name could be
+among the nearest 50. It keeps no list of words between requests. Reading tokens is what takes time, so it is done only
+for lines that hold the letters at the start of a word that is new. All of a search is counted in steps, which end it
+after about 10 ms.
+
 `regex.rs` turns a pattern into a program of at most 4,000 instructions and follows all ways to match side by side, so
 the time is at most the text times the program. A search that takes more than 50 million steps and 16 for each byte of
 the file ends with an error.
@@ -177,6 +182,8 @@ they are what another implementation of the engine has to pass.
   belong to the function around it.
 - In C and C++, `a * b;` alone on a line reads as a pointer named `b`, as only the types could tell.
 - `uses` of a PHP property finds `$name` or `->name`, not both.
+- Names to complete with may be missing where a search is cut short: far away in a file with many long lines, and past
+  the first 100,000 bytes of a line. Names over 1,000 bytes are not offered.
 - Outline steps are short except on one very long line: its tokens are read at once, about 15 ms for 1 MB.
 - Up and down keep the column in characters, so a tab or a wide character counts as one.
 - Rows are cut at 20,000 bytes, so the rest of a longer line is not shown.

@@ -813,12 +813,12 @@ d
 |a
 b
 
-=== a.txt the same lines change nothing and leave the cursor: insert x, take 0 1 0 1
-|a
+=== a.txt the same lines change nothing and leave the cursor: take 0 1 0 1
+a|b
 ---
-xa
+ab
 ---
-x|a
+a|b
 
 === a.txt lines that are not there are refused: take 0 3 0 1 refused, take 0 1 0 4 refused, take 2 1 0 0 refused
 |a

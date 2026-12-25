@@ -2,8 +2,10 @@ What typing, finding, replacing, brackets and folds answer. Each case is a file 
 line that starts with a colon, the text before, and the text after or the answer to the last request. `|` is the head
 of a selection and `^` its anchor, as in editing.txt; ¦ is a plain bar and ␍ a carriage return. Requests are named
 after docs/protocol.md: type and insert take the rest of the line, where ⏎ is a line break; replace takes options,
-scope, the pattern, ` => ` and the new text; find takes options and the pattern. Answers are `none`, `pair`, `single`
-or `unknown` with positions; folds as first line, last line and kind; matches as start and end.
+scope, the pattern, ` => ` and the new text; find takes options and the pattern; complete asks at the first cursor, and
+name is put name. Answers are `none`, `pair`, `single`
+or `unknown` with positions; folds as first line, last line and kind; matches as start and end; names as
+the start and end of what is there, then each with its kind.
 
 === a.js an opening bracket brings its partner
 : type (
@@ -1232,3 +1234,170 @@ f x'|
 f `|
 ---
 f `"|
+
+=== a.js names that start with what is there, nearest first
+: complete
+let total = 1, tone = 2;
+to|
+let top = 3, other = 4;
+---
+names 25-27, top name, tone name, total name
+
+=== a.js each name comes once, by its nearest place
+: complete
+count(cost);
+function count() { return count + co|; }
+---
+names 47-49, count name, cost name
+
+=== a.js the name at the position does not count, wherever the position is in it
+: complete
+let total; to|tals; total
+---
+names 11-13, total name
+
+=== a.js case matters
+: complete
+let Total, total; T|
+---
+names 18-19, Total type
+
+=== a.js words of comments and strings are not names
+: complete
+let a = "tone"; // tomorrow
+let top; to|
+---
+names 37-39, top name
+
+=== a.js in a comment they count too
+: complete
+let a = "tone"; // tomorrow
+let top; // to|
+---
+names 40-42, top name, tomorrow comment, tone string
+
+=== a.js so they do in a string
+: complete
+// tomorrow
+f("to|", top)
+---
+names 15-17, top name, tomorrow comment
+
+=== a.js behind a string is code again
+: complete
+// tomorrow
+let top = "a" + to|
+---
+names 28-30, top name
+
+=== a.js code in a string is code
+: complete
+let top; // tomorrow
+`${to|}`
+---
+names 24-26, top name
+
+=== a.js with nothing there all names are given
+: complete
+let a = b(1);
+|
+---
+names 14-14, b function, a name
+
+=== a.js behind a dot too
+: complete
+this.size = 1;
+this.|
+---
+names 20-20, size property
+
+=== a.js a keyword may be the start of a name
+: complete
+let index, inner; in|
+---
+names 18-20, inner name, index name
+
+=== a.js nothing is given in a number
+: complete
+let a1, b1; a = 1|
+---
+names 17-17
+
+=== a.txt words of running text
+: complete
+Some words, a wonder and wo| more 2wo
+---
+names 25-27, wonder name, words name
+
+=== a.php a dollar belongs to the name
+: complete
+<?php
+$name = $nap; $na|
+---
+names 20-23, $nap name, $name name
+
+=== a.css a dash belongs to the name
+: complete
+.a { --main-color: red; --main-size: 1px; color: var(--main-|); }
+---
+names 53-60, --main-size property, --main-color property
+
+=== a.css a name that goes on behind one known already counts too
+: complete
+.a {
+  --main-size: 1px;
+  --main: 2px;
+  color: var(--m|);
+}
+---
+names 53-56, --main property, --main-size property
+
+=== a.js letters of any script
+: complete
+let größe, grün; gr|
+---
+names 20-22, grün name, größe name
+
+=== a.js a name takes the place of the part before every cursor
+: name total
+to| + (t|) + |
+---
+total| + (total|) + total|
+
+=== a.js and what is behind the cursor stays
+: name total
+to|tal
+---
+total|tal
+
+=== a.js two cursors in one name share it
+: name x
+to|ta|l
+---
+x|x|l
+
+=== a.js what is selected goes with it
+: name total
+let a = to^ta|, ^b|;
+---
+let a = total|, total|;
+
+=== a.php a name with its dollar
+: name $name
+<?php $na|
+---
+<?php $name|
+
+=== a.js nothing before the cursor is a name in a number
+: name x
+12|
+---
+12x|
+
+=== a.js putting a name is one step
+: type t
+: name total
+: undo
+|
+---
+t|

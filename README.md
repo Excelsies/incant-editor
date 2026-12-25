@@ -53,6 +53,7 @@ The changes of a session with a note between the lines, and a merge request side
 - **Finding code:** where a name is declared, all its uses in a file or a project, and an outline of a file.
 - **Editing** with several cursors, also one after another at the places that hold the same text: undo and redo,
   partners for brackets and quotes, indentation, moving, copying and commenting lines, and folding.
+- **Completion** with the names of the document, nearest first.
 - **Find and replace** with regular expressions of its own, which give up on a pattern that takes too long.
 - **Renaming:** a text is changed at the places given, in open files and others, or nowhere when one of them holds
   another text by now.

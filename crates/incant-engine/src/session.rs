@@ -7,6 +7,7 @@ use crate::blocks::blocks;
 use crate::wire::{Fields, Frame};
 use incant_core::brackets::{Partner, bracket_at};
 use incant_core::changes::{Change, ChangeKind, changed_words, changes};
+use incant_core::complete::complete;
 use incant_core::document::{Document, LineEdit, LinesError, OpenError, Selection, StateId, Unit};
 use incant_core::folds::{FoldKind, folds};
 use incant_core::format::has_formatter;
@@ -24,9 +25,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 /// Every operation there is.
-const OPERATIONS: [u8; 40] = [
+const OPERATIONS: [u8; 42] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32,
-    33, 34, 35, 36, 37, 38, 41, 42, 43,
+    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
 ];
 const MAX_ROW: usize = 20_000;
 const MAX_ROWS: usize = 2_000;
@@ -485,6 +486,18 @@ impl Session {
                 let (line, column) = (fields.number()?, fields.number()?);
                 open.doc.go_to(line, column);
             }
+            39 => return open.complete(request, fields.number()?),
+            40 => {
+                let text = fields.text()?;
+                if text.contains('\0') {
+                    return Err("text cannot hold a zero byte".to_owned());
+                }
+                let added = open.doc.with_line_breaks(text).len().saturating_mul(open.doc.selections().len());
+                open.has_room(added)?;
+                open.read_to(open.doc.caret());
+                let edits = open.doc.put_name(text, &open.highlighter, now);
+                open.follow_edits(edits);
+            }
             41 => {
                 let edits = PlaceChange::read(fields)?.make(&mut open.doc, now)?;
                 open.follow_edits(edits);
@@ -940,6 +953,23 @@ impl Open {
         frame.byte(what);
         frame.number(at);
         frame.number(partner);
+        Ok(frame)
+    }
+
+    fn complete(&mut self, request: usize, at: usize) -> Result<Frame, String> {
+        if at > self.doc.text().len() {
+            return Err("no such position".to_owned());
+        }
+        self.read_to(at);
+        let found = complete(self.doc.text(), &self.highlighter, at);
+        let mut frame = Frame::new(request, 15);
+        frame.number(found.part.start);
+        frame.number(found.part.end);
+        frame.number(found.names.len());
+        for (name, kind) in &found.names {
+            frame.text(name);
+            frame.byte(token_number(*kind));
+        }
         Ok(frame)
     }
 

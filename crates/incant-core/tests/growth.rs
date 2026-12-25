@@ -1,6 +1,8 @@
 //! Requests on the text that costs them most take about twice as long when it is twice as long.
 
+use incant_core::complete::complete;
 use incant_core::document::{Document, Selection};
+use incant_core::syntax::{Highlighter, for_file};
 use std::time::Duration;
 
 /// The processor time this test took so far, so that a busy machine does not fail it.
@@ -98,4 +100,26 @@ fn taking_lines() {
     };
     grows("10,000 cursors and lines that moved", 20_000, cursors, take);
     grows("one long line", MB / 4, |n| (open(&"a ".repeat(n)), "b ".repeat(n)), take);
+}
+
+fn colored(doc: Document) -> (Document, Highlighter) {
+    let mut highlighter = Highlighter::new(for_file("a.js"), doc.text());
+    while !highlighter.advance(doc.text(), usize::MAX) {}
+    (doc, highlighter)
+}
+
+#[test]
+fn completing() {
+    let ask = |(doc, highlighter): &mut (Document, Highlighter)| drop(complete(doc.text(), highlighter, 2));
+    let names =
+        |n: usize| (0..n).map(|i| format!("ab{i}{}", if i % 100 == 0 { "\n" } else { " " })).collect::<String>();
+    grows("many names", 20_000, |n| colored(open(&("ab\n".to_owned() + &names(n)))), ask);
+    grows("one long line of names", 4_000, |n| colored(open(&("ab ".to_owned() + &names(n).replace('\n', " ")))), ask);
+    grows("no such name", MB / 4, |n| colored(open(&("zq\n".to_owned() + &"a b\n".repeat(n / 4)))), ask);
+    grows("one long word", MB / 4, |n| colored(open(&("ab ".to_owned() + &"ab".repeat(n / 2)))), ask);
+    let put = |(doc, highlighter): &mut (Document, Highlighter)| drop(doc.put_name("total", highlighter, 0));
+    let cursors = |text: &str, n: usize| colored(selected(text, (0..n).map(|i| (i * 3 + 2, i * 3 + 2))));
+    grows("a name at cursors in short lines", 5_000, |n| cursors(&"ab\n".repeat(n), n), put);
+    grows("a name at cursors in one long line", 5_000, |n| cursors(&"ab ".repeat(n), n), put);
+    grows("a name at cursors in one long word", 5_000, |n| cursors(&"abc".repeat(n), n), put);
 }

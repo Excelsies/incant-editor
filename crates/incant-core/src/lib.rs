@@ -5,6 +5,7 @@ pub mod brackets;
 pub mod changes;
 pub mod cluster;
 mod comments;
+pub mod complete;
 pub mod document;
 pub mod folds;
 pub mod format;

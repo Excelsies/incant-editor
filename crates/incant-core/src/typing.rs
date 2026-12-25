@@ -42,7 +42,21 @@ struct Reader<'a> {
     reach: usize,
 }
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
+    fn new(text: &'a Text, highlighter: &'a Highlighter) -> Self {
+        Self {
+            text,
+            highlighter,
+            line: usize::MAX,
+            start: 0,
+            body: String::new(),
+            probed: String::new(),
+            tokens: Vec::new(),
+            left: REACH,
+            reach: REACH,
+        }
+    }
+
     /// Reads the line of `at` and gives the place in it; nothing when that is too far along the line.
     fn go_to(&mut self, at: usize) -> Option<usize> {
         let line = self.text.line_of(at);
@@ -132,6 +146,13 @@ impl Reader<'_> {
     }
 }
 
+/// Whether what is typed at `at` is a word of a comment, a string or running text, and not of code.
+pub(crate) fn is_in_words(text: &Text, highlighter: &Highlighter, at: usize) -> bool {
+    let mut reader = Reader::new(text, highlighter);
+    let place = reader.go_to(at).map(|local| reader.place(local));
+    matches!(place, Some(Place::Inside | Place::Escaped | Place::Prose))
+}
+
 /// The edits of a keystroke, and how far they move what comes after them.
 #[derive(Default)]
 struct Edits {
@@ -192,17 +213,7 @@ impl Document {
         }
         let opening = bracket && opens(key);
         let unit = if enter { self.indent_unit() } else { String::new() };
-        let mut reader = Reader {
-            text: self.text(),
-            highlighter,
-            line: usize::MAX,
-            start: 0,
-            body: String::new(),
-            probed: String::new(),
-            tokens: Vec::new(),
-            left: REACH,
-            reach: REACH,
-        };
+        let mut reader = Reader::new(self.text(), highlighter);
         let (mut edits, mut after, mut pairs) = (Edits::default(), Vec::new(), Vec::new());
         let selections = self.selections();
         for (i, s) in selections.iter().enumerate() {

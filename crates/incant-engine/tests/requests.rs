@@ -233,6 +233,74 @@ fn taking_lines_holds_up_nobody() {
 }
 
 #[test]
+fn complete_and_put_name_refuse_what_cannot_be() {
+    let mut host = Host::start();
+    host.open(1, "a.js", "let name; na");
+    assert_eq!(host.error(39, 1, &number(13)), "no such position");
+    assert_eq!(host.error(39, 9, &number(0)), "no such document");
+    assert_eq!(host.error(40, 1, &text("a\0")), "text cannot hold a zero byte");
+    host.refuses_what_ends_early(39, 1, &number(12));
+    host.refuses_what_ends_early(40, 1, &text("name"));
+    // Ten thousand cursors with 10 kB each are more than one step may add.
+    host.open(2, "a.txt", &"a\n".repeat(10_000));
+    host.ask(4, 2, &selections((0..10_000).map(|i| (i * 2 + 1, i * 2 + 1))));
+    assert_eq!(host.error(40, 2, &text(&"x".repeat(10_000))), "the document would grow too large");
+}
+
+#[test]
+fn at_most_fifty_names_are_given_and_the_nearest_ones() {
+    let mut host = Host::start();
+    let names = |numbers: std::ops::Range<usize>| numbers.map(|i| format!("name{i}();\n")).collect::<String>();
+    let content = names(100..200) + "na\n" + &names(200..300);
+    host.open(1, "a.js", &content);
+    let (kind, reply) = host.ask(39, 1, &number(content.find("na\n").unwrap() + 2));
+    assert_eq!((kind, &reply[8..12]), (15, &number(50)[..]));
+    let given: Vec<_> = reply[12..].split(|&b| b == b'n').skip(1).map(|name| name[3..6].to_vec()).collect();
+    // One below, one above, and so on.
+    let near = (0..25).flat_map(|i| [200 + i, 199 - i]).map(|i| i.to_string().into_bytes());
+    let (mut given, mut near) = (given, near.collect::<Vec<_>>());
+    given.sort();
+    near.sort();
+    assert_eq!(given, near);
+}
+
+#[test]
+fn completing_holds_up_nobody() {
+    let mut host = Host::start();
+    let middle = |content: &str, part: &str| {
+        let at = content[..content.len() / 2].rfind('\n').map_or(content.len() / 2, |at| at + 1);
+        (format!("{}{part}\n{}", &content[..at], &content[at..]), at + part.len())
+    };
+    let words = |count: usize| (0..count).map(|i| format!("w{i} ")).collect::<String>();
+    let contents = [
+        ("few names in 1 MB of code", code(), "f"),
+        ("no such name", code(), "zq"),
+        ("only in comments", "// count\n".repeat(110_000), "cou"),
+        ("the start of a name in every line", "xa = 1; // xb\n".repeat(70_000), "x"),
+        ("all names, and few of them", "a = b;\n".repeat(140_000), ""),
+        ("empty lines", "\n".repeat(1_000_000), "a"),
+        ("many names in one long line", words(150_000), "w"),
+        ("no name in one long line", "a ".repeat(500_000), "zq"),
+        ("in many long lines", (words(15_000) + "\n").repeat(12), "zq"),
+        ("parts of one long word", "ab".repeat(500_000), "ab"),
+    ];
+    for (i, (what, content, part)) in contents.into_iter().enumerate() {
+        let (content, at) = middle(&content, part);
+        host.open(i, "a.js", &content);
+        host.ask(3, i, &numbers(&[content[..at].matches('\n').count(), 60]));
+        assert!(host.time(&format!("complete, {what}"), 39, i, &number(at), &[]) < SLOW);
+    }
+    host.open(50, "A.java", &code());
+    let cursors = selections((0..10_000).map(|i| (i * 59 + 15, i * 59 + 15)));
+    let ready = [(8, vec![]), (4, cursors)];
+    assert!(host.time("put a name at 10,000 cursors", 40, 50, &text("total"), &ready) < 5.0 * SLOW);
+    host.open(51, "a.js", &"ab ".repeat(330_000));
+    let cursors = selections((0..10_000).map(|i| (i * 99 + 2, i * 99 + 2)));
+    let ready = [(8, vec![]), (4, cursors)];
+    assert!(host.time("and in one long line", 40, 51, &text("total"), &ready) < 5.0 * SLOW);
+}
+
+#[test]
 fn occurrence_and_go_hold_up_nobody() {
     let mut host = Host::start();
     host.open(1, "A.java", &code());

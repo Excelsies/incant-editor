@@ -10,7 +10,7 @@ use crate::syntax::{Highlighter, Kind, Language};
 use crate::text::Text;
 use reader::{Scope, ScopeKind};
 use std::ops::Range;
-use words::tokens_of;
+pub(crate) use words::tokens_of;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SymbolKind {
@@ -56,7 +56,7 @@ fn hash(name: &str) -> u16 {
     (all ^ (all >> 16)) as u16
 }
 
-fn is_name(kind: Kind) -> bool {
+pub(crate) fn is_name(kind: Kind) -> bool {
     matches!(kind, Kind::Name | Kind::Function | Kind::Type | Kind::Constant | Kind::Property)
 }
 
