@@ -62,6 +62,8 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 43 take | the other document, first line and line count in it, first line and line count in this one | rows |
 | 44 tidy | options `u8` (bit 0: blanks at line ends, bit 1: one line break at the end of the text) | rows |
 | 45 configure | list of: the file's path below the folder of that `.editorconfig`, its content as a string; the nearest first | style |
+| 46 lay out | layout number, width in cells (0 none, else 10 to 1,000), cells of a tab (1 to 16), position, rows above it, row count, list of first and last hidden line, list of lines | laid out rows, or rows |
+| 47 look | from `u8` (0 a row, 1 the row of a position, 2 the first row of a line), which one, rows above it, row count | laid out rows |
 
 `open` chooses the language by the file's name or extension. When those say nothing, the first line does, if it names an
 interpreter, as `#!/usr/bin/env python3`; `scan` goes by the same rule. The language stays as chosen until the document
@@ -229,6 +231,54 @@ break of the two. Selections and marks stay on their text. Lines that a document
 document that takes from itself. A host goes through several changes from the last to the first, as each moves the lines
 below it.
 
+### Soft wrap
+
+`lay out` breaks lines that are wider than the view into rows. While a document is laid out, every reply that otherwise
+holds rows holds laid out rows, those the host did not ask for included. They are the rows asked for last, by number, at
+most 2,000: `lay out` asks for some, `look` for others, and `view` for those from the first row of a line. A width of 0
+ends the layout, whatever the fields after it say, and the lines that `view` set last are what replies hold again.
+
+The layout number is the host's own and not 0. It comes back in every reply, so that a host tells the rows of one layout
+from those of another. The width is what fits beside the line numbers less one cell, which takes a blank past the width
+and the caret at the end of a full row.
+
+**Counting.** Every row is counted, so the row count is exact. A layout that takes longer than about 10 ms is counted
+between other requests. Its reply then comes at once and in the layout before it, or as rows when there was none. The
+new layout follows as a reply with number 0. It begins as many rows above the position as was asked, or, when `look` or
+`view` asked for something else since, at the first row of that. The position follows edits. A later `lay out` takes its
+place, and the host hears nothing more of it. `look` gets an error while no layout is in force.
+
+**Hidden lines and list of rows.** Hidden lines have no rows. Their ranges may come in any order, touch and overlap;
+what lies past the last line is ignored, and line 0 is never hidden. For each line of the list of lines, a reply gives
+the number of the first row below it, in the order the host gave them, for whatever it shows between two lines; a line
+past the last counts as the last. The engine moves these lines and the hidden ones along with edits. An edit inside a
+run of hidden lines, or one that joins a line to it, shows that whole run; a host that wants it hidden lays out again.
+At most 1,000 lines and 100,000 hidden ranges are taken.
+
+**Where a row ends.** At the last of these places that fits: after a blank, and beside a character of two cells, but not
+before a closing mark or after an opening one. Without such a place, after the last character that fits. A blank is a
+space or a tab. Closing marks are `),.:;!?]}`, `’”»›` and the closing brackets, commas and stops of Chinese and
+Japanese; opening ones are `([{`, `‘“«‹` and the opening brackets of these; `"` and `'` are both. The blanks a row
+starts with are no place to end it unless there is nothing else in it.
+
+One blank may stand past the width, and the row ends after it. A row has at most 4,096 bytes. Rows that go on are
+indented like their line, at most half the width. Tab stops count from the row's left edge, its indent included; a tab
+that reaches past the width ends there, and one that starts there takes one cell. In a line over 64 KiB, some rows may
+end earlier after edits, until the text is laid out again.
+
+**Cells.** The engine says how wide each character is, and a host draws it that wide, so that both agree on where a row
+ends. A character is what the caret steps over; one of more than 255 bytes comes in several parts. One of 0 cells is
+drawn over the character before it.
+
+**Caret.** A position where a row ends belongs to the row below. A place in hidden lines counts as in the last row above
+them.
+
+**Motion.** `move` by lines goes by rows, passes over hidden lines and keeps the column in cells. The line edge is the
+row's edge first, then the line's. Forward, the edge of a row that goes on is before its last character, which is the
+blank after a word. `pick` of a line, `copy`, `lines` and `erase` act on whole lines as ever.
+
+**Limit.** A text over 32 MiB is refused. When one grows past that, its layout ends and replies hold rows again.
+
 ### Regular expressions
 
 `.`, `[a-z]`, `[^a-z]`, `\d`, `\w`, `\s` and their capitals; `(...)`, `(?:...)` and `|`; `*`, `+`, `?`, `{2}`, `{2,}`
@@ -240,7 +290,7 @@ byte N: ` and the reason.
 ## Replies
 
 Each is the request's number and a kind (`u8`). A reply the host did not ask for has number 0: rows whose colors were a
-guess are sent again once they are known.
+guess are sent again once they are known, and a layout that takes long to count comes when it is done.
 
 | Kind | Fields |
 |---|---|
@@ -261,6 +311,7 @@ guess are sent again once they are known.
 | 14 words | list of start and end in the older document, the same in the newer one |
 | 15 names | start and end of the part of a name before the position, list of text and kind `u8` as in a row |
 | 16 style | indentation `u8` (0 not said, 1 tabs, 2 spaces), its size, tab width (each 0 not said), line break `u8` (0 not said, 1 LF, 2 CRLF, 3 CR), blanks at line ends `u8` (0 not said, 1 take away, 2 leave), line break at the end `u8` (0 not said, 1 yes, 2 no) |
+| 17 laid out rows | document, line count, modified `u8`, list of anchor and head, caret position, caret line, caret column, layout number, row count, caret row, list of rows, first row, list of laid out rows, list of marks |
 
 When the engine failed on the other document that a request names, the message says so and the reason is 0, as 1 always
 means the document the request is for.
@@ -277,6 +328,12 @@ start on one line, and one that starts inside another ends in it.
 A row is its position, its text, a `u8` (bit 0: colors are known, bit 1: the text was cut at 20,000 bytes), and a list
 of tokens: start, end, kind `u8`, in bytes from the row's start. What no token covers is plain text. A place is start,
 end, line, depth, kind `u8`, and the line's text.
+
+A laid out row is its line, its position, its indent in cells, its text, a `u8` (bit 0: colors are known, bit 1: the
+line goes on in the next row, bit 2: the row goes on from the one before), a list of tokens as in a row, and a list of
+characters, each its bytes `u8` and its cells `u8`. That list is empty when every character is one byte and one cell. A
+token that goes over a row's end is cut there. Only the first 20,000 bytes of a line have tokens. The list of marks
+holds those that touch one of the rows, and is there without any as well.
 
 After the rows of a document that has marks comes the list of the marks that touch them. A mark is its layer, start, end
 and id, and a `u8` that is 1 when text inside it changed since `mark`.

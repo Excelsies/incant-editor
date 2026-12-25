@@ -186,7 +186,8 @@ always kept, replacing a large file by an unrelated one keeps both until the nex
 
 `conformance/` holds the expected colors, declarations, Markdown blocks and results of edits as text, apart from the
 tests that read them. The tests of `incant-engine` talk to the program named by `INCANT_ENGINE` when it is set. Together
-they are what another implementation of the engine has to pass.
+they are what another implementation of the engine has to pass. `frames.txt` holds whole frames, byte by byte with what
+each means, for the tests of hosts as well.
 
 ## Limits
 
