@@ -2,6 +2,7 @@
 //! nothing; a frontend opens files, passes input in and paints what the engine describes.
 
 pub mod brackets;
+pub mod cells;
 pub mod changes;
 pub mod cluster;
 mod comments;
