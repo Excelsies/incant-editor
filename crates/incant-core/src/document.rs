@@ -894,7 +894,7 @@ impl Stretch {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Class {
     Blank,
     Word,
@@ -915,20 +915,45 @@ pub(crate) fn class(c: char) -> Class {
     }
 }
 
+/// The class of the character before `at`, and where those of the same class before it start. Marks go with their
+/// letter; they start `line` only when that is cut off.
+pub(crate) fn run_before(line: &str, at: usize) -> (usize, Class) {
+    let (mut start, mut kind) = (at, None);
+    let mut chars = line[..at].char_indices().rev().peekable();
+    while let Some((i, c)) = chars.next() {
+        if cluster::joins(chars.peek().map(|&(_, before)| before), c) {
+            start = if i == 0 { 0 } else { start };
+            continue;
+        }
+        if *kind.get_or_insert(class(c)) != class(c) {
+            break;
+        }
+        start = i;
+    }
+    (start, kind.unwrap_or(Class::Mark))
+}
+
+/// Where the characters of a class end that start at `at` or go on there.
+pub(crate) fn run_after(line: &str, at: usize, kind: Class) -> usize {
+    let mut before = line[..at].chars().next_back();
+    let ends = |c: char| {
+        let before = before.replace(c);
+        class(c) != kind && !cluster::joins(before, c)
+    };
+    line[at..].find(ends).map_or(line.len(), |i| at + i)
+}
+
 fn word_before(line: &str, at: usize) -> usize {
-    let body = line[..at].trim_end();
-    let Some(last) = body.chars().next_back() else { return 0 };
-    let kind = class(last);
-    body.char_indices().rev().take_while(|(_, c)| class(*c) == kind).last().map_or(0, |(i, _)| i)
+    match run_before(line, at) {
+        (start, Class::Blank) => run_before(line, start).0,
+        (start, _) => start,
+    }
 }
 
 fn word_after(line: &str, at: usize) -> usize {
-    let rest = &line[at..];
-    let Some(first) = rest.chars().next() else { return line.len() };
-    let kind = class(first);
-    let word = rest.find(|c| class(c) != kind).unwrap_or(rest.len());
-    let tail = &rest[word..];
-    at + word + (tail.len() - tail.trim_start().len())
+    let Some(first) = line[at..].chars().next() else { return line.len() };
+    let end = run_after(line, at, class(first));
+    run_after(line, end, Class::Blank)
 }
 
 #[cfg(test)]

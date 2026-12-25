@@ -334,22 +334,32 @@ fn undo_and_redo_bring_back_the_cursor_that_moved_last() {
     assert_eq!((whole(&doc).as_str(), doc.caret()), ("xyone\nxytwo\nxythree\n", 2));
 }
 
-/// Where the unit around `at` starts or ends in a line that is read whole.
+/// Where the unit around `at` starts or ends in a line that is read whole. A word is made of whole characters, each of
+/// the kind of its first code point. Marks at the start of a line belong to what follows them.
 fn in_whole_line(line: &str, at: usize, unit: Unit, forward: bool) -> usize {
     let class = |c: char| (c.is_whitespace(), c.is_alphanumeric() || c == '_');
-    let same = |a: char, b: char| class(a) == class(b);
+    let kind = |at: usize| class(line[at..].chars().next().unwrap());
+    let is_blank = |at: usize| kind(at).0;
     match (unit, forward) {
         (Unit::Character, true) => cluster::next(line, at),
         (Unit::Character, false) => (0..at).rev().find(|&i| line.is_char_boundary(i) && starts(line, i)).unwrap_or(0),
         (Unit::Word, true) => {
-            let first = line[at..].chars().next().unwrap();
-            let word = line[at..].find(|c| !same(c, first)).map_or(line.len(), |i| at + i);
-            line[word..].find(|c: char| !c.is_whitespace()).map_or(line.len(), |i| word + i)
+            let mut end = cluster::next(line, at);
+            while end < line.len() && kind(end) == kind(at) {
+                end = cluster::next(line, end);
+            }
+            while end < line.len() && is_blank(end) {
+                end = cluster::next(line, end);
+            }
+            end
         }
         (Unit::Word, false) => {
-            let body = line[..at].trim_end();
-            let Some(last) = body.chars().next_back() else { return 0 };
-            body.rfind(|c| !same(c, last)).map_or(0, |i| i + body[i..].chars().next().unwrap().len_utf8())
+            let first_ones = std::iter::successors(Some(0), |&from| Some(cluster::next(line, from)));
+            let mut before: Vec<usize> = first_ones.take_while(|&start| start < at).collect();
+            while before.pop_if(|start| is_blank(*start)).is_some() {}
+            let Some(&last) = before.last() else { return 0 };
+            let first = before.iter().rposition(|&start| kind(start) != kind(last)).map_or(0, |i| before[i + 1]);
+            if line[..first].chars().all(|c| c == '\u{301}') { 0 } else { first }
         }
         (Unit::Line, true) => line.len(),
         (Unit::Line, false) => 0,
@@ -479,6 +489,40 @@ fn erasing_backward_takes_what_was_typed_at_once() {
         doc.select(&[Selection::cursor(1)]);
         doc.erase_forward(Unit::Character, 0);
         assert_eq!(written(&doc), "x", "{whole:?}");
+    }
+}
+
+/// Words, what a pick takes and the word at a cursor start and end where the caret may stand.
+#[test]
+fn a_word_ends_with_the_marks_of_its_last_letter() {
+    let text = "ที่นี่ ดี हिन्दी שָׁלוֹם cafe\u{301}s x\u{301}- -\u{301}x";
+    let mut doc = Document::open(text.as_bytes()).unwrap();
+    let mut stands = vec![0];
+    while stands[stands.len() - 1] < text.len() {
+        stands.push(doc.after(stands[stands.len() - 1], Unit::Character));
+    }
+    let blanks = text.match_indices(' ').map(|(at, _)| at);
+    let words: Vec<_> =
+        std::iter::once(0).chain(blanks.clone().map(|at| at + 1)).zip(blanks.chain([text.len()])).collect();
+    for at in (0..text.len()).filter(|&at| text.is_char_boundary(at)) {
+        // From inside a character, a step leads to its edge.
+        for unit in [Unit::Character, Unit::Word] {
+            let steps = [doc.before(at, unit), doc.after(at, unit)];
+            assert!(steps.iter().all(|step| stands.contains(step)), "{at}: {steps:?}");
+        }
+        doc.pick(at, Pick::Word, false);
+        let range = doc.selections()[0].range();
+        assert!(stands.contains(&range.start) && stands.contains(&range.end), "{at}: {range:?}");
+        doc.select(&[Selection::cursor(at)]);
+        doc.add_occurrence(false);
+        let range = doc.selections()[0].range();
+        let is_start = range.start == at || stands.contains(&range.start);
+        assert!(range.is_empty() || is_start && stands.contains(&range.end), "{at}: {range:?}");
+    }
+    for &(start, end) in &words[..5] {
+        assert_eq!((doc.before(end, Unit::Word), doc.after(start, Unit::Word)), (start, end + 1));
+        doc.pick(start, Pick::Word, false);
+        assert_eq!(doc.selections()[0].range(), start..end);
     }
 }
 

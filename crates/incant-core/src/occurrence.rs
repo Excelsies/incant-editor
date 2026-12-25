@@ -1,6 +1,6 @@
 //! Selecting the places that hold the same text, one after another.
 
-use crate::document::{Document, Selection, Stretch, is_word};
+use crate::document::{Class, Document, Selection, Stretch, run_after, run_before};
 use crate::search::Literal;
 use std::ops::Range;
 
@@ -115,6 +115,6 @@ impl Document {
 
 /// The word that `at` is in or touches in `text`; empty when there is none.
 fn word_touching(text: &str, at: usize) -> (usize, usize) {
-    let (before, after) = text.split_at(at);
-    (before.trim_end_matches(is_word).len(), text.len() - after.trim_start_matches(is_word).len())
+    let (start, kind) = run_before(text, at);
+    (if kind == Class::Word { start } else { at }, run_after(text, at, Class::Word))
 }

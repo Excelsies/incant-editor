@@ -19,6 +19,11 @@ fn completes(c: char) -> bool {
         | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F | 0x1F3FB..=0x1F3FF | 0xE0020..=0xE007F | 0xE0100..=0xE01EF)
 }
 
+/// Whether `c` belongs to the character that `before` is in.
+pub(crate) fn joins(before: Option<char>, c: char) -> bool {
+    extends(c) || before == Some('\u{200D}')
+}
+
 /// The bytes of the last letter or mark of a character that ends with `end`, when that is typed by itself; nothing when
 /// the character is one sign.
 pub(crate) fn last_typed(end: &str) -> Option<usize> {

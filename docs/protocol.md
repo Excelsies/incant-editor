@@ -116,9 +116,11 @@ tells answers apart by their numbers. An edit of the document ends them with the
 request of the same kind with `a later request took its place`. A `find` that is done within about 10 ms, as most are,
 is answered in its turn.
 
-A position inside a character or a line break counts as the one before it. A reply holds at most 10,000 places. A file
-over 256 MiB does not open, one paste adds at most 64 MiB over all cursors, and so do `format`, `replace all`, `put
-name`, `take`, `change places` and `rewrite`. `follow` and `outline` refuse a file over 32 MiB.
+A position inside a code point or a line break counts as the one before it. One between the code points of a character,
+such as a letter and its accent, is taken as it is; from there, a step leads to the edge of that character. A reply
+holds at most 10,000 places. A file over 256 MiB does not open, one paste adds at most 64 MiB over all cursors, and so
+do `format`, `replace all`, `put name`, `take`, `change places` and `rewrite`. `follow` and `outline` refuse a file over
+32 MiB.
 
 `scan` finds the uses of a name in a file that is not open; its document number means nothing. A use that declares the
 name has the kind of what it declares. To find all uses in a project, a host starts a second engine, so that typing does

@@ -1,7 +1,7 @@
 //! Moving the cursors, picking words and lines, and what copying takes.
 
 use crate::cluster;
-use crate::document::{Document, Selection, Stretch, Unit, class};
+use crate::document::{Document, Selection, Stretch, Unit, run_after, run_before};
 use crate::wrap::Wrap;
 
 /// Moving by characters and words goes no further than this at once.
@@ -183,9 +183,7 @@ impl Document {
 
 /// The word, the blanks or the marks around byte `at`; at a line's end, what stands before it.
 fn word_at(line: &str, at: usize) -> (usize, usize) {
-    let Some(c) = line[at..].chars().next().or_else(|| line[..at].chars().next_back()) else { return (0, 0) };
-    let kind = class(c);
-    let start = line[..at].char_indices().rev().take_while(|(_, c)| class(*c) == kind).last().map_or(at, |(i, _)| i);
-    let end = line[at..].find(|c| class(c) != kind).map_or(line.len(), |i| at + i);
-    (start, end)
+    let next = line[at..].chars().next().map_or(at, |c| at + c.len_utf8());
+    let (start, kind) = run_before(line, next);
+    (start, run_after(line, next, kind))
 }

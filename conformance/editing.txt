@@ -460,6 +460,16 @@ caf|s
 ---
 |นี่
 
+=== a.txt a word goes to the end of its last letter's marks: move 1 1 1 0
+|ที่นี่ ดี
+---
+ที่นี่ |ดี
+
+=== a.txt picking a word takes its last letter's marks: pick 0 1 0
+ที่นี่ x|
+---
+^ที่นี่| x
+
 === a.txt erase the character after each cursor: erase 1 0
 ab|cd
 |e
