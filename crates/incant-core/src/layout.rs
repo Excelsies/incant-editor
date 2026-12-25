@@ -4,6 +4,7 @@
 use crate::document::LineEdit;
 use crate::text::{Lines, Text};
 use crate::wrap::{AHEAD, Count, Wrap};
+use std::borrow::Cow;
 use std::ops::Range;
 
 /// A line of more bytes than this is counted in parts, so that a key in it does not count all of it.
@@ -55,6 +56,15 @@ struct Place {
     row: usize,
 }
 
+/// A row that was looked for.
+#[derive(Clone, Copy, Default)]
+struct Spot {
+    place: Place,
+    // Where the row starts in its line, and which of the line's rows it is.
+    column: usize,
+    own: usize,
+}
+
 /// What edits changed since places were last right.
 #[derive(Clone, Copy)]
 enum Stale {
@@ -85,8 +95,8 @@ pub struct Layout {
     next: usize,
     // Ascending when they come.
     below: Vec<Below>,
-    // Places looked for last, one for each purpose.
-    near: [Place; 2],
+    // What was looked for last for each purpose. The rows of a long line are many, and those near are asked for next.
+    near: [Spot; 2],
     stale: Stale,
 }
 
@@ -264,7 +274,12 @@ impl Layout {
     /// The known place that is nearest by `distance`.
     fn nearest(&self, distance: impl Fn(Place) -> usize) -> Place {
         let ends = [Place::default(), Place { line: self.rows.len(), row: self.total }];
-        self.near.into_iter().chain(ends).min_by_key(|&place| distance(place)).unwrap_or_default()
+        self.near
+            .into_iter()
+            .map(|spot| spot.place)
+            .chain(ends)
+            .min_by_key(|&place| distance(place))
+            .unwrap_or_default()
     }
 
     /// The line that holds `row`, of which there has to be one, with the rows above it.
@@ -470,11 +485,13 @@ impl Layout {
             Stale::No => Stale::Behind(moved(&all, last_old).end - 1, before),
             _ => Stale::All,
         };
-        for place in &mut self.near {
-            if place.line > last_old {
-                place.line = start(place.line);
-            } else if place.line > first_old {
-                *place = Place::default();
+        for spot in &mut self.near {
+            if spot.place.line > last_old {
+                spot.place.line = start(spot.place.line);
+            } else if spot.place.line > first_old {
+                *spot = Spot::default();
+            } else if spot.place.line == first_old {
+                (spot.column, spot.own) = (0, 0);
             }
         }
         for below in &mut self.below {
@@ -602,7 +619,7 @@ impl Layout {
             }
             Stale::Behind(last, before) => {
                 let longer = self.total.wrapping_sub(before);
-                for place in self.near.iter_mut().filter(|place| place.line > last) {
+                for place in self.near.iter_mut().map(|spot| &mut spot.place).filter(|place| place.line > last) {
                     place.row = place.row.wrapping_add(longer);
                 }
                 for row in self.below.iter_mut().filter(|below| below.line > last).filter_map(|b| b.row.as_mut()) {
@@ -624,29 +641,34 @@ impl Layout {
     pub fn row_of_line(&mut self, line: usize, purpose: Purpose) -> usize {
         let line = line.min(self.rows.len() - 1);
         let row = self.above(line, self.nearest(|place| place.line.abs_diff(line)));
-        self.near[purpose as usize] = Place { line, row };
+        self.near[purpose as usize] = Spot { place: Place { line, row }, column: 0, own: 0 };
         if self.is_hidden(line) { row - 1 } else { row }
     }
 
     /// The row that holds the position `at`; of a hidden one the last row above it.
     pub fn row_of(&mut self, text: &Text, at: usize, purpose: Purpose) -> usize {
         let (line, start) = text.line_at(at);
-        let row = self.row_of_line(line, purpose);
         if self.is_hidden(line) {
-            return row;
+            return self.row_of_line(line, purpose);
         }
+        let row = self.above(line, self.nearest(|place| place.line.abs_diff(line)));
         let mut rows = Rows::at_line(self, text, Place { line, row });
+        rows.start_near(|spot| spot.column <= at - start);
         rows.go_to(line, at - start);
-        rows.number()
+        let (number, spot) = (rows.number(), rows.spot());
+        self.near[purpose as usize] = spot;
+        number
     }
 
     /// Reads rows from `row` on, which there has to be, one after another.
     pub fn rows_from<'a>(&'a mut self, text: &'a Text, row: usize, purpose: Purpose) -> Rows<'a> {
-        let place = self.line_at(row, self.nearest(|place| place.row.abs_diff(row)));
-        self.near[purpose as usize] = place;
-        let mut rows = Rows::at_line(self, text, place);
-        rows.go_to_row(row);
-        rows
+        self.near[purpose as usize] = Rows::new(self, text, row).spot();
+        Rows::new(self, text, row)
+    }
+
+    /// The line that holds `row`, which there has to be.
+    pub fn line_of_row(&self, row: usize) -> usize {
+        self.line_at(row, self.nearest(|place| place.row.abs_diff(row))).line
     }
 
     /// Whether none of these lines is shown.
@@ -762,8 +784,9 @@ enum By {
 impl<'a> Rows<'a> {
     /// At a row, which there has to be. It looks for it from the start or the end on.
     pub(crate) fn new(layout: &'a Layout, text: &'a Text, row: usize) -> Self {
-        let mut rows =
-            Self::at_line(layout, text, layout.line_at(row, layout.nearest(|place| place.row.abs_diff(row))));
+        let place = layout.line_at(row, layout.nearest(|place| place.row.abs_diff(row)));
+        let mut rows = Self::at_line(layout, text, place);
+        rows.start_near(|spot| place.row + spot.own <= row);
         rows.go_to_row(row);
         rows
     }
@@ -789,6 +812,21 @@ impl<'a> Rows<'a> {
         };
         new.read_line();
         new
+    }
+
+    /// Goes to the last row in this line that is remembered and that `is_before` what is looked for.
+    fn start_near(&mut self, is_before: impl Fn(&Spot) -> bool) {
+        let here = self.layout.near.iter().filter(|spot| spot.place.line == self.place.line && is_before(spot));
+        let Some(spot) = here.max_by_key(|spot| spot.own).filter(|spot| spot.own > 0) else { return };
+        if !self.is_last && spot.column >= self.from + self.body.len() {
+            self.read_part(By::Column(spot.column));
+        }
+        (self.at, self.row) = (spot.column - self.from, spot.own - self.first_row);
+        self.end = self.layout.wrap.end(&self.body, self.at, self.indent);
+    }
+
+    fn spot(&self) -> Spot {
+        Spot { place: self.place, column: self.column(), own: self.first_row + self.row }
     }
 
     /// Reads the line `lines` is at, which `place` holds.
@@ -938,6 +976,14 @@ impl<'a> Rows<'a> {
 
     pub fn text(&self) -> &str {
         &self.body[self.at..self.end]
+    }
+
+    /// The line's text up to `most` bytes.
+    pub fn line_up_to(&self, most: usize) -> Cow<'_, str> {
+        if self.layout.parts(self.place.line).is_empty() {
+            return Cow::from(&self.body[..self.body.floor_char_boundary(most)]);
+        }
+        Cow::from(self.text.slice(self.start..self.text.clamp(self.start + most)))
     }
 
     /// Where the row's last character starts in its text.

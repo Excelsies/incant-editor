@@ -235,8 +235,9 @@ below it.
 
 `lay out` breaks lines that are wider than the view into rows. While a document is laid out, every reply that otherwise
 holds rows holds laid out rows, those the host did not ask for included. They are the rows asked for last, by number, at
-most 2,000: `lay out` asks for some, `look` for others, and `view` for those from the first row of a line. A width of 0
-ends the layout, whatever the fields after it say, and the lines that `view` set last are what replies hold again.
+most 2,000: `lay out` asks for some, `look` for others, and `view` for those from the first row of a line. A row, a
+position or a line past the end counts as the last. A width of 0 ends the layout, whatever the fields after it say, and
+the lines that `view` set last are what replies hold again.
 
 The layout number is the host's own and not 0. It comes back in every reply, so that a host tells the rows of one layout
 from those of another. The width is what fits beside the line numbers less one cell, which takes a blank past the width
@@ -263,8 +264,9 @@ starts with are no place to end it unless there is nothing else in it.
 
 One blank may stand past the width, and the row ends after it. A row has at most 4,096 bytes. Rows that go on are
 indented like their line, at most half the width. Tab stops count from the row's left edge, its indent included; a tab
-that reaches past the width ends there, and one that starts there takes one cell. In a line over 64 KiB, some rows may
-end earlier after edits, until the text is laid out again.
+that reaches past the width ends there, and one that starts there takes one cell. A tab has the cells that `lay out`
+gave, whatever `configure` says. In a line over 64 KiB, some rows may end earlier after edits, until the text is laid
+out again.
 
 **Cells.** The engine says how wide each character is, and a host draws it that wide, so that both agree on where a row
 ends. A character is what the caret steps over; one of more than 255 bytes comes in several parts. One of 0 cells is

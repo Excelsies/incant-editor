@@ -61,6 +61,8 @@ The changes of a session with a note between the lines, and a merge request side
   and hands over the result; cursors stay at their text.
 - **Tidying:** blanks at line ends and line breaks at the end of a text go, without touching strings.
 - **Project settings** from `.editorconfig` files: the step of an indent and the line break of new lines.
+- **Soft wrap** at any width, by words and with wide characters, also in a file of a single line, with an exact count of
+  the rows for the scrollbar.
 - **Comparing** two versions of a file down to the words, for inline and side-by-side views, and taking single changes
   back or over.
 - **Markdown** as formatted blocks that an application draws natively, without a web view.

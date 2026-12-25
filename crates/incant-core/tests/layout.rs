@@ -98,6 +98,17 @@ fn check(layout: &mut Layout, text: &Text, below: &[usize], every: usize) {
     assert_eq!(layout.rows_below(), expected, "below {below:?}");
 }
 
+/// Looks for a place and a row from the ones that are remembered, and compares them with what a new layout finds.
+fn check_near(layout: &mut Layout, text: &Text, random: &mut Random) {
+    let hidden: Vec<_> = (0..text.line_count()).filter(|&l| layout.is_hidden(l)).map(|l| (l, l)).collect();
+    let mut anew = counted(layout.wrap(), text, &hidden, &[], None);
+    let (at, row) = (text.clamp(random.below(text.len() + 1)), random.below(anew.len()));
+    assert_eq!(layout.line_of_row(row), anew.line_of_row(row), "the line of row {row}");
+    assert_eq!(layout.row_of(text, at, Purpose::Caret), anew.row_of(text, at, Purpose::Caret), "the row of {at}");
+    let start = anew.rows_from(text, row, Purpose::View).position();
+    assert_eq!(layout.rows_from(text, row, Purpose::View).position(), start, "the start of row {row}");
+}
+
 const PIECES: [&str; 14] = [
     "a",
     "word ",
@@ -161,6 +172,9 @@ fn edits_leave_what_a_count_from_the_start_gives() {
         check(&mut layout, doc.text(), &below, 1);
         for step in 0..40 {
             let before: Vec<_> = (0..doc.text().line_count()).filter(|&line| layout.is_hidden(line)).collect();
+            // The rows looked for last are remembered, and edits before them move them.
+            layout.row_of(doc.text(), random.below(doc.text().len() + 1), Purpose::Caret);
+            layout.rows_from(doc.text(), random.below(layout.len()), Purpose::View);
             let edits = edit(&mut random, &mut doc);
             layout.edited(&edits);
             // A count that is not over is picked up where it was, edits between or not.
@@ -170,6 +184,7 @@ fn edits_leave_what_a_count_from_the_start_gives() {
             let moved = |line: usize| edits.iter().fold((line, 0), |place, edit| edit.moved(place)).0;
             below.iter_mut().for_each(|line| *line = moved(*line));
             assert!(layout.advance(doc.text(), usize::MAX));
+            check_near(&mut layout, doc.text(), &mut random);
             check(&mut layout, doc.text(), &below, 1);
             // What no edit touched is hidden as before.
             if edits.iter().all(|edit| edit.removed == 0 && edit.inserted == 0) {
@@ -221,6 +236,25 @@ fn a_line_of_several_parts_follows_edits() {
                 // Parts that end a row early are few.
                 assert!(layout.len().abs_diff(anew.len()) <= 40 + 2 * lines, "{} {}", layout.len(), anew.len());
             }
+        }
+    }
+}
+
+/// The rows that go on hang by the line's blanks, so new blanks change those of every part.
+#[test]
+fn a_long_line_gets_another_indent() {
+    for piece in ["some words in a row, ", "日本語"] {
+        let mut doc = Document::open(piece.repeat(4 * LONG / piece.len()).as_bytes()).unwrap();
+        let wrap = Wrap::new(37, 4).unwrap();
+        let mut layout = counted(wrap, doc.text(), &[], &[], None);
+        let before = layout.len();
+        for (text, erases) in [("        ", false), ("\t", false), ("", true)] {
+            doc.select(&[Selection { anchor: 0, head: if erases { 9 } else { 0 } }]);
+            let edits = doc.insert(text, 0);
+            layout.edited(&edits);
+            assert!(layout.advance(doc.text(), usize::MAX));
+            check(&mut layout, doc.text(), &[], 499);
+            assert_eq!(layout.len() > before + before / 10, !erases);
         }
     }
 }

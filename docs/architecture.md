@@ -23,7 +23,7 @@ second, a cursor move or a save, and are stored as one change per cursor. Histor
 the last step. `save_point` names the state a save writes, and `saved` marks it once written, so edits made during the
 save still count as unsaved.
 
-Edits return `LineEdit`s, which the highlighter follows.
+Edits return `LineEdit`s, which the highlighter and the layout follow.
 
 `motion.rs` moves cursors and picks words and lines, `lines.rs` edits whole lines and keeps the selections on their
 text, `search.rs` finds text, and `occurrence.rs` selects one place after another that holds the same. The step of an
@@ -77,6 +77,23 @@ frames; until a line is reached its tokens are a guess. The engine reads only as
 `scripts.rs` finds the language of a file whose name says nothing by the interpreter in its first 256 bytes. The lexers
 of the languages in a Markdown or HTML file are made when a line first needs them.
 
+## Rows of a set width
+
+A host may ask for lines broken into rows. `cells.rs` says how many cells a character takes, from two tables made of
+Unicode 18.0.0: the characters that take none and those that take two. `examples/cells.rs` compares every character with
+Unicode's files, and a test notices when the tables change. `wrap.rs` finds where a row ends, from nothing but its text
+and its indent. Text of plain bytes, as most is, needs no look at single characters.
+
+`Layout` counts the rows of every line and keeps the count alone, in a byte: 0 is a hidden line, and 255 stands for a
+line in a short list. Where rows end is read again when they are asked for. A line over 64 KiB is counted in parts, each
+of which starts a row, so a key costs one line or one part, however long the line is. The rows above a line are added up
+from the nearest place that is known: the start, the end, or what was looked for last on the screen or for the caret.
+Edits are followed in the turn they are made in. What an edit does to places is in `LineEdit`, which says where in its
+lines it starts and ends.
+
+A layout of plain text takes about 1 ms for 1 MB and 40 ms for 32 MB, and up to ten times that with other characters.
+`examples/layout.rs` measures it. `rows.rs` moves cursors by rows. They ascend, so the rows of many are read once.
+
 ## Formatting
 
 `format/` holds one formatter per language. Each reads the text once where it is stored and asks for blanks to be
@@ -129,9 +146,10 @@ process, which reads one file at a time and never holds up typing.
 ## Memory
 
 An open file takes its own size plus about 1 MiB for the program and 13 bytes per line. Nothing that can be computed
-again on request is kept: an outline is read anew each time, and takes about five times the file while it is read.
-Opening takes twice the file for a moment, as the request holds it too. The blocks of a screen of Markdown take about
-100 KiB while they are read, and those of a whole document two to seven times the file, the reply included.
+again on request is kept: an outline is read anew each time, and takes about five times the file while it is read. A
+layout takes 1 byte more per line, and as much again while the next one is counted. Opening takes twice the file for a
+moment, as the request holds it too. The blocks of a screen of Markdown take about 100 KiB while they are read, and
+those of a whole document two to seven times the file, the reply included.
 
 ## Comparing and marks
 
@@ -158,8 +176,10 @@ order. In changes over 8 MiB, lines are matched without their blanks only.
 
 An outline and what needs one are read in slices of about 500 lines between other requests, after the colors of what is
 on the screen. A search that is not done within 2 million steps, about 10 ms, goes on in slices too, before any outline.
-A `Finding` keeps where it is: the line, the place in it and the ways to match that are open there. Everything else is
-answered at once, `replace` included, as the requests after an edit build on its result.
+A `Finding` keeps where it is: the line, the place in it and the ways to match that are open there. A layout that is not
+counted within about 10 ms goes on in slices as well, after the colors and before the searches; edits made meanwhile
+send it back to the lines they touch. Everything else is answered at once, `replace` included, as the requests after an
+edit build on its result.
 
 ## Markdown
 
@@ -187,7 +207,8 @@ always kept, replacing a large file by an unrelated one keeps both until the nex
 `conformance/` holds the expected colors, declarations, Markdown blocks and results of edits as text, apart from the
 tests that read them. The tests of `incant-engine` talk to the program named by `INCANT_ENGINE` when it is set. Together
 they are what another implementation of the engine has to pass. `frames.txt` holds whole frames, byte by byte with what
-each means, for the tests of hosts as well.
+each means, for the tests of hosts as well; `answers.txt` holds those of a host that lays nothing out. `layout.txt` shows
+where rows end.
 
 ## Limits
 
@@ -220,8 +241,14 @@ each means, for the tests of hosts as well.
 - `tidy` on a large file that was just opened and `take` of many thousand lines in a document with many marks hold up
   other requests in proportion to their size.
 - Outline steps are short except on one very long line: its tokens are read at once, about 15 ms for 1 MB.
-- Up and down keep the column in characters, so a tab or a wide character counts as one.
-- Rows are cut at 20,000 bytes, so the rest of a longer line is not shown.
+- Without a layout, up and down keep the column in characters, so a tab or a wide character counts as one, and rows are
+  cut at 20,000 bytes, so the rest of a longer line is not shown. With one, only the colors end there.
+- A text over 32 MiB is not laid out. Rows end after blanks and beside wide characters, not after hyphens or slashes, and
+  not by the rules of Thai or other languages without blanks. The rows of a list's item hang by its blanks only.
+- The caret has no place at the right end of a row that goes on; it is shown at the start of the next.
+- A character's cells are those of Unicode. Those whose width it calls ambiguous take one, and a font may draw others
+  wider or narrower; the host draws each in its cells.
+- An edit that touches most of a large laid out text counts it again in its own turn, about as long as a layout takes.
 - HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text.
 - Emphasis, links and code in Markdown are found within one line, and blocks made by indentation are read as text.
 - The rendered view of Markdown differs from CommonMark and GitHub in these ways: footnotes, alerts, math and emoji

@@ -200,7 +200,7 @@ e6 9c ac e8 aa 9e 20                            `本語 `
 0a 00 00 00                                     row count
 
 === reply: laid out rows, as many as there are
-f3 00 00 00                                     bytes that follow
+fc 00 00 00                                     bytes that follow
 04 00 00 00                                     number of the request
 11                                              kind: laid out rows
 01 00 00 00                                     document
@@ -257,9 +257,12 @@ e6 9c ac e8 aa 9e 20                            `本語 `
 0c 00 00 00                                     text, its length in bytes
 65 6e 64 20 f0 9f 91 8d f0 9f 8f bd             `end 👍🏽`
 01                                              colors are known
-01 00 00 00                                     tokens
+02 00 00 00                                     tokens
 00 00 00 00                                     start
 03 00 00 00                                     end
+08                                              kind: name
+04 00 00 00                                     start
+0c 00 00 00                                     end
 08                                              kind: name
 05 00 00 00                                     characters
 01                                              bytes of `e`
@@ -289,7 +292,7 @@ e6 9c ac e8 aa 9e 20                            `本語 `
 1b 00 00 00                                     head
 
 === reply: laid out rows; the caret is above them
-f3 00 00 00                                     bytes that follow
+fc 00 00 00                                     bytes that follow
 05 00 00 00                                     number of the request
 11                                              kind: laid out rows
 01 00 00 00                                     document
@@ -346,9 +349,12 @@ e6 9c ac e8 aa 9e 20                            `本語 `
 0c 00 00 00                                     text, its length in bytes
 65 6e 64 20 f0 9f 91 8d f0 9f 8f bd             `end 👍🏽`
 01                                              colors are known
-01 00 00 00                                     tokens
+02 00 00 00                                     tokens
 00 00 00 00                                     start
 03 00 00 00                                     end
+08                                              kind: name
+04 00 00 00                                     start
+0c 00 00 00                                     end
 08                                              kind: name
 05 00 00 00                                     characters
 01                                              bytes of `e`
@@ -377,7 +383,7 @@ e6 9c ac e8 aa 9e 20                            `本語 `
 79 7a                                           `yz`
 
 === reply: laid out rows; a word went to the next row
-fb 00 00 00                                     bytes that follow
+04 01 00 00                                     bytes that follow
 06 00 00 00                                     number of the request
 11                                              kind: laid out rows
 01 00 00 00                                     document
@@ -438,9 +444,12 @@ fb 00 00 00                                     bytes that follow
 0c 00 00 00                                     text, its length in bytes
 65 6e 64 20 f0 9f 91 8d f0 9f 8f bd             `end 👍🏽`
 01                                              colors are known
-01 00 00 00                                     tokens
+02 00 00 00                                     tokens
 00 00 00 00                                     start
 03 00 00 00                                     end
+08                                              kind: name
+04 00 00 00                                     start
+0c 00 00 00                                     end
 08                                              kind: name
 05 00 00 00                                     characters
 01                                              bytes of `e`

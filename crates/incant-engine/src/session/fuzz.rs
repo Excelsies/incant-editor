@@ -4,9 +4,12 @@
 //! INCANT_FUZZ_SEED starts it elsewhere. A round that fails tells its own seed, which as INCANT_FUZZ_SEED repeats that
 //! round first. The texts are cut from the files of this repository, so that holds for the same commit only.
 
+mod laid_out;
+
 use super::*;
 use incant_core::document::HISTORY_BYTES;
 use incant_core::syntax::{Language, Token, for_file};
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Read, Seek};
 use std::path::Path;
@@ -70,10 +73,10 @@ const KEYS: &[&str] = &["(", ")", "[", "]", "{", "}", "\"", "'", "`", "\n", "a",
 const ASKED: &[u8] = &[
     3, 4, 4, 5, 5, 6, 7, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 22, 23, 24, 25, 26, 27, 27,
     27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 41, 41, 42,
-    43, 43, 39, 39, 40, 40, 44, 44, 45,
+    43, 43, 39, 39, 40, 40, 44, 44, 45, 46, 46, 46, 47, 47,
 ];
 /// Those that change nothing. Some are sent before others are done, so that they wait or go by guessed colors.
-const READING: &[u8] = &[3, 3, 10, 10, 11, 11, 12, 12, 17, 18, 18, 18, 24, 25, 26, 32, 33, 34, 35, 39, 39];
+const READING: &[u8] = &[3, 3, 10, 10, 11, 11, 12, 12, 17, 18, 18, 18, 24, 25, 26, 32, 33, 34, 35, 39, 39, 47];
 
 struct Random(u64);
 
@@ -293,6 +296,8 @@ struct Round {
     /// Those that have no answer yet.
     waiting: Vec<usize>,
     clock: Clock,
+    /// The operations that were done while the document was laid out.
+    laid_out: BTreeSet<u8>,
 }
 
 impl Round {
@@ -325,6 +330,7 @@ impl Round {
             requests: 0,
             waiting,
             clock: Clock::start(),
+            laid_out: BTreeSet::new(),
         }
     }
 
@@ -356,6 +362,9 @@ impl Round {
             let format = i == 0 && has_formatter(for_file(&self.name).name);
             let operation = if format { 22 } else { *self.random.of(ASKED) };
             self.own = usize::from(!format && self.random.one_in(4));
+            if format && self.random.one_in(2) {
+                self.step(46, sources)?;
+            }
             if first.len() > LARGE || self.random.one_in(4) {
                 self.ask_and_go_on(sources)?;
             }
@@ -411,7 +420,9 @@ impl Round {
         loop {
             let (more, busy) = self.timed(Session::read_on)?;
             frames.extend(more);
-            if !busy {
+            // An answer to the next request may come before all is read, or a layout counted.
+            let answered = |&request: &usize| frames.iter().any(|frame| frame.request() == request);
+            if !busy || self.waiting.iter().all(answered) && self.random.one_in(4) {
                 break;
             }
             reads += 1;
@@ -439,7 +450,7 @@ impl Round {
                 return Err("the engine failed; the message above says where".to_owned());
             }
             // Rows may come again on their own.
-            if request == 0 && kind == 2 {
+            if request == 0 && matches!(kind, 2 | 17) {
                 continue;
             }
             let Some(at) = self.waiting.iter().position(|&waits| waits == request) else {
@@ -474,12 +485,22 @@ impl Round {
             self.ask(13, own, &[])?;
         }
         let state = |round: &Self| (round.text(), round.document().selections().to_vec());
-        let (before, marks) = (state(self), self.document().marks().to_vec());
+        let (before, marks, view) = (state(self), self.document().marks().to_vec(), self.view());
+        let counted = self.session.documents[&own].is_counting();
         let reply = self.ask(operation, own, &fields)?;
         let after = state(self);
         self.edited[self.own].history += if before.0 == after.0 { 0 } else { (before.0.len() + after.0.len()) * 64 };
         if reply.kind == 0 && (after != before || self.document().marks() != marks) {
             return Err("a request that was refused changed something".to_owned());
+        }
+        // A layout that was still counted may have taken its place.
+        let counts = self.session.documents[&own].is_counting();
+        // The tab of `configure` is for typing: the cells of one in a layout are those the host asked for.
+        if (reply.kind == 0 || operation == 45) && !counted && !counts && self.view() != view {
+            return Err("a request that was refused, or only sets how to type, changed the rows".to_owned());
+        }
+        if view.is_some() && reply.kind != 0 {
+            self.laid_out.insert(operation);
         }
         if ends_early && reply.kind != 0 {
             return Err("a request that ends early was answered".to_owned());
@@ -552,6 +573,9 @@ impl Round {
 
     /// What a request of this kind takes, with places and numbers a little past the end now and then.
     fn fields(&mut self, operation: u8, sources: &Sources) -> Vec<u8> {
+        if matches!(operation, 46 | 47) {
+            return self.laid_out_fields(operation);
+        }
         let current = self.text();
         let past = current.len() + 3;
         // One to compare with or to take lines from.
@@ -757,17 +781,21 @@ impl Round {
 
     /// What must hold at any time; with `colors` also that those kept up to date are those of the text read anew.
     fn check(&mut self, colors: bool) -> Result<(), String> {
+        let current = self.own;
         for own in 0..2 {
-            self.check_document(own, colors)?;
+            self.own = own;
+            self.check_laid_out(colors)?;
+            self.check_document(colors)?;
         }
+        self.own = current;
         if colors {
             self.since.clear();
         }
         Ok(())
     }
 
-    fn check_document(&mut self, own: usize, colors: bool) -> Result<(), String> {
-        let open = self.session.documents.get_mut(&EDITED[own]).unwrap();
+    fn check_document(&mut self, colors: bool) -> Result<(), String> {
+        let open = self.session.documents.get_mut(&EDITED[self.own]).unwrap();
         let (doc, content) = (&open.doc, open.doc.text());
         let whole = content.to_string();
         if whole.len() != content.len() || whole.matches('\n').count() + 1 != content.line_count() {
@@ -810,7 +838,7 @@ impl Round {
                 last = end;
             }
         }
-        self.edited[own].good = (whole, doc.selections().to_vec());
+        self.edited[self.own].good = (whole, doc.selections().to_vec());
         Ok(())
     }
 
@@ -858,7 +886,7 @@ fn random_requests_leave_every_document_in_order() {
     let (first, time) = (setting("INCANT_FUZZ_SEED").unwrap_or(SEED), setting("INCANT_FUZZ_SECONDS"));
     println!("INCANT_FUZZ_SEED={first}");
     let (sources, started) = (Sources::read(), Instant::now());
-    let (mut rounds, mut requests) = (0, 0);
+    let (mut rounds, mut requests, mut laid_out) = (0, 0, BTreeSet::new());
     while time.map_or(rounds < ROUNDS, |seconds| started.elapsed() < Duration::from_secs(seconds)) {
         let seed = first.wrapping_add(rounds);
         let mut round = Round::new(seed, &sources);
@@ -869,6 +897,13 @@ fn random_requests_leave_every_document_in_order() {
         }
         rounds += 1;
         requests += round.requests;
+        laid_out.append(&mut round.laid_out);
+    }
+    if time.is_none() {
+        // Blocks are those of Markdown, of which there is little here, and have nothing to do with rows.
+        laid_out.insert(24);
+        let missing: Vec<_> = ASKED.iter().filter(|&operation| !laid_out.contains(operation)).collect();
+        assert!(missing.is_empty(), "never done while a document is laid out: {missing:?}");
     }
     println!("{rounds} rounds, {requests} requests, {:.1} s", started.elapsed().as_secs_f64());
 }

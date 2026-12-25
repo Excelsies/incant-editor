@@ -33,13 +33,24 @@ enum Side {
     Other,
 }
 
+/// Whether `c` is a letter of Chinese, Japanese or Korean, which is neither an opening nor a closing mark.
+fn is_wide_letter(c: char) -> bool {
+    ('\u{3041}'..'\u{D7FF}').contains(&c)
+}
+
 fn is_closing(c: char) -> bool {
+    if is_wide_letter(c) {
+        return false;
+    }
     matches!(c, ')' | ',' | '.' | ':' | ';' | '!' | '?' | ']' | '}' | '"' | '\'' | '’' | '”' | '»' | '›')
         || matches!(c, '、' | '。' | '〉' | '》' | '」' | '』' | '】' | '〕' | '〗' | '〙' | '〛' | '〞' | '〟')
         || matches!(c, '！' | '）' | '，' | '．' | '：' | '；' | '？' | '］' | '｝' | '｠' | '｡' | '｣' | '､')
 }
 
 fn is_opening(c: char) -> bool {
+    if is_wide_letter(c) {
+        return false;
+    }
     matches!(c, '(' | '[' | '{' | '"' | '\'' | '‘' | '“' | '«' | '‹')
         || matches!(
             c,
@@ -72,6 +83,11 @@ impl Wrap {
         ((10..=1000).contains(&width) && (1..=16).contains(&tab)).then_some(Self { width, tab })
     }
 
+    /// The cells of a row.
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
     /// The indent of the rows that go on in a line that starts with `line`, of which half the width is enough.
     pub fn indent(&self, line: &str) -> usize {
         let (half, mut column) = (self.width / 2, 0);
@@ -86,7 +102,9 @@ impl Wrap {
 
     /// The cells of a tab at `column`.
     fn tab(&self, column: usize) -> usize {
-        (self.tab - column % self.tab).min(self.width.saturating_sub(column)).max(1)
+        // Dividing numbers of 32 bits is much faster on many processors.
+        let past = column as u32 % self.tab as u32;
+        (self.tab - past as usize).min(self.width.saturating_sub(column)).max(1)
     }
 
     /// The end of the character at `at` of `text`, which stands at `column`, and its cells.

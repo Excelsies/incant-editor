@@ -15,6 +15,7 @@ pub fn next(line: &str, at: usize) -> (usize, usize) {
     let quick = match line.as_bytes()[at..] {
         [..0x80, ref rest @ ..] => Some((1, 1, rest)),
         [0xC2..=0xCB, _, ref rest @ ..] => Some((2, 1, rest)),
+        [0xCC, _, ref rest @ ..] | [0xCD, 0x80..=0xAF, ref rest @ ..] => Some((2, 0, rest)),
         [0xE2, 0x80, 0x90..=0xA7, ref rest @ ..] => Some((3, 1, rest)),
         // U+3000 to U+9FFF.
         [a @ 0xE3..=0xE9, b, c, ref rest @ ..] => {
@@ -23,10 +24,16 @@ pub fn next(line: &str, at: usize) -> (usize, usize) {
         }
         _ => None,
     };
-    if let Some((bytes, cells, rest)) = quick
-        && !may_join(rest)
-    {
-        return (at + bytes, cells);
+    if let Some((mut bytes, cells, mut rest)) = quick {
+        // The marks for letters of Latin, Greek and Cyrillic.
+        while let [0xCC, _, more @ ..] | [0xCD, 0x80..=0xAF, more @ ..] = rest
+            && bytes + 2 <= MAX_BYTES
+        {
+            (bytes, rest) = (bytes + 2, more);
+        }
+        if bytes + 2 > MAX_BYTES || !may_join(rest) {
+            return (at + bytes, cells);
+        }
     }
     let near = &line[..line.floor_char_boundary(at + MAX_BYTES)];
     let end = cluster::next(near, at);
@@ -40,8 +47,6 @@ fn may_join(rest: &[u8]) -> bool {
         [] | [..0xCC, ..] => false,
         // Dashes, quotation marks and dots.
         [0xE2, 0x80, 0x90..=0xA7, ..] => false,
-        // Tone marks, and the voice marks of kana.
-        [0xE3, 0x80, 0xAA..=0xAF, ..] | [0xE3, 0x82, 0x99 | 0x9A, ..] => true,
         [0xE3..=0xE9, ..] => false,
         _ => true,
     }
@@ -74,6 +79,7 @@ pub fn of(c: char) -> usize {
     match c {
         // Most text is in these.
         ..0x300 | 0x370..0x483 => 1,
+        0x300..0x370 => 0,
         0x3041..0x3097 | 0x309B..0x3100 | 0x4E00..0xA000 | 0xAC00..0xD7A4 => 2,
         _ if is_in(&NONE, c) => 0,
         _ if is_in(&WIDE, c) => 2,

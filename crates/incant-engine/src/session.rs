@@ -2,6 +2,7 @@
 
 #[cfg(test)]
 mod fuzz;
+mod laid_out;
 
 use crate::blocks::blocks;
 use crate::wire::{Fields, Frame};
@@ -20,15 +21,16 @@ use incant_core::replace::{ReplaceError, Search};
 use incant_core::search::Finding;
 use incant_core::syntax::{Highlighter, Kind, for_content, languages};
 use incant_core::text::Text;
+use laid_out::LaidOut;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 /// Every operation there is.
-const OPERATIONS: [u8; 44] = [
+const OPERATIONS: [u8; 46] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32,
-    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45,
+    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
 ];
 const MAX_ROW: usize = 20_000;
 const MAX_ROWS: usize = 2_000;
@@ -65,6 +67,8 @@ struct Open {
     count: usize,
     // The rows last sent held guessed colors.
     guessed: bool,
+    // Most documents have no layout.
+    laid_out: Option<Box<LaidOut>>,
     saves: Vec<StateId>,
     // Requests that are answered once enough was read, the first one first.
     jobs: Vec<Job>,
@@ -291,7 +295,10 @@ impl Session {
         }
         match operation {
             2 => return Ok(Frame::new(request, 5)),
-            3 => (open.first, open.count) = (fields.number()?, fields.number()?.min(MAX_ROWS)),
+            3 => {
+                (open.first, open.count) = (fields.number()?, fields.number()?.min(MAX_ROWS));
+                open.view_laid_out();
+            }
             4 => {
                 let count = fields.number()?;
                 let mut selections = Vec::new();
@@ -354,7 +361,7 @@ impl Session {
                 if direction > 1 {
                     return Err("no such direction".to_owned());
                 }
-                open.doc.move_heads(direction == 1, unit, count, extend);
+                open.move_heads(direction == 1, unit, count, extend);
             }
             16 => {
                 let (at, unit, add) = (fields.number()?, fields.byte()?, fields.byte()? != 0);
@@ -538,6 +545,8 @@ impl Session {
                 open.doc.configure(style);
                 return Ok(style_frame(request, style));
             }
+            46 => open.lay_out(fields)?,
+            47 => open.look(fields)?,
             // Tests see what a failure does.
             255 if std::env::var_os("INCANT_FAULT").is_some() => panic!("asked to fail"),
             _ => return Err("no such operation".to_owned()),
@@ -560,6 +569,7 @@ impl Session {
             first: 0,
             count: 0,
             guessed: false,
+            laid_out: None,
             saves: Vec::new(),
             jobs: Vec::new(),
             dropped: Vec::new(),
@@ -569,7 +579,8 @@ impl Session {
         Ok(frame)
     }
 
-    /// Reads on in one document: first where the rows on screen have guessed colors, then for the requests that wait.
+    /// Reads on in one document: first where the rows on screen have guessed colors, then to count a new layout, then
+    /// for the requests that wait.
     /// Gives what can be sent now, and whether there is more to read.
     pub fn read_on(&mut self) -> (Vec<Frame>, bool) {
         let guessed = |o: &Open| !o.broken && o.guessed;
@@ -579,9 +590,17 @@ impl Session {
                 open.fail();
                 return (open.dropped.drain(..).map(|(request, why)| error(request, why)).collect(), true);
             }
-            let last = (open.first + open.count).min(open.doc.text().line_count());
-            let known = open.highlighter.is_known(last.saturating_sub(1));
+            let last = open.last_shown_line();
+            let known = open.highlighter.is_known(last);
             return (known.then(|| open.rows(0, number)).into_iter().collect(), true);
+        }
+        if let Some((&number, open)) = self.documents.iter_mut().find(|(_, o)| o.is_counting()) {
+            let counted = catch_unwind(AssertUnwindSafe(|| open.count_part().then(|| open.rows(0, number))));
+            let replies = counted.map(|rows| rows.into_iter().collect()).unwrap_or_else(|_| {
+                open.fail();
+                open.dropped.drain(..).map(|(request, why)| error(request, why)).collect()
+            });
+            return (replies, true);
         }
         // Someone waits for a search, which is mostly shorter than what the others need.
         let seeks = |o: &Open| o.jobs.iter().any(|job| matches!(job.want, Want::Find(_)));
@@ -668,6 +687,18 @@ fn hello(request: usize) -> Frame {
         frame.byte(u8::from(has_formatter(language.name)) | u8::from(has_comments) << 1);
     }
     frame
+}
+
+/// Writes what every reply with rows starts with.
+fn write_state(frame: &mut Frame, doc: &Document, number: usize) {
+    frame.number(number);
+    frame.number(doc.text().line_count());
+    frame.byte(u8::from(doc.is_modified()));
+    frame.number(doc.selections().len());
+    for s in doc.selections() {
+        frame.number(s.anchor);
+        frame.number(s.head);
+    }
 }
 
 fn write_marks<'a>(frame: &mut Frame, marks: impl Iterator<Item = &'a Mark>) {
@@ -775,10 +806,20 @@ impl Open {
             return;
         }
         self.highlighter.edited(&edits);
+        self.lay_out_edits(&edits);
         self.drop_jobs(CHANGED);
     }
 
+    /// The line of the last row that replies hold.
+    fn last_shown_line(&self) -> usize {
+        let end = (self.first + self.count).min(self.doc.text().line_count());
+        self.last_laid_out_line().unwrap_or(end.saturating_sub(1))
+    }
+
     fn rows(&mut self, request: usize, number: usize) -> Frame {
+        if let Some(rows) = self.laid_out_rows(request, number) {
+            return rows;
+        }
         let text = self.doc.text();
         let end = (self.first + self.count).min(text.line_count());
         if end > 0 && !self.highlighter.is_known(end - 1) {
@@ -786,14 +827,7 @@ impl Open {
             self.highlighter.advance(text, SLICE);
         }
         let mut frame = Frame::new(request, 2);
-        frame.number(number);
-        frame.number(text.line_count());
-        frame.byte(u8::from(self.doc.is_modified()));
-        frame.number(self.doc.selections().len());
-        for s in self.doc.selections() {
-            frame.number(s.anchor);
-            frame.number(s.head);
-        }
+        write_state(&mut frame, &self.doc, number);
         let caret = self.doc.caret();
         let line = text.line_of(caret);
         frame.number(line);
@@ -874,6 +908,7 @@ impl Open {
 
     fn fail(&mut self) {
         self.broken = true;
+        self.laid_out = None;
         self.drop_jobs(BROKEN);
     }
 

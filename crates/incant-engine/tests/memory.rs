@@ -47,7 +47,7 @@ impl Engine {
         self.ask(3, document, &[0u32.to_le_bytes(), 60u32.to_le_bytes()].concat());
     }
 
-    /// KiB in use: at the moment (`VmRSS`), or the most so far (`VmHWM`).
+    /// KiB in use: at the moment (`VmRSS`), of it all but the program itself (`RssAnon`), or the most so far (`VmHWM`).
     fn memory(&self, which: &str) -> usize {
         let status = std::fs::read_to_string(format!("/proc/{}/status", self.0.id())).unwrap();
         let line = status.lines().find(|l| l.starts_with(which)).unwrap();
@@ -258,4 +258,34 @@ fn a_document_at_its_largest_does_not_grow() {
     refused(8, &[], "");
     refused(8, &[], "");
     refused(44, &[2], "");
+}
+
+/// A layout is a byte for each line, or one that is counted next to the one that is shown two.
+#[test]
+fn a_layout_takes_a_byte_for_each_line() {
+    let mut engine = Engine::start();
+    let lines = 3_000_000;
+    engine.open(1, "a.txt", "a line\n".repeat(lines).as_bytes());
+    let lay_out = |number: u32, width: u32| {
+        [number, width, 4, 0, 0, 60, 0, 0].iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<_>>()
+    };
+    // What the first replies need stays with the process.
+    engine.ask(46, 1, &lay_out(1, 0));
+    let before = engine.memory("RssAnon");
+    let laid_out = |engine: &mut Engine, number: u32, width: u32| {
+        engine.ask(46, 1, &lay_out(number, width));
+        // The next request that waits for all reading is answered after the layout is counted.
+        engine.ask(18, 1, &[&string(b"nothing")[..], &[0]].concat());
+        engine.ask(47, 1, &[&[0][..], &[0; 8], &60u32.to_le_bytes()].concat());
+    };
+    laid_out(&mut engine, 1, 20);
+    let after = engine.memory("RssAnon");
+    println!("{before} KiB, laid out {after} KiB");
+    assert!(after < before + lines / 1024 + 512, "{before} KiB before the layout, {after} after");
+    (2..9).for_each(|number| laid_out(&mut engine, number, 20 + number));
+    let again = engine.memory("RssAnon");
+    assert!(again < after + 200, "{after} KiB with one layout, {again} after others");
+    engine.ask(46, 1, &lay_out(1, 0));
+    let ended = engine.memory("RssAnon");
+    assert!(ended < before + 200, "{before} KiB before layouts, {ended} after");
 }

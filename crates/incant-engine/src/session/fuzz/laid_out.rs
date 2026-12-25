@@ -1,0 +1,339 @@
+//! What must hold while a document is laid out, and after.
+
+use super::*;
+use crate::session::laid_out::Shown;
+use incant_core::layout::{Layout, Purpose};
+
+/// A row as the layout has it.
+struct Row {
+    line: usize,
+    start: usize,
+    text: String,
+    indent: usize,
+    goes_on: bool,
+}
+
+/// Rows of a reply, of either kind: line, text, whether colors are known, and the kind of each byte's token.
+struct Colored {
+    line: usize,
+    text: String,
+    known: bool,
+    kinds: Vec<u8>,
+}
+
+/// Any number of a request.
+const REQUEST: usize = 7;
+/// No token.
+const PLAIN: u8 = 255;
+
+fn body(frame: Frame) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    frame.send(&mut bytes).unwrap();
+    bytes.split_off(9)
+}
+
+fn read_colors(fields: &mut Fields, text: &str) -> Result<Vec<u8>, String> {
+    let mut kinds = vec![PLAIN; text.len()];
+    for _ in 0..fields.number()? {
+        let (start, end) = (fields.number()?, fields.number()?);
+        let kind = fields.byte()?;
+        if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            return Err(format!("a token from {start} to {end} in {text:?}"));
+        }
+        kinds[start..end].fill(kind);
+    }
+    Ok(kinds)
+}
+
+/// Layer, start, end and id of each mark.
+fn read_marks(fields: &mut Fields) -> Result<Vec<[usize; 4]>, String> {
+    let mark = |fields: &mut Fields| {
+        let mark = [fields.number()?, fields.number()?, fields.number()?, fields.number()?];
+        fields.byte().map(|_| mark)
+    };
+    (0..fields.number()?).map(|_| mark(fields)).collect()
+}
+
+impl Round {
+    fn laid_out(&mut self) -> Option<(&Document, &mut Shown)> {
+        let open = self.session.documents.get_mut(&EDITED[self.own])?;
+        Some((&open.doc, open.laid_out.as_mut()?.shown.as_mut()?))
+    }
+
+    /// The rows that are shown and those a request may not change when it is refused.
+    pub(super) fn view(&mut self) -> Option<(usize, usize, usize)> {
+        self.laid_out().map(|(_, shown)| (shown.layout.len(), shown.first, shown.count))
+    }
+
+    fn rows(&mut self) -> Vec<Row> {
+        let Some((doc, shown)) = self.laid_out() else { return Vec::new() };
+        let mut rows = shown.layout.rows_from(doc.text(), 0, Purpose::View);
+        let mut all = Vec::new();
+        loop {
+            let (line, start, text) = (rows.line(), rows.position(), rows.text().to_owned());
+            all.push(Row { line, start, text, indent: rows.indent(), goes_on: rows.goes_on() });
+            if !rows.go_on() {
+                return all;
+            }
+        }
+    }
+
+    /// With `colors` also that a reply holds what `read` gives, and where moves by rows go.
+    pub(super) fn check_laid_out(&mut self, colors: bool) -> Result<(), String> {
+        let rows = self.rows();
+        let Some((doc, shown)) = self.laid_out() else { return Ok(()) };
+        let (text, layout) = (doc.text(), &mut shown.layout);
+        let (wrap, lines) = (layout.wrap(), text.line_count());
+        let hidden: Vec<_> = (0..lines).filter(|&line| layout.is_hidden(line)).map(|line| (line, line)).collect();
+        let mut anew = Layout::new(wrap, lines, &hidden, &[], None);
+        anew.advance(text, usize::MAX);
+        let counts = |layout: &Layout| (0..lines).map(|line| layout.rows_of(line)).collect::<Vec<_>>();
+        if counts(layout) != counts(&anew) || layout.len() != anew.len() || rows.len() != layout.len() {
+            return Err(format!("{:?} rows and not {:?}, {} in all", counts(layout), counts(&anew), layout.len()));
+        }
+        if layout.rows_below().iter().any(|&row| row == 0 || row > rows.len()) {
+            return Err(format!("rows below lines at {:?} of {}", layout.rows_below(), rows.len()));
+        }
+        // Rows joined are the lines that are shown, in order.
+        let mut joined = vec![String::new(); lines];
+        for (number, row) in rows.iter().enumerate() {
+            let wrong = |what: &str| Err(format!("row {number} {what}: {:?} at {}", row.text, row.start));
+            if layout.is_hidden(row.line) {
+                return wrong("is of a hidden line");
+            }
+            if row.start != text.line_start(row.line) + joined[row.line].len() || text.clamp(row.start) != row.start {
+                return wrong("starts elsewhere");
+            }
+            joined[row.line].push_str(&row.text);
+            let characters: Vec<_> = wrap.characters(&row.text, row.indent).collect();
+            let cells = characters.last().map_or(row.indent, |(_, before, cells)| before + cells);
+            let blank = row.text.ends_with([' ', '\t']);
+            if cells > wrap.width() + usize::from(blank) {
+                return wrong("is too wide");
+            }
+            // What follows a blank or fills the row is a word that had no room.
+            let letters = |c: &char| c.is_ascii_alphanumeric();
+            if row.goes_on {
+                let next = &rows[number + 1];
+                let word = next.text.chars().take_while(letters).count();
+                // Joined letters are one character of two cells, and a row may end beside those.
+                let narrow = characters.last().is_some_and(|(.., cells)| *cells == 1);
+                let split =
+                    narrow && row.text.ends_with(|c| letters(&c)) && !row.text.trim_start().contains([' ', '\t']);
+                let fits = cells + if split { word.min(1) } else { word } <= wrap.width();
+                // A blank with a mark on it does not end a word.
+                let rest = &next.text.as_bytes()[word..];
+                let whole = rest.first().is_none_or(|b| b" \t".contains(b)) && rest.get(1).is_none_or(u8::is_ascii);
+                if word > 0 && whole && (blank || split) && fits {
+                    return wrong(&format!("has room for {:?} in {} cells", next.text, wrap.width()));
+                }
+            }
+            let last = characters.last().map_or(0, |(range, ..)| range.start);
+            for at in [row.start, row.start + last] {
+                if layout.row_of(text, at, Purpose::Caret) != number {
+                    return wrong(&format!("does not hold its place {at}"));
+                }
+            }
+            if layout.rows_from(text, number, Purpose::View).position() != row.start {
+                return wrong("is not found by its number");
+            }
+        }
+        for (line, joined) in joined.iter().enumerate() {
+            if !layout.is_hidden(line) && *joined != text.line(line) {
+                return Err(format!("the rows of line {line} are {joined:?}"));
+            }
+        }
+        if !colors {
+            return Ok(());
+        }
+        self.compare_with_read(&rows)?;
+        if self.random.one_in(3) { self.check_moves(&rows) } else { Ok(()) }
+    }
+
+    /// A reply with all rows holds the text and the colors that `read` gives for the lines.
+    fn compare_with_read(&mut self, rows: &[Row]) -> Result<(), String> {
+        let open = self.session.documents.get_mut(&EDITED[self.own]).unwrap();
+        let lines = open.doc.text().line_count();
+        if lines > MAX_ROWS {
+            return Ok(());
+        }
+        let read = body(open.read(REQUEST, &[(0, lines)])?);
+        let mut fields = Fields(&read);
+        (0..4).try_for_each(|_| fields.number().map(drop))?;
+        let mut whole = Vec::new();
+        for line in 0..lines {
+            fields.number()?;
+            let text = fields.text()?.to_owned();
+            let bits = fields.byte()?;
+            whole.push(Colored { line, known: bits & 1 != 0, kinds: read_colors(&mut fields, &text)?, text });
+        }
+        let guessed = open.guessed;
+        let shown = open.laid_out.as_mut().unwrap().shown.as_mut().unwrap();
+        let view = (shown.first, shown.count);
+        (shown.first, shown.count) = (0, usize::MAX);
+        let reply = body(open.laid_out_rows(REQUEST, EDITED[self.own]).unwrap());
+        let shown = open.laid_out.as_mut().unwrap().shown.as_mut().unwrap();
+        (shown.first, shown.count) = view;
+        open.guessed = guessed;
+        let mut fields = Fields(&reply);
+        (0..2).try_for_each(|_| fields.number().map(drop))?;
+        fields.byte()?;
+        for _ in 0..fields.number()? {
+            (0..2).try_for_each(|_| fields.number().map(drop))?;
+        }
+        (0..6).try_for_each(|_| fields.number().map(drop))?;
+        for _ in 0..fields.number()? {
+            fields.number()?;
+        }
+        if (fields.number()?, fields.number()?) != (0, rows.len()) {
+            return Err("a reply does not hold all rows".to_owned());
+        }
+        let mut column = 0;
+        for row in rows {
+            let (line, start, indent) = (fields.number()?, fields.number()?, fields.number()?);
+            let text = fields.text()?.to_owned();
+            let bits = fields.byte()?;
+            let colors = Colored { line, known: bits & 1 != 0, kinds: read_colors(&mut fields, &text)?, text };
+            column = if bits & 4 != 0 { column } else { 0 };
+            let end = column + colors.text.len();
+            let line = &whole[line];
+            let there = |at: usize| at.min(line.text.len());
+            let same = colors.text[..there(end) - there(column)] == line.text[there(column)..there(end)]
+                && colors.kinds[..there(end) - there(column)] == line.kinds[there(column)..there(end)]
+                && (colors.known, colors.line) == (line.known, line.line);
+            if !same
+                || (start, indent, bits & 2 != 0) != (row.start, row.indent, row.goes_on)
+                || colors.text != row.text
+            {
+                return Err(format!("a reply holds {:?} at {start} and not {:?}", colors.text, row.text));
+            }
+            column = end;
+            let characters = (0..fields.number()?).map(|_| Ok((fields.byte()? as usize, fields.byte()? as usize)));
+            let characters = characters.collect::<Result<Vec<_>, String>>()?;
+            if !characters.is_empty() && characters.iter().map(|c| c.0).sum::<usize>() != row.text.len()
+                || characters.is_empty() && !row.text.bytes().all(|b| b.is_ascii())
+            {
+                return Err(format!("the characters of {:?} are {characters:?}", row.text));
+            }
+        }
+        // The end of a row that goes on is in the next one.
+        let touches = |mark: &[usize; 4], row: &Row| {
+            mark[1] <= row.start + row.text.len() - usize::from(row.goes_on) && mark[2] >= row.start
+        };
+        let all = open.doc.marks().iter().map(|m| [m.layer, m.start, m.end, m.id].map(|n| n as usize));
+        let wanted: Vec<_> = all.filter(|mark| rows.iter().any(|row| touches(mark, row))).collect();
+        let marks = read_marks(&mut fields)?;
+        if marks != wanted || !fields.0.is_empty() {
+            return Err(format!("a reply holds the marks {marks:?} and not {wanted:?}"));
+        }
+        Ok(())
+    }
+
+    /// Down so many rows is down that often, up again leads back, and neither ends in a hidden line.
+    fn check_moves(&mut self, rows: &[Row]) -> Result<(), String> {
+        let selections = self.document().selections().to_vec();
+        let number = self.random.below(rows.len());
+        let row = &rows[number];
+        let Some((_, shown)) = self.laid_out() else { return Ok(()) };
+        let wrap = shown.layout.wrap();
+        let edges: Vec<_> = wrap.characters(&row.text, row.indent).map(|(range, ..)| range.start).collect();
+        let from = row.start + if edges.is_empty() { 0 } else { *self.random.of(&edges) };
+        let (count, forward) = (1 + self.random.below(3), self.random.one_in(2));
+        let open = self.session.documents.get_mut(&EDITED[self.own]).unwrap();
+        let mut go = |steps: &[(usize, bool)]| {
+            // Without a column from before.
+            open.doc.move_heads(true, Motion::Document, 1, false);
+            open.doc.select(&[Selection::cursor(from)]);
+            steps.iter().for_each(|&(count, forward)| open.move_heads(forward, Motion::Line, count, false));
+            open.doc.caret()
+        };
+        let (at_once, one_by_one) = (go(&[(count, forward)]), go(&vec![(1, forward); count]));
+        let back = go(&[(count, forward), (count, !forward)]);
+        open.doc.select(&selections);
+        let is_away = if forward { number + count < rows.len() } else { number >= count };
+        let Some((doc, shown)) = self.laid_out() else { return Ok(()) };
+        let text = doc.text();
+        if at_once != one_by_one && is_away || shown.layout.is_hidden(text.line_of(at_once)) {
+            return Err(format!("{count} rows from {from} are at {at_once}, one by one at {one_by_one}"));
+        }
+        let cell = |at: usize| wrap.column(&row.text, row.indent, at - row.start);
+        let is_back = shown.layout.row_of(text, back, Purpose::Caret) == number && cell(back) == cell(from);
+        if is_away && !is_back {
+            return Err(format!("{count} rows from {from} and back is {back}"));
+        }
+        Ok(())
+    }
+
+    /// What `lay out` and `look` take. Now and then it is not allowed, or lies past the end.
+    pub(super) fn laid_out_fields(&mut self, operation: u8) -> Vec<u8> {
+        let (bytes, lines) = (self.document().text().len(), self.document().text().line_count());
+        let random = &mut self.random;
+        let mut out = Vec::new();
+        if operation == 47 {
+            let most = if random.one_in(9) { 5 } else { 3 };
+            out.push(random.below(most) as u8);
+            [bytes + 9, 5, 60].iter().for_each(|&most| out.extend(number(random.below(most))));
+            return out;
+        }
+        let width = *random.of(&[0, 5, 10, 11, 12, 15, 20, 30, 60, 1000]);
+        out.extend([number(random.below(20)), number(width), number(random.below(20))].concat());
+        out.extend([number(random.below(bytes + 9)), number(random.below(5)), number(random.below(60))].concat());
+        let count = if random.one_in(2) { 0 } else { random.below(5) };
+        out.extend(number(count));
+        for _ in 0..count {
+            let (first, more) = (random.below(lines + 3), random.below(5));
+            let last = if random.one_in(20) { first.saturating_sub(more) } else { first + more };
+            out.extend([number(first), number(last)].concat());
+        }
+        let count = random.below(4);
+        out.extend(number(count));
+        (0..count).for_each(|_| out.extend(number(random.below(lines + 3))));
+        out
+    }
+}
+
+/// The same requests go to an engine that also lays out, and to one that is never asked to. Once the layout ended, every
+/// answer is the same to the byte.
+#[test]
+fn nothing_is_left_of_a_layout_that_ended() {
+    let sources = Sources::read();
+    let mut compared = 0;
+    for seed in 0..300 {
+        let mut rounds = [Round::new(seed, &sources), Round::new(seed, &sources)];
+        let fields = [text(&rounds[0].name), text(&rounds[0].edited[0].first)].concat();
+        for round in &mut rounds {
+            round.ask(1, EDITED[0], &fields).unwrap();
+            round.ask(1, OLDER, &fields).unwrap();
+        }
+        let steps = 30;
+        for step in 0..steps {
+            let ends = step >= steps / 2;
+            let [laid_out, plain] = &mut rounds;
+            if !ends && step % 2 == 0 {
+                let operation = 46 + u8::from(laid_out.random.one_in(3));
+                let fields = laid_out.laid_out_fields(operation);
+                laid_out.ask(operation, EDITED[0], &fields).unwrap();
+            }
+            if step == steps / 2 {
+                laid_out.ask(46, EDITED[0], &[&number(1)[..], &[0; 28]].concat()).unwrap();
+            }
+            let operation = *plain.random.of(ASKED);
+            let fields = plain.fields(operation, &sources);
+            // Moves by rows and by lines go elsewhere.
+            if matches!(operation, 46 | 47) || !ends && operation == 15 && matches!(fields[0..2], [_, 2 | 3]) {
+                continue;
+            }
+            // What names are goes by the colors that are known, and so by the rows that were on the screen.
+            if operation == 39 {
+                continue;
+            }
+            let [one, other] = [laid_out, plain].map(|round| round.ask(operation, EDITED[0], &fields).unwrap());
+            if one.kind != 17 {
+                assert!(one.kind == other.kind && one.fields == other.fields, "seed {seed}: {operation} {fields:?}");
+                compared += usize::from(ends);
+            }
+            assert!(!ends || one.kind != 17);
+        }
+    }
+    assert!(compared > 3000, "{compared} answers were compared");
+}
