@@ -3,7 +3,6 @@
 //! a cell of their own count as separate characters.
 
 use crate::cells;
-
 use crate::reader::Reader;
 use crate::text::Text;
 
@@ -90,7 +89,7 @@ pub(crate) fn previous_in(part: &str, at: usize) -> (usize, bool) {
     while let Some((i, c)) = before.next() {
         start = i;
         let begins = !extends(c) && !is_flag_half(c) && before.peek().is_some_and(|(_, c)| *c != '\u{200D}');
-        if c.is_ascii() || begins {
+        if begins {
             sure = true;
             break;
         }

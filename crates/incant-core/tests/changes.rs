@@ -1,5 +1,5 @@
 use incant_core::changes::{Change, ChangeKind, MAX_CHANGES, changed_words, changes};
-use incant_core::document::{Document, LinesError, Selection};
+use incant_core::document::{Document, LinesError, Selection, Unit};
 use incant_core::lines::LineAction;
 use incant_core::marks::{MAX_MARKS, Mark};
 use incant_core::motion::Motion;
@@ -1200,9 +1200,71 @@ fn assert_cursor(before: &str, behind: &str, new: &str, want: usize) {
 }
 
 #[test]
+fn cursors_land_where_steps_by_characters_do() {
+    let mut random = Random(0x5EED_CAFE_1234_5678);
+    // Letters, and what joins the one before or behind it, or does not though it takes no cell.
+    let parts = [
+        "a",
+        "b",
+        " ",
+        "\t",
+        "\n",
+        "\r\n",
+        "é",
+        "日",
+        "\u{301}",
+        "ท",
+        "\u{E35}",
+        "\u{E48}",
+        "ก",
+        "ำ",
+        "ह",
+        "ि",
+        "\u{94D}",
+        "\u{5C1}",
+        "か",
+        "\u{3099}",
+        "ᄀ",
+        "\u{1161}",
+        "\u{11A8}",
+        "\u{200C}",
+        "\u{200B}",
+        "\u{200D}",
+        "\u{1F468}",
+        "\u{1F3FD}",
+        "\u{1F1E9}",
+        "\u{1F1EA}",
+        "\u{FE0F}",
+    ];
+    for round in 0..20_000 {
+        let mut text = || (0..random.below(14)).map(|_| parts[random.below(parts.len())]).collect::<String>();
+        let (old, new) = (text(), text());
+        let mut doc = Document::open(old.as_bytes()).unwrap();
+        let mut at = 0;
+        let mut starts = vec![0];
+        while at < doc.text().len() {
+            at = doc.after(at, Unit::Character);
+            starts.push(at);
+        }
+        let at = starts[random.below(starts.len())];
+        doc.select(&[Selection { anchor: at, head: at }]);
+        let way = ["reload", "replace all"][round % 2];
+        match way {
+            "reload" => drop(doc.reload(new.as_bytes(), 0).unwrap()),
+            _ => drop(doc.replace_all(&new, usize::MAX, 0).unwrap()),
+        }
+        let (head, mut place) = (doc.caret(), 0);
+        while place < head {
+            place = doc.after(place, Unit::Character);
+        }
+        assert_eq!(place, head, "{way}: {old:?} at {at} to {:?}", doc.text().to_string());
+    }
+}
+
+#[test]
 fn no_cursor_lands_inside_of_a_joined_character() {
     for joined in
-        ["e\u{301}", "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", "\u{1F44D}\u{1F3FD}", "\u{1F1E9}\u{1F1EA}"]
+        ["e\u{301}", "ที่", "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", "\u{1F44D}\u{1F3FD}", "\u{1F1E9}\u{1F1EA}"]
     {
         for (before, behind) in [("x", "yz"), ("", ""), ("\u{1F1E9}\u{1F1EA}", "y")] {
             let new = format!("{before}{joined}{behind}");
