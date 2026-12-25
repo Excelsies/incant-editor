@@ -24,6 +24,7 @@ mod pairing;
 mod reader;
 pub mod regex;
 pub mod replace;
+mod rows;
 pub mod search;
 pub mod syntax;
 pub mod text;

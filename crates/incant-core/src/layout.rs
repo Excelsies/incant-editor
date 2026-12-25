@@ -648,6 +648,11 @@ impl Layout {
         rows.go_to_row(row);
         rows
     }
+
+    /// Whether none of these lines is shown.
+    pub(crate) fn are_hidden(&self, lines: Range<usize>) -> bool {
+        self.sum(lines) == 0
+    }
 }
 
 impl Long {
@@ -755,6 +760,14 @@ enum By {
 }
 
 impl<'a> Rows<'a> {
+    /// At a row, which there has to be. It looks for it from the start or the end on.
+    pub(crate) fn new(layout: &'a Layout, text: &'a Text, row: usize) -> Self {
+        let mut rows =
+            Self::at_line(layout, text, layout.line_at(row, layout.nearest(|place| place.row.abs_diff(row))));
+        rows.go_to_row(row);
+        rows
+    }
+
     /// At the first row of a line that is not hidden.
     fn at_line(layout: &'a Layout, text: &'a Text, place: Place) -> Self {
         let lines = text.lines_from(place.line);
@@ -895,6 +908,11 @@ impl<'a> Rows<'a> {
         }
     }
 
+    /// Goes to the last row above a line.
+    pub(crate) fn go_to_row_above(&mut self, line: usize) {
+        self.go_to_row(self.layout.above(line, self.place).saturating_sub(1));
+    }
+
     pub fn number(&self) -> usize {
         self.place.row + self.first_row + self.row
     }
@@ -920,6 +938,11 @@ impl<'a> Rows<'a> {
 
     pub fn text(&self) -> &str {
         &self.body[self.at..self.end]
+    }
+
+    /// Where the row's last character starts in its text.
+    pub(crate) fn last(&self) -> usize {
+        self.layout.wrap.characters(self.text(), self.indent()).last().map_or(0, |(range, _, _)| range.start)
     }
 
     /// The cells in front of the row's text.

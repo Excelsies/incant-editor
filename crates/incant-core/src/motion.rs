@@ -2,6 +2,7 @@
 
 use crate::cluster;
 use crate::document::{Document, Selection, Stretch, Unit, class};
+use crate::wrap::Wrap;
 
 /// Moving by characters and words goes no further than this at once.
 const MAX_STEPS: usize = 1000;
@@ -29,7 +30,23 @@ pub enum Pick {
 #[derive(Default)]
 pub(crate) struct Goals {
     selections: Vec<Selection>,
-    columns: Vec<usize>,
+    pub(crate) columns: Vec<usize>,
+    // The layout the columns are cells of; characters of a line without one.
+    wrap: Option<Wrap>,
+}
+
+impl Goals {
+    /// None when there is not a column for each selection.
+    pub(crate) fn new(selections: &[Selection], columns: Vec<usize>, wrap: Option<Wrap>) -> Self {
+        if columns.len() != selections.len() {
+            return Self::default();
+        }
+        Self { selections: selections.to_vec(), columns, wrap }
+    }
+
+    pub(crate) fn are_for(&self, selections: &[Selection], wrap: Option<Wrap>) -> bool {
+        self.selections == selections && self.wrap == wrap
+    }
 }
 
 /// Characters in front of byte `at` of `line`.
@@ -53,7 +70,7 @@ impl Document {
     /// Moves every head by `count` units; the anchors follow unless `extend`.
     pub fn move_heads(&mut self, forward: bool, motion: Motion, count: usize, extend: bool) {
         let (mut columns, mut near) = (Vec::new(), Stretch::default());
-        let known = self.goals.selections == self.selections();
+        let known = self.goals.are_for(self.selections(), None);
         let mut moved = Vec::with_capacity(self.selections().len());
         let steps = count.min(MAX_STEPS).min((MAX_ALL_STEPS / self.selections().len()).max(1));
         for (i, s) in self.selections().iter().enumerate() {
@@ -91,11 +108,7 @@ impl Document {
             moved.push(Selection { anchor: if extend { s.anchor } else { head }, head });
         }
         self.place(moved, self.primary());
-        self.goals = if columns.len() == self.selections().len() {
-            Goals { selections: self.selections().to_vec(), columns }
-        } else {
-            Goals::default()
-        };
+        self.goals = Goals::new(self.selections(), columns, None);
     }
 
     /// Leaves one cursor, before character `column` of `line`. What is past the end of the line or the text is its end.
@@ -104,7 +117,7 @@ impl Document {
         self.place(vec![Selection::cursor(at)], 0);
     }
 
-    fn line_edge(&self, at: usize, forward: bool) -> usize {
+    pub(crate) fn line_edge(&self, at: usize, forward: bool) -> usize {
         let line = self.text().line_of(at);
         if forward {
             return self.text().line_end(line);

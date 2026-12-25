@@ -2,6 +2,7 @@
 
 use incant_core::document::{Document, Selection};
 use incant_core::layout::{LONG, Layout, Purpose};
+use incant_core::motion::Motion;
 use incant_core::wrap::Wrap;
 use std::time::Duration;
 
@@ -130,4 +131,37 @@ fn a_key_in_a_long_line() {
         // The part at hand is of up to twice the length, and the line's other parts are passed over.
         compare(&format!("fifty keys in {name}"), || time(ready(4), ask), || time(ready(40), ask));
     }
+}
+
+#[test]
+fn moving_many_cursors() {
+    let texts = [
+        ("lines", "some text\n"),
+        ("one line", "some text "),
+        ("hidden lines", "\nab\n"),
+        ("marks", "ab\u{301}\u{301}"),
+    ];
+    for (name, piece) in texts {
+        for (motion, forward) in [(Motion::Line, true), (Motion::Line, false), (Motion::LineEdge, true)] {
+            let ready = |n: usize| {
+                let mut doc = open(&piece.repeat(n));
+                let hidden = if name == "hidden lines" { n } else { 0 };
+                let layout = counted(&doc, 80, &(0..hidden).map(|i| (2 * i + 1, 2 * i + 1)).collect::<Vec<_>>());
+                doc.select(&(0..n).map(|i| Selection::cursor(i * piece.len() + 2)).collect::<Vec<_>>());
+                (doc, layout)
+            };
+            let what = format!("{motion:?} in {name}, forward: {forward}");
+            grows(&what, 10_000, ready, |(doc, layout)| doc.move_by_rows(layout, forward, motion, 3, false));
+        }
+    }
+    // All in one long run of hidden lines.
+    let ready = |n: usize| {
+        let mut doc = open(&"a\n".repeat(20 * n));
+        let layout = counted(&doc, 80, &[(1, 20 * n - 1)]);
+        doc.select(&(0..n).map(|i| Selection::cursor(i * 40 + 10)).collect::<Vec<_>>());
+        (doc, layout)
+    };
+    grows("down from hidden lines", 10_000, ready, |(doc, layout)| {
+        doc.move_by_rows(layout, true, Motion::Line, 1, false);
+    });
 }
