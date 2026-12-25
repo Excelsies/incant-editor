@@ -8,26 +8,32 @@ use std::time::Duration;
 
 /// The processor time this test took so far, so that a busy machine does not fail it.
 fn now() -> Duration {
+    // The kernel counts it when a thread stops running, and else a thousand times a second or less often.
+    std::thread::yield_now();
     let own = std::fs::read_to_string("/proc/thread-self/schedstat").ok();
     let used = own.and_then(|line| line.split(' ').next()?.parse().ok());
     used.map_or_else(|| std::time::UNIX_EPOCH.elapsed().unwrap(), Duration::from_nanos)
 }
 
-/// Times `ask` on what `ready` makes for a size of `n` and of twice that, the best of a few tries each.
+/// Times `ask` on what `ready` makes for a size of `n` and of twice that, the best of a few tries each. Other programs
+/// can only make a try slower, so there are more of them as long as the times do not fit.
 fn grows<T>(what: &str, n: usize, ready: impl Fn(usize) -> T, ask: impl Fn(&mut T)) {
     let time = |n: usize| {
-        let tries = (0..5).map(|_| {
-            let mut value = ready(n);
-            let start = now();
-            ask(&mut value);
-            now() - start
-        });
-        tries.min().unwrap()
+        let mut value = ready(n);
+        let start = now();
+        ask(&mut value);
+        now() - start
     };
-    let (once, twice) = (time(n), time(2 * n));
-    println!("{what}: {:.2} ms, then {:.2} ms", once.as_secs_f64() * 1e3, twice.as_secs_f64() * 1e3);
-    // What takes next to no time is measured badly.
-    assert!(twice < once * 3 + Duration::from_millis(4), "{what}: {once:?}, then {twice:?}");
+    let (mut once, mut twice) = (Duration::MAX, Duration::MAX);
+    for tries in 1..=40 {
+        (once, twice) = (once.min(time(n)), twice.min(time(2 * n)));
+        // What takes next to no time is measured badly.
+        if tries >= 5 && twice < once * 3 + Duration::from_millis(4) {
+            println!("{what}: {:.2} ms, then {:.2} ms", once.as_secs_f64() * 1e3, twice.as_secs_f64() * 1e3);
+            return;
+        }
+    }
+    panic!("{what}: {once:?}, then {twice:?}");
 }
 
 fn open(text: &str) -> Document {
