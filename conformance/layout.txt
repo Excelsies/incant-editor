@@ -1,0 +1,197 @@
+Where rows end. Each case is the width, the cells of a tab and a title, then the line, then its rows. In a row, `·` is a
+cell of the indent of a row that goes on and `|` the end, so that a blank before it shows; it stands for no text. ⇥ is a
+tab, ␠ a blank at a line's end.
+
+=== 10 4 a line that fits is one row
+one two
+---
+one two|
+
+=== 10 4 a line of exactly the width is one row
+one two th
+---
+one two th|
+
+=== 10 4 an empty line is one row
+
+---
+|
+
+=== 10 4 a row ends after the last blank that fits
+one two three four
+---
+one two |
+three four|
+
+=== 10 4 one blank stands past the width
+one two th four
+---
+one two th |
+four|
+
+=== 10 4 of two blanks the second starts the next row
+one two th  four
+---
+one two th |
+ four|
+
+=== 10 4 blanks at the line's end past the width
+one two th␠␠␠
+---
+one two th |
+␠␠|
+
+=== 10 4 a word that is too long is cut where the width ends
+abcdefghijklmnopqrstuvw
+---
+abcdefghij|
+klmnopqrst|
+uvw|
+
+=== 10 4 a long word starts a row of its own when it does not fit
+ab abcdefghijkl
+---
+ab |
+abcdefghij|
+kl|
+
+=== 10 4 rows that go on are indented like their line
+  one two three
+---
+  one two |
+··three|
+
+=== 10 4 the indent is at most half the width
+        a one three
+---
+        a |
+·····one |
+·····three|
+
+=== 10 4 blanks a row starts with are no place to end it
+  abcdefghijkl
+---
+  abcdefgh|
+··ijkl|
+
+=== 10 4 a line of blanks
+␠␠␠␠␠␠␠␠␠␠␠␠␠␠␠␠␠␠␠␠
+---
+␠␠␠␠␠␠␠␠␠␠␠|
+·····␠␠␠␠␠␠|
+·····␠␠␠|
+
+=== 12 4 a tab goes to the next stop
+a⇥b⇥cd ef
+---
+a⇥b⇥cd |
+ef|
+
+=== 12 4 tab stops count from the row's left edge and its indent
+⇥one two three⇥x
+---
+⇥one two |
+····three⇥|
+····x|
+
+=== 10 8 a tab that reaches past the width ends there
+12345678 ⇥a
+---
+12345678 ⇥|
+a|
+
+=== 10 4 a tab at the width takes one cell
+one two th⇥x
+---
+one two th⇥|
+x|
+
+=== 10 16 a tab wider than the row
+⇥ab
+---
+⇥|
+·····ab|
+
+=== 10 4 a row ends beside a character of two cells
+ab日本語日本語
+---
+ab日本語日|
+本語|
+
+=== 10 4 a character of two cells does not go half over the edge
+abc日本語日本語
+---
+abc日本語|
+日本語|
+
+=== 10 4 a word beside wide characters goes to the next row
+日本語abcdefg
+---
+日本語|
+abcdefg|
+
+=== 10 4 the last place counts, be it after a blank or beside a wide character
+a 日本語日本語
+---
+a 日本語日|
+本語|
+
+=== 10 4 a closing mark stays with what is before it
+日本語日本。語
+---
+日本語日|
+本。語|
+
+=== 10 4 an ASCII comma stays with a wide character as well
+日本語日本,語
+---
+日本語日|
+本,語|
+
+=== 10 4 an opening mark goes with what is behind it
+日本語日「語」
+---
+日本語日|
+「語」|
+
+=== 10 4 an opening mark at the start of a row
+「日本語日本語」
+---
+「日本語日|
+本語」|
+
+=== 10 4 straight quotes stay with both sides
+日本語日"日本"
+---
+日本語|
+日"日本"|
+
+=== 10 4 only marks that must not end or start a row
+（（（（（（（
+---
+（（（（（|
+（（|
+
+=== 10 4 letters with accents take one cell
+été été été
+---
+été été |
+été|
+
+=== 10 4 an accent written on its own takes none
+été été ete
+---
+été été |
+ete|
+
+=== 10 4 emoji take two cells
+👍👍🏽👩‍👩‍👧🇫🇷❤️1️⃣
+---
+👍👍🏽👩‍👩‍👧🇫🇷❤️|
+1️⃣|
+
+=== 10 4 a carriage return inside a line is a character
+abcdefghi␍jkl
+---
+abcdefghi␍|
+jkl|

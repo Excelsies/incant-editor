@@ -29,3 +29,4 @@ pub mod text;
 mod tidy;
 pub mod typing;
 mod version;
+pub mod wrap;
