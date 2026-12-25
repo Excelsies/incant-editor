@@ -39,7 +39,7 @@ const KEYS: &[&str] = &["(", ")", "[", "]", "{", "}", "\"", "'", "`", "\n", "a",
 #[rustfmt::skip]
 const ASKED: &[u8] = &[
     3, 4, 4, 5, 5, 6, 7, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 22, 23, 24, 25, 26, 27, 27,
-    27, 28, 30, 31, 32, 33, 34, 35, 36,
+    27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38,
 ];
 
 struct Random(u64);
@@ -403,6 +403,8 @@ impl Round {
                 (0..if operation == 35 { 4 } else { 0 }).for_each(|_| out.extend(number(random.below(12))));
                 out.push(random.below(2) as u8);
             }
+            37 => out.push(random.below(2) as u8),
+            38 => (0..2).for_each(|_| out.extend(number(random.below(40)))),
             _ => {}
         }
         out

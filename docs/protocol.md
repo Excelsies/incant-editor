@@ -53,6 +53,8 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 34 compare | the older document, options `u8` (bit 0: ignore blanks) | changes |
 | 35 changed words | the older document, first line and line count in it, first line and line count in the newer one, options `u8` as in compare | words |
 | 36 reload | content as a string | rows |
+| 37 occurrence | action `u8` (0 add the next, 1 leave the last one and add the next) | rows |
+| 38 go | line, column in characters | rows |
 
 `open` chooses the language by the file's name or extension. When those say nothing, the first line does, if it names an
 interpreter, as `#!/usr/bin/env python3`; `scan` goes by the same rule. The language stays as chosen until the document
@@ -70,6 +72,13 @@ shorter lines. `pick` selects the word or line at the position, or all of the te
 selects the places it wants, and an insert then replaces them all in one undo step. `lines` acts on every line a
 selection touches; with plain cursors only, indent goes in at the cursors, up to the next stop. By characters and words,
 `move` goes at most 1,000 at once, and fewer with more than 100 cursors.
+
+`occurrence` selects one place more that holds the same text. A plain cursor first becomes the word it touches. After
+that, the next place behind the selection made last, and around the end of the text, is added and becomes the caret;
+action 1 takes it in place of the last one. Case matters, and only whole words count when the first was a word at a
+plain cursor, until something else changes the selections. Places that share characters with a selection are passed
+over. When none is left, nothing changes. `go` leaves one cursor at a character of a line; what is past the end of the
+line or the text goes to its end.
 
 Toggling comments puts the mark for the rest of a line before every line, or takes it away when all of them have it. In
 a language without such a mark, such as CSS, HTML, XML and Markdown, every line becomes a comment of its own, as in

@@ -90,6 +90,16 @@ pub(crate) struct Around {
     read: bool,
 }
 
+impl Around {
+    pub(crate) fn start(&self) -> usize {
+        self.start
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+}
+
 pub(crate) struct Change {
     // Offset in the text before the whole transaction.
     pub(crate) at: usize,
@@ -193,6 +203,8 @@ pub struct Document {
     // The selection that moved last.
     primary: usize,
     pub(crate) goals: Goals,
+    // The selections were words at plain cursors, and those added since, so more are looked for as whole words.
+    pub(crate) whole_words: bool,
     // Opening marks and the closing ones typing added for them, ascending, while a cursor is between the two.
     pub(crate) pairs: Vec<(usize, usize)>,
     pub(crate) marks: Vec<Mark>,
@@ -224,6 +236,7 @@ impl Document {
             selections: vec![Selection::cursor(0)],
             primary: 0,
             goals: Goals::default(),
+            whole_words: false,
             pairs: Vec::new(),
             marks: Vec::new(),
             undo: VecDeque::new(),
@@ -286,6 +299,7 @@ impl Document {
     fn settle(&mut self, selections: Vec<Selection>, primary: usize) {
         let head = selections.get(primary).map_or(0, |s| s.head);
         self.selections = normalized(selections);
+        self.whole_words = false;
         let holds = |s: &Selection| s.range().start <= head && head <= s.range().end;
         let same = self.selections.iter().position(|s| s.head == head);
         self.primary = same.or_else(|| self.selections.iter().position(holds)).unwrap_or(0);
@@ -298,6 +312,7 @@ impl Document {
     fn put_back(&mut self, cursors: &Cursors) {
         self.selections.clone_from(&cursors.selections);
         self.primary = cursors.primary;
+        self.whole_words = false;
     }
 
     /// The current state, to pass to [`Self::saved`] once it is written. Later edits start a new undo step.
@@ -423,7 +438,7 @@ impl Document {
         at
     }
 
-    fn read_around(&self, line: &mut Around, at: usize) {
+    pub(crate) fn read_around(&self, line: &mut Around, at: usize) {
         if !line.read || at < line.start || at > line.start + line.text.len() {
             line.number = self.text.line_of(at);
             line.start = self.text.line_start(line.number);

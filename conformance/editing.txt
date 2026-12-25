@@ -1,6 +1,7 @@
 What editing requests do. Each case is a file name, a title and the requests, then the text before and after. `|` is
 the head of a selection and `^` its anchor; a head without an anchor is a plain cursor. ␍ is a carriage return.
-Requests are written as in docs/protocol.md: move direction unit count extend, erase direction unit, break, pick position unit add, lines action.
+Requests are written as in docs/protocol.md: move direction unit count extend, erase direction unit, break, pick position unit add, lines action,
+occurrence action, go line column.
 One that ends in `refused` gets an error and changes nothing.
 
 === a.txt a character forward and over the line break: move 1 0 2 0
@@ -516,3 +517,149 @@ a:
   ^- "b # c"
 
     d: e|
+
+=== a.txt a plain cursor becomes its word, and then whole words are added: occurrence 0, occurrence 0
+a fo|o food foo b
+---
+a ^foo| food ^foo| b
+
+=== a.txt a cursor behind a word belongs to it, and one in blanks to none: occurrence 0
+foo| (  |  )
+---
+^foo| (  |  )
+
+=== a.txt a cursor that touches no word stays: occurrence 0
+foo ( | ) foo
+---
+foo ( | ) foo
+
+=== a.txt cursors in one word become one selection: occurrence 0
+f|o|o é|té
+---
+^foo| ^été|
+
+=== a.txt a selection goes on with any place that holds its text, in the same case: occurrence 0
+^foo| Foo food
+---
+^foo| Foo ^foo|d
+
+=== a.txt the search goes around the end and passes over what is selected: occurrence 0, occurrence 0
+ab ab ^ab| ab
+---
+^ab| ab ^ab| ^ab|
+
+=== a.txt the text of a backward selection is looked for too: occurrence 0
+|ab^ ab
+---
+|ab^ ^ab|
+
+=== a.txt with no place left nothing changes: occurrence 0, occurrence 0, occurrence 1
+^ab| ab
+---
+^ab| ^ab|
+
+=== a.txt the last one is left for the next: occurrence 0, occurrence 1
+^ab| ab ab
+---
+^ab| ab ^ab|
+
+=== a.txt a single selection moves on, and stays when there is no other place: occurrence 1, occurrence 1
+^ab| ab
+---
+^ab| ab
+
+=== a.txt places that share characters with a selection are passed over: occurrence 0, occurrence 0
+aa^aa|aaa
+---
+^aa|^aa|^aa|a
+
+=== a.txt text over several lines: occurrence 0
+^a
+b|
+a
+b a
+---
+^a
+b|
+^a
+b| a
+
+=== a.txt a line break alone is not found inside of another: occurrence 0
+a^
+|b␍
+c
+d
+---
+a^
+|b␍
+c^
+|d
+
+=== a.txt picking the word keeps to its text only: pick 1 1 0, occurrence 0
+ab| abc
+---
+^ab| ^ab|c
+
+=== a.txt nor one that begins inside of another: occurrence 0
+a^
+␍|b
+␍
+c
+---
+a^
+␍|b
+␍
+c
+
+=== a.txt all that follow a word are whole words: occurrence 0, occurrence 0, occurrence 0
+a|b ab abc ab
+---
+^ab| ^ab| abc ^ab|
+
+=== a.txt a selection made otherwise ends the search for whole words: occurrence 0, pick 0 1 0, occurrence 0
+a|b abc
+---
+^ab| ^ab|c
+
+=== a.txt so does undo: insert q, occurrence 0, undo, occurrence 0
+^ab| abc
+---
+^ab| ^ab|c
+
+=== a.txt an edit ends the search for whole words: occurrence 0, insert x, undo, occurrence 0
+a|b abc
+---
+^ab| ^ab|c
+
+=== a.txt what was added is typed over in one step: occurrence 0, occurrence 0, insert new, undo
+fo|o foo
+---
+^foo| ^foo|
+
+=== a.txt go to a line and a character in it: go 1 2
+|one
+é👩‍💻two
+---
+one
+é👩‍💻|two
+
+=== a.txt past the end of a line is its end: go 0 99
+one␍
+t|wo
+---
+one|␍
+two
+
+=== a.txt past the last line is the end of the text: go 4294967295 0
+o|ne
+two
+---
+one
+two|
+
+=== a.txt go leaves one cursor: go 1 0
+^on|e
+tw|o
+---
+one
+|two

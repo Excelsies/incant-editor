@@ -14,6 +14,7 @@ pub mod markdown;
 pub mod marks;
 pub mod motion;
 pub mod navigation;
+mod occurrence;
 mod packed;
 mod reader;
 pub mod regex;

@@ -98,6 +98,12 @@ impl Document {
         };
     }
 
+    /// Leaves one cursor, before character `column` of `line`. What is past the end of the line or the text is its end.
+    pub fn go_to(&mut self, line: usize, column: usize) {
+        let at = self.text().line_start(line) + byte_of(&self.text().line(line), column);
+        self.place(vec![Selection::cursor(at)], 0);
+    }
+
     fn line_edge(&self, at: usize, forward: bool) -> usize {
         let line = self.text().line_of(at);
         if forward {

@@ -23,9 +23,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 /// Every operation there is.
-const OPERATIONS: [u8; 35] = [
+const OPERATIONS: [u8; 37] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32,
-    33, 34, 35, 36,
+    33, 34, 35, 36, 37, 38,
 ];
 const MAX_ROW: usize = 20_000;
 const MAX_ROWS: usize = 2_000;
@@ -467,6 +467,14 @@ impl Session {
                 }
                 let edits = open.doc.reload(content, now).map_err(not_text)?;
                 open.follow_edits(edits);
+            }
+            37 => match fields.byte()? {
+                action @ (0 | 1) => open.doc.add_occurrence(action == 1),
+                _ => return Err("no such action".to_owned()),
+            },
+            38 => {
+                let (line, column) = (fields.number()?, fields.number()?);
+                open.doc.go_to(line, column);
             }
             // Tests see what a failure does.
             255 if std::env::var_os("INCANT_FAULT").is_some() => panic!("asked to fail"),

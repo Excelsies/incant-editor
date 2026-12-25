@@ -38,7 +38,8 @@ What changed in a file since the last commit:
 
 All uses of a name in a project:
 
-![A list over the editor with the eight places in four files where a function is used](docs/screenshots/omnimux-uses.png)
+![A list over the editor with the eight places in four files where a function is
+used](docs/screenshots/omnimux-uses.png)
 
 The changes of a session with a note between the lines, and a merge request side by side:
 
@@ -50,8 +51,8 @@ The changes of a session with a note between the lines, and a merge request side
 
 - **Colors** for 45 languages and file formats, from C, C++, Rust, Go, Java and TypeScript to Markdown, YAML and SQL.
 - **Finding code:** where a name is declared, all its uses in a file or a project, and an outline of a file.
-- **Editing** with several cursors: undo and redo, partners for brackets and quotes, indentation, moving, copying and
-  commenting lines, and folding.
+- **Editing** with several cursors, also one after another at the places that hold the same text: undo and redo,
+  partners for brackets and quotes, indentation, moving, copying and commenting lines, and folding.
 - **Find and replace** with regular expressions of its own, which give up on a pattern that takes too long.
 - **Formatting** of JSON, XML, CSS, SCSS and Less. For other languages, an application runs the project's own formatter
   and hands over the result; cursors stay at their text.

@@ -26,8 +26,8 @@ save still count as unsaved.
 Edits return `LineEdit`s, which the highlighter follows.
 
 `motion.rs` moves cursors and picks words and lines, `lines.rs` edits whole lines and keeps the selections on their
-text, and `search.rs` finds text. The step of an indent is read from the file's first 2,000 lines. The caret is the head
-of the selection that moved last.
+text, `search.rs` finds text, and `occurrence.rs` selects one place after another that holds the same. The step of an
+indent is read from the file's first 2,000 lines. The caret is the head of the selection that moved last.
 
 `comments.rs` toggles comments. Where a language has only comments with an end, these do not nest, so each line gets its
 own, and lines that hold a mark of another one are refused. The state at the first line of a run of lines says which

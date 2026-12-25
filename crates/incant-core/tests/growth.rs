@@ -1,0 +1,67 @@
+//! Requests on the text that costs them most take about twice as long when it is twice as long.
+
+use incant_core::document::{Document, Selection};
+use std::time::Duration;
+
+/// The processor time this test took so far, so that a busy machine does not fail it.
+fn now() -> Duration {
+    let own = std::fs::read_to_string("/proc/thread-self/schedstat").ok();
+    let used = own.and_then(|line| line.split(' ').next()?.parse().ok());
+    used.map_or_else(|| std::time::UNIX_EPOCH.elapsed().unwrap(), Duration::from_nanos)
+}
+
+/// Times `ask` on what `ready` makes for a size of `n` and of twice that, the best of a few tries each.
+fn grows<T>(what: &str, n: usize, ready: impl Fn(usize) -> T, ask: impl Fn(&mut T)) {
+    let time = |n: usize| {
+        let tries = (0..5).map(|_| {
+            let mut value = ready(n);
+            let start = now();
+            ask(&mut value);
+            now() - start
+        });
+        tries.min().unwrap()
+    };
+    let (once, twice) = (time(n), time(2 * n));
+    println!("{what}: {:.2} ms, then {:.2} ms", once.as_secs_f64() * 1e3, twice.as_secs_f64() * 1e3);
+    // What takes next to no time is measured badly.
+    assert!(twice < once * 3 + Duration::from_millis(2), "{what}: {once:?}, then {twice:?}");
+}
+
+fn open(text: &str) -> Document {
+    Document::open(text.as_bytes()).unwrap()
+}
+
+fn selected(text: &str, places: impl Iterator<Item = (usize, usize)>) -> Document {
+    let mut doc = open(text);
+    doc.select(&places.map(|(anchor, head)| Selection { anchor, head }).collect::<Vec<_>>());
+    doc
+}
+
+const MB: usize = 1_000_000;
+
+#[test]
+fn the_next_occurrence() {
+    let ask = |doc: &mut Document| doc.add_occurrence(false);
+    // Every place is taken, or none is there.
+    grows("all selected", 10_000, |n| selected(&"foo ".repeat(n), (0..n).map(|i| (i * 4, i * 4 + 3))), ask);
+    grows("one long line", MB / 2, |n| selected(&("ab".to_owned() + &"a ".repeat(n / 2)), [(0, 2)].into_iter()), ask);
+    grows("short lines", MB / 2, |n| selected(&("ab".to_owned() + &"a\n".repeat(n / 2)), [(0, 2)].into_iter()), ask);
+    grows("half the text", MB / 2, |n| selected(&("a".repeat(n) + "b"), [(0, n / 2 + 1)].into_iter()), ask);
+    let lines = |n: usize| ("a".repeat(n / 2) + "b\n") + &"a\n".repeat(n / 4);
+    grows("a long text and short lines", MB / 2, |n| selected(&lines(n), [(0, n / 2 + 1)].into_iter()), ask);
+    let breaks = |n: usize| "x\ny".to_owned() + &"\r\n".repeat(n / 2);
+    grows("breaks that are not whole", MB / 2, |n| selected(&breaks(n), [(1, 2)].into_iter()), ask);
+    grows("cursors in one word", 10_000, |n| selected(&"a".repeat(100 * n), (0..n).map(|i| (i, i))), ask);
+    let words = |n: usize| ("a".repeat(40) + "\n") + &("a".repeat(n) + "\n");
+    let whole = |n: usize| {
+        let mut doc = open(&words(n));
+        doc.add_occurrence(false);
+        doc
+    };
+    grows("a long word that is not whole", MB / 2, whole, ask);
+}
+
+#[test]
+fn going_to_a_column() {
+    grows("the end of a long line", MB / 2, |n| open(&"é".repeat(n / 2)), |doc| doc.go_to(0, usize::MAX));
+}

@@ -328,6 +328,8 @@ fn editing_conformance() {
                 "move" => host.ask(15, count, &[&[n(1) as u8, n(2) as u8], &number(n(3)), &[n(4) as u8]]),
                 "pick" => host.ask(16, count, &[&number(n(1)), &[n(2) as u8, n(3) as u8]]),
                 "lines" => host.ask(19, count, &[&[n(1) as u8]]),
+                "occurrence" => host.ask(37, count, &[&[n(1) as u8]]),
+                "go" => host.ask(38, count, &[&number(n(1)), &number(n(2))]),
                 other => panic!("{other}"),
             };
             if words.last() == Some(&"refused") {
