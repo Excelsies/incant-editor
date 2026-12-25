@@ -87,6 +87,11 @@ impl Text {
         self.breaks + 1
     }
 
+    /// Whether nothing stands behind the last line break; true for an empty text.
+    pub fn ends_with_break(&self) -> bool {
+        self.is_empty() || self.byte(self.len - 1) == Some(b'\n')
+    }
+
     /// The pieces that, joined, are the text.
     pub fn chunks(&self) -> impl Iterator<Item = &str> {
         self.chunks.iter().map(String::as_str)

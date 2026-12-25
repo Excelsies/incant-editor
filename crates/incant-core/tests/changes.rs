@@ -1,5 +1,5 @@
 use incant_core::changes::{Change, ChangeKind, MAX_CHANGES, changed_words, changes};
-use incant_core::document::{Document, Selection};
+use incant_core::document::{Document, LinesError, Selection};
 use incant_core::lines::LineAction;
 use incant_core::marks::{MAX_MARKS, Mark};
 use incant_core::motion::Motion;
@@ -798,4 +798,14 @@ fn no_mark_says_unchanged_on_another_text() {
         }
     }
     assert!(kept > 500, "{kept}");
+}
+
+#[test]
+fn lines_take_no_more_room_than_there_is() {
+    let mut doc = Document::open(b"a\r\n").unwrap();
+    // With the breaks they get.
+    assert_eq!(doc.replace_lines(0..1, "a\nb\n", 2, 0), Err(LinesError::TooLarge));
+    assert!(!doc.is_modified());
+    assert!(doc.replace_lines(0..1, "a\nb\n", 3, 0).is_ok());
+    assert_eq!(doc.text().to_string(), "a\r\nb\r\n");
 }

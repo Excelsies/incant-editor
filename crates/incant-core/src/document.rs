@@ -69,6 +69,13 @@ pub enum OpenError {
     Binary(usize),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinesError {
+    /// The text has fewer lines.
+    NotThere,
+    TooLarge,
+}
+
 /// Names one state of the text, so a save that ends later can say what it wrote.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StateId(u64);
@@ -385,13 +392,7 @@ impl Document {
             .collect();
         let mut lines = Vec::new();
         if !edits.is_empty() {
-            let primary = self.primary;
-            let moved = |(range, new): &(Range<usize>, String)| Moved::new(range.start, range.len(), new.len());
-            let ends = Ends::new(&self.text, &self.selections, || edits.iter().map(moved));
-            lines = self.apply(edits, Kind::Other, now_ms);
-            let transaction = self.undo.back().and_then(|step| step.transactions.last());
-            let selections = transaction.map(|made| ends.end(&self.text, made.moves(true)));
-            self.land(selections.unwrap_or_default(), primary, true);
+            lines = self.exchange_lines(edits, now_ms);
             if let Some(step) = self.undo.back_mut() {
                 step.file = Some([(self.bom, self.line_break), (file.bom, file.line_break)]);
             }
@@ -399,6 +400,56 @@ impl Document {
         (self.bom, self.line_break) = (file.bom, file.line_break);
         self.saved = self.save_point();
         Ok(lines)
+    }
+
+    /// Puts other text in place of whole lines, as one undo step. At least one must change. The selections go where most
+    /// of their text went, as the marks do.
+    fn exchange_lines(&mut self, edits: Vec<(Range<usize>, String)>, now_ms: u64) -> Vec<LineEdit> {
+        let primary = self.primary;
+        let moved = |(range, new): &(Range<usize>, String)| Moved::new(range.start, range.len(), new.len());
+        let ends = Ends::new(&self.text, &self.selections, || edits.iter().map(moved));
+        let lines = self.apply(edits, Kind::Other, now_ms);
+        let transaction = self.undo.back().and_then(|step| step.transactions.last());
+        let selections = transaction.map(|made| ends.end(&self.text, made.moves(true)));
+        self.land(selections.unwrap_or_default(), primary, true);
+        lines
+    }
+
+    /// Some lines with their breaks, counted as [`changes`] does; nothing when the text has fewer.
+    pub fn lines(&self, lines: Range<usize>) -> Option<String> {
+        let there = lines.start <= lines.end && lines.end <= self.text.line_count();
+        there.then(|| self.text.slice(bytes_of(&self.text, (lines.start, lines.end))))
+    }
+
+    /// Puts `new`, lines of another text, in place of some of this one, as one undo step. Either may be none. The lines
+    /// get this document's break, also one that needs one now because another line follows. Selections and marks stay
+    /// on their text. Says why when that cannot be done; the text may grow by `room` bytes.
+    pub fn replace_lines(
+        &mut self,
+        lines: Range<usize>,
+        new: &str,
+        room: usize,
+        now_ms: u64,
+    ) -> Result<Vec<LineEdit>, LinesError> {
+        let old = self.lines(lines.clone()).ok_or(LinesError::NotThere)?;
+        let range = bytes_of(&self.text, (lines.start, lines.end));
+        // A `\r` alone is part of its line.
+        let mut new = new.replace("\r\n", "\n").replace('\n', self.line_break);
+        if !new.is_empty() {
+            if range.start == self.text.len() && !self.text.ends_with_break() {
+                new.insert_str(0, self.line_break);
+            }
+            if range.end < self.text.len() && !new.ends_with('\n') {
+                new.push_str(self.line_break);
+            }
+        }
+        if new.len() > old.len().saturating_add(room) {
+            return Err(LinesError::TooLarge);
+        }
+        if old == new {
+            return Ok(Vec::new());
+        }
+        Ok(self.exchange_lines(vec![(range, new)], now_ms))
     }
 
     /// Whether the file starts with a byte order mark, which is not part of the text.

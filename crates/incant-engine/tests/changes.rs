@@ -204,6 +204,43 @@ fn changes_conformance() {
     assert!(wrong.is_empty(), "{} of {count} are wrong\n\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// Taking the older lines of every change gives the older text, and the other way round the newer one. Only line breaks
+/// may be left, as those are the document's own.
+#[test]
+fn every_change_can_be_taken_back_or_over() {
+    let data = include_str!("../../../conformance/changes.txt");
+    let mut host = Host::start();
+    let mut taken = 0;
+    for (i, case) in data.split("\n=== ").skip(1).enumerate() {
+        let body = case.split_once('\n').unwrap().1;
+        let texts: Vec<_> = format!("\n{}", body.trim_end_matches('\n')).split("\n---").map(str::to_owned).collect();
+        let plain = |text: &str| {
+            text.strip_prefix('\n').unwrap_or("").replace("\n␊", "␊").replace('␍', "\r").replace('␊', "\n")
+        };
+        for (from, to) in [(0, 1), (1, 0)] {
+            let (this, other) = (4 * i + 2 * from + 1, 4 * i + 2 * from + 2);
+            host.open(this, "a.txt", &plain(&texts[to]));
+            host.open(other, "a.txt", &plain(&texts[from]));
+            let compare = |host: &mut Host| {
+                let (kind, reply) = host.ask(34, this, &[&number(other)[..], &[0]].concat());
+                assert_eq!(kind, 13);
+                let mut reply = Reply(reply, 0);
+                let count = reply.number();
+                let change = |_| ([reply.number(), reply.number(), reply.number(), reply.number()], reply.byte());
+                (0..count).map(change).collect::<Vec<_>>()
+            };
+            // From the last one, as each moves the lines below it.
+            for (change, _) in compare(&mut host).into_iter().rev() {
+                assert_eq!(host.ask(43, this, &[&number(other)[..], &numbers(&change)].concat()).0, 2);
+                taken += 1;
+            }
+            let left = compare(&mut host);
+            assert!(left.iter().all(|&(_, kind)| kind == 2), "{case}: {left:?}");
+        }
+    }
+    assert!(taken > 30, "{taken}");
+}
+
 #[test]
 fn a_host_can_ask_what_the_engine_does() {
     let mut host = Host::start();

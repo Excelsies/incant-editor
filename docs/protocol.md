@@ -57,6 +57,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 38 go | line, column in characters | rows |
 | 41 change places | old text, new text, list of starts | rows |
 | 42 rewrite | old text, new text, list of starts, content as a string | content |
+| 43 take | the other document, first line and line count in it, first line and line count in this one | rows |
 
 `open` chooses the language by the file's name or extension. When those say nothing, the first line does, if it names an
 interpreter, as `#!/usr/bin/env python3`; `scan` goes by the same rule. The language stays as chosen until the document
@@ -171,6 +172,14 @@ When a file changed on disk and its document has no changes of its own, a host s
 `reload`. The document is then that file to the byte, line breaks and byte order mark with it, and counts as saved.
 Marks and selections stay on their text, and it can be undone. `replace all` is for the output of a formatter: it keeps
 the document's own line breaks, so the text may differ from what was sent.
+
+`take` puts lines of the other document in place of lines of this one, as one undo step. Given the lines of a change
+from `compare`, it undoes that change; asked of the older document, with the sides the other way round, it accepts it.
+Either side may have no lines: its first line is then where they would be. The lines get this document's line break, so
+a change of line breaks only stays. A line taken from the end of a text gets a break when another line follows it, and
+so does a last line without one when lines come behind it. Selections and marks stay on their text. Lines that a
+document does not have are refused, and so is a document that takes from itself. A host goes through several changes
+from the last to the first, as each moves the lines below it.
 
 ### Regular expressions
 

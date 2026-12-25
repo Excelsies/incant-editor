@@ -40,6 +40,7 @@ const KEYS: &[&str] = &["(", ")", "[", "]", "{", "}", "\"", "'", "`", "\n", "a",
 const ASKED: &[u8] = &[
     3, 4, 4, 5, 5, 6, 7, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 22, 23, 24, 25, 26, 27, 27,
     27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 41, 41, 42,
+    43, 43,
 ];
 
 struct Random(u64);
@@ -330,6 +331,7 @@ impl Round {
             return Err("a request that ends early was answered".to_owned());
         }
         match operation {
+            43 if reply.kind != 0 => self.check_taken(&before.0, &after.0, &fields)?,
             41 if !ends_early && fields.len() >= 12 => {
                 let wanted = changed_places(&before.0, self.document().line_break(), &fields);
                 if (reply.kind != 0) != wanted.is_some() || after.0 != wanted.unwrap_or(before.0.clone()) {
@@ -447,6 +449,13 @@ impl Round {
                 out.push(random.below(2) as u8);
             }
             37 => out.push(random.below(2) as u8),
+            43 => {
+                out.extend(number(if random.one_in(20) { random.below(4) } else { OLDER }));
+                for count in [self.first.split_inclusive('\n').count(), current.split_inclusive('\n').count()] {
+                    let first = random.below(count + 2);
+                    out.extend([number(first), number(random.below(count + 3 - first))].concat());
+                }
+            }
             41 | 42 => {
                 let old = random.part(&current, 6);
                 // Places that hold the text, most of the time all of them.
@@ -466,6 +475,30 @@ impl Round {
             _ => {}
         }
         out
+    }
+
+    /// The lines taken stand where they should, between the others.
+    fn check_taken(&self, before: &str, after: &str, fields: &[u8]) -> Result<(), String> {
+        let mut fields = Fields(fields);
+        let mut numbers = [0; 5];
+        for number in &mut numbers {
+            *number = fields.number()?;
+        }
+        let [_, first, count, at, gone] = numbers;
+        let lines = |text| -> Vec<&str> { str::split_inclusive(text, '\n').collect() };
+        let (old, other) = (lines(before), lines(&self.first));
+        let part = |lines: &[&str], from: usize, to: usize| lines[from.min(lines.len())..to.min(lines.len())].concat();
+        let (head, tail) = (part(&old, 0, at), part(&old, at + gone, usize::MAX));
+        let middle = after.strip_prefix(&head).and_then(|rest| rest.strip_suffix(&tail));
+        // Line breaks are the document's own, and one may be needed on either side.
+        let plain = |text: &str| text.replace("\r\n", "\n");
+        let (middle, wanted) = (middle.map(plain), plain(&part(&other, first, first + count)));
+        let start = if head.is_empty() || head.ends_with('\n') || wanted.is_empty() { "" } else { "\n" };
+        let end = if tail.is_empty() || wanted.is_empty() || wanted.ends_with('\n') { "" } else { "\n" };
+        if middle != Some(plain(&format!("{start}{wanted}{end}"))) {
+            return Err(format!("the lines taken are {middle:?} and not {wanted:?}"));
+        }
+        Ok(())
     }
 
     /// Formatting changes blanks only, and nothing when it is done again.

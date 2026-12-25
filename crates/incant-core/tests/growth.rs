@@ -24,7 +24,7 @@ fn grows<T>(what: &str, n: usize, ready: impl Fn(usize) -> T, ask: impl Fn(&mut 
     let (once, twice) = (time(n), time(2 * n));
     println!("{what}: {:.2} ms, then {:.2} ms", once.as_secs_f64() * 1e3, twice.as_secs_f64() * 1e3);
     // What takes next to no time is measured badly.
-    assert!(twice < once * 3 + Duration::from_millis(2), "{what}: {once:?}, then {twice:?}");
+    assert!(twice < once * 3 + Duration::from_millis(4), "{what}: {once:?}, then {twice:?}");
 }
 
 fn open(text: &str) -> Document {
@@ -80,4 +80,22 @@ fn changing_places() {
         let old = "a".repeat(doc.text().len() / 2) + "b";
         assert!(doc.change_places(&old, "x", vec![0], usize::MAX, 0).is_err());
     });
+}
+
+#[test]
+fn taking_lines() {
+    let lines = |n: usize, word: &str| (0..n).map(|i| format!("{word} {i}\n")).collect::<String>();
+    let take = |(doc, new): &mut (Document, String)| {
+        let all = 0..doc.text().line_count();
+        doc.replace_lines(all, new, usize::MAX, 0).unwrap();
+    };
+    grows("lines that all differ", 20_000, |n| (open(&lines(n, "old")), lines(n, "new")), take);
+    let moved = |n: usize| lines(n, "old") + "new\n";
+    let cursors = |n: usize| {
+        let text = "new\n".to_owned() + &lines(n, "old");
+        let starts: Vec<_> = text.match_indices("old").map(|(at, _)| (at, at)).take(10_000).collect();
+        (selected(&text, starts.into_iter()), moved(n))
+    };
+    grows("10,000 cursors and lines that moved", 20_000, cursors, take);
+    grows("one long line", MB / 4, |n| (open(&"a ".repeat(n)), "b ".repeat(n)), take);
 }

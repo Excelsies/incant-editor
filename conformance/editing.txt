@@ -1,7 +1,8 @@
 What editing requests do. Each case is a file name, a title and the requests, then the text before and after. `|` is
 the head of a selection and `^` its anchor; a head without an anchor is a plain cursor. ␍ is a carriage return.
 Requests are written as in docs/protocol.md: move direction unit count extend, erase direction unit, break, pick position unit add, lines action,
-occurrence action, go line column, change old new and the starts, where ⏎ is a line break.
+occurrence action, go line column, change old new and the starts, where ⏎ is a line break,
+take first and count in the other text, first and count in this one. The other text then stands between the two.
 One that ends in `refused` gets an error and changes nothing.
 
 === a.txt a character forward and over the line break: move 1 0 2 0
@@ -723,3 +724,108 @@ b
 ab^ab|ab
 ---
 c^c|c
+
+=== a.txt lines of the other text take the place of others: take 1 1 1 2
+one
+new
+lines
+th|ree
+---
+one
+two
+three
+---
+one
+two
+th|ree
+
+=== a.txt a line that went away comes back: take 1 1 1 0
+one
+th|ree
+---
+one
+two
+three
+---
+one
+two
+th|ree
+
+=== a.txt a line that came goes, and the cursor on it to the next: take 1 0 1 1
+one
+tw|o
+three
+---
+one
+three
+---
+one
+|three
+
+=== a.txt cursors stay at the text of lines that are there on both sides: take 0 3 0 3
+one
+two
+th|ree
+---
+three
+one
+two
+---
+th|ree
+one
+two
+
+=== a.txt lines get the breaks of this text: take 0 2 0 1
+|a␍
+b␍
+---
+c
+d
+e
+---
+|c␍
+d␍
+b␍
+
+=== a.txt a last line without a break gets one when another follows: take 0 1 0 0
+|b
+---
+a
+---
+a
+|b
+
+=== a.txt and when it is no longer the last: take 0 1 1 0
+|a
+---
+b
+---
+|a
+b
+
+=== a.txt taking lines is one step: take 0 2 0 1, undo
+|a
+b
+---
+c
+d
+---
+|a
+b
+
+=== a.txt the same lines change nothing and leave the cursor: insert x, take 0 1 0 1
+|a
+---
+xa
+---
+x|a
+
+=== a.txt lines that are not there are refused: take 0 3 0 1 refused, take 0 1 0 4 refused, take 2 1 0 0 refused
+|a
+b
+---
+c
+d
+---
+|a
+b

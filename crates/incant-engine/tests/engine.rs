@@ -301,6 +301,9 @@ fn unmark(marked: &str) -> (String, Vec<(usize, usize)>) {
     (text, selections)
 }
 
+/// The document that a case takes lines from has the number of the case and this.
+const OTHERS: usize = 100_000;
+
 #[test]
 fn editing_conformance() {
     let data = include_str!("../../../conformance/editing.txt");
@@ -310,9 +313,11 @@ fn editing_conformance() {
         let (head, body) = case.split_once('\n').unwrap();
         let (before, after) = body.trim_end_matches('\n').split_once("\n---\n").unwrap();
         let (file, title) = head.split_once(' ').unwrap();
+        let (other, after) = after.split_once("\n---\n").unwrap_or(("", after));
         let ((content, start), (expected, end)) = (unmark(before), unmark(after));
         count += 1;
         host.open(count, file, &content);
+        host.open(OTHERS + count, file, &unmark(other).0);
         let mut fields = number(start.len()).to_vec();
         start.iter().for_each(|s| fields.extend([number(s.0), number(s.1)].concat()));
         let mut rows = host.ask(4, count, &[&fields]).rows();
@@ -334,6 +339,10 @@ fn editing_conformance() {
                         (3..words.len()).filter(|&i| words[i] != "refused").flat_map(|i| number(n(i))).collect();
                     let (old, new) = (words[1].replace('⏎', "\n"), words[2].replace('⏎', "\n"));
                     host.ask(41, count, &[&text(&old), &text(&new), &number(starts.len() / 4), &starts])
+                }
+                "take" => {
+                    let lines: Vec<u8> = (1..5).flat_map(|i| number(n(i))).collect();
+                    host.ask(43, count, &[&number(OTHERS + count), &lines])
                 }
                 "go" => host.ask(38, count, &[&number(n(1)), &number(n(2))]),
                 other => panic!("{other}"),

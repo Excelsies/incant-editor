@@ -58,7 +58,8 @@ The changes of a session with a note between the lines, and a merge request side
   another text by now.
 - **Formatting** of JSON, XML, CSS, SCSS and Less. For other languages, an application runs the project's own formatter
   and hands over the result; cursors stay at their text.
-- **Comparing** two versions of a file down to the words, for inline and side-by-side views.
+- **Comparing** two versions of a file down to the words, for inline and side-by-side views, and taking single changes
+  back or over.
 - **Markdown** as formatted blocks that an application draws natively, without a web view.
 - **Marks:** an application or its plugins can tie notes or findings to a range of text. They follow it through edits,
   moved lines and reloads.

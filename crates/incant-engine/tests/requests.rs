@@ -177,6 +177,62 @@ fn changing_places_holds_up_nobody() {
 }
 
 #[test]
+fn lines_are_taken_only_from_another_document_that_has_them() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", "a\nb\n");
+    host.open(2, "a.txt", "c\nd");
+    let most = u32::MAX as usize;
+    let refused = [
+        ([9, 0, 1, 0, 1], "no such document"),
+        ([1, 0, 1, 0, 1], "a document takes no lines from itself"),
+        ([2, 1, 2, 0, 1], "no such lines"),
+        ([2, 3, 0, 0, 1], "no such lines"),
+        ([2, 0, 1, 4, 0], "no such lines"),
+        ([2, 0, 1, 1, 3], "no such lines"),
+        ([2, most, most, 0, 0], "no such lines"),
+        ([2, 0, 0, most, most], "no such lines"),
+    ];
+    for (fields, why) in refused {
+        assert_eq!(host.error(43, 1, &numbers(&fields)), why);
+    }
+    assert_eq!(host.error(43, 9, &numbers(&[1, 0, 1, 0, 1])), "no such document");
+    host.refuses_what_ends_early(43, 1, &numbers(&[2, 0, 1, 0, 1]));
+    assert_eq!((host.rescued(1), host.rescued(2)), ("a\nb\n".to_owned(), "c\nd".to_owned()));
+    // The last line comes without a break when it stays the last, and behind nothing it is all of the text.
+    let after = [
+        ([2, 1, 1, 1, 1], "a\nd"),
+        ([2, 1, 1, 1, 1], "a\nd"),
+        ([2, 0, 1, 2, 0], "a\nd\nc\n"),
+        ([2, 0, 0, 0, 3], ""),
+        ([2, 1, 1, 0, 0], "d"),
+    ];
+    for (fields, text) in after {
+        assert_eq!(host.ask(43, 1, &numbers(&fields)).0, 2);
+        assert_eq!(host.rescued(1), text, "{fields:?}");
+    }
+}
+
+#[test]
+fn taking_lines_holds_up_nobody() {
+    let mut host = Host::start();
+    let content = code();
+    host.open(1, "A.java", &content);
+    host.open(2, "A.java", &content.replace("count", "size"));
+    let one = numbers(&[2, 8000, 3, 8000, 2]);
+    assert!(host.time("take 3 lines", 43, 1, &one, &[(8, vec![])]) < SLOW);
+    let all = numbers(&[2, 0, 17_000, 0, 17_000]);
+    host.ask(43, 1, &all);
+    assert!(host.time("take 17,000 lines that all differ", 43, 1, &all, &[(8, vec![])]) < 5.0 * SLOW);
+    let cursors = selections((0..10_000).map(|i| (i * 59, i * 59)));
+    let time = host.time("take them below 10,000 cursors", 43, 1, &all, &[(8, vec![]), (4, cursors)]);
+    assert!(time < 20.0 * SLOW);
+    let line = "a ".repeat(500_000);
+    host.open(3, "a.txt", &line);
+    host.open(4, "a.txt", &line.replace('a', "b"));
+    assert!(host.time("take one long line", 43, 3, &numbers(&[4, 0, 1, 0, 1]), &[(8, vec![])]) < SLOW);
+}
+
+#[test]
 fn occurrence_and_go_hold_up_nobody() {
     let mut host = Host::start();
     host.open(1, "A.java", &code());

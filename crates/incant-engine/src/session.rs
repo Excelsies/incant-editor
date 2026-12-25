@@ -7,7 +7,7 @@ use crate::blocks::blocks;
 use crate::wire::{Fields, Frame};
 use incant_core::brackets::{Partner, bracket_at};
 use incant_core::changes::{Change, ChangeKind, changed_words, changes};
-use incant_core::document::{Document, LineEdit, OpenError, Selection, StateId, Unit};
+use incant_core::document::{Document, LineEdit, LinesError, OpenError, Selection, StateId, Unit};
 use incant_core::folds::{FoldKind, folds};
 use incant_core::format::has_formatter;
 use incant_core::lines::LineAction;
@@ -19,13 +19,14 @@ use incant_core::search::Finding;
 use incant_core::syntax::{Highlighter, Kind, for_content, languages};
 use incant_core::text::Text;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 /// Every operation there is.
-const OPERATIONS: [u8; 39] = [
+const OPERATIONS: [u8; 40] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32,
-    33, 34, 35, 36, 37, 38, 41, 42,
+    33, 34, 35, 36, 37, 38, 41, 42, 43,
 ];
 const MAX_ROW: usize = 20_000;
 const MAX_ROWS: usize = 2_000;
@@ -42,6 +43,7 @@ const REPLACED: &str = "a later request took its place";
 const CLOSED: &str = "the document was closed";
 /// What a host may want to tell apart, numbered from 1; every other error is a 0.
 const REASONS: [&str; 4] = [BROKEN, CHANGED, REPLACED, CLOSED];
+const NO_LINES: &str = "no such lines";
 const TOO_LARGE: &str = "the document would grow too large";
 const MAX_EXCERPT: usize = 400;
 /// Lines that are read one after another rather than looked for.
@@ -161,14 +163,27 @@ impl Session {
         Ok(replies)
     }
 
-    /// What changed from another document to this one.
-    fn compare(&self, request: usize, operation: u8, number: usize, fields: &mut Fields) -> Result<Frame, String> {
-        let find = |number: usize| match self.documents.get(&number) {
+    fn find(&self, number: usize) -> Result<&Document, String> {
+        match self.documents.get(&number) {
             None => Err("no such document".to_owned()),
             Some(open) if open.broken => Err(BROKEN.to_owned()),
             Some(open) => Ok(&open.doc),
-        };
-        let (new, old) = (find(number)?, find(fields.number()?)?);
+        }
+    }
+
+    /// Lines of another document for this one.
+    fn taken(&self, number: usize, fields: &mut Fields) -> Result<String, String> {
+        self.find(number)?;
+        let other = fields.number()?;
+        if other == number {
+            return Err("a document takes no lines from itself".to_owned());
+        }
+        self.find(other)?.lines(lines(fields)?).ok_or_else(|| NO_LINES.to_owned())
+    }
+
+    /// What changed from another document to this one.
+    fn compare(&self, request: usize, operation: u8, number: usize, fields: &mut Fields) -> Result<Frame, String> {
+        let (new, old) = (self.find(number)?, self.find(fields.number()?)?);
         let marked = (old.has_byte_order_mark(), new.has_byte_order_mark());
         let (new, old) = (new.text(), old.text());
         if operation == 34 {
@@ -189,11 +204,7 @@ impl Session {
             frame.byte(u8::from(marked.0) | u8::from(marked.1) << 1);
             return Ok(frame);
         }
-        let mut lines = || -> Result<_, String> {
-            let (first, count) = (fields.number()?, fields.number()?);
-            Ok(first..first.saturating_add(count))
-        };
-        let change = Change { old: lines()?, new: lines()?, kind: ChangeKind::Text };
+        let change = Change { old: lines(fields)?, new: lines(fields)?, kind: ChangeKind::Text };
         let words = changed_words(old, new, &change, fields.byte()? & 1 != 0);
         let mut frame = Frame::new(request, 14);
         for side in [words.0, words.1] {
@@ -255,6 +266,7 @@ impl Session {
         if matches!(operation, 34 | 35) {
             return self.compare(request, operation, number, fields);
         }
+        let taken = if operation == 43 { self.taken(number, fields)? } else { String::new() };
         let open = self.documents.get_mut(&number).ok_or("no such document")?;
         if open.broken && !matches!(operation, 2 | 21) {
             return Err(BROKEN.to_owned());
@@ -477,6 +489,14 @@ impl Session {
                 let edits = PlaceChange::read(fields)?.make(&mut open.doc, now)?;
                 open.follow_edits(edits);
             }
+            43 => {
+                let edits = open.doc.replace_lines(lines(fields)?, &taken, open.room(), now);
+                let edits = edits.map_err(|error| match error {
+                    LinesError::NotThere => NO_LINES,
+                    LinesError::TooLarge => TOO_LARGE,
+                })?;
+                open.follow_edits(edits);
+            }
             // Tests see what a failure does.
             255 if std::env::var_os("INCANT_FAULT").is_some() => panic!("asked to fail"),
             _ => return Err("no such operation".to_owned()),
@@ -535,6 +555,12 @@ impl Session {
         });
         (replies, true)
     }
+}
+
+/// The first line and the line count of a part of a text.
+fn lines(fields: &mut Fields) -> Result<Range<usize>, String> {
+    let (first, count) = (fields.number()?, fields.number()?);
+    Ok(first..first.saturating_add(count))
 }
 
 fn error(request: usize, message: &str) -> Frame {
