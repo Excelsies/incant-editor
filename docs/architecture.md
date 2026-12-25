@@ -44,6 +44,9 @@ among the nearest 50. It keeps no list of words between requests. Reading tokens
 for lines that hold the letters at the start of a word that is new. All of a search is counted in steps, which end it
 after about 10 ms.
 
+`tidy.rs` cleans line ends. Whether a blank is in a string is told by the colors, which are read only as far as the last
+line that depends on them.
+
 `regex.rs` turns a pattern into a program of at most 4,000 instructions and follows all ways to match side by side, so
 the time is at most the text times the program. A search that takes more than 50 million steps and 16 for each byte of
 the file ends with an error.

@@ -23,5 +23,6 @@ pub mod replace;
 pub mod search;
 pub mod syntax;
 pub mod text;
+mod tidy;
 pub mod typing;
 mod version;

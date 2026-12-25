@@ -123,3 +123,24 @@ fn completing() {
     grows("a name at cursors in one long line", 5_000, |n| cursors(&"ab ".repeat(n), n), put);
     grows("a name at cursors in one long word", 5_000, |n| cursors(&"abc".repeat(n), n), put);
 }
+
+#[test]
+fn tidying() {
+    let new = |text: String| {
+        let doc = open(&text);
+        let highlighter = Highlighter::new(for_file("a.js"), doc.text());
+        (doc, highlighter)
+    };
+    let ask = |(doc, highlighter): &mut (Document, Highlighter)| drop(doc.tidy(true, true, highlighter, 0));
+    grows("blanks at line ends", MB / 4, |n| new("a \n".repeat(n / 3)), ask);
+    grows("blank lines", MB / 4, |n| new(" \n".repeat(n / 2)), ask);
+    grows("blank lines above code", MB / 4, |n| new(" \n".repeat(n / 2) + "a"), ask);
+    grows("a line of blanks", MB, |n| new(" ".repeat(n)), ask);
+    grows("a string of blank lines", MB / 4, |n| new("`".to_owned() + &" \n".repeat(n / 2)), ask);
+    let marks = |n: usize| {
+        let (mut doc, highlighter) = new("a \n".repeat(n));
+        doc.select(&(0..n).map(|i| Selection::cursor(i * 3 + 2)).collect::<Vec<_>>());
+        (doc, highlighter)
+    };
+    grows("a cursor on every line", 10_000, marks, ask);
+}

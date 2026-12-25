@@ -333,7 +333,8 @@ impl Lexer {
         let mut at = blanks(line);
         if let Some((BLOCK, indent)) = state.top() {
             if at == line.len() || at > indent as usize {
-                sink.add(line, at, line.len(), Kind::String);
+                // The blanks of a line without anything else are text too.
+                sink.add(line, if at == line.len() { 0 } else { at }, line.len(), Kind::String);
                 return state;
             }
             state.pop();

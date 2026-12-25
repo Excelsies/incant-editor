@@ -2,7 +2,9 @@ What editing requests do. Each case is a file name, a title and the requests, th
 the head of a selection and `^` its anchor; a head without an anchor is a plain cursor. ␍ is a carriage return.
 Requests are written as in docs/protocol.md: move direction unit count extend, erase direction unit, break, pick position unit add, lines action,
 occurrence action, go line column, change old new and the starts, where ⏎ is a line break,
-take first and count in the other text, first and count in this one. The other text then stands between the two.
+take first and count in the other text, first and count in this one. The other text then stands between the two,
+tidy options. In the texts ␠ is a blank at the end of a line, which some editors would take away, and ⏎ a line break at
+the end.
 One that ends in `refused` gets an error and changes nothing.
 
 === a.txt a character forward and over the line break: move 1 0 2 0
@@ -829,3 +831,182 @@ d
 ---
 |a
 b
+
+=== a.js blanks at line ends go: tidy 1
+let a;␠␠
+	␠
+b|;	
+c;␠
+---
+let a;
+
+b|;
+c;
+
+=== a.js cursors stay at their text: tidy 1
+let a;␠|␠
+␠␠|
+b;|␠␠
+---
+let a;|
+|
+b;|
+
+=== a.js blanks of a string that goes on stay, and those in its code do not: tidy 1
+|a = `b␠␠
+␠␠
+${c␠
+}␠
+` + "d";␠
+---
+|a = `b␠␠
+␠␠
+${c
+}␠
+` + "d";
+
+=== a.py so do those of a text in Python: tidy 1
+|a = """b␠
+"""␠
+---
+|a = """b␠
+"""
+
+=== a.js a string that its line ends keeps none: tidy 1
+|let a = "b␠
+c
+---
+|let a = "b
+c
+
+=== a.yaml and in YAML: tidy 1
+|a: >␠
+  b␠
+c: d␠
+---
+|a: >
+  b␠
+c: d
+
+=== a.js blanks of a comment go: tidy 1
+|/* a␠
+ *␠
+ */␠
+---
+|/* a
+ *
+ */
+
+=== a.html blanks inside a tag and in a script go, and those in an attribute stay: tidy 1
+|<a␠
+href="b␠
+c">␠
+<script>␠
+let a;␠
+</script>
+---
+|<a
+href="b␠
+c">
+<script>
+let a;
+</script>
+
+=== a.md blanks in a block of code go, and so do two that break a line: tidy 1
+|a␠␠
+```c␠
+b;␠
+```
+c␠
+---
+|a
+```c
+b;
+```
+c
+
+=== a.js what an open string ends with stays, but for a line break: tidy 3
+|`a␠⏎
+␠⏎⏎
+---
+|`a␠⏎
+␠⏎⏎
+
+=== a.js that is put behind it: tidy 3
+|`a␠
+b␠
+---
+|`a␠
+b␠⏎
+
+=== a.js a carriage return alone is part of its line: tidy 3
+|a␍ ␍
+b␍ ␍ 
+c␍
+---
+|a␍ ␍
+b␍ ␍ 
+c␍
+
+=== a.js line breaks are not looked at without being asked for: tidy 1
+|a␠⏎⏎⏎
+---
+|a⏎⏎⏎
+
+=== a.js one line break stays at the end: tidy 2
+|a␠⏎⏎⏎
+---
+|a␠⏎
+
+=== a.js one is added: tidy 2
+a|
+---
+a|⏎
+
+=== a.js none is added to an empty text: tidy 3
+|
+---
+|
+
+=== a.js nor to one that had only blanks: tidy 3
+␠␠|
+---
+|
+
+=== a.js blank lines at the end go with their blanks: tidy 3
+a␠
+␠
+
+␠|
+---
+a⏎|
+
+=== a.js without the first option they stay: tidy 2
+|a
+␠
+␠
+---
+|a
+␠
+␠⏎
+
+=== a.js the text keeps its own line breaks: tidy 3
+|a␍
+b␠␍
+c
+---
+|a␍
+b␍
+c␍⏎
+
+=== a.js tidying is one step: tidy 3, undo
+|a␠
+b␠
+---
+|a␠
+b␠
+
+=== a.js nothing to do is no step: insert x, tidy 3, undo
+|a⏎
+---
+|a⏎

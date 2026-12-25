@@ -60,6 +60,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 41 change places | old text, new text, list of starts | rows |
 | 42 rewrite | old text, new text, list of starts, content as a string | content |
 | 43 take | the other document, first line and line count in it, first line and line count in this one | rows |
+| 44 tidy | options `u8` (bit 0: blanks at line ends, bit 1: one line break at the end of the text) | rows |
 
 `open` chooses the language by the file's name or extension. When those say nothing, the first line does, if it names an
 interpreter, as `#!/usr/bin/env python3`; `scan` goes by the same rule. The language stays as chosen until the document
@@ -152,6 +153,11 @@ text that does not follow its language, with the line where it stops doing so. F
 saves the content, runs the formatter and sends the result as `replace all`. Both change only what differs, as one undo
 step, and leave the cursors on their text. New lines get the document's line break, and a text that did not end in one
 still does not.
+
+`tidy` is for a host that cleans a text before it saves, as one undo step. With bit 0 it takes away the blanks and tabs
+at line ends, but not those of a string that goes on to the next line. With bit 1 the text ends in one line break: more
+of them go, unless they are in a string, and one that is missing is added, but not to an empty text. The cursors stay at
+their text. In Markdown, two blanks at the end of a line break it, so a host may want to leave them there.
 
 ### Building on the engine
 

@@ -301,6 +301,34 @@ fn completing_holds_up_nobody() {
 }
 
 #[test]
+fn tidying_holds_up_nobody_and_knows_strings_that_start_far_above() {
+    let mut host = Host::start();
+    host.open(1, "a.js", "let a; ");
+    host.refuses_what_ends_early(44, 1, &[1]);
+    assert_eq!(host.error(44, 9, &[1]), "no such document");
+    // Nothing read this far before the request.
+    let string = "a = `\n".to_owned() + &"b\n".repeat(200_000) + "b  \n`;  \n";
+    host.open(2, "a.js", &string);
+    assert_eq!(host.ask(44, 2, &[3]).0, 2);
+    assert_eq!(host.rescued(2), string.replace(";  ", ";"));
+    let line = "a ".repeat(500_000) + " ";
+    let contents = [
+        ("code without blanks at line ends", code()),
+        ("blanks at every line end", code().replace('\n', " \n")),
+        ("short lines with blanks", "a \n".repeat(330_000)),
+        ("blank lines only", " \n".repeat(500_000)),
+        ("one long line", line),
+        ("a line of blanks", " ".repeat(1_000_000)),
+        ("a string", string),
+    ];
+    for (i, (what, content)) in contents.into_iter().enumerate() {
+        host.open(10 + i, "A.java", &content);
+        host.ask(44, 10 + i, &[3]);
+        assert!(host.time(&format!("tidy, {what}"), 44, 10 + i, &[3], &[(8, vec![])]) < 5.0 * SLOW);
+    }
+}
+
+#[test]
 fn occurrence_and_go_hold_up_nobody() {
     let mut host = Host::start();
     host.open(1, "A.java", &code());

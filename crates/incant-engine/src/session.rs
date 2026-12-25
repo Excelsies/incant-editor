@@ -25,9 +25,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 /// Every operation there is.
-const OPERATIONS: [u8; 42] = [
+const OPERATIONS: [u8; 43] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32,
-    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
+    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
 ];
 const MAX_ROW: usize = 20_000;
 const MAX_ROWS: usize = 2_000;
@@ -508,6 +508,12 @@ impl Session {
                     LinesError::NotThere => NO_LINES,
                     LinesError::TooLarge => TOO_LARGE,
                 })?;
+                open.follow_edits(edits);
+            }
+            44 => {
+                let options = fields.byte()?;
+                open.has_room(open.doc.line_break().len())?;
+                let edits = open.doc.tidy(options & 1 != 0, options & 2 != 0, &mut open.highlighter, now);
                 open.follow_edits(edits);
             }
             // Tests see what a failure does.

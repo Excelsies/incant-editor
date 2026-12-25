@@ -294,6 +294,8 @@ fn unmark(marked: &str) -> (String, Vec<(usize, usize)>) {
             '^' if head.is_some() => selections.push((text.len(), head.take().unwrap())),
             '^' => anchor = Some(text.len()),
             '␍' => text.push('\r'),
+            '␠' => text.push(' '),
+            '⏎' => text.push('\n'),
             c => text.push(c),
         }
     }
@@ -344,6 +346,7 @@ fn editing_conformance() {
                     let lines: Vec<u8> = (1..5).flat_map(|i| number(n(i))).collect();
                     host.ask(43, count, &[&number(OTHERS + count), &lines])
                 }
+                "tidy" => host.ask(44, count, &[&[n(1) as u8]]),
                 "go" => host.ask(38, count, &[&number(n(1)), &number(n(2))]),
                 other => panic!("{other}"),
             };

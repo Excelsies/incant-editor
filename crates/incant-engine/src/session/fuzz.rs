@@ -40,7 +40,7 @@ const KEYS: &[&str] = &["(", ")", "[", "]", "{", "}", "\"", "'", "`", "\n", "a",
 const ASKED: &[u8] = &[
     3, 4, 4, 5, 5, 6, 7, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 22, 23, 24, 25, 26, 27, 27,
     27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 41, 41, 42,
-    43, 43, 39, 39, 40, 40,
+    43, 43, 39, 39, 40, 40, 44, 44,
 ];
 
 struct Random(u64);
@@ -332,6 +332,13 @@ impl Round {
         }
         match operation {
             39 if reply.kind != 0 => self.check_names(&before.0, &fields, &reply.fields)?,
+            44 if reply.kind != 0 && !fields.is_empty() => {
+                self.check_tidy(&before.0, &after.0, fields[0])?;
+                let again = self.ask(44, 1, &fields)?;
+                if again.kind == 0 || self.document().text().to_string() != after.0 {
+                    return Err("tidying again changes the text".to_owned());
+                }
+            }
             43 if reply.kind != 0 => self.check_taken(&before.0, &after.0, &fields)?,
             41 if !ends_early && fields.len() >= 12 => {
                 let wanted = changed_places(&before.0, self.document().line_break(), &fields);
@@ -474,10 +481,32 @@ impl Round {
                     out.extend(text(&current));
                 }
             }
+            44 => out.push(random.below(4) as u8),
             38 => (0..2).for_each(|_| out.extend(number(random.below(40)))),
             _ => {}
         }
         out
+    }
+
+    /// Tidying takes away blanks at line ends and line breaks at the end of the text, and leaves the rest.
+    fn check_tidy(&self, before: &str, after: &str, options: u8) -> Result<(), String> {
+        let bare = |text: &str| -> String {
+            let lines = text.trim_end_matches([' ', '\t', '\r', '\n']).split('\n');
+            lines.map(|line| line.trim_end_matches('\r').trim_end_matches([' ', '\t'])).collect::<Vec<_>>().join("\n")
+        };
+        if bare(before) != bare(after) {
+            return Err("tidying changed more than blanks".to_owned());
+        }
+        if options & 1 == 0 && !before.starts_with(after.trim_end_matches(['\r', '\n'])) {
+            return Err("tidying took blanks that nobody asked about".to_owned());
+        }
+        if options & 2 == 0 && before.matches('\n').count() != after.matches('\n').count() {
+            return Err("tidying took line breaks that nobody asked about".to_owned());
+        }
+        if options & 2 != 0 && !(after.is_empty() || after.ends_with(['\r', '\n'])) {
+            return Err("tidying left no line break at the end".to_owned());
+        }
+        Ok(())
     }
 
     /// The names given start with what is before the position, stand somewhere in the text, and come once each.
