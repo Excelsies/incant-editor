@@ -1191,11 +1191,23 @@ b␍
 ---
 a,b,|c
 
-=== a.txt a cursor in a match goes behind the new text
+=== a.txt a cursor in a match goes behind a new text that is shorter
 : replace 0 0 word => x
 wo|rd word
 ---
 x| x
+
+=== a.txt and else keeps its distance from the start
+: replace 0 0 word => longer
+wo|rd |wo^rd word|
+---
+lo|nger |lo^nger longer|
+
+=== a.txt but stands inside of no character
+: replace 0 0 word => x日
+wo|rd
+---
+x|日
 
 === a.txt a replacement is one step
 : replace 0 0 a => b

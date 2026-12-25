@@ -130,16 +130,17 @@ both marks of such a pair when it is empty. A line break after an opening bracke
 one on a line of its own, and one after a colon at the end of a line of Python or YAML indents as well; a closing
 bracket on a blank line takes the indentation of the line of its opening one. All of it is undone like other typing.
 
-`replace` is one undo step, and the selections stay on their text. In the new text of a regular expression, `$1` to `$9`
-are its groups, `$0` is the match and `$$` a dollar.
+`replace` is one undo step, and the selections stay on their text; a place inside a match is as far from the start of
+the new text, at most at its end. In the new text of a regular expression, `$1` to `$9` are its groups, `$0` is the
+match and `$$` a dollar.
 
 `change places` puts the new text in place of the old one at every start given, as for renaming. The starts may come in
 any order, such as from `uses` and `scan`. Unless each of them holds the old text, byte for byte, and no two places
 share text, the request gets an error and nothing changes. An empty old text is refused. It is one undo step, and the
-selections and marks stay on their text, as a mark around the old text is around the new one. `rewrite` does the same to
-a file that is not open and answers with all of it, with save number 0; its document number means nothing. Every byte
-beside the places stays, and starts count from behind a byte order mark, as those of `scan` do. New line breaks are
-those most lines of the file have.
+selections and marks stay on their text, as a mark around the old text is around the new one. A cursor inside of it goes
+as with `replace`. `rewrite` does the same to a file that is not open and answers with all of it, with save number 0;
+its document number means nothing. Every byte beside the places stays, and starts count from behind a byte order mark,
+as those of `scan` do. New line breaks are those most lines of the file have.
 
 `complete` answers with the part of a name before the position and with the names of the document that start with it,
 nearest first and 50 at most, each with what it is at its nearest place. The name at the position itself does not count,
@@ -160,6 +161,13 @@ text that does not follow its language, with the line where it stops doing so. F
 saves the content, runs the formatter and sends the result as `replace all`. Both change only what differs, as one undo
 step, and leave the cursors on their text. New lines get the document's line break, or the one from `configure`, and a
 text that did not end in one still does not.
+
+Where `format`, `replace all`, `tidy`, `take` or `reload` change the text around a cursor or an end of a selection, it
+stays with the letter beside it, also when only the blanks there change. When that letter is replaced too, a place
+before the replaced text stays before it, one at its end is at the end of the new text, and one inside is as far from
+the start as it was, at most at the end, unless the text behind it is as it was: `sel|ect` becomes `SEL|ECT`. A cursor
+right between an operator, a comma or an opening bracket and what follows stays in front of that when blanks come
+between them: `x=|1` becomes `x = |1`. Undo puts the cursors back to where they were, and redo to where they went.
 
 `tidy` is for a host that cleans a text before it saves, as one undo step. With bit 0 it takes away the blanks and tabs
 at line ends, but not those of a string or a text such as that behind `<<EOF` that goes on to the next line. With bit 1

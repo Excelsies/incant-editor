@@ -754,6 +754,221 @@ fn a_cursor_stays_when_lines_are_split_or_joined() {
     }
 }
 
+/// The text with its cursors as `|` and the anchors of what is selected as `^`.
+fn shown(doc: &Document) -> String {
+    let mut text = doc.text().to_string();
+    let ends = |s: &Selection| if s.is_empty() { vec![(s.head, '|')] } else { vec![(s.anchor, '^'), (s.head, '|')] };
+    let mut places: Vec<_> = doc.selections().iter().flat_map(ends).collect();
+    places.sort_unstable();
+    places.iter().rev().for_each(|&(at, mark)| text.insert(at, mark));
+    text
+}
+
+/// Opens a text with marks as [`shown`] gives them. A `^` that is the last mark is the anchor of the `|` before it.
+fn placed(marked: &str) -> Document {
+    let mut doc = Document::open(marked.replace(['|', '^'], "").as_bytes()).unwrap();
+    let (mut selections, mut anchor): (Vec<Selection>, _) = (Vec::new(), None);
+    for (before, (at, mark)) in marked.match_indices(['|', '^']).enumerate() {
+        match mark {
+            "^" if !marked[at..].contains('|') => selections.last_mut().unwrap().anchor = at - before,
+            "^" => anchor = Some(at - before),
+            _ => selections.push(Selection { anchor: anchor.take().unwrap_or(at - before), head: at - before }),
+        }
+    }
+    doc.select(&selections);
+    doc
+}
+
+#[test]
+fn a_cursor_keeps_its_place_in_a_word_that_another_one_replaces() {
+    let cases = [
+        // At the end, inside and before.
+        ("select| a\n", "SELECT| a\n"),
+        ("sel|ect a\n", "SEL|ECT a\n"),
+        ("|select a\n", "|SELECT a\n"),
+        ("x |select a\n", "x |SELECT a\n"),
+        ("  |select a\n", "|SELECT a\n"),
+        ("|select a\n", "  |SELECT a\n"),
+        ("a abcdef|g b\n", "a XYZ| b\n"),
+        ("a abcd|\n", "a X|\n"),
+        ("a ab|cd b\n", "a XYZ|cd b\n"),
+        ("a b1| c\n", "a b1|0 c\n"),
+        ("a b|1 c\n", "a b|10 c\n"),
+        ("x a|B c\n", "x !a|b c\n"),
+        ("aa b|bb c dd ee\n", "XXXX Y|YY c dd ee\n"),
+        ("a xx|xx b\n", "a é| b\n"),
+        ("a x|xxx b\n", "a |日 b\n"),
+        ("x = 0XA|B\n", "x = 0xa|b;\n"),
+        ("x = 0XAB|\n", "x = 0xab|;\n"),
+        ("x = .5|\n", "x = 0.5|;\n"),
+        ("f('ab'|)\n", "f(\"ab\"|);\n"),
+        ("f('ab')|\n", "f(\"ab\")|;\n"),
+        ("ab  |\n", "ab|;\n"),
+        ("x = 'a'|\n", "x = \"a\"|;\n"),
+        // Both the words and the blanks between them are other ones.
+        ("left  jo|in a\n", "LEFT JO|IN a\n"),
+        ("left|  join a\n", "LEFT| JOIN a\n"),
+        // Behind an operator, typing goes on in front of the next word, and behind a word with that.
+        ("x=|1\n", "x = |1;\n"),
+        ("x|=1\n", "x| = 1;\n"),
+        ("f(a,|b)\n", "f(a, |b)\n"),
+        ("x=|'a'\n", "x = |'a'\n"),
+        ("f(|)\n", "f(| )\n"),
+        ("f()|{\n", "f()| {\n"),
+        ("'a'|+b\n", "'a'| + b\n"),
+        ("a;|b\n", "a;|\nb\n"),
+        ("^x=|1\n", "^x =| 1\n"),
+        // Selections, and cursors that meet.
+        ("^select| a\n", "^SELECT| a\n"),
+        ("s^ele|ct a\n", "S^ELE|CT a\n"),
+        ("|select^ a\n", "|SELECT^ a\n"),
+        ("a abc|de|fg| b\n", "a XY| b\n"),
+    ];
+    for (old, want) in cases {
+        let new = want.replace(['|', '^'], "");
+        for way in ["reload", "replace all", "take"] {
+            let mut doc = placed(old);
+            match way {
+                "reload" => drop(doc.reload(new.as_bytes(), 0).unwrap()),
+                "replace all" => drop(doc.replace_all(&new, usize::MAX, 0).unwrap()),
+                _ => drop(doc.replace_lines(0..1, &new, usize::MAX, 0).unwrap()),
+            }
+            assert_eq!(shown(&doc), want, "{old:?} {way}");
+            doc.undo();
+            assert_eq!(shown(&doc), shown(&placed(old)), "{old:?} {way}, undone");
+            doc.redo();
+            assert_eq!(shown(&doc), want, "{old:?} {way}, done again");
+        }
+    }
+}
+
+/// Words, numbers and operators get other letters and other blanks between them. A cursor in or at the end of one is
+/// at the same distance from its start then, or behind the blanks that came after an operator.
+#[test]
+fn cursors_keep_their_words_in_random_lines() {
+    let mut random = Random(0x5DEE_CE66_D1CE_4E5B);
+    let signs = ["=", "+", ",", "<=", "(", "&&"];
+    for round in 0..30_000 {
+        let count = 1 + random.below(7);
+        let (mut old, mut new, mut places) = (String::new(), String::new(), Vec::new());
+        for i in 0..count {
+            let sign = i % 2 == 1;
+            let blanks = [random.below(3), random.below(3)].map(|n| if i == 0 { 0 } else { n });
+            old.push_str(&" ".repeat(blanks[0]));
+            new.push_str(&" ".repeat(blanks[1]));
+            let word = if sign { signs[i / 2].to_owned() } else { format!("w{}ord{i}", "é".repeat(random.below(2))) };
+            let other = match random.below(4) {
+                _ if sign => word.clone(),
+                0 => word.to_uppercase(),
+                1 => "Z".repeat(1 + random.below(9)),
+                _ => word.clone(),
+            };
+            places.push((old.len(), word.len(), new.len(), other.len()));
+            old.push_str(&word);
+            new.push_str(&other);
+        }
+        let mut at = random.below(old.len() + 1);
+        while !old.is_char_boundary(at) {
+            at -= 1;
+        }
+        let mut doc = Document::open(format!("{old}\nend\n").as_bytes()).unwrap();
+        doc.select(&[Selection { anchor: at, head: at }]);
+        doc.replace_all(&format!("{new}\nend\n"), usize::MAX, 0).unwrap();
+        let head = doc.caret();
+        // The word it touches, first the one before it; in blanks it stays between two.
+        let own = places.iter().position(|&(start, length, ..)| start < at && at <= start + length);
+        let next = places.iter().position(|&(start, ..)| start >= at);
+        let (low, high) = match (own, next) {
+            (Some(i), _) => {
+                let (start, length, new_start, new_length) = places[i];
+                let end = new_start + new_length;
+                let same = old[start..start + length] == new[new_start..end];
+                let mut place = new_start + (at - start).min(new_length);
+                while !new.is_char_boundary(place) {
+                    place -= 1;
+                }
+                if at == start + length {
+                    place = end;
+                }
+                let glued = i % 2 == 1 && same && places.get(i + 1).is_some_and(|next| next.0 == at);
+                let place = if glued { places[i + 1].2 } else { place };
+                (place, place)
+            }
+            (None, Some(i)) if places[i].0 == at => (places[i].2, places[i].2),
+            (None, Some(i)) => (places[i - 1].2 + places[i - 1].3, places[i].2),
+            (None, None) => unreachable!(),
+        };
+        assert!(low <= head && head <= high, "{round}: {old:?} at {at} to {new:?} gave {head}, not {low} to {high}");
+    }
+}
+
+/// Words of several lines go, come, change and get other blanks between them. Those that stay are on the same side of
+/// each cursor then, and a cursor in one of them is at the same letter.
+#[test]
+fn words_that_stay_are_on_the_same_side_of_the_cursors() {
+    let mut random = Random(0x0BAD_5EED_0BAD_CAFE);
+    for round in 0..15_000 {
+        let (mut old, mut new, mut kept) = (String::new(), String::new(), Vec::new());
+        let one_in = 10 + random.below(20);
+        for i in 0..4 + random.below(30) {
+            let gap = [" ", " ", "  ", "\n", "\n  "][random.below(5)];
+            let word = format!("w{i}x");
+            // The first word of a line does not go, as too little may be left to know the line by.
+            let what = random.below(one_in).max(usize::from(gap.contains('\n')) * 2);
+            if what != 1 {
+                old.push_str(gap);
+                let start = old.len();
+                old.push_str(&word);
+                let others = if gap.contains('\n') { ["\n", "\n\t", "\n    "] } else { [" ", "   ", "\t"] };
+                new.push_str(if what == 3 { others[random.below(3)] } else { gap });
+                match what {
+                    0 => {}
+                    2 => new.push_str(&"Y".repeat(1 + random.below(6))),
+                    _ => {
+                        kept.push((start, new.len(), word.len()));
+                        new.push_str(&word);
+                    }
+                }
+            } else {
+                new.push_str(&format!(" n{i}"));
+            }
+        }
+        let mut places: Vec<usize> = (0..1 + random.below(4)).map(|_| random.below(old.len() + 1)).collect();
+        places.sort_unstable();
+        places.dedup();
+        for &at in &places {
+            let mut doc = Document::open(old.as_bytes()).unwrap();
+            doc.select(&[Selection { anchor: at, head: at }]);
+            doc.reload(new.as_bytes(), 0).unwrap();
+            let head = doc.caret();
+            for &(start, new_start, length) in &kept {
+                let is_right = if at <= start {
+                    head <= new_start
+                } else if at >= start + length {
+                    head >= new_start + length
+                } else {
+                    head == new_start + at - start
+                };
+                assert!(is_right, "{round}: {old:?} at {at} to {new:?} gave {head}");
+            }
+        }
+        // Many cursors go where each would by itself.
+        let mut each: Vec<usize> = places.iter().map(|&at| moved_cursors(&old, &new, &[at])[0]).collect();
+        let mut together = moved_cursors(&old, &new, &places);
+        together.dedup();
+        each.dedup();
+        assert_eq!(together, each, "{round}: {old:?} at {places:?} to {new:?}");
+    }
+}
+
+/// Where cursors at `places` are when `old` became `new`.
+fn moved_cursors(old: &str, new: &str, places: &[usize]) -> Vec<usize> {
+    let mut doc = Document::open(old.as_bytes()).unwrap();
+    doc.select(&places.iter().map(|&at| Selection { anchor: at, head: at }).collect::<Vec<_>>());
+    doc.reload(new.as_bytes(), 0).unwrap();
+    doc.selections().iter().map(|s| s.head).collect()
+}
+
 #[test]
 fn a_mark_that_got_more_text_at_its_start_has_changed() {
     let doc = reloaded("user = foobar;\n", "myuser = foobaz;\n", &[(0, 10)]);

@@ -682,6 +682,11 @@ foo ^foo |foo b|ar
 ---
 longer ^foo |longer b|ar
 
+=== a.txt cursors keep their distance from the start of a name: change foo longer 0 4
+f|oo fo^o|
+---
+l|onger lo^nger|
+
 === a.txt new line breaks are the document's: change a b⏎c 0
 |a␍
 a␍

@@ -180,8 +180,8 @@ impl Places {
         while let Some(&(at, stays)) = self.old.get(self.new.len())
             && (at < range.end || (at == range.end && range.is_empty() && stays))
         {
-            // A place inside replaced text goes to the end of what replaces it.
-            let inside = if at > range.start { range.start + added } else { at };
+            // A place inside replaced text keeps its distance from the start.
+            let inside = at.min(range.start + added);
             self.new.push(inside + self.grown - self.gone);
         }
         self.grown += added;

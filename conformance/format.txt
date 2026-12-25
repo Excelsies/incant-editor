@@ -564,7 +564,7 @@ f our;
 ---
 zero
 one|
-two  |TWO two
+two  T^WO| two
 three
 f| our;
 
