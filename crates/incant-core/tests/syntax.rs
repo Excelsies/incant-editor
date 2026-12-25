@@ -382,6 +382,16 @@ fn a_long_line_of_opening_marks_is_read_once() {
     }
 }
 
+/// Each slash may start a pattern, and none of them has an end.
+#[test]
+fn patterns_without_an_end_do_not_take_long() {
+    let text = Text::new(&("[/".repeat(4000) + "\n").repeat(100));
+    for file in ["a.js", "a.rb"] {
+        let ready = || Highlighter::new(for_file(file), &text);
+        clock::within(file, 400, ready, |highlighter| assert!(highlighter.advance(&text, usize::MAX)));
+    }
+}
+
 #[test]
 fn long_lines_count_as_many() {
     let text = Text::new(&("x ".repeat(30_000) + "\n").repeat(20));

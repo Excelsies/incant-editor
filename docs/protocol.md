@@ -70,8 +70,9 @@ is closed: a host that wants another one, as after a rename, opens the text agai
 `view` sets the lines that every later reply of rows holds, at most 2,000. `follow` answers with the declarations of the
 name at the position, or with its uses when it is a declaration itself or is declared elsewhere. Uses are places in
 code: a name in a comment or in the text of a string is none, and neither is one in code that `architecture.md` says has
-no colors or those of a string. A host that renames by them can show the other places of the name, which `find` gives.
-After `save`, the host writes the content and sends `saved`; edits made meanwhile stay unsaved.
+no colors or those of a string. Where code in strings is nested too deep to be read, words in quotes are among them as
+well, so a host that renames shows the list before it changes anything. `find` gives the other places of the name. After
+`save`, the host writes the content and sends `saved`; edits made meanwhile stay unsaved.
 
 `move` moves every head by `count` units, and the anchors with them unless it extends. By characters and without
 extending, a selection only becomes a cursor at the side it moves to. Backward to the line edge goes to the first

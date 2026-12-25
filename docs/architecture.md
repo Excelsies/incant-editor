@@ -230,10 +230,13 @@ they are what another implementation of the engine has to pass.
 - A text up to a word, as `<<EOF` opens one, is known by 13 bits of the word's hash, so one in 8,000 other words alone
   on a line ends it early. Code in it, as `$(...)`, ends with its line, but not in Terraform. A text whose end is
   missing goes on to the end of the file.
-- Code in strings is read in five strings around each other, in four in the script of a page, in three in a code block
-  of Markdown, and in two of a kind that has more to remember, such as raw ones and texts up to a word. In a deeper one
-  every word of the code counts as a name, also in quotes, so that `uses` and `scan` miss none; the rest, and the lines
-  after the first that such code goes over, have the color of the string.
+- Code in strings is read in five strings around each other, in four in the script of a page and in three in a code
+  block of Markdown. Kinds that have more to remember, such as raw strings and texts up to a word, are read in two, and
+  in one in a code block of Markdown. From where deeper code starts, every word of the line counts as a name, also in
+  quotes and comments, so that `uses` and `scan` miss none of them. The rest of that code, and the lines after the first
+  that it goes over, have the color of the string.
+- On one line, regular expressions in slashes are looked for until 32,000 bytes were searched in vain. Behind that, a
+  slash divides.
 - Names in strings as `\(name)` in Swift, `"$name"` in Fish and `{name}` in Rust have the color of the string, and
   `uses` does not see them.
 - `tidy` leaves the blanks of an empty line alone that stands behind a text in YAML, as its color is that of the text.

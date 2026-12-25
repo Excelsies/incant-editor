@@ -185,9 +185,17 @@ pub(super) struct Sink<'a> {
     pub(super) after: State,
     /// Frames of the document that the code stands in. With any, all lines of the code may be indented.
     pub(super) outer: usize,
+    // Where code starts that is nested too deep to be read.
+    deep: Option<usize>,
+    // Bytes in which a regular expression was looked for in vain.
+    looked: usize,
 }
 
-impl Sink<'_> {
+impl<'a> Sink<'a> {
+    fn new(out: Option<&'a mut Vec<Token>>) -> Self {
+        Self { out, previous: None, after: State::default(), outer: 0, deep: None, looked: 0 }
+    }
+
     pub(super) fn add(&mut self, line: &[u8], start: usize, end: usize, kind: Kind) {
         if start == end {
             return;
@@ -253,12 +261,12 @@ impl Lexer {
     /// Puts the tokens of `line` in `out` and returns how the next line starts.
     pub fn line(&self, line: &str, state: State, out: &mut Vec<Token>) -> State {
         out.clear();
-        self.read_document(line, state, &mut Sink { out: Some(out), previous: None, after: State::default(), outer: 0 })
+        self.read_document(line, state, &mut Sink::new(Some(out)))
     }
 
     /// Only how the next line starts.
     pub fn skim(&self, line: &str, state: State) -> State {
-        self.read_document(line, state, &mut Sink { out: None, previous: None, after: State::default(), outer: 0 })
+        self.read_document(line, state, &mut Sink::new(None))
     }
 
     pub(super) fn word(&self, text: &str) -> Option<Kind> {
@@ -300,6 +308,9 @@ impl Lexer {
                 }
                 _ => self.in_code(text, at, &mut state, sink),
             };
+        }
+        if let Some(from) = sink.deep.take() {
+            self.show_names(line, from, sink);
         }
         // A string that may not span lines ends here, and the code inside it with it.
         while let Some(open) = (0..state.len as usize).find(|&i| self.ends_with_line(state.frames[i].0, line)) {
@@ -466,7 +477,9 @@ impl Lexer {
             let round = rest[open - 1] == b'(';
             if !state.open_code(round, sink.outer) {
                 // As a part of this string, the quotes in it come in pairs.
-                return Some((self.names_in(line, from, at + open, state, sink), false));
+                sink.deep.get_or_insert(at + open);
+                sink.add(line, from, at + open, Kind::String);
+                return Some((at + open, false));
             }
             sink.add(line, from, at, Kind::String);
             // The bracket is a token by itself, so that it finds its partner.
@@ -500,34 +513,34 @@ impl Lexer {
         Some((end, false))
     }
 
-    /// Finds the names in code at `at` that is nested too deep to be read, as somebody who looks for a name wants them
-    /// all. The rest of it is part of the string, whose text before it starts at `from`. Gives where that goes on.
-    fn names_in(&self, line: &[u8], mut from: usize, mut at: usize, state: &State, sink: &mut Sink) -> usize {
-        let own =
-            state.top().and_then(|(tag, _)| self.language.quotes.get(tag as usize)).map(|q| q.close.as_bytes()[0]);
-        let mut open = 0usize;
-        while at < line.len() && Some(line[at]) != own {
-            match line[at] {
-                b'(' | b'[' | b'{' => open += 1,
-                b')' | b']' | b'}' if open == 0 => break,
-                b')' | b']' | b'}' => open -= 1,
-                _ => {}
+    /// Makes a name of every word in strings and comments from `from` on. Code nested too deep to be read starts there,
+    /// so that what they are is a guess, and somebody who looks for a name wants all of its places.
+    fn show_names(&self, line: &[u8], from: usize, sink: &mut Sink) {
+        let Some(out) = &mut sink.out else { return };
+        let first = out.partition_point(|token| token.end as usize <= from);
+        for token in out.split_off(first) {
+            let (mut start, end) = (token.start as usize, token.end as usize);
+            let mut at = start;
+            while at < end && matches!(token.kind, Kind::String | Kind::Comment) {
+                let next = self.name_end(line, at).min(end);
+                if next == at {
+                    at += 1 + usize::from(line[at] == b'\\' && line.get(at + 1).is_some_and(u8::is_ascii));
+                    continue;
+                }
+                let word = std::str::from_utf8(&line[at..next]).ok().and_then(|word| self.word(word));
+                if self.class(line, at) == Class::Name && word != Some(Kind::Keyword) {
+                    if start < at {
+                        out.push(Token { start: start as u32, end: at as u32, kind: token.kind });
+                    }
+                    out.push(Token { start: at as u32, end: next as u32, kind: Kind::Name });
+                    start = next;
+                }
+                at = next;
             }
-            if self.class(line, at) != Class::Name {
-                at += 1 + usize::from(line[at] == b'\\' && line.get(at + 1).is_some_and(u8::is_ascii));
-                continue;
+            if start < end {
+                out.push(Token { start: start as u32, ..token });
             }
-            let end = self.name_end(line, at);
-            let known = std::str::from_utf8(&line[at..end]).ok().and_then(|word| self.word(word));
-            if known.is_none() {
-                sink.add(line, from, at, Kind::String);
-                sink.add(line, at, end, Kind::Name);
-                from = end;
-            }
-            at = end;
         }
-        sink.add(line, from, at, Kind::String);
-        at
     }
 
     /// Where the name at `at` ends, after a dollar.
@@ -773,7 +786,7 @@ impl Lexer {
                 sink.add(line, at, end, Kind::Annotation);
                 end
             }
-            b'/' if self.language.regexes && starts_value(sink.previous) => match regex_end(line, at) {
+            b'/' if self.language.regexes && starts_value(sink.previous) => match regex_end(line, at, sink) {
                 Some(end) => {
                     let end = self.name_end(line, end);
                     sink.add(line, at, end, Kind::String);
@@ -852,8 +865,13 @@ pub(super) fn starts_value(previous: Option<(Kind, u8)>) -> bool {
 
 /// Bytes a regular expression may take. Without a limit, a line of slashes would be searched once for each.
 const MAX_REGEX: usize = 2000;
+/// Bytes of a line that are searched in vain at most. Slashes behind them divide.
+const MAX_LOOKED: usize = 16 * MAX_REGEX;
 
-pub(super) fn regex_end(line: &[u8], at: usize) -> Option<usize> {
+pub(super) fn regex_end(line: &[u8], at: usize, sink: &mut Sink) -> Option<usize> {
+    if sink.looked >= MAX_LOOKED {
+        return None;
+    }
     let line = &line[..line.len().min(at + MAX_REGEX)];
     let (mut i, mut set) = (at + 1, false);
     while i < line.len() {
@@ -866,5 +884,6 @@ pub(super) fn regex_end(line: &[u8], at: usize) -> Option<usize> {
         }
         i += 1;
     }
+    sink.looked += line.len() - at;
     None
 }

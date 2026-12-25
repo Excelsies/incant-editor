@@ -457,7 +457,7 @@ impl Lexer {
                         if fits { self.open_delimited(line, at, open, tag, state, sink) } else { None }
                     }
                     // One that goes over several lines looks like a division behind some words.
-                    b'/' if regex_end(line, at).is_some() && !(argument && next == b'=')
+                    b'/' if regex_end(line, at, sink).is_some() && !(argument && next == b'=')
                         || matches!(sink.previous, Some((Kind::Operator | Kind::Punctuation, _))) =>
                     {
                         self.open_delimited(line, at, at, SIGIL, state, sink)

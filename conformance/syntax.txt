@@ -1019,10 +1019,9 @@ String "
 Name f
 String "$(
 Name g
-String  $
-Name h
 String  
-String "
+Name h
+String  "
 Name i
 String ")"
 String "
@@ -1031,7 +1030,9 @@ String "
 String "
 String "
 Name j
-String 'k'
+String '
+Name k
+String '
 
 === a.js names in strings four deep
 const view = (items, open) => `<div>${open ? `<ul>${items.map(item => `<li>${`<b>${item}</b>`}</li>`)}</ul>` : ""}</div>`; a
@@ -1057,7 +1058,7 @@ String </div>`
 Name a
 
 === a.js names in code that is nested too deep to be read
-`a${`b${`c${`d${`e${`f${g({ h: 'i j' }, if /k/ \` l.m) + n}`}`}`}`}`}`; o 'p'
+`a${`b${`c${`d${`e${`f${g({ h: 'i j' }, if /k/ \` l.m) + n} ${q}`}`}`}`}`}`; o 'p'
 ---
 String `a
 String `b
@@ -1074,12 +1075,18 @@ String
 Name j
 String ' }, if /
 Name k
-String / \` 
+String / 
+Escape \`
+String  
 Name l
 String .
 Name m
 String ) + 
 Name n
+String } 
+Name $
+String {
+Name q
 String }`
 String `
 String `
@@ -1087,7 +1094,93 @@ String `
 String `
 String `
 Name o
-String 'p'
+String '
+Name p
+String '
+
+=== a.js names in quotes in code that is nested too deep to be read
+x = `${`${`${`${`${`${'}' + zz + '`' + y}`}`}`}`}`}`; // a "b"
+c 'd' // e
+---
+Name x
+String `
+String `
+String `
+String `
+String `
+String `${
+String '}' + 
+Name zz
+String  + '`
+String ' + 
+Name y
+String }`}`}`}`}`}`; // 
+Name a
+String  "
+Name b
+String "
+Name c
+String 'd'
+Comment // e
+
+=== a.rb a comment hides no names in code that is nested too deep to be read
+"#{"#{"#{"#{"#{"#{'" #' + a}"}"}"}"}"}" if b2 3c \bd
+---
+String "
+String "
+String "
+String "
+String "
+String "#{
+String '"
+Comment #' + 
+Name a
+Comment }"}"}"}"}"}" if 
+Name b2
+Comment  3c \b
+Name d
+
+=== a.ex nor does it in a sigil
+~s(#{~s(#{~s(#{") #" <> a} b
+---
+String ~s(
+String ~s(
+String ~s(#{
+String ")
+Comment #" <> 
+Name a
+Comment } 
+Name b
+
+=== a.md strings in a block of code
+```js
+`${`${`${a}`}`}`; b
+```
+```py
+rf"{rf"{a}"}" + b; c
+```
+---
+Directive ```
+Annotation js
+String `
+String `
+String `
+Name a
+String `
+String `
+String `
+Name b
+Directive ```
+Directive ```
+Annotation py
+String rf"
+String rf"{
+Name a
+String }"
+String "
+Name b
+Name c
+Directive ```
 
 === a.kt a string that ends with its line, and the code in it
 "${a("${b
@@ -1172,10 +1265,14 @@ Name f
 String }"
 String "
 String "
-String "{g}"
-String f"
+String "{
+Name g
+String }"
+Name f
+String "
 Function h
-String f"
+Name f
+String "
 Name i
 String  
 Name j
