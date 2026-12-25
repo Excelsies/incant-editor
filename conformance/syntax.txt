@@ -1451,6 +1451,66 @@ Name r
 String `
 Name s
 
+=== a.rb what divides and what is a character
+x = total / 60 / 60; y / z % (a) # b
+      =begin
+c = $' + $" + $` + $\ + $, + $; + $. + $! + $& + $+ + $- + $< + $> + $: + $? + $@ + $~ + $= + $* + $$ + "'"; d
+e == ?% ? ?# : ?<; f; ?` + g + ?' + h
+x.a?/zz/2; { h: /"/ }; i "j"
+%s(#{k} l); m
+---
+Name x
+Name total
+Number 60
+Number 60
+Name y
+Name z
+Name a
+Comment # b
+Keyword begin
+Name c
+Name $'
+Name $"
+Name $`
+Name $\
+Name $,
+Name $;
+Name $.
+Name $!
+Name $&
+Name $+
+Name $-
+Name $<
+Name $>
+Name $:
+Name $?
+Name $@
+Name $~
+Name $=
+Name $*
+Name $$
+String "'"
+Name d
+Name e
+String ?%
+String ?#
+String ?<
+Name f
+String ?`
+Name g
+String ?'
+Name h
+Name x
+Property a
+Name zz
+Number 2
+Name h
+String /"/
+Name i
+String "j"
+String %s(#{k} l)
+Name m
+
 === a.rb patterns and words between any marks
 a %r%<b>'%, c; %w"d <<E" + %r@'@ + %q~"~ + %q'"'; f % g
 ---

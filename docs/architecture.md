@@ -223,7 +223,8 @@ they are what another implementation of the engine has to pass.
   started more than 200 bytes before it. Nix `''$` and `'''` are read as quotes.
 - In Ruby, `list <<item` opens a text, `list /2/` a pattern and `list %w[a]` words, as they do behind the name of a
   method, also when `list` is a variable. A pattern in slashes that goes over several lines is read as code behind a
-  word such as `when`, and so is what follows `__END__`.
+  word such as `when`, and so is what follows `__END__`. `%|it's|` and `%!it's!` without a letter are not read as
+  strings, and neither is the character `?\"`, so the quotes in them open one.
 - JSX text is read as code.
 - Haskell and Terraform have no outline: a function has no word before its name in one, and names are strings in the
   other.
