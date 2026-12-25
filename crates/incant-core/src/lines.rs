@@ -156,10 +156,13 @@ impl Document {
     pub(crate) fn edit_touched(&mut self, now_ms: u64, edit: impl Fn(&str) -> [Option<LocalEdit>; 2]) -> Vec<LineEdit> {
         let mut edits = Vec::new();
         let mut local: Vec<(usize, bool, Range<usize>, usize)> = Vec::new();
+        let mut text = String::new();
         for (first, last) in self.touched() {
+            let mut lines = self.text().lines_from(first);
             for line in first..=last {
-                let start = self.text().line_start(line);
-                for (behind, edit) in [false, true].into_iter().zip(edit(&self.text().line(line))) {
+                let start = lines.offset();
+                lines.next_into(&mut text);
+                for (behind, edit) in [false, true].into_iter().zip(edit(&text)) {
                     if let Some((range, text)) = edit {
                         local.push((line, behind, range.clone(), text.len()));
                         edits.push((start + range.start..start + range.end, text));
@@ -186,9 +189,11 @@ impl Document {
 
     fn toggle_comment(&mut self, mark: &'static str, now_ms: u64) -> Vec<LineEdit> {
         let (mut indent, mut all) = (usize::MAX, true);
+        let mut text = String::new();
         for (first, last) in self.touched() {
-            for line in first..=last {
-                let text = self.text().line(line);
+            let mut lines = self.text().lines_from(first);
+            for _ in first..=last {
+                lines.next_into(&mut text);
                 let width = blanks(&text);
                 if width < text.len() {
                     indent = indent.min(width);
@@ -219,19 +224,21 @@ impl Document {
         let mut edits = Vec::new();
         for &(first, last) in runs.iter().filter(|run| can(run)) {
             let (from, to) = if down { (first, last + 1) } else { (first - 1, last) };
-            let mut texts: Vec<_> = (from..=to).map(|l| self.text().line(l)).collect();
+            let range = self.text().line_start(from)..self.line_after(to);
+            let old = self.text().slice(range.clone());
+            let split = |line: &str| line.len() - line.ends_with('\n') as usize - line.ends_with("\r\n") as usize;
+            let mut texts: Vec<_> = old.split_inclusive('\n').map(|line| line.split_at(split(line))).collect();
+            // The file's last line may be empty.
+            texts.resize(to - from + 1, ("", ""));
+            let breaks: Vec<_> = texts.iter().map(|line| line.1).collect();
             if down {
                 texts.rotate_right(1)
             } else {
                 texts.rotate_left(1)
             }
-            let mut moved = String::new();
-            for (line, text) in (from..=to).zip(texts) {
-                moved.push_str(&text);
-                // The breaks stay where they are: the file's last line may have none.
-                moved.push_str(&self.text().slice(self.text().line_end(line)..self.line_after(line)));
-            }
-            edits.push((self.text().line_start(from)..self.line_after(to), moved));
+            // The breaks stay where they are: the file's last line may have none.
+            let moved = texts.into_iter().zip(breaks).flat_map(|(line, own)| [line.0, own]).collect();
+            edits.push((range, moved));
         }
         let after = self.places(|(line, column)| {
             // The end of a selection may be the start of the line below its run.

@@ -366,8 +366,8 @@ impl Document {
         let edits = self.selections.iter().map(|s| {
             let range = s.range();
             let line = self.text.line_of(range.start);
-            let before = range.start - self.text.line_start(line);
-            let text = self.text.slice(range.start - before..range.start - before + before.min(MAX_INDENT));
+            let start = self.text.line_start(line);
+            let text = self.text.slice(start..self.text.clamp(range.start.min(start + MAX_INDENT)));
             let blanks = text.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count();
             (range, format!("{}{}", self.line_break(), &text[..blanks]))
         });

@@ -251,3 +251,15 @@ fn edge_in_word(source: &str, at: usize) -> bool {
     let word = |c: char| c.is_alphanumeric() || c == '_';
     source[..at].chars().next_back().is_some_and(word) && source[at..].chars().next().is_some_and(word)
 }
+
+#[test]
+fn a_line_with_a_wide_character_far_in_can_be_broken() {
+    // As far as blanks are looked for, one that takes three bytes begins and ends in every way.
+    for before in 996..=1001 {
+        let line = format!("  {}\u{feff}x", "a".repeat(before));
+        let mut doc = Document::open(line.as_bytes()).unwrap();
+        doc.select(&[Selection::cursor(line.len())]);
+        doc.insert_line_break(0);
+        assert_eq!(doc.text().to_string(), format!("{line}\n  "));
+    }
+}

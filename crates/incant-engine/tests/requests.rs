@@ -470,3 +470,17 @@ fn occurrence_and_go_hold_up_nobody() {
     assert!(host.time("no occurrence in one long line", 37, 2, &[0], &[(4, one)]) < SLOW);
     assert!(host.time("the end of a long line", 38, 2, &numbers(&[0, usize::MAX]), &[]) < SLOW);
 }
+
+#[test]
+fn editing_many_lines_holds_up_nobody() {
+    let mut host = Host::start();
+    // Many lines in each piece of the text, which must not be gone through again for each of them.
+    let content = "a\r\n".repeat(100_000);
+    host.open(1, "a.js", &content);
+    let lines = selections([(0, content.len() - 6)].into_iter());
+    let ready = [(8, vec![]), (4, lines)];
+    host.ask(4, 1, &ready[1].1);
+    for (what, action) in [("outdent", 1), ("move up", 3), ("move down", 4), ("duplicate", 5), ("delete", 6)] {
+        assert!(host.time(&format!("{what} 100,000 lines"), 19, 1, &[action], &ready) < SLOW);
+    }
+}
