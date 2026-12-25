@@ -12,6 +12,7 @@ pub mod document;
 pub mod folds;
 pub mod format;
 mod journey;
+pub mod layout;
 pub mod lines;
 pub mod markdown;
 pub mod marks;

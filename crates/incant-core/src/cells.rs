@@ -11,13 +11,40 @@ pub const MAX_BYTES: usize = 255;
 
 /// The end of the character that starts at `at` and the cells it takes, 0 to 2. A tab counts as one.
 pub fn next(line: &str, at: usize) -> (usize, usize) {
-    let bytes = &line.as_bytes()[at..];
-    if bytes[0].is_ascii() && bytes.get(1).is_none_or(u8::is_ascii) {
-        return (at + 1, 1);
+    // Most characters are one of these with another behind it, and need no look at the rules for clusters.
+    let quick = match line.as_bytes()[at..] {
+        [..0x80, ref rest @ ..] => Some((1, 1, rest)),
+        [0xC2..=0xCB, _, ref rest @ ..] => Some((2, 1, rest)),
+        [0xE2, 0x80, 0x90..=0xA7, ref rest @ ..] => Some((3, 1, rest)),
+        // U+3000 to U+9FFF.
+        [a @ 0xE3..=0xE9, b, c, ref rest @ ..] => {
+            let c = (a as u32 & 0xF) << 12 | (b as u32 & 0x3F) << 6 | c as u32 & 0x3F;
+            Some((3, char::from_u32(c).map_or(1, of), rest))
+        }
+        _ => None,
+    };
+    if let Some((bytes, cells, rest)) = quick
+        && !may_join(rest)
+    {
+        return (at + bytes, cells);
     }
     let near = &line[..line.floor_char_boundary(at + MAX_BYTES)];
     let end = cluster::next(near, at);
     (end, of_all(&line[at..end]))
+}
+
+/// Whether what `rest` starts with may belong to the character before it; no is certain.
+fn may_join(rest: &[u8]) -> bool {
+    match rest {
+        // Up to U+02FF nothing does.
+        [] | [..0xCC, ..] => false,
+        // Dashes, quotation marks and dots.
+        [0xE2, 0x80, 0x90..=0xA7, ..] => false,
+        // Tone marks, and the voice marks of kana.
+        [0xE3, 0x80, 0xAA..=0xAF, ..] | [0xE3, 0x82, 0x99 | 0x9A, ..] => true,
+        [0xE3..=0xE9, ..] => false,
+        _ => true,
+    }
 }
 
 /// The cells of a character, which may be made of several.
@@ -47,7 +74,7 @@ pub fn of(c: char) -> usize {
     match c {
         // Most text is in these.
         ..0x300 | 0x370..0x483 => 1,
-        0x4E00..0xA000 | 0xAC00..0xD7A4 => 2,
+        0x3041..0x3097 | 0x309B..0x3100 | 0x4E00..0xA000 | 0xAC00..0xD7A4 => 2,
         _ if is_in(&NONE, c) => 0,
         _ if is_in(&WIDE, c) => 2,
         _ => 1,
@@ -210,6 +237,23 @@ mod tests {
         }
         // It ends where the next one starts, also at a tab or a blank.
         assert_eq!((next("日\t", 0), next(" \u{301}", 0), next("ab", 1)), ((3, 2), (3, 1), (2, 1)));
+    }
+
+    /// Every character of the first planes, before and after others that join it or not.
+    #[test]
+    fn the_quick_way_agrees_with_the_rules() {
+        let by_the_rules = |text: &str| {
+            let end = cluster::next(text, 0);
+            (end, if text.starts_with('\t') { 1 } else { of_all(&text[..end]) })
+        };
+        let others = ["a", "é", "\u{301}", "\u{200D}", "\u{FE0F}", "日", "か", "’", "\u{3099}", "\u{600}", "👍", "ᄀ"];
+        for c in ('\0'..'\u{20000}').filter(|&c| c != '\r' && c != '\n') {
+            for other in others {
+                for text in [format!("{c}{other}"), format!("{other}{c}")] {
+                    assert_eq!(next(&text, 0), by_the_rules(&text), "{text:?}");
+                }
+            }
+        }
     }
 
     #[test]

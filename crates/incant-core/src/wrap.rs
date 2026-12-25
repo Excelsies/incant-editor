@@ -15,6 +15,15 @@ pub struct Wrap {
     tab: usize,
 }
 
+/// What counting found.
+pub struct Count {
+    pub rows: usize,
+    /// Where it ended.
+    pub bytes: usize,
+    /// What it cost, in steps of about 10 ns.
+    pub steps: usize,
+}
+
 /// What a character is where a row may end beside it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Side {
@@ -42,6 +51,19 @@ fn is_opening(c: char) -> bool {
 fn is_plain(bytes: &[u8]) -> bool {
     // Without leaving early, which lets the compiler look at many bytes at once.
     bytes.iter().fold(true, |plain, &b| plain & (b.is_ascii() & (b != b'\t')))
+}
+
+/// Where a row of `room` cells ends that `rest` starts with, of which each byte takes one.
+fn end_of_plain(rest: &[u8], room: usize) -> usize {
+    if rest.len() <= room {
+        return rest.len();
+    }
+    if rest[room] == b' ' {
+        return room + 1;
+    }
+    let Some(blank) = rest[..room].iter().rposition(|&b| b == b' ') else { return room };
+    // Not after the blanks it starts with.
+    if rest[0] != b' ' || rest[..blank].iter().any(|&b| b != b' ') { blank + 1 } else { room }
 }
 
 impl Wrap {
@@ -89,22 +111,16 @@ impl Wrap {
         if !is_plain(near) {
             return self.end_by_characters(text, at, indent);
         }
-        if rest.len() <= room {
-            return text.len();
-        }
-        if near[room] == b' ' {
-            return at + room + 1;
-        }
-        let first = near.iter().position(|&b| b != b' ').unwrap_or(room);
-        let last_blank = near[..room].iter().rposition(|&b| b == b' ');
-        at + last_blank.filter(|&blank| blank > first).map_or(room, |blank| blank + 1)
+        at + end_of_plain(rest, room)
     }
 
     fn end_by_characters(&self, text: &str, at: usize, indent: usize) -> usize {
         let (mut column, mut here) = (indent, at);
         // The last place that fits, and whether there is more than blanks before it.
         let (mut best, mut filled) = (None, false);
-        let (mut before, mut opens) = (Side::Other, false);
+        // What the last visible character is, and where it starts; a blank leaves that as it was.
+        let (mut before, mut last) = (Side::Other, None);
+        let first = |at: usize| text[at..].chars().next().unwrap_or(' ');
         while here < text.len() {
             let (next, cells) = self.next(text, here, column);
             let byte = text.as_bytes()[here];
@@ -114,12 +130,14 @@ impl Wrap {
                 _ => Side::Other,
             };
             if cells > 0 && side != Side::Blank {
-                let c = text[here..].chars().next().unwrap_or(' ');
-                let beside = side == Side::Wide || before == Side::Wide;
-                if filled && (before == Side::Blank || beside && !opens && !is_closing(c)) {
+                let fits = || {
+                    let beside = side == Side::Wide || before == Side::Wide;
+                    beside && !last.is_some_and(|last| is_opening(first(last))) && !is_closing(first(here))
+                };
+                if filled && (before == Side::Blank || fits()) {
                     best = Some(here);
                 }
-                opens = is_opening(c);
+                last = Some(here);
             }
             let long = next - at > MAX_ROW;
             if long || column + cells > self.width {
@@ -137,15 +155,23 @@ impl Wrap {
         here
     }
 
-    /// The number of rows `text` takes from `from` on, which starts one. It is the line's first when `from` is 0 and
-    /// `starts` holds. Ends early once `enough` bytes are passed; gives where, too.
-    pub fn count(&self, text: &str, starts: bool, indent: usize, enough: usize) -> (usize, usize) {
+    /// The rows `text` takes, the first of which starts the line when `starts` holds. Ends early once `enough` bytes are
+    /// passed.
+    pub fn count(&self, text: &str, starts: bool, indent: usize, enough: usize) -> Count {
         let (mut at, mut rows) = (0, 0);
+        if is_plain(text.as_bytes()) {
+            while rows == 0 || at < text.len() && at < enough {
+                let indent = if starts && rows == 0 { 0 } else { indent };
+                at += end_of_plain(&text.as_bytes()[at..], self.width - indent);
+                rows += 1;
+            }
+            return Count { rows, bytes: at, steps: 1 + at / 16 };
+        }
         while rows == 0 || at < text.len() && at < enough {
             at = self.end(text, at, if starts && rows == 0 { 0 } else { indent });
             rows += 1;
         }
-        (rows, at)
+        Count { rows, bytes: at, steps: 1 + at }
     }
 
     /// Goes over the characters of a row: the start and the end of each, the cells before it and its own.

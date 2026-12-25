@@ -150,8 +150,7 @@ impl Packed {
                 previous = span.at + span.removed;
                 read = end;
             }
-            let breaks = |s: &str| s.bytes().filter(|&b| b == b'\n').count();
-            edits.push(LineEdit { first: text.line_of(start), removed: breaks(&old), inserted: breaks(&with) });
+            edits.push(LineEdit::new(text, start, &old, &with));
             text.replace(start..start + old.len(), &with);
             (last, stored) = (first, from);
         }

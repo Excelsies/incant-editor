@@ -53,6 +53,36 @@ pub struct LineEdit {
     pub first: usize,
     pub removed: usize,
     pub inserted: usize,
+    /// Where in line `first` the edit starts, in bytes.
+    pub column: usize,
+    /// Where what was removed ended, in bytes of the last line it touched.
+    pub old_end: usize,
+    /// The same for what was inserted, with the line as it is up to the end of the edit.
+    pub new_end: usize,
+}
+
+impl LineEdit {
+    /// The edit that puts `new` in place of `old`, which is at `at` of `text`.
+    pub(crate) fn new(text: &Text, at: usize, old: &str, new: &str) -> Self {
+        let (first, start) = text.line_at(at);
+        let column = at - start;
+        let breaks = |s: &str| s.bytes().filter(|&b| b == b'\n').count();
+        let end = |s: &str| s.rfind('\n').map_or(column + s.len(), |last| s.len() - last - 1);
+        Self { first, removed: breaks(old), inserted: breaks(new), column, old_end: end(old), new_end: end(new) }
+    }
+
+    /// Where a place, a line and a byte in it, is after the edit. What was put in at the place is before it then.
+    pub fn moved(&self, place: (usize, usize)) -> (usize, usize) {
+        let (start, end) = ((self.first, self.column), (self.first + self.removed, self.old_end));
+        if place < start || place == start && start < end {
+            place
+        } else if place < end {
+            start
+        } else {
+            let column = if place.0 == end.0 { place.1 - self.old_end + self.new_end } else { place.1 };
+            (place.0 - self.removed + self.inserted, column)
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -816,8 +846,7 @@ fn run(text: &mut Text, transaction: &Transaction, forward: bool) -> Vec<LineEdi
     for (change, at) in transaction.changes.iter().zip(places).rev() {
         let (old, new) =
             if forward { (&change.removed, &change.inserted) } else { (&change.inserted, &change.removed) };
-        let breaks = |s: &str| s.bytes().filter(|&b| b == b'\n').count();
-        lines.push(LineEdit { first: text.line_of(at), removed: breaks(old), inserted: breaks(new) });
+        lines.push(LineEdit::new(text, at, old, new));
         text.replace(at..at + old.len(), new);
     }
     lines

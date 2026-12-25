@@ -21,7 +21,8 @@ fn rows(wrap: Wrap, line: &str) -> Vec<(usize, &str)> {
         rows.push((own, &line[at..end]));
         at = end;
     }
-    assert_eq!(wrap.count(line, true, indent, usize::MAX), (rows.len(), line.len()));
+    let count = wrap.count(line, true, indent, usize::MAX);
+    assert_eq!((count.rows, count.bytes), (rows.len(), line.len()));
     assert!(!wrap.is_short(line) || rows.len() == 1, "{line:?} is not short");
     rows
 }
