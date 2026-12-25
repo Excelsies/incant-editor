@@ -65,10 +65,10 @@ one pass with the colors, without keeping either.
 
 A `Language` is a table: comments, quotes, words and a few switches. One lexer reads all code. `documents.rs` reads
 markup, Markdown, YAML, style details and diffs with the same states, and hands the code inside them to the lexer of its
-language. `literals.rs` reads what a table cannot say: sigils in Elixir, patterns in Perl, texts up to a word in shells,
-PHP and Ruby, apostrophes in Haskell and the like. Where a mark may mean two things it opens nothing, as a string that
-never ends costs more than one that is missed. The state at a line's start says which comments, strings and code inside
-strings are open, at most six deep; most strings share a place with the code in them.
+language. `literals.rs` reads what a table cannot say: sigils in Elixir, patterns in Perl and Ruby, texts up to a word
+in shells, PHP and Ruby, apostrophes in Haskell and the like. Where a mark may mean two things it opens nothing, as a
+string that never ends costs more than one that is missed. The state at a line's start says which comments, strings and
+code inside strings are open, at most six deep; most strings share a place with the code in them.
 
 `Highlighter` keeps that state for every line. After an edit it reads on from the changed line and stops at the first
 line that starts as it did before. `advance` takes a number of lines, so a frontend spreads a large file over several
@@ -217,9 +217,11 @@ they are what another implementation of the engine has to pass.
   no colors, and other code has them in the first 4,000 bytes of a line.
 - A change anywhere in a Markdown document means going through its lines again from the start, and a long table or block
   of code is sent whole when any line of it is asked for.
-- In shells, `$'...'` ignores escaped quotes, and a `<<` in a calculation that goes over several lines opens a text.
-  Nix `''$` and `'''` are read as quotes.
-- In Ruby, `list <<item` opens a text as it does behind the name of a method, also when `list` is a variable.
+- In shells, `$'...'` ignores escaped quotes, and a `<<` opens a text in a calculation that goes over several lines or
+  started more than 200 bytes before it. Nix `''$` and `'''` are read as quotes.
+- In Ruby, `list <<item` opens a text, `list /2/` a pattern and `list %w[a]` words, as they do behind the name of a
+  method, also when `list` is a variable. A pattern in slashes that goes over several lines is read as code behind a
+  word such as `when`, and so is what follows `__END__`.
 - JSX text is read as code.
 - Haskell and Terraform have no outline: a function has no word before its name in one, and names are strings in the
   other.
@@ -230,6 +232,8 @@ they are what another implementation of the engine has to pass.
   of Markdown, and in two of a kind that has more to remember, such as raw ones and texts up to a word. In a deeper one
   every word of the code counts as a name, also in quotes, so that `uses` and `scan` miss none; the rest, and the lines
   after the first that such code goes over, have the color of the string.
+- Names in strings as `\(name)` in Swift, `"$name"` in Fish and `{name}` in Rust have the color of the string, and
+  `uses` does not see them.
 - `tidy` leaves the blanks of an empty line alone that stands behind a text in YAML, as its color is that of the text.
 - Dart: closures in braces declare no parameters. Zig: in a function that returns `error{A}!T`, parameters are not
   found.

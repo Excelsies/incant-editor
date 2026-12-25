@@ -67,9 +67,10 @@ impl Dialect {
             Self::Elixir => b":?~",
             Self::Haskell => b"-'{[#",
             Self::Perl => b"$@%&*<=/",
-            Self::Docker | Self::Php | Self::Ruby | Self::Shell => b"<",
+            Self::Docker | Self::Php | Self::Shell => b"<",
             Self::PowerShell => b"$@-`",
             Self::R => b"`.",
+            Self::Ruby => b"<%/=$?",
             Self::Terraform => b"<-",
             Self::Zig => b"\\@",
         }
@@ -573,7 +574,7 @@ static LANGUAGES: &[Language] = &[
         shape: Shape::Named,
         extensions: "rb rake gemspec",
         file_names: "gemfile rakefile",
-        quotes: &[block("\""), block("'"), quote("`")],
+        quotes: &[with(block("\""), Interpolation::Hash), block("'"), with(quote("`"), Interpolation::Hash)],
         keywords: "alias and begin break case class def defined? do else elsif end ensure for if in module next not or \
             redo rescue retry return self super then undef unless until when while yield",
         constants: "true false nil",

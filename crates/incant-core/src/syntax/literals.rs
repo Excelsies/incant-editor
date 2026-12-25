@@ -3,7 +3,7 @@
 
 use super::Kind;
 use super::languages::{Dialect, Interpolation};
-use super::lexer::{Class, Lexer, PARENS, Sink, State, hash, starts_value};
+use super::lexer::{Class, Lexer, PARENS, Sink, State, hash, regex_end, starts_value};
 
 // Frame tags, below those of `lexer.rs` and above every index of a quote.
 const DELIMITED: u8 = PARENS - 1; // `q{...}` and `~w(...)`; value: the mark in DELIMITERS, with the depth of brackets
@@ -12,7 +12,7 @@ const FIRST: u8 = PARENS - 3; // the first of the two parts of `s/.../.../`
 const HERE: u8 = PARENS - 5; // PowerShell's `@"`; value: its quote
 const RAW: u8 = PARENS - 6; // R's `r"---(`; value: dashes, with bits for the bracket and the quote
 const QUASI: u8 = PARENS - 7; // Haskell's `[name|...|]`
-pub(super) const POD: u8 = PARENS - 8; // documentation between `=word` and `=cut`
+pub(super) const POD: u8 = PARENS - 8; // documentation between `=word` and `=cut`, or `=begin` and `=end`
 pub(super) const END: u8 = PARENS - 9; // what follows `__END__`
 // Lines up to one with a word on it. The tags from here on hold a part of the word's hash, whose rest is the value, and:
 const TEXT: u8 = 64;
@@ -125,7 +125,7 @@ impl Lexer {
             Dialect::Docker => shell_text(line, at, false, sink),
             Dialect::Shell => shell_text(line, at, true, sink),
             Dialect::Php => php_text(line, at, sink),
-            Dialect::Ruby => self.ruby_text(line, at, sink),
+            Dialect::Ruby => self.ruby(line, at, state, sink),
         }
     }
 
@@ -198,7 +198,8 @@ impl Lexer {
         match tag {
             END => close(None, Kind::Comment),
             POD => {
-                let ends = starts && line[at..].starts_with(b"=cut") && self.class(line, at + 4) != Class::Name;
+                let end: &[u8] = if self.language.dialect == Dialect::Ruby { b"=end" } else { b"=cut" };
+                let ends = starts && line[at..].starts_with(end) && self.class(line, at + 4) != Class::Name;
                 close(ends.then_some(line.len()), Kind::Comment)
             }
             QUASI => close(find(line, at, b"|]").map(|i| i + 2), Kind::String),
@@ -295,8 +296,8 @@ impl Lexer {
         state: &mut State,
         sink: &mut Sink,
     ) -> usize {
-        // Perl counts brackets inside of brackets, Elixir does not.
-        let nests = self.language.dialect == Dialect::Perl;
+        // Elixir does not count brackets inside of brackets.
+        let nests = self.language.dialect != Dialect::Elixir;
         while at < line.len() {
             let open = DELIMITERS[usize::from(value & DELIMITER) % DELIMITERS.len()];
             let (byte, close) = (line[at], closing(open));
@@ -328,11 +329,12 @@ impl Lexer {
                 // Deeper brackets than fit are not counted.
                 value = if value >= 0xE0 { value } else { value + DEPTH_STEP };
                 at += 1;
-            } else if tag == SIGIL
-                && byte == b'#'
-                && let Some((end, _)) = self.interpolated(Interpolation::Hash, false, line, from, at, state, sink)
-            {
-                return end;
+            } else if tag == SIGIL && byte == b'#' {
+                state.set(value);
+                if let Some((end, _)) = self.interpolated(Interpolation::Hash, false, line, from, at, state, sink) {
+                    return end;
+                }
+                at += 1;
             } else {
                 at += 1;
             }
@@ -424,19 +426,64 @@ impl Lexer {
         }
     }
 
-    /// `<<~EOS`, `<<-'EOS'` and `<<EOS`. The last one shifts or appends when it stands right behind a value, or when a
-    /// blank follows.
-    fn ruby_text(&self, line: &[u8], at: usize, sink: &mut Sink) -> Option<usize> {
-        let rest = line[at..].strip_prefix(b"<<")?;
-        let indented = matches!(rest.first(), Some(b'-' | b'~'));
-        let from = at + 2 + usize::from(indented);
-        let blank = at > 0 && is_blank(line[at - 1]);
-        if !(blank || starts_value(sink.previous)) || line[..at].trim_ascii_end().ends_with(b"class") {
-            return None;
+    /// Ruby's texts, `%w[...]`, `/.../`, `$/`, `?"` and lines of documentation.
+    fn ruby(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
+        let (byte, next) = (line[at], line.get(at + 1).copied().unwrap_or(b' '));
+        match byte {
+            b'=' => {
+                let opens = at == 0 && line.starts_with(b"=begin") && self.class(line, 6) != Class::Name;
+                (opens && state.push(POD, 0)).then(|| add(line, at, line.len(), Kind::Comment, sink))?
+            }
+            b'$' => b"/\"'`\\,;.!&+-<>:?@~=*$".contains(&next).then(|| add(line, at, at + 2, Kind::Name, sink))?,
+            b'?' => {
+                let opens = starts_value(sink.previous) && b"\"'`/%#<".contains(&next);
+                opens.then(|| add(line, at, at + 2, Kind::String, sink))?
+            }
+            _ => {
+                // `puts <<EOS`, `puts /a/`: behind a name, only blanks on one side tell it from `a << b` and `a / b`.
+                let apart = at > 0 && is_blank(line[at - 1]) && !is_blank(next);
+                let argument = !starts_value(sink.previous);
+                if argument && !apart || self.is_ruby_value(line, at, sink.previous) {
+                    return None;
+                }
+                match byte {
+                    b'<' => ruby_text(line, at, sink),
+                    b'%' => {
+                        let letter = b"wWiIqQrxs".contains(&next);
+                        let open = at + 1 + usize::from(letter);
+                        let fits =
+                            line.get(open).is_some_and(|b| b"([{<".contains(b) || letter && b"|!/^-".contains(b));
+                        let tag = if b"wiqs".contains(&next) { DELIMITED } else { SIGIL };
+                        if fits { self.open_delimited(line, at, open, tag, state, sink) } else { None }
+                    }
+                    // One that goes over several lines looks like a division behind some words.
+                    b'/' if regex_end(line, at).is_some() && !(argument && next == b'=')
+                        || matches!(sink.previous, Some((Kind::Operator | Kind::Punctuation, _))) =>
+                    {
+                        self.open_delimited(line, at, at, SIGIL, state, sink)
+                    }
+                    _ => None,
+                }
+            }
         }
-        let (word, end) = text_word(line, from)?;
-        let bits = if indented { INDENTED } else { 0 } | if line[from] == b'\'' { PLAIN } else { 0 };
-        announce(line, at, end, word, bits, sink)
+    }
+
+    /// Whether what is before `at` can only be a value or a name of its own, so that a mark there is an operator. A name
+    /// with a capital letter or behind a dot may be that of a method.
+    fn is_ruby_value(&self, line: &[u8], at: usize, previous: Option<(Kind, u8)>) -> bool {
+        let before = line[..at].trim_ascii_end();
+        let start = before.len() - before.iter().rev().take_while(|&&b| is_word(b)).count();
+        let sign = start.checked_sub(1).map_or(b' ', |i| before[i]);
+        match previous {
+            Some((Kind::Number | Kind::String | Kind::Escape | Kind::Constant, _)) => true,
+            Some((Kind::Punctuation, byte)) => matches!(byte, b')' | b']' | b'}'),
+            // `class << self`, and `def /(other)`
+            Some((Kind::Keyword, _)) => matches!(&before[start..], b"class" | b"self" | b"end" | b"def"),
+            // `:/`, `x./(y)` and `?/`
+            Some((Kind::Operator, byte)) => before.len() == at && matches!(byte, b':' | b'.' | b'?'),
+            Some(_) => matches!(sign, b'@' | b'$'),
+            None => false,
+        }
     }
 
     fn perl(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
@@ -600,6 +647,16 @@ fn heredoc(line: &[u8], at: usize, sink: &mut Sink) -> Option<usize> {
     announce(line, at, end, word, bits, sink)
 }
 
+/// `<<~EOS`, `<<-'EOS'` and `<<EOS`
+fn ruby_text(line: &[u8], at: usize, sink: &mut Sink) -> Option<usize> {
+    let rest = line[at..].strip_prefix(b"<<")?;
+    let indented = matches!(rest.first(), Some(b'-' | b'~'));
+    let from = at + 2 + usize::from(indented);
+    let (word, end) = text_word(line, from)?;
+    let bits = if indented { INDENTED } else { 0 } | if line[from] == b'\'' { PLAIN } else { 0 };
+    announce(line, at, end, word, bits, sink)
+}
+
 /// The word of a text at `from`, in quotes or without, and where that ends.
 fn text_word(line: &[u8], from: usize) -> Option<(&[u8], usize)> {
     match *line.get(from)? {
@@ -632,9 +689,13 @@ fn shell_text(line: &[u8], at: usize, blank: bool, sink: &mut Sink) -> Option<us
     if matches!(rest.first(), Some(b'<' | b'=')) || (at > 0 && line[at - 1] == b'<') {
         return None;
     }
-    // A quote on the way shows that the brackets are in a string, as those of `"f(()" ` are.
-    let marks = |i: &usize| matches!(line[*i], b'"' | b'\'') || matches!(line[i - 1..=*i], [b'(', b'('] | [b')', b')']);
-    if (at.saturating_sub(CALCULATION).max(1)..at).rfind(marks).is_some_and(|i| line[i] == b'(') {
+    // A quote on the way shows that the brackets are in a string, as those of `"f(()" ` are. `a[b << c]` calculates too.
+    let marks = |i: &usize| match line[i - 1..=*i] {
+        [_, b'"' | b'\'' | b']'] | [b'(', b'('] | [b')', b')'] => true,
+        [before, b'['] => is_word(before) || before == b'$',
+        _ => false,
+    };
+    if (at.saturating_sub(CALCULATION).max(1)..at).rfind(marks).is_some_and(|i| matches!(line[i], b'(' | b'[')) {
         return None;
     }
     let indented = rest.first() == Some(&b'-');

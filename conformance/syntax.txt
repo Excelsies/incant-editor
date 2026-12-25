@@ -1184,6 +1184,191 @@ String
 Name k
 String "
 
+=== a.sh shifts in what is calculated
+a=${b[c<<d]} $[e<<f] $((g <<h)) i[1] <<J
+j's
+J
+k
+---
+Name a
+Name b
+Name c
+Name d
+Name e
+Name f
+Name g
+Name h
+Name i
+Number 1
+String <<J
+String j's
+String J
+Name k
+
+=== a.rb values that are shifted or appended to
+a = 1 <<B; @c <<d; $e <<f; g(h) <<i; j[k] <<l; m { } <<n; "o" <<p; nil <<R; T <<1; S.t <<~U; V <<W
+ 'v
+ U
+'
+W
+class <<File; self <<w; end <<x
+subclass <<Y
+ 'z
+Y
+b
+---
+Name a
+Number 1
+Type B
+Name c
+Name d
+Name e
+Name f
+Function g
+Name h
+Name i
+Name j
+Name k
+Name l
+Name m
+Name n
+String "o"
+Name p
+Constant nil
+Type R
+Type T
+Number 1
+Type S
+Property t
+String <<~U
+Type V
+String <<W
+String  'v
+String  U
+String '
+String W
+Keyword class
+Type File
+Keyword self
+Name w
+Keyword end
+Name x
+Name subclass
+String <<Y
+String  'z
+String Y
+Name b
+
+=== a.rb strings with marks of their own
+%w[a <<B [c] d'] + %i(e <<F) + %q{it's #{g}}; h %W[i [#{j[0]}] <<K l] if m
+n =~ /it's <<O #{p}/i && q /r/, s /t; u / v / w'x'
+%Q!y #{z}! + a %b; %(c "#{d}
+ <<E)
+f %=3; g % (h); $/ + $' ; def /(i); end; j.send(:/, "k"); ?/ + l == ?" ? m : n ?"o":'p'
+"a #{q["'b"]} c" + `d #{r}`; s
+---
+String %w[a <<B [c] d']
+String %i(e <<F)
+String %q{it's #{g}}
+Name h
+String %W[i [
+Name j
+Number 0
+String ] <<K l]
+Keyword if
+Name m
+Name n
+String /it's <<O 
+Name p
+String /i
+Name q
+String /r/
+Name s
+String /t; u /
+Name v
+Name w
+String 'x'
+String %Q!y 
+Name z
+String !
+Name a
+Name b
+String %(c "
+Name d
+String  <<E)
+Name f
+Number 3
+Name g
+Name h
+Name $/
+Name $'
+Keyword def
+Name i
+Keyword end
+Name j
+Function send
+String "k"
+String ?/
+Name l
+String ?"
+Name m
+Name n
+String "o"
+String 'p'
+String "a 
+Name q
+String "'b"
+String  c"
+String `d 
+Name r
+String `
+Name s
+
+=== a.rb patterns over several lines
+a = /
+  (['"]?) # b
+  #{c} <<D
+/x
+e(f, /g'
+ h/); i
+ / j
+k "l"; m /= n / o
+---
+Name a
+String /
+String   (['"]?) # b
+String   
+Name c
+String  <<D
+String /x
+Function e
+Name f
+String /g'
+String  h/
+Name i
+Name j
+Name k
+String "l"
+Name m
+Name n
+Name o
+
+=== a.rb documentation
+=begin
+it's <<A
+ =end
+=end
+b "c"
+=beginning
+---
+Comment =begin
+Comment it's <<A
+Comment  =end
+Comment =end
+Name b
+String "c"
+Name beginning
+
 === a.dockerfile dockerfile texts
 RUN <<EOF cat << x
 it's

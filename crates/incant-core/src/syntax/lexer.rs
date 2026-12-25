@@ -853,7 +853,7 @@ pub(super) fn starts_value(previous: Option<(Kind, u8)>) -> bool {
 /// Bytes a regular expression may take. Without a limit, a line of slashes would be searched once for each.
 const MAX_REGEX: usize = 2000;
 
-fn regex_end(line: &[u8], at: usize) -> Option<usize> {
+pub(super) fn regex_end(line: &[u8], at: usize) -> Option<usize> {
     let line = &line[..line.len().min(at + MAX_REGEX)];
     let (mut i, mut set) = (at + 1, false);
     while i < line.len() {
