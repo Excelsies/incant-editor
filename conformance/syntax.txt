@@ -1184,6 +1184,36 @@ String
 Name k
 String "
 
+=== a.sh an end word is one only at the start of its line
+cat <<A
+$(x)A
+b
+A
+c <<1 '
+'
+d <<-B
+  B
+ 	B
+	B
+e
+---
+Name cat
+String <<A
+Name x
+String A
+String b
+String A
+Name c
+Number 1
+String '
+String '
+Name d
+String <<-B
+String   B
+String  	B
+String 	B
+Name e
+
 === a.sh shifts in what is calculated
 a=${b[c<<d]} $[e<<f] $((g <<h)) i[1] <<J
 j's

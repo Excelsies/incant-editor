@@ -2,6 +2,7 @@ use incant_core::brackets::{Partner, REACH, bracket_at};
 use incant_core::complete::complete;
 use incant_core::document::{Document, LineEdit, Selection, Unit};
 use incant_core::folds::folds;
+use incant_core::marks::Mark;
 use incant_core::regex::{Matcher, Pattern};
 use incant_core::replace::{ReplaceError, Search, find_pattern};
 use incant_core::search::{Finding, find};
@@ -575,6 +576,33 @@ fn many_matches_on_short_lines_do_not_take_long() {
         doc.replace_matches(search, "b", false, usize::MAX, 0).unwrap();
         assert_eq!(doc.text().to_string(), "b\n".repeat(3_000_000));
     });
+}
+
+#[test]
+fn marks_follow_each_of_only_so_many_replacements() {
+    let search = Search { pattern: "a", match_case: true, whole_words: false, regex: false };
+    for (count, changed) in [(500_000, false), (500_001, true)] {
+        let mut doc = Document::open("ab ".repeat(count).as_bytes()).unwrap();
+        let start = (count as u32 / 2) * 3 + 1;
+        assert!(doc.set_marks(1, &[Mark { start, end: start + 1, id: 1, layer: 1, changed: false }]));
+        doc.replace_matches(search, "cd", false, usize::MAX, 0).unwrap();
+        assert_eq!(doc.text().to_string(), "cdb ".repeat(count));
+        assert_eq!(doc.marks()[0].changed, changed, "{count}");
+    }
+}
+
+#[test]
+fn completing_a_long_name_among_short_lines_does_not_take_long() {
+    // Each line is too short to hold the name, and being ready to look for one takes long.
+    let text = "ab\n".repeat(200_000) + &"a".repeat(1000);
+    let ready = || {
+        let text = Text::new(&text);
+        let mut colors = Highlighter::new(for_file("a.txt"), &text);
+        colors.advance(&text, usize::MAX);
+        (text, colors)
+    };
+    let names = |(text, colors): &mut (Text, Highlighter)| assert!(complete(text, colors, text.len()).names.is_empty());
+    clock::within("complete", 60, ready, names);
 }
 
 #[test]

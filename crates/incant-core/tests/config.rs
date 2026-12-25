@@ -116,6 +116,15 @@ fn all_that_takes_time_is_counted() {
     assert_eq!(read(&long, &lines(0, 256 * 1024 + 1)), Err(TooMuch));
     assert_eq!(read(&long, &lines(2300, 1000)), Ok(Style::default()));
     assert_eq!(read(&long, &lines(2300, 200_000)), Err(TooMuch));
+    // So does the path of every file.
+    let files = |path: &str| {
+        let names = "[]\n".repeat(1600);
+        let mut files = vec![(path, &b""[..]); MAX_FILES];
+        files[0] = (&long, names.as_bytes());
+        Style::read(&files)
+    };
+    assert_eq!(files("a"), Ok(Style::default()));
+    assert_eq!(files(&long), Err(TooMuch));
 }
 
 #[test]

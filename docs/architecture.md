@@ -201,6 +201,8 @@ they are what another implementation of the engine has to pass.
 - To `complete`, words in a script without blanks between them, such as Chinese and Japanese, are one name up to the
   next mark. Emoji end a name, also where a language allows them in one. `complete` and `put name` may take different
   parts for a name while colors are a guess.
+- An edit that brings a `\r` and a `\n` together moves a mark that starts or ends between them to before the `\r`, and
+  undo leaves it there.
 - When `replace` puts text in at more than 500,000 places, those near each other count as one change, and marks between
   them are looked for by their text.
 - `tidy` on a large file that was just opened and `take` of many thousand lines in a document with many marks hold up

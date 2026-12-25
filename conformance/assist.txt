@@ -1390,6 +1390,19 @@ said—|
 ---
 names 17-17, said name, some name
 
+=== a.js what starts with a digit behind a dash is no name
+: complete
+let some, said—2nd;
+|
+---
+names 22-22, said name, some name
+
+=== a.js and nothing takes its place
+: complete
+let some, said—2nd; said—2n|
+---
+names 31-31
+
 === a.txt marks belong to the letter before them
 : complete
 हिन्दी हिन्दू हिन|
