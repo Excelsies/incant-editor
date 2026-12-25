@@ -177,7 +177,7 @@ order. In changes over 8 MiB, lines are matched without their blanks only.
 An outline and what needs one are read in slices of about 500 lines between other requests, after the colors of what is
 on the screen. A search that is not done within 2 million steps, about 10 ms, goes on in slices too, before any outline.
 A `Finding` keeps where it is: the line, the place in it and the ways to match that are open there. A layout that is not
-counted within about 10 ms goes on in slices as well, after the colors and before the searches; edits made meanwhile
+counted within about 10 ms goes on in slices as well, before the colors and the searches; edits made meanwhile
 send it back to the lines they touch. Everything else is answered at once, `replace` included, as the requests after an
 edit build on its result.
 

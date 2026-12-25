@@ -114,6 +114,16 @@ impl Host {
         String::from_utf8(reply[4..reply.len() - 1].to_vec()).unwrap()
     }
 
+    /// At rest, once all colors are read, the engine takes no time at all.
+    fn comes_to_rest(&self) {
+        let rests = || {
+            let before = self.used();
+            std::thread::sleep(Duration::from_millis(300));
+            self.used() == before
+        };
+        assert!((0..60).any(|_| rests()), "it goes on reading");
+    }
+
     /// The processor time the engine took so far.
     fn used(&self) -> Duration {
         let own = std::fs::read_to_string(format!("/proc/{}/schedstat", self.0.id())).unwrap();
@@ -218,11 +228,25 @@ fn others_are_answered_while_a_layout_is_counted() {
     assert_eq!(host.ask(46, 1, &lay_out(5, 0, 5)).0, 2);
     host.send(5, 2, &text("x"));
     assert_eq!(host.receive().0, 7);
-    // At rest it takes no time at all.
-    std::thread::sleep(Duration::from_millis(100));
-    let before = host.used();
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(host.used(), before);
+    host.comes_to_rest();
+}
+
+/// Colors at the end of a large file take much longer than its rows, and a view can do without them for that long.
+#[test]
+fn rows_are_counted_before_the_colors_of_what_is_far_down() {
+    let mut host = Host::start();
+    let source = "let forêt = \"où\"; // déjà vu, à la fin\n";
+    host.open(1, "a.rs", &source.repeat(400_000));
+    host.open(2, "b.txt", &"déjà vu à l’été, où la forêt était verte et naïve\n".repeat(60_000));
+    let guessed = |host: &mut Host| assert_eq!(host.ask(3, 1, &numbers(&[399_990, 5])).0, 2);
+    // A layout of another document does not wait for these colors either.
+    for (document, layout) in [(2, 1), (1, 2)] {
+        guessed(&mut host);
+        assert_eq!(host.ask(46, document, &lay_out(layout, 20, 5)).0, 2);
+        let (request, kind, reply) = host.receive();
+        assert_eq!((request, kind), (0, 17), "the first that comes");
+        assert_eq!(shown(&reply).layout, layout);
+    }
 }
 
 #[test]

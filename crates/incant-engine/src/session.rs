@@ -579,10 +579,18 @@ impl Session {
         Ok(frame)
     }
 
-    /// Reads on in one document: first where the rows on screen have guessed colors, then to count a new layout, then
-    /// for the requests that wait.
+    /// Reads on in one document: first to count a new layout, then where the rows on screen have guessed colors, then
+    /// for the requests that wait. Colors go by all the text above them, so far down they take much longer than rows.
     /// Gives what can be sent now, and whether there is more to read.
     pub fn read_on(&mut self) -> (Vec<Frame>, bool) {
+        if let Some((&number, open)) = self.documents.iter_mut().find(|(_, o)| o.is_counting()) {
+            let counted = catch_unwind(AssertUnwindSafe(|| open.count_part().then(|| open.rows(0, number))));
+            let replies = counted.map(|rows| rows.into_iter().collect()).unwrap_or_else(|_| {
+                open.fail();
+                open.dropped.drain(..).map(|(request, why)| error(request, why)).collect()
+            });
+            return (replies, true);
+        }
         let guessed = |o: &Open| !o.broken && o.guessed;
         if let Some((&number, open)) = self.documents.iter_mut().find(|(_, o)| guessed(o)) {
             let read = catch_unwind(AssertUnwindSafe(|| open.highlighter.advance(open.doc.text(), SLICE)));
@@ -593,14 +601,6 @@ impl Session {
             let last = open.last_shown_line();
             let known = open.highlighter.is_known(last);
             return (known.then(|| open.rows(0, number)).into_iter().collect(), true);
-        }
-        if let Some((&number, open)) = self.documents.iter_mut().find(|(_, o)| o.is_counting()) {
-            let counted = catch_unwind(AssertUnwindSafe(|| open.count_part().then(|| open.rows(0, number))));
-            let replies = counted.map(|rows| rows.into_iter().collect()).unwrap_or_else(|_| {
-                open.fail();
-                open.dropped.drain(..).map(|(request, why)| error(request, why)).collect()
-            });
-            return (replies, true);
         }
         // Someone waits for a search, which is mostly shorter than what the others need.
         let seeks = |o: &Open| o.jobs.iter().any(|job| matches!(job.want, Want::Find(_)));
