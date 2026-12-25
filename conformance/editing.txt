@@ -888,6 +888,124 @@ c: d␠
   b␠
 c: d
 
+=== a.sh blanks in a text up to a word stay, also where names are: tidy 1
+|cat <<EOF >b␠
+c␠
+␠
+ EOF␠
+$d␠
+"${e}"␠
+EOF
+f␠
+---
+|cat <<EOF >b
+c␠
+␠
+ EOF␠
+$d␠
+"${e}"␠
+EOF
+f
+
+=== a.sh and up to a word behind tabs: tidy 1
+|x=$(cat <<-'A' <<B␠
+	c␠
+ A␠
+	A
+$(d␠
+B
+)␠
+---
+|x=$(cat <<-'A' <<B
+	c␠
+ A␠
+	A
+$(d␠
+B
+)
+
+=== a.dockerfile so they do in a Dockerfile: tidy 1
+|RUN <<EOF␠
+a␠
+EOF
+USER b␠
+---
+|RUN <<EOF
+a␠
+EOF
+USER b
+
+=== a.php and in PHP: tidy 1
+|<?php $a = <<<EOT␠
+{$b␠
+EOT␠of␠
+␠
+␠EOT;␠
+f();␠
+---
+|<?php $a = <<<EOT
+{$b␠
+EOT␠of␠
+␠
+␠EOT;
+f();
+
+=== a.rb and in Ruby: tidy 1
+|a = b(<<~C, <<D)␠
+#{e␠
+C␠
+␠C
+␠D␠
+D
+a <<␠b␠
+---
+|a = b(<<~C, <<D)
+#{e␠
+C␠
+␠C
+␠D␠
+D
+a <<␠b
+
+=== a.pl and in Perl: tidy 1
+|print <<A;␠
+b␠
+A␠
+A
+c␠
+---
+|print <<A;
+b␠
+A␠
+A
+c
+
+=== a.tf and in Terraform: tidy 1
+|a = <<-B␠
+c␠
+${d␠
+}␠
+␠B
+c = 1␠
+---
+|a = <<-B
+c␠
+${d␠
+}␠
+␠B
+c = 1
+
+=== a.sh blank lines of a text that nothing ends stay: tidy 3
+|cat <<A
+b␠
+
+␠
+---
+|cat <<A
+b␠
+
+␠⏎
+
 === a.js blanks of a comment go: tidy 1
 |/* a␠
  *␠

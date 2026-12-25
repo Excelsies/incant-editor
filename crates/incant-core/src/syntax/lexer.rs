@@ -1,7 +1,7 @@
 //! One lexer for every language described by a table.
 
 use super::languages::{Dialect, Grammar, Interpolation, Language, fenced};
-use super::literals::{END, POD};
+use super::literals::{END, POD, is_text};
 use super::{Kind, Token};
 use std::sync::OnceLock;
 
@@ -30,6 +30,11 @@ impl State {
 
     pub fn in_comment(&self) -> bool {
         matches!(self.top(), Some((COMMENT | POD | END, _)))
+    }
+
+    /// It is in lines that go on up to one with a word on it, or in code between them.
+    pub fn in_text(&self) -> bool {
+        self.frames[..self.len as usize].iter().any(|frame| is_text(frame.0))
     }
 
     pub(super) fn depth(&self) -> usize {
@@ -132,6 +137,8 @@ pub(super) struct Sink<'a> {
     pub(super) previous: Option<(Kind, u8)>,
     // Texts announced on this line that start on the next one, the first of them first.
     pub(super) after: State,
+    /// The code stands in a document, so all of its lines may be indented.
+    pub(super) embedded: bool,
 }
 
 impl Sink<'_> {
@@ -200,12 +207,20 @@ impl Lexer {
     /// Puts the tokens of `line` in `out` and returns how the next line starts.
     pub fn line(&self, line: &str, state: State, out: &mut Vec<Token>) -> State {
         out.clear();
-        self.read_document(line, state, &mut Sink { out: Some(out), previous: None, after: State::default() })
+        self.read_document(
+            line,
+            state,
+            &mut Sink { out: Some(out), previous: None, after: State::default(), embedded: false },
+        )
     }
 
     /// Only how the next line starts.
     pub fn skim(&self, line: &str, state: State) -> State {
-        self.read_document(line, state, &mut Sink { out: None, previous: None, after: State::default() })
+        self.read_document(
+            line,
+            state,
+            &mut Sink { out: None, previous: None, after: State::default(), embedded: false },
+        )
     }
 
     pub(super) fn word(&self, text: &str) -> Option<Kind> {
@@ -254,6 +269,14 @@ impl Lexer {
                 state.pop();
             }
         }
+        // A line of a text is one of it whatever is open there, so that its end is seen. Terraform's own rule is not so.
+        if self.language.dialect != Dialect::Terraform
+            && let Some(text) = (0..state.len as usize).rfind(|&i| is_text(state.frames[i].0))
+        {
+            while state.len as usize > text + 1 {
+                state.pop();
+            }
+        }
         while let Some((tag, value)) = sink.after.top() {
             sink.after.pop();
             state.push(tag, value);
@@ -274,7 +297,9 @@ impl Lexer {
         match tag {
             COMMENT => self.in_comment(line, at, at, value, state, sink),
             RAW => in_raw(line, at, at, value, state, sink),
-            END..=PARENS => self.in_literal(line, at, at, tag, value, state, sink),
+            tag if is_text(tag) || (END..=PARENS).contains(&tag) => {
+                self.in_literal(line, at, at, tag, value, state, sink)
+            }
             _ => self.in_quote(line, at, at, tag, value, state, sink),
         }
     }
@@ -400,7 +425,8 @@ impl Lexer {
         let rest = &line[at..];
         if let Some(open) = interpolation(style, code, rest) {
             let round = rest[open - 1] == b'(';
-            if !state.push(if round { PARENS } else { CODE }, 0) {
+            // Without room for a string in it, its quotes would open none. As a part of this one they come in pairs.
+            if state.depth() + 2 > DEPTH || !state.push(if round { PARENS } else { CODE }, 0) {
                 return None;
             }
             sink.add(line, from, at, Kind::String);
@@ -415,7 +441,11 @@ impl Lexer {
             sink.add(line, at, at + 3, Kind::Escape);
             return Some((at + 3, false));
         }
-        if !matches!(style, Interpolation::Dollar | Interpolation::Names | Interpolation::Parens) || rest[0] != b'$' {
+        let names = matches!(
+            style,
+            Interpolation::Dollar | Interpolation::Names | Interpolation::Parens | Interpolation::Shell
+        );
+        if !names || rest[0] != b'$' {
             return None;
         }
         let mut end = self.variable_end(line, at + 1)?;
@@ -708,6 +738,7 @@ fn interpolation(style: Interpolation, enabled: bool, rest: &[u8]) -> Option<usi
     match style {
         Interpolation::DollarBraces | Interpolation::Dollar => rest.starts_with(b"${").then_some(2),
         Interpolation::Hash => rest.starts_with(b"#{").then_some(2),
+        Interpolation::Shell => (rest.starts_with(b"${") || rest.starts_with(b"$(")).then_some(2),
         Interpolation::Parens => rest.starts_with(b"$(").then_some(2),
         Interpolation::Template => (rest.starts_with(b"${") || rest.starts_with(b"%{")).then_some(2),
         Interpolation::Braces | Interpolation::PrefixedBraces if enabled => {

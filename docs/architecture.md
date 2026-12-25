@@ -46,7 +46,7 @@ for lines that hold the letters at the start of a word that is new. All of a sea
 after about 10 ms.
 
 `tidy.rs` cleans line ends. Whether a blank is in a string is told by the colors, which are read only as far as the last
-line that depends on them.
+line that depends on them. Where a string or a text up to a word may go on, the blanks stay.
 
 `config.rs` reads `.editorconfig` files. A section's name is matched by moving all places in the path that it may have
 come to at once, part by part. So the time is the length of the name times that of the path, also with many stars or
@@ -65,10 +65,10 @@ one pass with the colors, without keeping either.
 
 A `Language` is a table: comments, quotes, words and a few switches. One lexer reads all code. `documents.rs` reads
 markup, Markdown, YAML, style details and diffs with the same states, and hands the code inside them to the lexer of its
-language. `literals.rs` reads what a table cannot say: sigils in Elixir, patterns and texts in Perl, apostrophes in
-Haskell and the like. Where a mark may mean two things it opens nothing, as a string that never ends costs more than one
-that is missed. The state at a line's start says which comments, strings and code inside strings are open, at most six
-deep.
+language. `literals.rs` reads what a table cannot say: sigils in Elixir, patterns in Perl, texts up to a word in shells,
+PHP and Ruby, apostrophes in Haskell and the like. Where a mark may mean two things it opens nothing, as a string that
+never ends costs more than one that is missed. The state at a line's start says which comments, strings and code inside
+strings are open, at most six deep.
 
 `Highlighter` keeps that state for every line. After an edit it reads on from the changed line and stops at the first
 line that starts as it did before. `advance` takes a number of lines, so a frontend spreads a large file over several
@@ -200,6 +200,8 @@ they are what another implementation of the engine has to pass.
 - To `complete`, words in a script without blanks between them, such as Chinese and Japanese, are one name up to the
   next mark. Emoji end a name, also where a language allows them in one. `complete` and `put name` may take different
   parts for a name while colors are a guess.
+- `tidy` on a large file that was just opened and `take` of many thousand lines in a document with many marks hold up
+  other requests in proportion to their size.
 - Outline steps are short except on one very long line: its tokens are read at once, about 15 ms for 1 MB.
 - Up and down keep the column in characters, so a tab or a wide character counts as one.
 - Rows are cut at 20,000 bytes, so the rest of a longer line is not shown.
@@ -212,13 +214,17 @@ they are what another implementation of the engine has to pass.
   no colors, and other code has them in the first 4,000 bytes of a line.
 - A change anywhere in a Markdown document means going through its lines again from the start, and a long table or block
   of code is sent whole when any line of it is asked for.
-- Here-documents in shells and PHP are read as code, and `$'...'` ignores escaped quotes. Nix `''$` and `'''` are read
-  as quotes.
+- In shells, `$'...'` ignores escaped quotes, and a `<<` in a calculation that goes over several lines opens a text.
+  Nix `''$` and `'''` are read as quotes.
+- In Ruby, `list <<item` opens a text as it does behind the name of a method, also when `list` is a variable.
 - JSX text is read as code.
 - Haskell and Terraform have no outline: a function has no word before its name in one, and names are strings in the
   other.
-- Texts between words, as `<<EOF`, are known by eight bits of the word, so another word alone on a line ends one in 255
-  early.
+- A text up to a word, as `<<EOF` opens one, is known by 13 bits of the word's hash, so one in 8,000 other words alone
+  on a line ends it early. Code in it, as `$(...)`, ends with its line, but not in Terraform. A text whose end is
+  missing goes on to the end of the file.
+- Strings in code in strings are read three deep or less; what is deeper has the color of the string around it.
+- `tidy` leaves the blanks of an empty line alone that stands behind a text in YAML, as its color is that of the text.
 - Dart: closures in braces declare no parameters. Zig: in a function that returns `error{A}!T`, parameters are not
   found.
 - Elixir: names bound by `case`, `with`, `for` and `receive` are not declared, nor are module attributes. `#{}` in a
@@ -226,7 +232,7 @@ they are what another implementation of the engine has to pass.
 - Haskell: `[name|` opens a quotation unless a `]` without a bar follows on its line. Template Haskell's quotes are
   marks.
 - Perl: a slash after a name divides, also after a function without brackets that is not known to take a pattern. Code
-  in strings, `@{[ ... ]}`, and names in patterns, `qq` and texts have no colors. Formats are read as code. A second
+  in strings and texts, `@{[ ... ]}`, and names in patterns and `qq` have no colors. Formats are read as code. A second
   part of `s{...}` on a line of its own is read as code. Brackets in a string count up to seven deep.
 - PowerShell: names are looked for with their letters as written, though the language ignores case. `10-5` is one
   number.

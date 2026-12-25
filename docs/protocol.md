@@ -158,9 +158,10 @@ step, and leave the cursors on their text. New lines get the document's line bre
 text that did not end in one still does not.
 
 `tidy` is for a host that cleans a text before it saves, as one undo step. With bit 0 it takes away the blanks and tabs
-at line ends, but not those of a string that goes on to the next line. With bit 1 the text ends in one line break: more
-of them go, unless they are in a string, and one that is missing is added, but not to an empty text. The cursors stay at
-their text. In Markdown, two blanks at the end of a line break it, so a host may want to leave them there.
+at line ends, but not those of a string or a text such as that behind `<<EOF` that goes on to the next line. With bit 1
+the text ends in one line break: more of them go, unless they are in a string, and one that is missing is added, but not
+to an empty text. The cursors stay at their text. In Markdown, two blanks at the end of a line break it, so a host may
+want to leave them there.
 
 `configure` reads the `.editorconfig` files of a project, by the specification at
 [spec.editorconfig.org](https://spec.editorconfig.org), and says what they mean for this document. The engine opens no

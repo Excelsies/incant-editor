@@ -9,12 +9,30 @@ use super::lexer::{Class, Lexer, PARENS, Sink, State, hash, starts_value};
 const DELIMITED: u8 = PARENS - 1; // `q{...}` and `~w(...)`; value: the mark in DELIMITERS, with the depth of brackets
 const SIGIL: u8 = PARENS - 2; // the same with `#{code}` inside
 const FIRST: u8 = PARENS - 3; // the first of the two parts of `s/.../.../`
-const HEREDOC: u8 = PARENS - 4; // lines up to one with a word on it; value: from `word_value`
 const HERE: u8 = PARENS - 5; // PowerShell's `@"`; value: its quote
 const RAW: u8 = PARENS - 6; // R's `r"---(`; value: dashes, with bits for the bracket and the quote
 const QUASI: u8 = PARENS - 7; // Haskell's `[name|...|]`
 pub(super) const POD: u8 = PARENS - 8; // documentation between `=word` and `=cut`
 pub(super) const END: u8 = PARENS - 9; // what follows `__END__`
+// Lines up to one with a word on it. The tags from here on hold a part of the word's hash, whose rest is the value, and:
+const TEXT: u8 = 64;
+const INDENTED: u8 = 64; // blanks may stand before the word
+const PLAIN: u8 = 32; // no code and no names are in the lines
+const LAST_TEXT: u8 = TEXT + (INDENTED | PLAIN | (PLAIN - 1));
+
+/// Whether a frame with this tag is a text up to a line with a word on it.
+pub(super) fn is_text(tag: u8) -> bool {
+    (TEXT..=LAST_TEXT).contains(&tag)
+}
+
+/// What the frame of a text remembers of the word that ends it. One word in 8,192 passes for another.
+fn text_frame(word: &[u8], bits: u8) -> (u8, u8) {
+    let hash = hash(word, false) % (u32::from(PLAIN) << 8);
+    (TEXT + (bits | (hash >> 8) as u8), hash as u8)
+}
+
+/// Bytes before `<<` searched for the brackets of a calculation in shells.
+const CALCULATION: usize = 200;
 
 /// What may stand around a string in Perl and Elixir. Those from the comma on also follow a short name, as in `y => 1`,
 /// and count only where Perl expects a pattern.
@@ -72,19 +90,6 @@ fn close_of(line: &[u8], from: usize, close: u8) -> Option<usize> {
     (at < line.len()).then_some(at)
 }
 
-/// What a frame remembers of the word that ends a text. Another word alone on its line has the same value once in 255.
-/// A mark of several words is known by its capitals.
-fn word_value(mark: &[u8]) -> Option<u8> {
-    if mark.is_empty() {
-        return None;
-    }
-    if mark.contains(&b' ') {
-        return (!mark.iter().any(|b| b.is_ascii_lowercase())).then_some(255);
-    }
-    let word = mark.iter().all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.') || b >= 0x80);
-    word.then(|| (hash(mark, false) % 255) as u8)
-}
-
 /// Marks that Haskell's operators are made of.
 fn is_symbol(byte: u8) -> bool {
     b"!#$%&*+./<=>?@\\^|-~:".contains(&byte)
@@ -117,6 +122,10 @@ impl Lexer {
             // A dash inside a name is part of it, but none starts one.
             Dialect::Terraform if byte == b'-' => add(line, at, at + 1, Kind::Operator, sink),
             Dialect::Terraform => heredoc(line, at, sink),
+            Dialect::Docker => shell_text(line, at, false, sink),
+            Dialect::Shell => shell_text(line, at, true, sink),
+            Dialect::Php => php_text(line, at, sink),
+            Dialect::Ruby => self.ruby_text(line, at, sink),
         }
     }
 
@@ -163,6 +172,7 @@ impl Lexer {
     ) -> usize {
         // A code block in a Markdown quote has its mark before the line.
         let starts = at == 0 || (from == at && matches!(line[at - 1], b' ' | b'>'));
+        let embedded = sink.embedded;
         let mut close = |mark: Option<usize>, kind: Kind| {
             let end = mark.unwrap_or(line.len());
             if mark.is_some() {
@@ -171,6 +181,20 @@ impl Lexer {
             sink.add(line, from, end, kind);
             end
         };
+        if is_text(tag) {
+            let end = if starts { self.text_end(line, at, tag, value, embedded) } else { None };
+            if end.is_some() || (tag - TEXT) & PLAIN != 0 {
+                return close(end, Kind::String);
+            }
+            let (escape, style) = match self.language.dialect {
+                Dialect::Terraform => (None, Interpolation::Template),
+                Dialect::Ruby => (Some(b'\\'), Interpolation::Hash),
+                Dialect::Perl => (Some(b'\\'), Interpolation::Names),
+                Dialect::Php => (Some(b'\\'), Interpolation::Dollar),
+                _ => (Some(b'\\'), Interpolation::Shell),
+            };
+            return self.in_text(line, from, escape, style, state, sink);
+        }
         match tag {
             END => close(None, Kind::Comment),
             POD => {
@@ -179,17 +203,37 @@ impl Lexer {
             }
             QUASI => close(find(line, at, b"|]").map(|i| i + 2), Kind::String),
             RAW => close(raw_end(line, at, value), Kind::String),
-            HEREDOC if starts && word_value(line[at..].trim_ascii()) == Some(value) => {
-                close(Some(line.len()), Kind::String)
-            }
             HERE if starts && line[at..].starts_with(&[value, b'@']) => close(Some(at + 2), Kind::String),
-            HEREDOC if self.language.dialect == Dialect::Terraform => {
-                self.in_text(line, from, None, Interpolation::Template, state, sink)
-            }
             HERE if value == b'"' => self.in_text(line, from, Some(b'`'), Interpolation::Parens, state, sink),
-            HEREDOC | HERE => close(None, Kind::String),
+            HERE => close(None, Kind::String),
             _ => self.in_delimited(line, from, at, tag, value, state, sink),
         }
+    }
+
+    /// Where the word ends that ends a text, if it stands at `at`, where its line starts.
+    fn text_end(&self, line: &[u8], at: usize, tag: u8, value: u8, embedded: bool) -> Option<usize> {
+        let dialect = self.language.dialect;
+        let bits = (tag - TEXT) & (INDENTED | PLAIN);
+        let from = at
+            + if bits & INDENTED == 0 && !embedded {
+                0
+            } else if matches!(dialect, Dialect::Shell | Dialect::Docker) && !embedded {
+                line[at..].iter().take_while(|&&b| b == b'\t').count()
+            } else {
+                blanks(&line[at..])
+            };
+        let end = match dialect {
+            // Code goes on behind it, but never with another word.
+            Dialect::Php => {
+                let end = from + line[from..].iter().take_while(|&&b| is_word(b)).count();
+                let next = line[end..].iter().find(|&&b| !is_blank(b));
+                next.is_none_or(|&b| !is_word(b) && !matches!(b, b'$' | b'"' | b'\'')).then_some(end)?
+            }
+            Dialect::Terraform => from + line[from..].trim_ascii_end().len(),
+            _ => line.len(),
+        };
+        let is_end = end > from && text_frame(&line[from..end], bits) == (tag, value);
+        is_end.then_some(if dialect == Dialect::Terraform { line.len() } else { end })
     }
 
     /// Reads a line of text that may hold code and names.
@@ -380,6 +424,21 @@ impl Lexer {
         }
     }
 
+    /// `<<~EOS`, `<<-'EOS'` and `<<EOS`. The last one shifts or appends when it stands right behind a value, or when a
+    /// blank follows.
+    fn ruby_text(&self, line: &[u8], at: usize, sink: &mut Sink) -> Option<usize> {
+        let rest = line[at..].strip_prefix(b"<<")?;
+        let indented = matches!(rest.first(), Some(b'-' | b'~'));
+        let from = at + 2 + usize::from(indented);
+        let blank = at > 0 && is_blank(line[at - 1]);
+        if !(blank || starts_value(sink.previous)) || line[..at].trim_ascii_end().ends_with(b"class") {
+            return None;
+        }
+        let (word, end) = text_word(line, from)?;
+        let bits = if indented { INDENTED } else { 0 } | if line[from] == b'\'' { PLAIN } else { 0 };
+        announce(line, at, end, word, bits, sink)
+    }
+
     fn perl(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
         let (byte, next) = (line[at], line.get(at + 1).copied().unwrap_or(b' '));
         let names = |byte: u8| matches!(self.classes[byte as usize], Class::Name | Class::Digit);
@@ -530,24 +589,90 @@ fn tail(line: &[u8], end: usize) -> usize {
 /// `<<EOF`, `<<-EOF`, `<<~"EOF"`: the text starts on the next line.
 fn heredoc(line: &[u8], at: usize, sink: &mut Sink) -> Option<usize> {
     let rest = line[at..].strip_prefix(b"<<")?;
-    let from = at + 2 + usize::from(matches!(rest.first(), Some(b'-' | b'~')));
-    let quote = line.get(from).filter(|b| matches!(b, b'"' | b'\''));
-    let (mark, end) = match quote {
-        Some(&quote) => {
-            let end = close_of(line, from + 1, quote)?;
-            (&line[from + 1..end], end + 1)
-        }
-        None => {
-            let word = |b: &&u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
-            let end = from + line[from..].iter().take_while(word).count();
-            (&line[from..end], end)
-        }
-    };
-    if quote.is_none() && mark.first().is_none_or(u8::is_ascii_digit) {
+    let sign = rest.first().copied().filter(|b| matches!(b, b'-' | b'~'));
+    let from = at + 2 + usize::from(sign.is_some());
+    let (word, end) = text_word(line, from)?;
+    // More than one word is seldom meant as one, unless it shouts.
+    if word.contains(&b' ') && word.iter().any(u8::is_ascii_lowercase) {
         return None;
     }
-    sink.after.push(HEREDOC, word_value(mark.trim_ascii())?);
-    add(line, at, end, Kind::String, sink)
+    let bits = if sign.is_some() { INDENTED } else { 0 } | if line[from] == b'\'' { PLAIN } else { 0 };
+    announce(line, at, end, word, bits, sink)
+}
+
+/// The word of a text at `from`, in quotes or without, and where that ends.
+fn text_word(line: &[u8], from: usize) -> Option<(&[u8], usize)> {
+    match *line.get(from)? {
+        quote @ (b'"' | b'\'' | b'`') => {
+            let end = close_of(line, from + 1, quote)?;
+            Some((&line[from + 1..end], end + 1))
+        }
+        first => {
+            let end = from + line[from..].iter().take_while(|&&b| is_word(b)).count();
+            (is_word(first) && !first.is_ascii_digit()).then(|| (&line[from..end], end))
+        }
+    }
+}
+
+/// Remembers that a text up to `word` starts on the next line. `at` and `end` are where the mark for it is.
+fn announce(line: &[u8], at: usize, end: usize, word: &[u8], bits: u8, sink: &mut Sink) -> Option<usize> {
+    let (tag, value) = text_frame(word, bits);
+    let fits = !word.is_empty() && sink.after.push(tag, value);
+    fits.then(|| add(line, at, end, Kind::String, sink))?
+}
+
+fn is_word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80
+}
+
+/// `<<EOF`, `<<-'EOF'`, `<< \EOF` in shells, and without the blank in Dockerfiles. `<<<` puts in a string, and between
+/// `((` and `))` it shifts.
+fn shell_text(line: &[u8], at: usize, blank: bool, sink: &mut Sink) -> Option<usize> {
+    let rest = line[at..].strip_prefix(b"<<")?;
+    if matches!(rest.first(), Some(b'<' | b'=')) || (at > 0 && line[at - 1] == b'<') {
+        return None;
+    }
+    // A quote on the way shows that the brackets are in a string, as those of `"f(()" ` are.
+    let marks = |i: &usize| matches!(line[*i], b'"' | b'\'') || matches!(line[i - 1..=*i], [b'(', b'('] | [b')', b')']);
+    if (at.saturating_sub(CALCULATION).max(1)..at).rfind(marks).is_some_and(|i| line[i] == b'(') {
+        return None;
+    }
+    let indented = rest.first() == Some(&b'-');
+    let mut end = at + 2 + usize::from(indented);
+    end += if blank { blanks(&line[end..]) } else { 0 };
+    if line.get(end).is_none_or(u8::is_ascii_digit) {
+        return None;
+    }
+    let (mut word, mut plain) = (Vec::new(), false);
+    while let Some(&byte) = line.get(end) {
+        match byte {
+            b'"' | b'\'' => {
+                let close = close_of(line, end + 1, byte)?;
+                word.extend_from_slice(&line[end + 1..close]);
+                (end, plain) = (close + 1, true);
+            }
+            b'\\' if end + 1 < line.len() => {
+                word.push(line[end + 1]);
+                (end, plain) = (end + 2, true);
+            }
+            b' ' | b'\t' | b'\r' | b';' | b'&' | b'|' | b'<' | b'>' | b'(' | b')' | b'`' => break,
+            _ => {
+                word.push(byte);
+                end += 1;
+            }
+        }
+    }
+    let bits = if indented { INDENTED } else { 0 } | if plain { PLAIN } else { 0 };
+    announce(line, at, end, &word, bits, sink)
+}
+
+/// `<<<EOT`, `<<<"EOT"` and `<<<'EOT'`
+fn php_text(line: &[u8], at: usize, sink: &mut Sink) -> Option<usize> {
+    let rest = line[at..].strip_prefix(b"<<<")?;
+    let from = at + 3 + blanks(rest);
+    let (word, end) = text_word(line, from)?;
+    let bits = INDENTED | if line[from] == b'\'' { PLAIN } else { 0 };
+    word.iter().all(|&b| is_word(b)).then(|| announce(line, at, end, word, bits, sink))?
 }
 
 /// `r"(...)"`, `r'--[...]--'`

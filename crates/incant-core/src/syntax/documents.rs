@@ -69,6 +69,7 @@ impl Lexer {
             sink.add(text.as_bytes(), at, text.len(), Kind::String);
             return state;
         };
+        sink.embedded = true;
         state.with_above(depth, lexer.read_code(text, at, state.above(depth), sink))
     }
 

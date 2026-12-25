@@ -11,15 +11,16 @@ const SLICE: usize = 1000;
 const BLANKS: [char; 2] = [' ', '\t'];
 
 /// Whether a string goes on behind `line`, whose text is `body`, so that the blanks at its end belong to it. The line
-/// that announces a text, as `key: |` does in YAML, is not a part of that.
+/// that announces a text, as `key: |` does in YAML and `<<EOF` in shells, is not a part of that.
 fn is_in_string(text: &Text, highlighter: &mut Highlighter, line: usize, body: &str) -> bool {
     while !highlighter.is_known(line) {
         highlighter.advance(text, SLICE);
     }
     let mut tokens = Vec::new();
-    let next = highlighter.read(body, highlighter.start(line), &mut tokens);
+    let start = highlighter.start(line);
+    let next = highlighter.read(body, start, &mut tokens);
     let is_text = |t: &Token| t.end as usize == body.len() && matches!(t.kind, Kind::String | Kind::Escape);
-    next.is_open() && tokens.last().is_some_and(is_text)
+    start.in_text() && next.in_text() || next.is_open() && tokens.last().is_some_and(is_text)
 }
 
 impl Document {

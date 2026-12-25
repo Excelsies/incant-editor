@@ -898,6 +898,253 @@ String <<A
 String "
 String A
 
+=== a.sh shell texts end at their word
+cat <<EOF >"$f" # it's
+it's "$a" \$b ${c
+ EOF
+EOF 
+EOF
+x=$(cat <<-'E F' <<"B" 3<< \C
+it's $a
+	E F
+"
+B
+ C
+C
+)
+---
+Name cat
+String <<EOF
+String "
+Name f
+String "
+Comment # it's
+String it's "
+Name a
+String " 
+Escape \$
+String b 
+Name c
+String  EOF
+String EOF 
+String EOF
+Name x
+Name cat
+String <<-'E F'
+String <<"B"
+Number 3
+String << \C
+String it's $a
+String 	E F
+String "
+String B
+String  C
+String C
+
+=== a.sh a shift and a string for the input are no texts
+x=$((a << b)) y=$((a<<b)); ((x <<= c)); cat <<<d
+e <<"A B
+f"
+---
+Name x
+Name a
+Name b
+Name y
+Name a
+Name b
+Name x
+Name c
+Name cat
+Name d
+Name e
+String "A B
+String f"
+
+=== a.sh code in strings, and in it texts and more strings
+a="$(f "$b" <<'E' -c "it's")"
+it's "
+E
+c="${d:-"e"} $(g
+<<E)" # it's
+$(h "i
+E
+j "x => (()" k <<E
+"
+E
+---
+Name a
+String "
+Name f
+String "
+Name b
+String "
+String <<'E'
+Name c
+String "it's"
+String "
+String it's "
+String E
+Name c
+String "
+Name d
+String "e"
+String  
+Name g
+String <<E
+String "
+Comment # it's
+Name h
+String "i
+String E
+Name j
+String "x => (()"
+Name k
+String <<E
+String "
+String E
+
+=== a.sh strings deeper than what is remembered come out even
+a="$(b "$(c "$(d "$e")")")"; f 'g'
+---
+Name a
+String "
+Name b
+String "
+Name c
+String "$(d "
+Name e
+String ")"
+String "
+String "
+Name f
+String 'g'
+
+=== a.dockerfile dockerfile texts
+RUN <<EOF cat << x
+it's
+EOF
+COPY <<-"A" <<B /c
+	it's $a
+	A
+"
+B
+USER d
+---
+Keyword RUN
+String <<EOF
+Name cat
+Name x
+String it's
+String EOF
+Keyword COPY
+String <<-"A"
+String <<B
+Name c
+String 	it's $a
+String 	A
+String "
+String B
+Keyword USER
+Name d
+
+=== a.php php texts end where their word starts a line
+<?php $a = [<<<EOT, <<<'B' . "x"];
+it's "$c" {$d} \$e
+EOTS
+EOT of
+  EOT
+$f
+  B; g('h');
+$i = 1 << j; $k = <<<"L"
+?>
+L . m();
+---
+Directive <?php
+Name $a
+String <<<EOT
+String <<<'B'
+String "x"
+String it's "
+Name $c
+String " {
+Name $d
+String } 
+Escape \$
+String e
+String EOTS
+String EOT of
+String   EOT
+String $f
+String   B
+Function g
+String 'h'
+Name $i
+Number 1
+Name j
+Name $k
+String <<<"L"
+String ?>
+String L
+Function m
+
+=== a.rb ruby texts, and values that are put in
+a = <<~EOS + b(<<-'C', d) # it's
+  it's #{e "f"} $g \#{h}
+  EOS
+ #{i}
+ C
+b << c; d<<E; class << self; end
+puts <<EOS
+ EOS
+EOS
+x
+---
+Name a
+String <<~EOS
+Function b
+String <<-'C'
+Name d
+Comment # it's
+String   it's 
+Name e
+String "f"
+String  $g 
+Escape \#
+String {h}
+String   EOS
+String  #{i}
+String  C
+Name b
+Name c
+Name d
+Type E
+Keyword class
+Keyword self
+Keyword end
+Name puts
+String <<EOS
+String  EOS
+String EOS
+Name x
+
+=== a.md a text in an indented block of code
+- a
+  ```sh
+  cat <<EOF
+  it's
+  EOF
+  b
+  ```
+---
+Directive ```
+Annotation sh
+Name cat
+String <<EOF
+String   it's
+String   EOF
+Name b
+Directive ```
+
 === a.proto protobuf messages and services
 // it's
 message A { repeated string b = 1 [c = 'd']; map<int32, B> e = 2; }
