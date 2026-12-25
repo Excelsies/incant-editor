@@ -128,14 +128,15 @@ impl Journey {
         let lost = |mark: &Mark, before: &Mark| {
             mark.changed && (!before.changed || mark.start == mark.end && before.start < before.end)
         };
+        let mut reader = Reader::new(text);
         if marks.iter().zip(&before).any(|(mark, before)| lost(mark, before))
-            && touched.iter().any(|part| part.has_line(text, &part.old))
+            && touched.iter().any(|part| part.has_line(&mut reader, &part.old))
             && self.changes.iter().all(|c| c.removed.max(c.inserted) <= MAX_MATCHED)
         {
-            let others = others(text, all, &touched);
+            let others = others(text, &mut reader, all, &touched);
             let mut parts: Vec<&Part> = touched.iter().chain(&others).collect();
             parts.sort_unstable_by_key(|part| part.at);
-            if let Some(elsewhere) = Elsewhere::new(text, &parts, &kept) {
+            if let Some(elsewhere) = Elsewhere::new(&mut reader, &parts, &kept) {
                 for (mark, before) in marks.iter_mut().zip(&before) {
                     if lost(mark, before)
                         && let Some(found) = elsewhere.find(before)
@@ -151,14 +152,14 @@ impl Journey {
 }
 
 /// The lines put in by the changes that are not among `touched`.
-fn others(text: &Text, all: impl Iterator<Item = Moved>, touched: &[Part]) -> Vec<Part> {
+fn others(text: &Text, reader: &mut Reader, all: impl Iterator<Item = Moved>, touched: &[Part]) -> Vec<Part> {
     let mut found = Vec::new();
     let mut touched = touched.iter().peekable();
     let mut longer = 0isize;
     for change in joined(all) {
         if touched.next_if(|part| part.at == change.at).is_none() && change.inserted > 0 {
             let part = Part::new(text, &change, longer, String::new());
-            if part.has_line(text, &part.new) {
+            if part.has_line(reader, &part.new) {
                 found.push(part);
             }
         }
@@ -397,15 +398,21 @@ impl Part {
         Self { at: change.at, old, new_at, new: text.slice(new_at..new_at + change.inserted) }
     }
 
-    /// Whether it starts and ends where a line does. That is so before the edit when it is after it.
-    fn on_lines(&self, text: &Text) -> (bool, bool) {
+    /// Whether it starts and ends where a line does. That is so before the edit when it is after it. `text` is read by
+    /// its bytes, as there may be a change on each of very many lines.
+    fn on_lines(&self, text: &mut Reader) -> (bool, bool) {
         let end = self.new_at + self.new.len();
-        let starts = text.line_start(text.line_of(self.new_at)) == self.new_at;
-        (starts, text.line_end(text.line_of(end)) == end)
+        let starts = self.new_at == 0 || text.byte(self.new_at - 1) == b'\n';
+        let ends = match text.byte(end) {
+            b'\n' => end == 0 || text.byte(end - 1) != b'\r',
+            b'\r' => text.byte(end + 1) == b'\n',
+            _ => end == text.len(),
+        };
+        (starts, ends)
     }
 
     /// Whether `own`, one of its texts, may hold a whole line.
-    fn has_line(&self, text: &Text, own: &str) -> bool {
+    fn has_line(&self, text: &mut Reader, own: &str) -> bool {
         own.contains('\n') || !own.is_empty() && self.on_lines(text) == (true, true)
     }
 }
@@ -717,7 +724,7 @@ struct Elsewhere<'a> {
 
 impl<'a> Elsewhere<'a> {
     /// Nothing when no line can have moved.
-    fn new(text: &Text, parts: &[&'a Part], kept: &[(Range<usize>, Range<usize>)]) -> Option<Self> {
+    fn new(text: &mut Reader, parts: &[&'a Part], kept: &[(Range<usize>, Range<usize>)]) -> Option<Self> {
         let mut found = Self { old: Vec::new(), new: Vec::new(), to: Vec::new() };
         for part in parts {
             found.add(text, part, kept);
@@ -731,7 +738,7 @@ impl<'a> Elsewhere<'a> {
     }
 
     /// Adds the whole lines of a change that did not stay.
-    fn add(&mut self, text: &Text, part: &'a Part, kept: &[(Range<usize>, Range<usize>)]) {
+    fn add(&mut self, text: &mut Reader, part: &'a Part, kept: &[(Range<usize>, Range<usize>)]) {
         let (starts, ends) = part.on_lines(text);
         let is_whole = |all: &str, line: &Range<usize>| {
             (line.start > 0 || starts) && (line.end < all.len() || all.ends_with('\n') || ends)
@@ -813,5 +820,25 @@ impl<'a> Elsewhere<'a> {
         let new_end = to.at + if with_break { to.text.len() } else { end - last.at };
         let changed = mark.changed || with_break && last.text != to.text;
         Some(Mark { start: (from.at + start - first.at) as u32, end: new_end as u32, changed, ..*mark })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_part_is_on_lines_where_the_text_says_so() {
+        for whole in ["", "a", "a\nb", "a\r\nb\r\n", "\r\r\n\n\r", "é\n\ré\r\n\n"] {
+            let text = Text::new(whole);
+            let places = || (0..=whole.len()).filter(|&at| whole.is_char_boundary(at));
+            for (start, end) in places().flat_map(|start| places().map(move |end| (start, end))).filter(|(a, b)| a <= b)
+            {
+                let part = Part::new(&text, &Moved::new(start, 0, end - start), 0, String::new());
+                let starts = text.line_start(text.line_of(start)) == start;
+                let wanted = (starts, text.line_end(text.line_of(end)) == end);
+                assert_eq!(part.on_lines(&mut Reader::new(&text)), wanted, "{whole:?} from {start} to {end}");
+            }
+        }
     }
 }
