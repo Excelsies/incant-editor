@@ -226,7 +226,8 @@ view only. A comparison takes about as long as opening both texts, so while some
 When a file changed on disk and its document has no changes of its own, a host sends what the file holds now as
 `reload`. The document is then that file to the byte, line breaks and byte order mark with it, and counts as saved.
 Marks and selections stay on their text, and it can be undone. `replace all` is for the output of a formatter: it keeps
-the document's own line breaks, so the text may differ from what was sent.
+the document's own line breaks, so the text may differ from what was sent. A line in which only blanks change keeps its
+own break where the document has both kinds.
 
 `take` puts lines of the other document in place of lines of this one, as one undo step. Given the lines of a change
 from `compare`, it undoes that change; asked of the older document, with the sides the other way round, it accepts it.

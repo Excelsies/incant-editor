@@ -106,22 +106,24 @@ impl Blocks {
 /// Finds the fewest changed lines, or, where the texts have too little in common for that, those between the lines that
 /// each text holds once. `tries` is how many large stretches without a short way may still be met.
 pub(crate) fn aligned(a: &[u64], b: &[u64], found: &mut Blocks, tries: &mut usize) {
-    let mut attempt = |a: &[u64], b: &[u64]| {
+    let mut attempt = |search: &mut Search, a: &[u64], b: &[u64]| {
         if *tries == 0 && a.len() + b.len() > SMALL {
             return None;
         }
-        let blocks = compare(&mut Search::default(), a, b);
+        let blocks = compare(search, a, b);
         *tries -= usize::from(blocks.is_none());
         blocks
     };
-    if let Some(blocks) = attempt(a, b) {
+    if let Some(blocks) = attempt(&mut Search::default(), a, b) {
         blocks.into_iter().for_each(|block| found.push(block));
         return;
     }
     let mut from = (0, 0);
+    // The stretches share its steps, as there may be thousands without a short way. What is left then counts as changed.
+    let mut search = Search::default();
     for anchor in anchors(a, b).into_iter().chain([(a.len(), b.len())]) {
         let whole = Block { a: (from.0, anchor.0), b: (from.1, anchor.1) };
-        match attempt(&a[from.0..anchor.0], &b[from.1..anchor.1]) {
+        match attempt(&mut search, &a[from.0..anchor.0], &b[from.1..anchor.1]) {
             Some(blocks) => {
                 for block in blocks {
                     let (a, b) = ((from.0 + block.a.0, from.0 + block.a.1), (from.1 + block.b.0, from.1 + block.b.1));

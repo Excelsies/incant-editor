@@ -175,7 +175,8 @@ for on lines that went away in one place and came in another. Cursors go the sam
 file is reloaded or lines are taken, tied to the character beside them. Words are compared without the blanks between
 them and in any case for these, and as many words that took the place of others are paired one by one, so that a cursor
 whose character is gone keeps its place in its word. The time for all of this is limited; past it lines are paired in
-order. In changes over 8 MiB, lines are matched without their blanks only.
+order. In changes over 8 MiB, lines are matched without their blanks only. When many lines are in another order, the
+search between those that each text holds once has a limit for all of them together; past it they count as changed.
 
 ## Slow requests
 
@@ -239,6 +240,9 @@ where rows end.
   undo leaves it there.
 - When a block gets another one around it, a cursor on a bracket alone on its line may go to one beside it: which of
   several such lines is new cannot be told.
+- When lines are indented anew and joined in one edit, a cursor on a line that is repeated often, such as `></script>`
+  in HTML, may go to another one like it. When much is deleted around a line that stayed, that line is in rare cases
+  not found, and a cursor on it goes beside what is left.
 - When lines are split, joined or emptied and most of their words replaced, all in one edit, a cursor may end up beside
   another word near its place.
 - When `replace` puts text in at more than 500,000 places, those near each other count as one change, and marks between

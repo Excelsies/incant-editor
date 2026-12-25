@@ -117,12 +117,13 @@ fn slide(a: &Lines, b: &Lines, blocks: &mut [Block]) {
 mod tests {
     use super::*;
 
+    fn lines(text: &str) -> Lines {
+        let mut lines = Lines::with_capacity(0);
+        text.split('|').for_each(|line| lines.push(line.bytes()));
+        lines
+    }
+
     fn blocks(a: &str, b: &str) -> Vec<((usize, usize), (usize, usize))> {
-        let lines = |text: &str| {
-            let mut lines = Lines::with_capacity(0);
-            text.split('|').for_each(|line| lines.push(line.bytes()));
-            lines
-        };
         paired(&lines(a), &lines(b), &mut { 16 }).iter().map(|block| (block.a, block.b)).collect()
     }
 
@@ -143,6 +144,11 @@ mod tests {
             assert_eq!(blocks(rest, all), [((at, at), (at, at + 1))], "{all}");
             assert_eq!(blocks(all, rest), [((at, at + 1), (at, at))], "{all}");
         }
+        // Further than one line, up and down, and of places as good as each other the first.
+        assert_eq!(blocks("}|}", " }|}|}"), [((0, 0), (0, 1))]);
+        assert_eq!(blocks("a|b|}|}", "b|}|}| }"), [((0, 1), (0, 0)), ((4, 4), (3, 4))]);
+        assert_eq!(blocks("}", "}|}"), [((1, 1), (1, 2))]);
+        assert_eq!(blocks("}|a", "a|}|a|a"), [((0, 0), (0, 1)), ((1, 1), (2, 3))]);
         // It leaves a line between it and the next change.
         assert_eq!(blocks("a|}|}|b", "a|}|}| }|c"), [((3, 4), (3, 5))]);
     }
@@ -183,5 +189,17 @@ mod tests {
         // Lines that only came are none of others.
         assert_eq!(blocks("a|}|x", "a|b|c|}|d|x"), [((1, 1), (1, 3)), ((2, 2), (4, 5))]);
         assert_eq!(blocks("a|b|c|}|d|x", "a|}|x"), [((1, 3), (1, 1)), ((4, 5), (2, 2))]);
+        // Either block may be the uneven one, and letters are those of any script.
+        assert_eq!(blocks("}|}", "a|}|a"), [((0, 2), (0, 3))]);
+        assert_eq!(blocks("a|b|c|é|d|x", "e|é|f|g|h|x"), [((0, 3), (0, 1)), ((4, 5), (2, 5))]);
+    }
+
+    /// Lines that came between others like them may go either way, and the way up says nothing about the one down.
+    #[test]
+    fn each_way_counts_for_itself() {
+        let (a, b) = (lines("}| }|x"), lines("}| }|}|x"));
+        let mut blocks = [Block { a: (1, 1), b: (1, 2) }];
+        slide(&a, &b, &mut blocks);
+        assert_eq!((blocks[0].a, blocks[0].b), ((2, 2), (2, 3)));
     }
 }
