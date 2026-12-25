@@ -268,6 +268,20 @@ fn changed_places(text: &str, own: &str, fields: &[u8]) -> Option<String> {
     (!old.is_empty() && !new.contains('\0')).then(|| out + &text[last..])
 }
 
+/// The text with every line indented by `blanks`, or with these for all others too, which changes it in many places.
+fn with_blanks(text: &str, blanks: &str, everywhere: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let rest = line.trim_start_matches([' ', '\t']);
+        out.push_str(blanks);
+        match everywhere {
+            true => out.push_str(&rest.split(' ').filter(|word| !word.is_empty()).collect::<Vec<_>>().join(blanks)),
+            false => out.push_str(rest),
+        }
+    }
+    out
+}
+
 /// The answer to a request.
 struct Reply {
     kind: u8,
@@ -651,6 +665,9 @@ impl Round {
                 }
                 if random.one_in(5) {
                     new = new.replace("\r\n", "\n");
+                }
+                if random.one_in(5) {
+                    new = with_blanks(&new, random.of::<&str>(&["", " ", "    ", "\t"]), random.one_in(3));
                 }
                 out = text(&new);
             }
