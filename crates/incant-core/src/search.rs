@@ -37,6 +37,10 @@ impl Literal {
             return self.next_long(part, at);
         }
         loop {
+            // A search looks at all of the pattern first, which a text of short lines would pay for on each.
+            if self.match_case && part.len() - at < self.pattern.len() {
+                return None;
+            }
             let range = if self.match_case {
                 part[at..].find(self.pattern.as_str()).map(|i| at + i..at + i + self.pattern.len())
             } else {

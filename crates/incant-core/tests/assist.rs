@@ -570,6 +570,9 @@ fn finding_what_repeats_itself_does_not_take_long() {
     let letters = "a".repeat(1_000_000);
     quick(&letters, &"A".repeat(5000), false, false, 200);
     quick(&letters, &"a".repeat(5000), true, true, 0);
+    // Each line is too short to hold it.
+    quick(&"\n".repeat(100_000), &"a".repeat(100_000), true, false, 0);
+    quick(&"\n".repeat(100_000), &"a".repeat(100_000), false, false, 0);
 }
 
 #[test]

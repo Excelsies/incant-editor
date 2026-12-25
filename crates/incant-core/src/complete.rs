@@ -20,8 +20,52 @@ const MAX_STEPS: usize = 600_000;
 const LINE: usize = 10;
 const PLACE: usize = 6;
 const COLORED: usize = 2;
-/// A longer name is not one that somebody types.
+/// Bytes of a line that are searched, or of a part that is searched for, in one step.
+const SEARCHED: usize = 4;
+/// Bytes of a name. A longer one is not one that somebody types, and is neither completed nor given.
 const MAX_NAME: usize = 1000;
+
+/// The marks of all scripts. Between those of one stretch there are only letters, digits and places not in use.
+#[rustfmt::skip]
+const MARKS: [(u32, u32); 62] = [
+    (0x300, 0x36F), (0x483, 0x489), (0x591, 0x5BD), (0x5BF, 0x5BF), (0x5C1, 0x5C2), (0x5C4, 0x5C5), (0x5C7, 0x5C7),
+    (0x610, 0x61A), (0x64B, 0x65F), (0x670, 0x670), (0x6D6, 0x6DC), (0x6DF, 0x6E8), (0x6EA, 0x6ED), (0x711, 0x7F3),
+    (0x7FD, 0x7FD), (0x816, 0x82D), (0x859, 0x85B), (0x897, 0x963), (0x981, 0x9E3), (0x9FE, 0xA75), (0xA81, 0xAE3),
+    (0xAFA, 0xB63), (0xB82, 0xBD7), (0xC00, 0xC63), (0xC81, 0xC83), (0xCBC, 0xD4D), (0xD57, 0xD63), (0xD81, 0xDF3),
+    (0xE31, 0xE3A), (0xE47, 0xE4E), (0xEB1, 0xECE), (0xF18, 0xF19), (0xF35, 0xF35), (0xF37, 0xF37), (0xF39, 0xF39),
+    (0xF3E, 0xF84), (0xF86, 0xFBC), (0xFC6, 0xFC6), (0x102B, 0x103E), (0x1056, 0x109D), (0x135D, 0x135F),
+    (0x1712, 0x1734), (0x1752, 0x17D3), (0x17DD, 0x17DD), (0x180B, 0x193B), (0x1A17, 0x1A1B), (0x1A55, 0x1A7F),
+    (0x1AB0, 0x1B44), (0x1B6B, 0x1B73), (0x1B80, 0x1BF3), (0x1C24, 0x1C37), (0x1CD0, 0x1CD2), (0x1CD4, 0x1DFF),
+    (0x200C, 0x200D), (0x20D0, 0x20F0), (0x2CEF, 0x2CF1), (0x2D7F, 0x2DFF), (0x302A, 0x302F), (0x3099, 0x309A),
+    (0xFE00, 0xFE0F), (0xFE20, 0xFE2F), (0xE0100, 0xE01EF),
+];
+
+/// Whether a character that is not ASCII is one of a name. The languages take in all of them, but nobody who completes
+/// a word means the dash or the quotation mark before it.
+fn is_in_name(c: char) -> bool {
+    let place = c as u32;
+    is_word(c)
+        || !c.is_ascii() && {
+            let next = MARKS.partition_point(|&(_, last)| last < place);
+            MARKS.get(next).is_some_and(|&(first, _)| first <= place)
+        }
+}
+
+/// Whether a character is none of a name, though the languages would take it for one.
+fn ends_name(c: char) -> bool {
+    !c.is_ascii() && !is_in_name(c)
+}
+
+/// The names in a token, as ranges. What starts like a number behind another one is none.
+fn names_in(token: &str) -> impl Iterator<Item = Range<usize>> {
+    let mut at = 0;
+    token.split_inclusive(ends_name).filter_map(move |part| {
+        let (name, start) = (part.trim_end_matches(ends_name), at);
+        at += part.len();
+        let is_name = !name.is_empty() && (start == 0 || !name.starts_with(char::is_numeric));
+        is_name.then(|| start..start + name.len())
+    })
+}
 
 /// What may take the place of the part of a name before a position.
 pub struct Completion {
@@ -51,20 +95,31 @@ impl Line {
     }
 
     /// Where the part of a name before `at`, a place in this line, starts: `at` itself when there is none, and nothing
-    /// in a number, where no name can be.
+    /// in a number, where no name can be, and behind too long a name.
     fn part(&self, text: &Text, at: usize) -> Option<usize> {
+        self.name_before(text, at).filter(|start| at - start <= MAX_NAME)
+    }
+
+    /// The same, where a name that is too long starts anywhere that shows it.
+    fn name_before(&self, text: &Text, at: usize) -> Option<usize> {
         let local = at - self.start;
+        // One character more than a name has.
+        let reach = MAX_NAME + char::MAX_LEN_UTF8;
         if local <= self.text.len() {
             let next = self.tokens.partition_point(|t| (t.end as usize) < local);
             // A keyword may be the start of a name.
             let named = |t: &&Token| (t.start as usize) < local && (is_name(t.kind) || t.kind == Kind::Keyword);
             if let Some(token) = self.tokens.get(next).filter(named) {
-                return Some(self.start + token.start as usize);
+                let start = self.text.ceil_char_boundary(local.saturating_sub(reach)).max(token.start as usize);
+                let name = &self.text[start..local];
+                let from = name.char_indices().rfind(|&(_, c)| ends_name(c)).map_or(0, |(at, c)| at + c.len_utf8());
+                let is_number = from > 0 && name[from..].starts_with(char::is_numeric);
+                return (!is_number).then_some(self.start + start + from);
             }
         }
-        let from = text.clamp(at.saturating_sub(MAX_NAME)).max(self.start);
+        let from = text.clamp(at.saturating_sub(reach)).max(self.start);
         let before = text.slice(from..at);
-        let part = &before[before.trim_end_matches(is_word).len()..];
+        let part = &before[before.trim_end_matches(is_in_name).len()..];
         (!part.starts_with(char::is_numeric)).then_some(at - part.len())
     }
 }
@@ -141,7 +196,7 @@ impl Search<'_> {
     fn is_news(&mut self, line: &str, at: usize, start: usize) -> bool {
         self.steps += PLACE;
         let rest = &line[at..];
-        let end = rest[self.part.len()..].find(|c| !is_word(c)).map_or(rest.len(), |end| self.part.len() + end);
+        let end = rest[self.part.len()..].find(|c| !is_in_name(c)).map_or(rest.len(), |end| self.part.len() + end);
         let next = rest[end..].chars().next().unwrap_or('\n');
         let far = self.distance(start + at, start + at + end);
         far < self.limit
@@ -151,16 +206,20 @@ impl Search<'_> {
     /// Whether a line may hold a name to take. Finding that out costs less than reading tokens.
     fn is_worth_reading(&mut self, line: &str, start: usize) -> bool {
         self.steps += LINE;
+        if line.len() < self.part.len() {
+            return false;
+        }
+        self.steps += (line.len() + self.part.len()) / SEARCHED;
         let part = self.part.clone();
         if part.is_empty() {
             let mut inside = false;
             return line.char_indices().any(|(at, c)| {
-                let starts = is_word(c) && !inside;
-                inside = is_word(c);
+                let starts = is_in_name(c) && !inside;
+                inside = is_in_name(c);
                 starts && !c.is_numeric() && self.is_news(line, at, start)
             });
         }
-        let inside = |at: usize| part.starts_with(is_word) && line[..at].chars().next_back().is_some_and(is_word);
+        let inside = |at: usize| part.starts_with(is_in_name) && line[..at].chars().next_back().is_some_and(is_in_name);
         line.match_indices(&part).any(|(at, _)| !inside(at) && self.is_news(line, at, start))
     }
 
@@ -169,17 +228,25 @@ impl Search<'_> {
         if !self.is_worth_reading(line, start) {
             return;
         }
-        self.steps += COLORED * line.len();
         let mut tokens = std::mem::take(&mut self.tokens);
         tokens_of(self.highlighter, number, line, &mut tokens);
+        self.take_all(line, start, &tokens);
+        self.tokens = tokens;
+    }
+
+    /// Takes the names among the tokens of a line.
+    fn take_all(&mut self, line: &str, start: usize, tokens: &[Token]) {
+        self.steps += COLORED * line.len();
         let mut end = 0;
-        for token in &tokens {
+        for token in tokens {
             let range = token.start as usize..token.end as usize;
             if self.words {
                 self.take_words(line, end..range.start, start, Kind::Name);
             }
             if is_name(token.kind) {
-                self.take(line, range.clone(), start, token.kind);
+                for name in names_in(&line[range.clone()]) {
+                    self.take(line, range.start + name.start..range.start + name.end, start, token.kind);
+                }
             } else if self.words && matches!(token.kind, Kind::Comment | Kind::String) {
                 self.take_words(line, range.clone(), start, token.kind);
             }
@@ -188,15 +255,14 @@ impl Search<'_> {
         if self.words {
             self.take_words(line, end..line.len(), start, Kind::Name);
         }
-        self.tokens = tokens;
         self.forget_far_ones();
     }
 
     /// Takes the words of a stretch of a line.
     fn take_words(&mut self, line: &str, range: Range<usize>, start: usize, kind: Kind) {
         let mut at = range.start;
-        for part in line[range].split_inclusive(|c| !is_word(c)) {
-            let word = part.trim_end_matches(|c| !is_word(c));
+        for part in line[range].split_inclusive(|c| !is_in_name(c)) {
+            let word = part.trim_end_matches(|c| !is_in_name(c));
             if !word.is_empty() && !word.starts_with(char::is_numeric) {
                 self.take(line, at..at + word.len(), start, kind);
             }
@@ -222,7 +288,7 @@ pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion
         steps: 0,
     };
     let own = text.line_of(at);
-    search.read(own, &line.text, line.start);
+    search.take_all(&line.text, line.start, &line.tokens);
     let first = text.clamp(at.saturating_sub(REACH)).min(line.start);
     let before = text.slice(first..line.start);
     let mut left = before.as_str();

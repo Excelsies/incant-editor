@@ -1357,6 +1357,70 @@ let größe, grün; gr|
 ---
 names 20-22, grün name, größe name
 
+=== a.txt a dash or a quotation mark is no part of a name
+: complete
+“hello” they said—helpful, and “he|
+---
+names 40-42, helpful name, hello name
+
+=== a.txt what stands before a dash belongs to another name
+: complete
+said, held; she said—he|
+---
+names 23-25, held name
+
+=== a.js nor is it one in code
+: complete
+let “hello” = hell—help…heap;
+said—he|
+---
+names 45-47, heap name, help name, hell name, hello name
+
+=== a.js nor in a comment
+: complete
+// «held» → heap
+// said—he|
+---
+names 31-33, heap comment, held comment
+
+=== a.js behind a dash all names are given
+: complete
+let some;
+said—|
+---
+names 17-17, said name, some name
+
+=== a.txt marks belong to the letter before them
+: complete
+हिन्दी हिन्दू हिन|
+---
+names 38-47, हिन्दू name, हिन्दी name
+
+=== a.js an accent of its own does not end a name
+: complete
+let cafés, cafét; caf|
+---
+names 22-25, cafét name, cafés name
+
+=== a.js a digit behind a dash starts no name
+: complete
+let a, b;
+a—1|
+---
+names 15-15
+
+=== a.txt text without blanks is one word
+: complete
+日本語の文、日本|
+---
+names 18-24, 日本語の文 name
+
+=== a.js a name goes in behind a dash
+: name help
+said—he|
+---
+said—help|
+
 === a.js a name takes the place of the part before every cursor
 : name total
 to| + (t|) + |

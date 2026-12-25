@@ -124,11 +124,27 @@ fn completing() {
     grows("one long line of names", 4_000, |n| colored(open(&("ab ".to_owned() + &names(n).replace('\n', " ")))), ask);
     grows("no such name", MB / 4, |n| colored(open(&("zq\n".to_owned() + &"a b\n".repeat(n / 4)))), ask);
     grows("one long word", MB / 4, |n| colored(open(&("ab ".to_owned() + &"ab".repeat(n / 2)))), ask);
+    let long = |n: usize| colored(open(&("a".repeat(n) + &"\n".repeat(20 * n))));
+    let behind = |(doc, highlighter): &mut (Document, Highlighter)| {
+        let end = doc.text().line_end(0);
+        drop(complete(doc.text(), highlighter, end));
+    };
+    grows("a long part and empty lines", 500, long, behind);
+    grows("a part too long and empty lines", 10_000, long, behind);
     let put = |(doc, highlighter): &mut (Document, Highlighter)| drop(doc.put_name("total", highlighter, 0));
     let cursors = |text: &str, n: usize| colored(selected(text, (0..n).map(|i| (i * 3 + 2, i * 3 + 2))));
     grows("a name at cursors in short lines", 5_000, |n| cursors(&"ab\n".repeat(n), n), put);
     grows("a name at cursors in one long line", 5_000, |n| cursors(&"ab ".repeat(n), n), put);
     grows("a name at cursors in one long word", 5_000, |n| cursors(&"abc".repeat(n), n), put);
+}
+
+#[test]
+fn coloring_marks_that_nothing_closes() {
+    for mark in ["(", "[", "<", "<a ", "[a", "&", "**a", "`a``"] {
+        let ready = |n: usize| (Highlighter::new(for_file("a.md"), open("").text()), mark.repeat(n));
+        let ask = |(highlighter, line): &mut (Highlighter, String)| highlighter.tokens(0, line, &mut Vec::new());
+        grows(&format!("many {mark}"), 20_000, ready, ask);
+    }
 }
 
 #[test]

@@ -267,6 +267,33 @@ fn at_most_fifty_names_are_given_and_the_nearest_ones() {
 }
 
 #[test]
+fn a_name_that_nobody_types_is_not_completed() {
+    let mut host = Host::start();
+    let long = "a".repeat(1000);
+    for (i, unit) in ["a", "a_", "ä"].into_iter().enumerate() {
+        // The longest part of a name, and one that is longer.
+        let own = unit.repeat(1000 / unit.len());
+        host.open(i, "a.js", &format!("{own}\nx{own}\n{own}b {own}\n"));
+        let names = |host: &mut Host, at: usize| {
+            let (kind, reply) = host.ask(39, i, &number(at));
+            assert_eq!(kind, 15);
+            (reply[..8].to_vec(), reply[8])
+        };
+        assert_eq!(names(&mut host, own.len()), (numbers(&[0, own.len()]), 1));
+        let end = 2 * own.len() + 2;
+        assert_eq!(names(&mut host, end), (numbers(&[end, end]), 0));
+        host.ask(4, i, &selections([(end, end)].into_iter()));
+        host.ask(40, i, &text("n"));
+        assert_eq!(host.rescued(i), format!("{own}\nx{own}n\n{own}b {own}\n"));
+    }
+    // The same where the name is no token.
+    host.open(5, "a.js", &format!("// {long}\n// {long} {long}b"));
+    assert_eq!(host.ask(39, 5, &number(1003)).1, [numbers(&[3, 1003, 1]), text(&long), vec![0]].concat());
+    host.open(6, "a.js", &format!("// a{long}\n// a{long} a{long}b"));
+    assert_eq!(host.ask(39, 6, &number(1004)).1, numbers(&[1004, 1004, 0]));
+}
+
+#[test]
 fn completing_holds_up_nobody() {
     let mut host = Host::start();
     let middle = |content: &str, part: &str| {
@@ -285,12 +312,21 @@ fn completing_holds_up_nobody() {
         ("no name in one long line", "a ".repeat(500_000), "zq"),
         ("in many long lines", (words(15_000) + "\n").repeat(12), "zq"),
         ("parts of one long word", "ab".repeat(500_000), "ab"),
+        ("a long part and empty lines", "\n".repeat(1_000_000), &"a".repeat(1000)),
+        ("a long part and lines nearly as long", ("a".repeat(999) + "\n").repeat(1_000), &"a".repeat(1000)),
+        ("a part too long and empty lines", "\n".repeat(1_000_000), &"a".repeat(100_000)),
     ];
     for (i, (what, content, part)) in contents.into_iter().enumerate() {
         let (content, at) = middle(&content, part);
         host.open(i, "a.js", &content);
         host.ask(3, i, &numbers(&[content[..at].matches('\n').count(), 60]));
         assert!(host.time(&format!("complete, {what}"), 39, i, &number(at), &[]) < SLOW);
+    }
+    for (i, mark) in ["(", "[", "<", "<a ", "[a", "&", "|", "{{"].into_iter().enumerate() {
+        let line = mark.repeat(99_000 / mark.len());
+        host.open(60 + i, "a.md", &format!("{line}a\n{line}\n{line}\n"));
+        let at = number(line.len() + 1);
+        assert!(host.time(&format!("complete behind many {mark}"), 39, 60 + i, &at, &[]) < SLOW);
     }
     host.open(50, "A.java", &code());
     let cursors = selections((0..10_000).map(|i| (i * 59 + 15, i * 59 + 15)));

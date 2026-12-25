@@ -184,6 +184,7 @@ they are what another implementation of the engine has to pass.
 
 - What a line opens after its first 100,000 bytes, such as a comment, is not seen by the lines below it.
 - A link, emphasis or tag in Markdown is colored when it ends within 1,000 bytes, a regular expression within 2,000.
+  Brackets in a link count up to 32 deep, and a tag with a `<` in it is no tag.
 
 - Navigation goes by names, not types: members of the same name in different classes are all offered.
 - `.h` files are read as C++, so C names such as `new` and `class` are keywords in them. Raw names (`r#type` in Rust,
@@ -196,6 +197,9 @@ they are what another implementation of the engine has to pass.
   not made one run of tabs. Of `.editorconfig`, `charset` and `spelling_language` are not used.
 - Names to complete with may be missing where a search is cut short: far away in a file with many long lines, and past
   the first 100,000 bytes of a line. Names over 1,000 bytes are not offered.
+- To `complete`, words in a script without blanks between them, such as Chinese and Japanese, are one name up to the
+  next mark. Emoji end a name, also where a language allows them in one. `complete` and `put name` may take different
+  parts for a name while colors are a guess.
 - Outline steps are short except on one very long line: its tokens are read at once, about 15 ms for 1 MB.
 - Up and down keep the column in characters, so a tab or a wide character counts as one.
 - Rows are cut at 20,000 bytes, so the rest of a longer line is not shown.

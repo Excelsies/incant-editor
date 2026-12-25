@@ -138,12 +138,14 @@ number 0; its document number means nothing. Every byte beside the places stays,
 order mark, as those of `scan` do. New line breaks are those most lines of the file have.
 
 `complete` answers with the part of a name before the position and with the names of the document that start with it,
-nearest first and 50 at most, each with what it is at its nearest place. The name at the position itself does not
-count, but one that is the same elsewhere does. With nothing before the position all names fit, and in a number none
-do. Words of comments, strings and running text are given only when the position is in one. Case matters. The search
-looks at most 1 MiB each way and ends sooner when about 10 ms are up, so far names may be missing. Keywords are not
-names; an application that offers them has a list of its own. `put name` takes the chosen one: at every cursor it
-replaces the part of a name before it, and what is selected, as one undo step. What stands behind a cursor stays.
+nearest first and 50 at most, each with what it is at its nearest place. The name at the position itself does not count,
+but one that is the same elsewhere does. With nothing before the position all names fit, and in a number or behind a
+name of more than 1,000 bytes none do. A name is made of letters, marks, digits and `_`, and of what else the language
+has in one, such as `$` or `-`; a dash or a quotation mark ends it. Words of comments, strings and running text are
+given only when the position is in one. Case matters. The search looks at most 1 MiB each way and ends sooner when about
+10 ms are up, so far names may be missing. Keywords are not names; an application that offers them has a list of its
+own. `put name` takes the chosen one: at every cursor it replaces the part of a name before it, if `complete` would give
+one, and what is selected, as one undo step. What stands behind a cursor stays.
 
 `bracket` is meant for every move of the caret: it finds the bracket at the position, else the one just before it, and
 its partner, looking no further than about 32 KiB of colored lines. `folds` reads the whole text, so a host asks some
