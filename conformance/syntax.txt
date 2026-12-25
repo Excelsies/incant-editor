@@ -1354,6 +1354,19 @@ Name r
 String `
 Name s
 
+=== a.rb patterns and words between any marks
+a %r%<b>'%, c; %w"d <<E" + %r@'@ + %q~"~ + %q'"'; f % g
+---
+Name a
+String %r%<b>'%
+Name c
+String %w"d <<E"
+String %r@'@
+String %q~"~
+String %q'"'
+Name f
+Name g
+
 === a.rb patterns over several lines
 a = /
   (['"]?) # b

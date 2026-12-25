@@ -452,7 +452,7 @@ impl Lexer {
                         let letter = b"wWiIqQrxs".contains(&next);
                         let open = at + 1 + usize::from(letter);
                         let fits =
-                            line.get(open).is_some_and(|b| b"([{<".contains(b) || letter && b"|!/^-".contains(b));
+                            line.get(open).is_some_and(|b| b"([{<".contains(b) || letter && b"|!/^-%@~\"'".contains(b));
                         let tag = if b"wiqs".contains(&next) { DELIMITED } else { SIGIL };
                         if fits { self.open_delimited(line, at, open, tag, state, sink) } else { None }
                     }
