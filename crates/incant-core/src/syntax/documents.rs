@@ -22,6 +22,8 @@ const CLOSES: [&[u8]; 2] = [b"</script", b"</style"];
 const NEAR: usize = 1000;
 /// Quotes and lists inside each other in front of a line.
 const MAX_MARKS: usize = 32;
+/// Brackets inside each other in a link.
+const MAX_BRACKETS: usize = 32;
 
 const TILDE: u8 = 0x80;
 const QUOTED: u8 = 0x40;
@@ -67,6 +69,7 @@ impl Lexer {
             sink.add(text.as_bytes(), at, text.len(), Kind::String);
             return state;
         };
+        sink.outer = depth;
         state.with_above(depth, lexer.read_code(text, at, state.above(depth), sink))
     }
 
@@ -251,7 +254,10 @@ impl Lexer {
     fn inline(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> usize {
         let byte = line[at];
         let near = &line[..line.len().min(at + NEAR)];
-        let run = near[at..].iter().take_while(|&&b| b == byte).count();
+        let run = match byte {
+            b'`' | b'*' | b'_' | b'~' => near[at..].iter().take_while(|&&b| b == byte).count(),
+            _ => 1,
+        };
         let mut add = |start: usize, end: usize, kind: Kind| {
             sink.add(line, start, end, kind);
             end
@@ -295,7 +301,9 @@ impl Lexer {
                     return end;
                 }
                 let tag = line.get(at + 1).is_some_and(|b| b.is_ascii_alphabetic() || *b == b'/');
-                if let (true, Some(end)) = (tag, near[at..].iter().position(|&b| b == b'>')) {
+                // At the next `<` another tag starts.
+                let end = || (1..near.len() - at).find(|&i| matches!(near[at + i], b'<' | b'>'));
+                if tag && let Some(end) = end().filter(|end| near[at + end] == b'>') {
                     let link = line[at..at + end].windows(3).any(|w| w == b"://") || line[at..at + end].contains(&b'@');
                     let kind = if link { Kind::String } else { Kind::Keyword };
                     sink.add(line, at, at + end + 1, kind);
@@ -333,7 +341,8 @@ impl Lexer {
         let mut at = blanks(line);
         if let Some((BLOCK, indent)) = state.top() {
             if at == line.len() || at > indent as usize {
-                sink.add(line, at, line.len(), Kind::String);
+                // The blanks of a line without anything else are text too.
+                sink.add(line, if at == line.len() { 0 } else { at }, line.len(), Kind::String);
                 return state;
             }
             state.pop();
@@ -509,6 +518,9 @@ fn closing(line: &[u8], at: usize, open: u8, close: u8) -> Option<usize> {
         if line[i] == b'\\' {
             i += 1;
         } else if line[i] == open {
+            if depth == MAX_BRACKETS {
+                return None;
+            }
             depth += 1;
         } else if line[i] == close {
             depth -= 1;

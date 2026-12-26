@@ -2,24 +2,33 @@
 //! nothing; a frontend opens files, passes input in and paints what the engine describes.
 
 pub mod brackets;
+pub mod cells;
 pub mod changes;
 pub mod cluster;
 mod comments;
+pub mod complete;
+pub mod config;
 pub mod document;
 pub mod folds;
 pub mod format;
 mod journey;
+pub mod layout;
 pub mod lines;
 pub mod markdown;
 pub mod marks;
 pub mod motion;
 pub mod navigation;
+mod occurrence;
 mod packed;
+mod pairing;
 mod reader;
 pub mod regex;
 pub mod replace;
+mod rows;
 pub mod search;
 pub mod syntax;
 pub mod text;
+mod tidy;
 pub mod typing;
 mod version;
+pub mod wrap;

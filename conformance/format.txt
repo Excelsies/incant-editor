@@ -564,9 +564,28 @@ f our;
 ---
 zero
 one|
-two  |TWO two
+two  T^WO| two
 three
 f| our;
+
+=== a.txt lines that are indented anew keep their breaks and cursors
+one␍
+  tw|o
+}␍
+    three␍
+}
+---
+one
+    two
+}
+  three
+}
+---
+one␍
+    tw|o
+}␍
+  three␍
+}
 
 === a.txt lines that stay keep their breaks
 one␍

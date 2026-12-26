@@ -1,7 +1,11 @@
 use incant_core::cluster;
 use incant_core::document::{Document, HISTORY_BYTES, OpenError, Selection, Unit};
+use incant_core::motion::{Motion, Pick};
 use incant_core::search::find;
 use incant_core::text::Text;
+
+#[path = "support/clock.rs"]
+mod clock;
 
 struct Random(u64);
 
@@ -56,6 +60,9 @@ fn random_edits_match_a_plain_string(seeds: std::ops::RangeInclusive<u64>) {
             let has_break = start + body.len() < plain.len();
             let body = if has_break { body.strip_suffix('\r').unwrap_or(body) } else { body };
             assert_eq!(text.line(line), body);
+            assert_eq!(text.line_end(line), start + body.len());
+            let before = plain[..at].rfind('\n').map_or(0, |i| i + 1);
+            assert_eq!(text.line_at(at), (text.line_of(at), before));
         }
         assert_eq!(text.to_string(), plain);
     }
@@ -325,4 +332,235 @@ fn undo_and_redo_bring_back_the_cursor_that_moved_last() {
     doc.replace_all("one\n2\nthree\n", usize::MAX, 5000).unwrap();
     doc.undo();
     assert_eq!((whole(&doc).as_str(), doc.caret()), ("xyone\nxytwo\nxythree\n", 2));
+}
+
+/// Where the unit around `at` starts or ends in a line that is read whole. A word is made of whole characters, each of
+/// the kind of its first code point. Marks at the start of a line belong to what follows them.
+fn in_whole_line(line: &str, at: usize, unit: Unit, forward: bool) -> usize {
+    let class = |c: char| (c.is_whitespace(), c.is_alphanumeric() || c == '_');
+    let kind = |at: usize| class(line[at..].chars().next().unwrap());
+    let is_blank = |at: usize| kind(at).0;
+    match (unit, forward) {
+        (Unit::Character, true) => cluster::next(line, at),
+        (Unit::Character, false) => (0..at).rev().find(|&i| line.is_char_boundary(i) && starts(line, i)).unwrap_or(0),
+        (Unit::Word, true) => {
+            let mut end = cluster::next(line, at);
+            while end < line.len() && kind(end) == kind(at) {
+                end = cluster::next(line, end);
+            }
+            while end < line.len() && is_blank(end) {
+                end = cluster::next(line, end);
+            }
+            end
+        }
+        (Unit::Word, false) => {
+            let first_ones = std::iter::successors(Some(0), |&from| Some(cluster::next(line, from)));
+            let mut before: Vec<usize> = first_ones.take_while(|&start| start < at).collect();
+            while before.pop_if(|start| is_blank(*start)).is_some() {}
+            let Some(&last) = before.last() else { return 0 };
+            let first = before.iter().rposition(|&start| kind(start) != kind(last)).map_or(0, |i| before[i + 1]);
+            if line[..first].chars().all(|c| c == '\u{301}') { 0 } else { first }
+        }
+        (Unit::Line, true) => line.len(),
+        (Unit::Line, false) => 0,
+    }
+}
+
+/// Whether a character starts at `at`, going by all of them from the line's start.
+fn starts(line: &str, at: usize) -> bool {
+    let mut from = 0;
+    while from < at {
+        from = cluster::next(line, from);
+    }
+    from == at
+}
+
+#[test]
+fn steps_in_a_long_line_are_those_of_a_line_read_whole() {
+    // Runs longer than what is read around a cursor at first.
+    let runs = ["é".repeat(900), "日本".repeat(500), "🇫🇷".repeat(300), " ".repeat(1500), "a\u{301}".repeat(700)];
+    let runs =
+        runs.into_iter().chain(["x".repeat(3000), "👩‍👩‍👧".repeat(200), "\u{301}".repeat(800), "one, two ".repeat(150)]);
+    let runs: Vec<String> = runs.collect();
+    let mut random = Random(77);
+    for _ in 0..12 {
+        let line: String = (0..5).map(|_| runs[random.below(runs.len())].as_str()).collect();
+        let doc = Document::open(format!("above\r\n{line}\r\nbelow").as_bytes()).unwrap();
+        for _ in 0..20 {
+            let at = boundary(&line, random.below(line.len() + 1));
+            for unit in [Unit::Character, Unit::Word, Unit::Line] {
+                if at > 0 {
+                    assert_eq!(doc.before(7 + at, unit), 7 + in_whole_line(&line, at, unit, false), "{unit:?} {at}");
+                }
+                if at < line.len() {
+                    assert_eq!(doc.after(7 + at, unit), 7 + in_whole_line(&line, at, unit, true), "{unit:?} {at}");
+                }
+            }
+        }
+        for unit in [Unit::Character, Unit::Word, Unit::Line] {
+            assert_eq!((doc.before(7, unit), doc.after(7 + line.len(), unit)), (5, 9 + line.len()));
+        }
+    }
+}
+
+#[test]
+fn a_word_is_picked_whole_however_long_it_is() {
+    let line = format!("one {}, two", "é".repeat(5000));
+    let mut doc = Document::open(line.as_bytes()).unwrap();
+    for (at, wanted) in [(5000, 4..10_004), (1, 0..3), (10_004, 10_004..10_005), (line.len(), 10_006..line.len())] {
+        doc.pick(at, Pick::Word, false);
+        assert_eq!(doc.selections()[0].range(), wanted);
+    }
+}
+
+#[test]
+fn a_step_in_a_line_costs_the_same_however_long_the_line_is() {
+    let ready = |mib: usize| {
+        let doc = Document::open("some words, 日本 ".repeat((mib << 20) / 19).as_bytes()).unwrap();
+        let at = doc.text().clamp(doc.text().len() / 2);
+        (doc, at)
+    };
+    clock::compare("steps in a line", [1, 4], ready, |(doc, at)| {
+        for _ in 0..5000 {
+            for unit in [Unit::Character, Unit::Word] {
+                std::hint::black_box((doc.before(*at, unit), doc.after(*at, unit)));
+            }
+        }
+    });
+}
+
+/// A mark that takes no cell is no place for the caret, in any script; what only steers the text around it is one.
+#[test]
+fn marks_stand_on_the_character_before_them() {
+    let joined = ["ที่", "กำ", "हि", "க்", "שָׁ", "بِّ", "か\u{3099}", "ᄀ\u{1161}\u{11A8}", "e\u{301}", "x\u{200C}"];
+    for whole in joined {
+        // The last mark of "กำ" and "हि" takes a cell of its own.
+        let ends = match whole {
+            "กำ" | "हि" => 2,
+            _ => 1,
+        };
+        let mut doc = Document::open(whole.as_bytes()).unwrap();
+        let steps = |doc: &Document| {
+            let (mut at, mut steps) = (0, 0);
+            while at < doc.text().len() {
+                let next = doc.after(at, Unit::Character);
+                assert_eq!(doc.before(next, Unit::Character), at, "{whole:?}");
+                (at, steps) = (next, steps + 1);
+            }
+            steps
+        };
+        assert_eq!(steps(&doc), ends, "{whole:?}");
+        doc.select(&[Selection::cursor(0)]);
+        doc.insert("\u{200B}", 0);
+        assert_eq!(steps(&doc), ends + 1, "{whole:?} behind a zero width space");
+    }
+    // Marks for the direction of the text around them are places of their own.
+    for steers in ["\u{61C}", "\u{200E}", "\u{200F}"] {
+        let doc = Document::open(format!("a{steers}b").as_bytes()).unwrap();
+        assert_eq!(doc.after(1, Unit::Character), 1 + steers.len(), "{steers:?}");
+        assert_eq!(doc.after(0, Unit::Character), 1, "{steers:?}");
+    }
+}
+
+/// Backward, a mark that was typed by itself goes alone; an accent and what makes an emoji go with the rest.
+#[test]
+fn erasing_backward_takes_what_was_typed_at_once() {
+    let mut left = Vec::new();
+    let one_by_one = ["ที่", "น้", "ກີ່", "कु", "க்", "שָׁ", "בِّ", "ᄀ\u{1161}\u{11A8}", "ی\u{200C}", "क\u{200D}"];
+    for whole in one_by_one {
+        left.push((whole, whole.char_indices().next_back().unwrap().0));
+    }
+    let at_once = [
+        "e\u{301}",
+        "a\u{308}\u{301}",
+        "か\u{3099}",
+        "👩\u{200D}👩\u{200D}👧",
+        "👍🏽",
+        "🇫🇷",
+        "1\u{FE0F}\u{20E3}",
+        "❤\u{FE0F}",
+    ];
+    left.extend(at_once.map(|whole| (whole, 0)));
+    for (whole, rest) in left {
+        // At several cursors, the last one at the end of the text.
+        let mut doc = Document::open(format!("x{whole}|x{whole}").as_bytes()).unwrap();
+        let ends = [1 + whole.len(), 3 + 2 * whole.len()];
+        let cursors = ends.map(Selection::cursor);
+        doc.select(&cursors);
+        doc.erase_backward(Unit::Character, 0);
+        let kept = &whole[..rest];
+        assert_eq!(written(&doc), format!("x{kept}|x{kept}"), "{whole:?}");
+        // Forward, and with what a step selects, all of it goes.
+        let mut doc = Document::open(format!("x{whole}").as_bytes()).unwrap();
+        doc.select(&[Selection::cursor(1)]);
+        doc.erase_forward(Unit::Character, 0);
+        assert_eq!(written(&doc), "x", "{whole:?}");
+    }
+}
+
+#[test]
+fn a_word_goes_on_behind_a_joiner() {
+    let doc = Document::open("ab\u{200D}\u{1F469} cd".as_bytes()).unwrap();
+    assert_eq!((doc.after(0, Unit::Word), doc.before(9, Unit::Word)), (10, 0));
+}
+
+/// Words, what a pick takes and the word at a cursor start and end where the caret may stand.
+#[test]
+fn a_word_ends_with_the_marks_of_its_last_letter() {
+    let text = "ที่นี่ ดี हिन्दी שָׁלוֹם cafe\u{301}s x\u{301}- -\u{301}x";
+    let mut doc = Document::open(text.as_bytes()).unwrap();
+    let mut stands = vec![0];
+    while stands[stands.len() - 1] < text.len() {
+        stands.push(doc.after(stands[stands.len() - 1], Unit::Character));
+    }
+    let blanks = text.match_indices(' ').map(|(at, _)| at);
+    let words: Vec<_> =
+        std::iter::once(0).chain(blanks.clone().map(|at| at + 1)).zip(blanks.chain([text.len()])).collect();
+    for at in (0..text.len()).filter(|&at| text.is_char_boundary(at)) {
+        // From inside a character, a step leads to its edge.
+        for unit in [Unit::Character, Unit::Word] {
+            let steps = [doc.before(at, unit), doc.after(at, unit)];
+            assert!(steps.iter().all(|step| stands.contains(step)), "{at}: {steps:?}");
+        }
+        doc.pick(at, Pick::Word, false);
+        let range = doc.selections()[0].range();
+        assert!(stands.contains(&range.start) && stands.contains(&range.end), "{at}: {range:?}");
+        doc.select(&[Selection::cursor(at)]);
+        doc.add_occurrence(false);
+        let range = doc.selections()[0].range();
+        let is_start = range.start == at || stands.contains(&range.start);
+        assert!(range.is_empty() || is_start && stands.contains(&range.end), "{at}: {range:?}");
+    }
+    for &(start, end) in &words[..5] {
+        assert_eq!((doc.before(end, Unit::Word), doc.after(start, Unit::Word)), (start, end + 1));
+        doc.pick(start, Pick::Word, false);
+        assert_eq!(doc.selections()[0].range(), start..end);
+    }
+}
+
+#[test]
+fn a_word_longer_than_what_is_read_at_first_is_selected_whole() {
+    let (before, word) = ("so ".repeat(2000), "é".repeat(5000));
+    let mut doc = Document::open(format!("{before}{word} so").as_bytes()).unwrap();
+    for at in [before.len(), before.len() + word.len() / 2, before.len() + word.len()] {
+        doc.select(&[Selection { anchor: at, head: at }]);
+        doc.add_occurrence(false);
+        assert_eq!(doc.selections(), [Selection { anchor: before.len(), head: before.len() + word.len() }]);
+    }
+}
+
+#[test]
+fn the_start_of_a_line_is_behind_any_number_of_blanks() {
+    for blanks in [5, 1023, 1024, 1025, 100_000] {
+        for text in ["x", ""] {
+            let mut doc = Document::open(format!("a\n{}{text}\n", " ".repeat(blanks)).as_bytes()).unwrap();
+            doc.select(&[Selection::cursor(2 + blanks + text.len())]);
+            let mut edge = || {
+                doc.move_heads(false, Motion::LineEdge, 1, false);
+                doc.selections()[0].head
+            };
+            let first = [edge(), edge()];
+            assert_eq!(first, if text.is_empty() { [2, 2 + blanks] } else { [2 + blanks, 2] }, "{blanks} blanks");
+        }
+    }
 }

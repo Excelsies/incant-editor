@@ -20,8 +20,14 @@ impl Engine {
         Self(command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap())
     }
 
-    /// The reply to one request, after any rows sent before it.
+    /// The reply to one request, which must not be an error, after any rows sent before it.
     fn ask(&mut self, operation: u8, document: u32, fields: &[u8]) -> Vec<u8> {
+        let reply = self.answer(operation, document, fields);
+        assert_ne!(reply[4], 0, "{}", String::from_utf8_lossy(&reply[9..]));
+        reply
+    }
+
+    fn answer(&mut self, operation: u8, document: u32, fields: &[u8]) -> Vec<u8> {
         let body = [&7u32.to_le_bytes()[..], &[operation], &document.to_le_bytes(), fields].concat();
         self.0.stdin.as_mut().unwrap().write_all(&string(&body)).unwrap();
         loop {
@@ -31,7 +37,6 @@ impl Engine {
             let mut reply = vec![0; u32::from_le_bytes(length) as usize];
             output.read_exact(&mut reply).unwrap();
             if reply[..4] == 7u32.to_le_bytes() {
-                assert_ne!(reply[4], 0, "{}", String::from_utf8_lossy(&reply[9..]));
                 return reply;
             }
         }
@@ -42,7 +47,7 @@ impl Engine {
         self.ask(3, document, &[0u32.to_le_bytes(), 60u32.to_le_bytes()].concat());
     }
 
-    /// KiB in use: at the moment (`VmRSS`), or the most so far (`VmHWM`).
+    /// KiB in use: at the moment (`VmRSS`), of it all but the program itself (`RssAnon`), or the most so far (`VmHWM`).
     fn memory(&self, which: &str) -> usize {
         let status = std::fs::read_to_string(format!("/proc/{}/status", self.0.id())).unwrap();
         let line = status.lines().find(|l| l.starts_with(which)).unwrap();
@@ -161,4 +166,126 @@ fn a_host_that_does_not_read_is_held_up_and_nothing_is_lost() {
     }
     writer.join().unwrap();
     assert_eq!(replies, 600);
+}
+
+#[test]
+fn tidying_many_lines_takes_little_for_each() {
+    for last in ["", "a"] {
+        let file = "  \n".repeat(8 * 1024 * 1024 / 3) + last;
+        let mut engine = Engine::start();
+        engine.open(1, "a.txt", file.as_bytes());
+        let (open, kib) = (engine.memory("VmRSS"), file.len() / 1024);
+        engine.ask(44, 1, &[3]);
+        let peak = engine.memory("VmHWM");
+        assert!(peak < open + kib * 14, "{peak} KiB at most, and {open} before, for a file of {kib}");
+    }
+}
+
+#[test]
+fn settings_that_are_too_large_are_not_copied() {
+    let mut engine = Engine::start();
+    engine.open(1, "a.txt", b"");
+    let kib = 32 * 1024;
+    let open = engine.memory("VmRSS");
+    // None of it is UTF-8, so that it would become three times as long.
+    let one = [&1u32.to_le_bytes()[..], &string(b"a"), &string(&vec![0xFF; kib * 1024])].concat();
+    assert_eq!(engine.answer(45, 1, &one)[4], 0);
+    // Files without anything in them, as many as fit.
+    let many = [string(b""), string(b"")].concat().repeat(kib * 1024 / 8);
+    let many = [&(kib as u32 * 1024 / 8).to_le_bytes()[..], &many].concat();
+    assert_eq!(engine.answer(45, 1, &many)[4], 0);
+    let peak = engine.memory("VmHWM");
+    assert!(peak < open + kib * 3 / 2, "{peak} KiB at most, and {open} before, for a request of {kib}");
+}
+
+#[test]
+fn lines_that_do_not_fit_are_not_copied() {
+    let mut engine = Engine::start();
+    let kib = 80 * 1024;
+    engine.open(1, "a.txt", b"a\n");
+    engine.open(2, "b.txt", &b"words of a line\n".repeat(kib * 1024 / 16));
+    // From here on, as opening took room of its own.
+    std::fs::write(format!("/proc/{}/clear_refs", engine.0.id()), "5").unwrap();
+    let before = engine.memory("VmRSS") + kib / 2;
+    let all = kib as u32 * 64;
+    let fields: Vec<u8> = [2, 0, all, 0, 1].into_iter().flat_map(u32::to_le_bytes).collect();
+    let reply = engine.answer(43, 1, &fields);
+    assert_eq!(String::from_utf8_lossy(&reply[9..reply.len() - 1]), "the document would grow too large");
+    let peak = engine.memory("VmHWM");
+    assert!(peak <= before, "{peak} KiB at most, and {before} before, for {kib} that do not fit");
+}
+
+#[test]
+fn a_replacement_that_grows_too_large_stops_early() {
+    let mut engine = Engine::start();
+    engine.open(1, "a.txt", "a\n".repeat(400).as_bytes());
+    let open = engine.memory("VmRSS");
+    let mib = 1024 * 1024;
+    let new = string(&vec![b'x'; mib]);
+    let starts: Vec<u8> = [400].into_iter().chain((0..400).map(|i| 2 * i)).flat_map(u32::to_le_bytes).collect();
+    let places = [&string(b"a")[..], &new, &starts].concat();
+    let all = [&string(b"a")[..], &[1], &new, &[0]].concat();
+    // 400 MiB in all, of which 64 are the most.
+    for (operation, fields) in [(41, places), (28, all)] {
+        let reply = engine.answer(operation, 1, &fields);
+        assert_eq!(String::from_utf8_lossy(&reply[9..reply.len() - 1]), "the new text would be too large");
+    }
+    let peak = engine.memory("VmHWM");
+    assert!(peak < open + 200 * 1024, "{peak} KiB at most, and {open} before");
+}
+
+#[test]
+fn a_document_at_its_largest_does_not_grow() {
+    let mut engine = Engine::start();
+    let line = [&[b'.'; 1022][..], b"a\n"].concat();
+    let mut content = line.repeat(256 * 1024);
+    content.truncate(content.len() - 2);
+    // One byte is left.
+    engine.open(1, "a.txt", &[&content[..], b"a"].concat());
+    let change = |new: &[u8]| [&string(b"a")[..], &string(new), &1u32.to_le_bytes(), &1022u32.to_le_bytes()].concat();
+    let mut refused = |operation: u8, fields: &[u8], why: &str| {
+        let reply = engine.answer(operation, 1, fields);
+        let said = if reply[4] == 0 { String::from_utf8_lossy(&reply[9..reply.len() - 1]) } else { "".into() };
+        assert_eq!(said, why, "operation {operation}");
+    };
+    let (new_text, document) = ("the new text would be too large", "the document would grow too large");
+    refused(41, &change(b"abc"), new_text);
+    refused(41, &change(b"ab"), "");
+    // None is.
+    refused(41, &change(b"ab"), new_text);
+    refused(44, &[2], document);
+    refused(41, &change(b"b"), "");
+    refused(8, &[], "");
+    refused(8, &[], "");
+    refused(44, &[2], "");
+}
+
+/// A layout is a byte for each line, or one that is counted next to the one that is shown two.
+#[test]
+fn a_layout_takes_a_byte_for_each_line() {
+    let mut engine = Engine::start();
+    let lines = 3_000_000;
+    engine.open(1, "a.txt", "a line\n".repeat(lines).as_bytes());
+    let lay_out = |number: u32, width: u32| {
+        [number, width, 4, 0, 0, 60, 0, 0].iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<_>>()
+    };
+    // What the first replies need stays with the process.
+    engine.ask(46, 1, &lay_out(1, 0));
+    let before = engine.memory("RssAnon");
+    let laid_out = |engine: &mut Engine, number: u32, width: u32| {
+        engine.ask(46, 1, &lay_out(number, width));
+        // The next request that waits for all reading is answered after the layout is counted.
+        engine.ask(18, 1, &[&string(b"nothing")[..], &[0]].concat());
+        engine.ask(47, 1, &[&[0][..], &[0; 8], &60u32.to_le_bytes()].concat());
+    };
+    laid_out(&mut engine, 1, 20);
+    let after = engine.memory("RssAnon");
+    println!("{before} KiB, laid out {after} KiB");
+    assert!(after < before + lines / 1024 + 512, "{before} KiB before the layout, {after} after");
+    (2..9).for_each(|number| laid_out(&mut engine, number, 20 + number));
+    let again = engine.memory("RssAnon");
+    assert!(again < after + 200, "{after} KiB with one layout, {again} after others");
+    engine.ask(46, 1, &lay_out(1, 0));
+    let ended = engine.memory("RssAnon");
+    assert!(ended < before + 200, "{before} KiB before layouts, {ended} after");
 }

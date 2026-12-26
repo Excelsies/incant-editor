@@ -898,6 +898,803 @@ String <<A
 String "
 String A
 
+=== a.sh shell texts end at their word
+cat <<EOF >"$f" # it's
+it's "$a" \$b ${c
+ EOF
+EOF 
+EOF
+x=$(cat <<-'E F' <<"B" 3<< \C
+it's $a
+	E F
+"
+B
+ C
+C
+)
+---
+Name cat
+String <<EOF
+String "
+Name f
+String "
+Comment # it's
+String it's "
+Name a
+String " 
+Escape \$
+String b 
+Name c
+String  EOF
+String EOF 
+String EOF
+Name x
+Name cat
+String <<-'E F'
+String <<"B"
+Number 3
+String << \C
+String it's $a
+String 	E F
+String "
+String B
+String  C
+String C
+
+=== a.sh a shift and a string for the input are no texts
+x=$((a << b)) y=$((a<<b)); ((x <<= c)); cat <<<d
+e <<"A B
+f"
+---
+Name x
+Name a
+Name b
+Name y
+Name a
+Name b
+Name x
+Name c
+Name cat
+Name d
+Name e
+String "A B
+String f"
+
+=== a.sh code in strings, and in it texts and more strings
+a="$(f "$b" <<'E' -c "it's")"
+it's "
+E
+c="${d:-"e"} $(g
+<<E)" # it's
+$(h "i
+E
+j "x => (()" k <<E
+"
+E
+---
+Name a
+String "
+Name f
+String "
+Name b
+String "
+String <<'E'
+Name c
+String "it's"
+String "
+String it's "
+String E
+Name c
+String "
+Name d
+String "e"
+String  
+Name g
+String <<E
+String "
+Comment # it's
+Name h
+String "i
+String E
+Name j
+String "x => (()"
+Name k
+String <<E
+String "
+String E
+
+=== a.sh strings deeper than what is remembered come out even
+a="$(b "$(c "$(d "$(e "$(f "$(g $h "$i")")")")")")"; j 'k'
+---
+Name a
+String "
+Name b
+String "
+Name c
+String "
+Name d
+String "
+Name e
+String "
+Name f
+String "$(
+Name g
+String  
+Name h
+String  "
+Name i
+String ")"
+String "
+String "
+String "
+String "
+String "
+Name j
+String '
+Name k
+String '
+
+=== a.js names in strings four deep
+const view = (items, open) => `<div>${open ? `<ul>${items.map(item => `<li>${`<b>${item}</b>`}</li>`)}</ul>` : ""}</div>`; a
+---
+Keyword const
+Name view
+Name items
+Name open
+String `<div>
+Name open
+String `<ul>
+Name items
+Function map
+Name item
+String `<li>
+String `<b>
+Name item
+String </b>`
+String </li>`
+String </ul>`
+String ""
+String </div>`
+Name a
+
+=== a.js names in code that is nested too deep to be read
+`a${`b${`c${`d${`e${`f${g({ h: 'i j' }, if /k/ \` l.m) + n} ${q}`}`}`}`}`}`; o 'p'
+---
+String `a
+String `b
+String `c
+String `d
+String `e
+String `f${
+Name g
+String ({ 
+Name h
+String : '
+Name i
+String  
+Name j
+String ' }, if /
+Name k
+String / 
+Escape \`
+String  
+Name l
+String .
+Name m
+String ) + 
+Name n
+String } 
+Name $
+String {
+Name q
+String }`
+String `
+String `
+String `
+String `
+String `
+Name o
+String '
+Name p
+String '
+
+=== a.js names in quotes in code that is nested too deep to be read
+x = `${`${`${`${`${`${'}' + zz + '`' + y}`}`}`}`}`}`; // a "b"
+c 'd' // e
+---
+Name x
+String `
+String `
+String `
+String `
+String `
+String `${
+String '}' + 
+Name zz
+String  + '`
+String ' + 
+Name y
+String }`}`}`}`}`}`; // 
+Name a
+String  "
+Name b
+String "
+Name c
+String 'd'
+Comment // e
+
+=== a.rb a comment hides no names in code that is nested too deep to be read
+"#{"#{"#{"#{"#{"#{'" #' + a}"}"}"}"}"}" if b2 3c \bd
+---
+String "
+String "
+String "
+String "
+String "
+String "#{
+String '"
+Comment #' + 
+Name a
+Comment }"}"}"}"}"}" if 
+Name b2
+Comment  3c \b
+Name d
+
+=== a.ex nor does it in a sigil
+~s(#{~s(#{~s(#{") #" <> a} b
+---
+String ~s(
+String ~s(
+String ~s(#{
+String ")
+Comment #" <> 
+Name a
+Comment } 
+Name b
+
+=== a.md strings in a block of code
+```js
+`${`${`${a}`}`}`; b
+```
+```py
+rf"{rf"{a}"}" + b; c
+```
+---
+Directive ```
+Annotation js
+String `
+String `
+String `
+Name a
+String `
+String `
+String `
+Name b
+Directive ```
+Directive ```
+Annotation py
+String rf"
+String rf"{
+Name a
+String }"
+String "
+Name b
+Name c
+Directive ```
+
+=== a.kt a string that ends with its line, and the code in it
+"${a("${b
+c } d "e"
+---
+String "
+Function a
+String "
+Name b
+Name c
+Name d
+String "e"
+
+=== a.js strings five deep over several lines
+`${`${`${`${`
+  ${a} "
+`}`}`}
+b' ${c}`} "`
+d
+---
+String `
+String `
+String `
+String `
+String `
+String   
+Name a
+String  "
+String `
+String `
+String `
+String b' 
+Name c
+String `
+String  "`
+Name d
+
+=== a.html strings in a script, as deep as they are remembered
+<script>
+`${`${`${`${`${a} "
+`}`}`} '`}`; b
+</script>
+<p id="c">
+---
+Keyword script
+String `
+String `
+String `
+String `
+String `${
+Name a
+String } "
+String `
+String `
+String `
+String  '`
+String `
+Name b
+Keyword script
+Keyword p
+Property id
+String "c"
+
+=== a.py strings in strings
+f"{a(f"{b(f"{c}")}")}" rf"{d(rf"{e(rf"{f}")}")}" "{g}" f"{h(f"{i} {j}")} {k}"
+---
+String f"
+Function a
+String f"
+Function b
+String f"
+Name c
+String "
+String "
+String "
+String rf"
+Function d
+String rf"
+Function e
+String rf"{
+Name f
+String }"
+String "
+String "
+String "{
+Name g
+String }"
+Name f
+String "
+Function h
+Name f
+String "
+Name i
+String  
+Name j
+String "
+String  
+Name k
+String "
+
+=== a.sh an end word is one only at the start of its line
+cat <<A
+$(x)A
+b
+A
+c <<1 '
+'
+d <<-B
+  B
+ 	B
+	B
+e
+---
+Name cat
+String <<A
+Name x
+String A
+String b
+String A
+Name c
+Number 1
+String '
+String '
+Name d
+String <<-B
+String   B
+String  	B
+String 	B
+Name e
+
+=== a.sh shifts in what is calculated
+a=${b[c<<d]} $[e<<f] $((g <<h)) i[1] <<J
+j's
+J
+k
+---
+Name a
+Name b
+Name c
+Name d
+Name e
+Name f
+Name g
+Name h
+Name i
+Number 1
+String <<J
+String j's
+String J
+Name k
+
+=== a.rb values that are shifted or appended to
+a = 1 <<B; @c <<d; $e <<f; g(h) <<i; j[k] <<l; m { } <<n; "o" <<p; nil <<R; T <<1; S.t <<~U; V <<W
+ 'v
+ U
+'
+W
+class <<File; self <<w; end <<x
+subclass <<Y
+ 'z
+Y
+b
+---
+Name a
+Number 1
+Type B
+Name c
+Name d
+Name e
+Name f
+Function g
+Name h
+Name i
+Name j
+Name k
+Name l
+Name m
+Name n
+String "o"
+Name p
+Constant nil
+Type R
+Type T
+Number 1
+Type S
+Property t
+String <<~U
+Type V
+String <<W
+String  'v
+String  U
+String '
+String W
+Keyword class
+Type File
+Keyword self
+Name w
+Keyword end
+Name x
+Name subclass
+String <<Y
+String  'z
+String Y
+Name b
+
+=== a.rb strings with marks of their own
+%w[a <<B [c] d'] + %i(e <<F) + %q{it's #{g}}; h %W[i [#{j[0]}] <<K l] if m
+n =~ /it's <<O #{p}/i && q /r/, s /t; u / v / w'x'
+%Q!y #{z}! + a %b; %(c "#{d}
+ <<E)
+f %=3; g % (h); $/ + $' ; def /(i); end; j.send(:/, "k"); ?/ + l == ?" ? m : n ?"o":'p'
+"a #{q["'b"]} c" + `d #{r}`; s
+---
+String %w[a <<B [c] d']
+String %i(e <<F)
+String %q{it's #{g}}
+Name h
+String %W[i [
+Name j
+Number 0
+String ] <<K l]
+Keyword if
+Name m
+Name n
+String /it's <<O 
+Name p
+String /i
+Name q
+String /r/
+Name s
+String /t; u /
+Name v
+Name w
+String 'x'
+String %Q!y 
+Name z
+String !
+Name a
+Name b
+String %(c "
+Name d
+String  <<E)
+Name f
+Number 3
+Name g
+Name h
+Name $/
+Name $'
+Keyword def
+Name i
+Keyword end
+Name j
+Function send
+String "k"
+String ?/
+Name l
+String ?"
+Name m
+Name n
+String "o"
+String 'p'
+String "a 
+Name q
+String "'b"
+String  c"
+String `d 
+Name r
+String `
+Name s
+
+=== a.rb what divides and what is a character
+x = total / 60 / 60; y / z % (a) # b
+      =begin
+c = $' + $" + $` + $\ + $, + $; + $. + $! + $& + $+ + $- + $< + $> + $: + $? + $@ + $~ + $= + $* + $$ + "'"; d
+e == ?% ? ?# : ?<; f; ?` + g + ?' + h
+x.a?/zz/2; { h: /"/ }; i "j"
+%s(#{k} l); m
+---
+Name x
+Name total
+Number 60
+Number 60
+Name y
+Name z
+Name a
+Comment # b
+Keyword begin
+Name c
+Name $'
+Name $"
+Name $`
+Name $\
+Name $,
+Name $;
+Name $.
+Name $!
+Name $&
+Name $+
+Name $-
+Name $<
+Name $>
+Name $:
+Name $?
+Name $@
+Name $~
+Name $=
+Name $*
+Name $$
+String "'"
+Name d
+Name e
+String ?%
+String ?#
+String ?<
+Name f
+String ?`
+Name g
+String ?'
+Name h
+Name x
+Property a
+Name zz
+Number 2
+Name h
+String /"/
+Name i
+String "j"
+String %s(#{k} l)
+Name m
+
+=== a.rb patterns and words between any marks
+a %r%<b>'%, c; %w"d <<E" + %r@'@ + %q~"~ + %q'"'; f % g
+---
+Name a
+String %r%<b>'%
+Name c
+String %w"d <<E"
+String %r@'@
+String %q~"~
+String %q'"'
+Name f
+Name g
+
+=== a.rb patterns over several lines
+a = /
+  (['"]?) # b
+  #{c} <<D
+/x
+e(f, /g'
+ h/); i
+ / j
+k "l"; m /= n / o
+---
+Name a
+String /
+String   (['"]?) # b
+String   
+Name c
+String  <<D
+String /x
+Function e
+Name f
+String /g'
+String  h/
+Name i
+Name j
+Name k
+String "l"
+Name m
+Name n
+Name o
+
+=== a.rb documentation
+=begin
+it's <<A
+ =end
+=end
+b "c"
+=beginning
+---
+Comment =begin
+Comment it's <<A
+Comment  =end
+Comment =end
+Name b
+String "c"
+Name beginning
+
+=== a.dockerfile dockerfile texts
+RUN <<EOF cat << x
+it's
+EOF
+COPY <<-"A" <<B /c
+	it's $a
+	A
+"
+B
+USER d
+---
+Keyword RUN
+String <<EOF
+Name cat
+Name x
+String it's
+String EOF
+Keyword COPY
+String <<-"A"
+String <<B
+Name c
+String 	it's $a
+String 	A
+String "
+String B
+Keyword USER
+Name d
+
+=== a.php php texts end where their word starts a line
+<?php $a = [<<<EOT, <<<'B' . "x"];
+it's "$c" {$d} \$e
+EOTS
+EOT of
+  EOT
+$f
+  B; g('h');
+$i = 1 << j; $k = <<<"L"
+?>
+L . m();
+---
+Directive <?php
+Name $a
+String <<<EOT
+String <<<'B'
+String "x"
+String it's "
+Name $c
+String " {
+Name $d
+String } 
+Escape \$
+String e
+String EOTS
+String EOT of
+String   EOT
+String $f
+String   B
+Function g
+String 'h'
+Name $i
+Number 1
+Name j
+Name $k
+String <<<"L"
+String ?>
+String L
+Function m
+
+=== a.rb ruby texts, and values that are put in
+a = <<~EOS + b(<<-'C', d) # it's
+  it's #{e "f"} $g \#{h}
+  EOS
+ #{i}
+ C
+b << c; d<<E; class << self; end
+puts <<EOS
+ EOS
+EOS
+x
+---
+Name a
+String <<~EOS
+Function b
+String <<-'C'
+Name d
+Comment # it's
+String   it's 
+Name e
+String "f"
+String  $g 
+Escape \#
+String {h}
+String   EOS
+String  #{i}
+String  C
+Name b
+Name c
+Name d
+Type E
+Keyword class
+Keyword self
+Keyword end
+Name puts
+String <<EOS
+String  EOS
+String EOS
+Name x
+
+=== a.md a text in an indented block of code
+- a
+  ```sh
+  cat <<EOF
+  it's
+  EOF
+  b
+  ```
+---
+Directive ```
+Annotation sh
+Name cat
+String <<EOF
+String   it's
+String   EOF
+Name b
+Directive ```
+
 === a.proto protobuf messages and services
 // it's
 message A { repeated string b = 1 [c = 'd']; map<int32, B> e = 2; }

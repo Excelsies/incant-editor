@@ -3,7 +3,9 @@ use incant_core::syntax::{
     Grammar, Highlighter, Kind, Lexer, State, Token, fenced, for_content, for_fence, for_file, languages,
 };
 use incant_core::text::Text;
-use std::time::Instant;
+
+#[path = "support/clock.rs"]
+mod clock;
 
 struct Random(u64);
 
@@ -368,11 +370,25 @@ fn a_long_line_of_opening_marks_is_read_once() {
     ];
     for (file, piece) in hostile {
         let text = Text::new(&piece.repeat(300_000 / piece.len()));
-        let started = Instant::now();
-        let mut highlighter = Highlighter::new(for_file(file), &text);
-        assert!(highlighter.advance(&text, usize::MAX));
-        highlighter.tokens(0, &text.line(0), &mut Vec::new());
-        assert!(started.elapsed().as_secs() < 5, "{file} {piece}: {:?}", started.elapsed());
+        clock::within(
+            &format!("{file} {piece}"),
+            5000,
+            || Highlighter::new(for_file(file), &text),
+            |highlighter| {
+                assert!(highlighter.advance(&text, usize::MAX));
+                highlighter.tokens(0, &text.line(0), &mut Vec::new());
+            },
+        );
+    }
+}
+
+/// Each slash may start a pattern, and none of them has an end.
+#[test]
+fn patterns_without_an_end_do_not_take_long() {
+    let text = Text::new(&("[/".repeat(4000) + "\n").repeat(100));
+    for file in ["a.js", "a.rb"] {
+        let ready = || Highlighter::new(for_file(file), &text);
+        clock::within(file, 400, ready, |highlighter| assert!(highlighter.advance(&text, usize::MAX)));
     }
 }
 

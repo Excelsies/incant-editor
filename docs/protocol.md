@@ -53,14 +53,28 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 34 compare | the older document, options `u8` (bit 0: ignore blanks) | changes |
 | 35 changed words | the older document, first line and line count in it, first line and line count in the newer one, options `u8` as in compare | words |
 | 36 reload | content as a string | rows |
+| 37 occurrence | action `u8` (0 add the next, 1 leave the last one and add the next) | rows |
+| 38 go | line, column in characters | rows |
+| 39 complete | position | names |
+| 40 put name | text | rows |
+| 41 change places | old text, new text, list of starts | rows |
+| 42 rewrite | old text, new text, list of starts, content as a string | content |
+| 43 take | the other document, first line and line count in it, first line and line count in this one | rows |
+| 44 tidy | options `u8` (bit 0: blanks at line ends, bit 1: one line break at the end of the text) | rows |
+| 45 configure | list of: the file's path below the folder of that `.editorconfig`, its content as a string; the nearest first | style |
+| 46 lay out | layout number, width in cells (0 none, else 10 to 1,000), cells of a tab (1 to 16), position, rows above it, row count, list of first and last hidden line, list of lines | laid out rows, or rows |
+| 47 look | from `u8` (0 a row, 1 the row of a position, 2 the first row of a line), which one, rows above it, row count | laid out rows |
 
 `open` chooses the language by the file's name or extension. When those say nothing, the first line does, if it names an
 interpreter, as `#!/usr/bin/env python3`; `scan` goes by the same rule. The language stays as chosen until the document
 is closed: a host that wants another one, as after a rename, opens the text again.
 
 `view` sets the lines that every later reply of rows holds, at most 2,000. `follow` answers with the declarations of the
-name at the position, or with its uses when it is a declaration itself or is declared elsewhere. After `save`, the host
-writes the content and sends `saved`; edits made meanwhile stay unsaved.
+name at the position, or with its uses when it is a declaration itself or is declared elsewhere. Uses are places in
+code: a name in a comment or in the text of a string is none, and neither is one in code that `architecture.md` says has
+no colors or those of a string. Where code in strings is nested too deep to be read, words in quotes are among them as
+well, so a host that renames shows the list before it changes anything. `find` gives the other places of the name. After
+`save`, the host writes the content and sends `saved`; edits made meanwhile stay unsaved.
 
 `move` moves every head by `count` units, and the anchors with them unless it extends. By characters and without
 extending, a selection only becomes a cursor at the side it moves to. Backward to the line edge goes to the first
@@ -70,6 +84,13 @@ shorter lines. `pick` selects the word or line at the position, or all of the te
 selects the places it wants, and an insert then replaces them all in one undo step. `lines` acts on every line a
 selection touches; with plain cursors only, indent goes in at the cursors, up to the next stop. By characters and words,
 `move` goes at most 1,000 at once, and fewer with more than 100 cursors.
+
+`occurrence` selects one place more that holds the same text. A plain cursor first becomes the word it touches. After
+that, the next place behind the selection made last, and around the end of the text, is added and becomes the caret;
+action 1 takes it in place of the last one. Case matters, and only whole words count when the first was a word at a
+plain cursor, until something else changes the text or sets the selections, even to the same ones. Places that share
+characters with a selection are passed over. When none is left, nothing changes. `go` leaves one cursor at a character
+of a line; what is past the end of the line or the text goes to its end.
 
 Toggling comments puts the mark for the rest of a line before every line, or takes it away when all of them have it. In
 a language without such a mark, such as CSS, HTML, XML and Markdown, every line becomes a comment of its own, as in
@@ -95,9 +116,11 @@ tells answers apart by their numbers. An edit of the document ends them with the
 request of the same kind with `a later request took its place`. A `find` that is done within about 10 ms, as most are,
 is answered in its turn.
 
-A position inside a character or a line break counts as the one before it. A reply holds at most 10,000 places. A file
-over 256 MiB does not open, one paste adds at most 64 MiB over all cursors, and so do `format` and `replace all`.
-`follow` and `outline` refuse a file over 32 MiB.
+A position inside a code point or a line break counts as the one before it. One between the code points of a character,
+such as a letter and its accent, is taken as it is; from there, a step leads to the edge of that character. A reply
+holds at most 10,000 places. A file over 256 MiB does not open, one paste adds at most 64 MiB over all cursors, and so
+do `format`, `replace all`, `put name`, `take`, `change places` and `rewrite`. `follow` and `outline` refuse a file over
+32 MiB.
 
 `scan` finds the uses of a name in a file that is not open; its document number means nothing. A use that declares the
 name has the kind of what it declares. To find all uses in a project, a host starts a second engine, so that typing does
@@ -111,8 +134,31 @@ both marks of such a pair when it is empty. A line break after an opening bracke
 one on a line of its own, and one after a colon at the end of a line of Python or YAML indents as well; a closing
 bracket on a blank line takes the indentation of the line of its opening one. All of it is undone like other typing.
 
-`replace` is one undo step, and the selections stay on their text. In the new text of a regular expression, `$1` to `$9`
-are its groups, `$0` is the match and `$$` a dollar.
+Backward, `erase` of one character takes a letter with its accents, a kana with its voice mark and an emoji of any parts
+at once. Of a letter with marks that are typed by themselves, as in Thai, Hindi, Hebrew or Arabic, it takes the last mark
+alone. Forward, and in `move`, a character is always whole.
+
+`replace` is one undo step, and the selections stay on their text; a place inside a match is as far from the start of
+the new text, at most at its end. In the new text of a regular expression, `$1` to `$9` are its groups, `$0` is the
+match and `$$` a dollar.
+
+`change places` puts the new text in place of the old one at every start given, as for renaming. The starts may come in
+any order, such as from `uses` and `scan`. Unless each of them holds the old text, byte for byte, and no two places
+share text, the request gets an error and nothing changes. An empty old text is refused. It is one undo step, and the
+selections and marks stay on their text, as a mark around the old text is around the new one. A cursor inside of it goes
+as with `replace`. `rewrite` does the same to a file that is not open and answers with all of it, with save number 0;
+its document number means nothing. Every byte beside the places stays, and starts count from behind a byte order mark,
+as those of `scan` do. New line breaks are those most lines of the file have.
+
+`complete` answers with the part of a name before the position and with the names of the document that start with it,
+nearest first and 50 at most, each with what it is at its nearest place. The name at the position itself does not count,
+but one that is the same elsewhere does. With nothing before the position all names fit, and in a number or behind a
+name of more than 1,000 bytes none do. A name is made of letters, marks, digits and `_`, and of what else the language
+has in one, such as `$` or `-`; a dash or a quotation mark ends it. Words of comments, strings and running text are
+given only when the position is in one. Case matters. The search looks at most 1 MiB each way and ends sooner when about
+10 ms are up, so far names may be missing. Keywords are not names; an application that offers them has a list of its
+own. `put name` takes the chosen one: at every cursor it replaces the part of a name before it, if `complete` would give
+one, and what is selected, as one undo step. What stands behind a cursor stays.
 
 `bracket` is meant for every move of the caret: it finds the bracket at the position, else the one just before it, and
 its partner, looking no further than about 32 KiB of colored lines. `folds` reads the whole text, so a host asks some
@@ -121,8 +167,36 @@ time after typing stops.
 `format` lays out JSON, XML, CSS, SCSS and Less by the engine's own rules; other languages get an error, and so does a
 text that does not follow its language, with the line where it stops doing so. For a project's own formatter, a host
 saves the content, runs the formatter and sends the result as `replace all`. Both change only what differs, as one undo
-step, and leave the cursors on their text. New lines get the document's line break, and a text that did not end in one
-still does not.
+step, and leave the cursors on their text. New lines get the document's line break, or the one from `configure`, and a
+text that did not end in one still does not.
+
+Where `format`, `replace all`, `tidy`, `take` or `reload` change the text around a cursor or an end of a selection, it
+stays with the letter beside it, also when only the blanks there change, as when lines are indented anew or a block gets
+another one around it. When that letter is replaced too, a place before the replaced text stays before it, one at its
+end is at the end of the new text, and one inside is as far from the start as it was, at most at the end, unless the
+text behind it is as it was: `sel|ect` becomes `SEL|ECT`. A cursor right between an operator, a comma or an opening
+bracket and what follows stays in front of that when blanks come between them: `x=|1` becomes `x = |1`. After these
+operations, `replace` and `change places`, none is inside of a character joined of several, such as a letter and its
+accent, unless that goes on for more than 1,000 bytes. Undo puts the cursors back to where they were, and redo to where
+they went.
+
+`tidy` is for a host that cleans a text before it saves, as one undo step. With bit 0 it takes away the blanks and tabs
+at line ends, but not those of a string or a text such as that behind `<<EOF` that goes on to the next line. With bit 1
+the text ends in one line break: more of them go, unless they are in a string, and one that is missing is added, but not
+to an empty text. A `\r` alone is part of its line: blanks before and behind it stay, and no break is added behind one
+at the end of the text, as the two would be one break. The cursors stay at their text. In Markdown, two blanks at the
+end of a line break it, so a host may want to leave them there.
+
+`configure` reads the `.editorconfig` files of a project, by the specification at
+[spec.editorconfig.org](https://spec.editorconfig.org), and says what they mean for this document. The engine opens no
+files: a host looks for one in the folder of the document's file and in each above it and sends all it finds; those
+above one that calls itself the root are passed over. Paths have `/` between folders. From then on the step of an indent
+and the break of new lines are what the files say, also after `reload`; what they do not say goes by the text. No text
+changes, and an empty list goes back to the text alone. CR is only reported: the engine does not take it for a line
+break, so new lines keep the one the text has. Blanks at line ends and the break at the end are for the host, which asks
+for `tidy` before it saves. Steps and tabs of 0 or more than 64 columns count as not said. More than 1,000 files, files
+of more than 256 KiB together, a path over 4,096 characters and names of sections that take more than about 10 ms get an
+error, and the settings stay as they were.
 
 ### Building on the engine
 
@@ -146,13 +220,80 @@ needs. It gives at most 2,000 lines, with every part counted as one at least.
 and either may be edited. Lines are compared with their breaks. `changed words` gives the ranges that differ in the
 lines of one change; a line that has little in common with its partner is one range. With no range on either side, a
 change of kind text is one of whole lines: they have too little in common, or are too large to compare. For the other
-kinds it means that only line breaks differ, or only blanks when those are ignored. A host asks for the changes in view
-only. A comparison takes about as long as opening both texts, so while someone types a host waits for a pause.
+kinds it means that only line breaks differ, or only blanks when those are ignored. When two texts differ in nothing but
+breaks, each line is compared with the one in its place, so every change is of that kind. A host asks for the changes in
+view only. A comparison takes about as long as opening both texts, so while someone types a host waits for a pause.
 
 When a file changed on disk and its document has no changes of its own, a host sends what the file holds now as
 `reload`. The document is then that file to the byte, line breaks and byte order mark with it, and counts as saved.
 Marks and selections stay on their text, and it can be undone. `replace all` is for the output of a formatter: it keeps
-the document's own line breaks, so the text may differ from what was sent.
+the document's own line breaks, so the text may differ from what was sent. A line in which only blanks change keeps its
+own break where the document has both kinds.
+
+`take` puts lines of the other document in place of lines of this one, as one undo step. Given the lines of a change
+from `compare`, it undoes that change; asked of the older document, with the sides the other way round, it accepts it.
+Either side may have no lines: its first line is then where they would be. The lines get this document's line break, so
+a change of line breaks only stays. A line taken from the end of a text gets a break when another line follows it, and
+so does a last line without one when lines come behind it. When such a line ends in a lone `\r`, an added `\n` makes one
+break of the two. Selections and marks stay on their text. Lines that a document does not have are refused, and so is a
+document that takes from itself. A host goes through several changes from the last to the first, as each moves the lines
+below it.
+
+### Soft wrap
+
+`lay out` breaks lines that are wider than the view into rows. While a document is laid out, every reply that otherwise
+holds rows holds laid out rows, those the host did not ask for included. They are the rows asked for last, by number, at
+most 2,000: `lay out` asks for some, `look` for others, and `view` for those from the first row of a line. A row, a
+position or a line past the end counts as the last. A width of 0 ends the layout, whatever the fields after it say, and
+the lines that `view` set last are what replies hold again.
+
+The layout number is the host's own and not 0. It comes back in every reply, so that a host tells the rows of one layout
+from those of another. The width is what fits beside the line numbers less one cell, which takes a blank past the width
+and the caret at the end of a full row.
+
+**Counting.** Every row is counted, so the row count is exact. A layout that takes longer than about 10 ms is counted
+between other requests. Its reply then comes at once and in the layout before it, or as rows when there was none. The
+new layout follows as a reply with number 0. It begins as many rows above the position as was asked, or, when `look` or
+`view` asked for something else since, at the first row of that. The position follows edits. A later `lay out` takes its
+place, and the host hears nothing more of it. `look` gets an error while no layout is in force.
+
+**Hidden lines and list of rows.** Hidden lines have no rows. Their ranges may come in any order, touch and overlap;
+what lies past the last line is ignored, and line 0 is never hidden. For each line of the list of lines, a reply gives
+the number of the first row below it, in the order the host gave them, for whatever it shows between two lines; a line
+past the last counts as the last. The engine moves these lines and the hidden ones along with edits. An edit inside a
+run of hidden lines, or one that joins a line to it, shows that whole run; a host that wants it hidden lays out again.
+At most 1,000 lines and 100,000 hidden ranges are taken.
+
+**Where a row ends.** At the last of these places that fits: after a blank, and beside a character of two cells, but not
+before a closing mark or after an opening one. Without such a place, after the last character that fits. A blank is a
+space or a tab. Closing marks are `),.:;!?]}`, `’”»›` and the closing brackets, commas and stops of Chinese and
+Japanese; opening ones are `([{`, `‘“«‹` and the opening brackets of these; `"` and `'` are both. The blanks a row
+starts with are no place to end it unless there is nothing else in it.
+
+One blank may stand past the width, and the row ends after it. A row has at most 4,096 bytes. Rows that go on are
+indented like their line, at most half the width. Tab stops count from the row's left edge, its indent included; a tab
+that reaches past the width ends there, and one that starts there takes one cell. A tab has the cells that `lay out`
+gave, whatever `configure` says. In a line over 64 KiB, some rows may end earlier after edits, until the text is laid
+out again.
+
+**Cells.** The engine says how wide each character is, and a host draws it that wide, so that both agree on where a row
+ends. A character is what the caret steps over; one of more than 255 bytes comes in several parts. One of 0 cells is
+drawn over the character before it.
+
+**Caret.** A position where a row ends belongs to the row below. A place in hidden lines counts as in the last row above
+them.
+
+Only motion by rows passes over hidden lines. `move` by characters or words or to an end of the document, `go`,
+`occurrence`, `select`, `pick`, `undo` and whatever else places a cursor may lead into them. The engine leaves them
+hidden, as the folds are the host's: a host that finds the caret line in one of its folds has to open that fold and lay
+out again without it. Until then, replies give the caret's own position and line, and as its row the last one above the
+hidden lines.
+
+**Motion.** `move` by lines goes by rows, passes over hidden lines and keeps the column in cells. The line edge is the
+row's edge first, then the line's. Forward, the edge of a row that goes on is before its last character, which is the
+blank after a word. `pick` of a line, `copy`, `lines` and `erase` act on whole lines as ever.
+
+**Limit.** A text over 32 MiB is refused. When one grows past that, its layout ends and replies hold rows again.
 
 ### Regular expressions
 
@@ -165,7 +306,7 @@ byte N: ` and the reason.
 ## Replies
 
 Each is the request's number and a kind (`u8`). A reply the host did not ask for has number 0: rows whose colors were a
-guess are sent again once they are known.
+guess are sent again once they are known, and a layout that takes long to count comes when it is done.
 
 | Kind | Fields |
 |---|---|
@@ -184,11 +325,17 @@ guess are sent again once they are known.
 | 12 lines | line count, list of parts: first line, list of rows, list of marks |
 | 13 changes | list of changes, byte order marks `u8` (bit 0: the older file starts with one, bit 1: the newer one does) |
 | 14 words | list of start and end in the older document, the same in the newer one |
+| 15 names | start and end of the part of a name before the position, list of text and kind `u8` as in a row |
+| 16 style | indentation `u8` (0 not said, 1 tabs, 2 spaces), its size, tab width (each 0 not said), line break `u8` (0 not said, 1 LF, 2 CRLF, 3 CR), blanks at line ends `u8` (0 not said, 1 take away, 2 leave), line break at the end `u8` (0 not said, 1 yes, 2 no) |
+| 17 laid out rows | document, line count, modified `u8`, list of anchor and head, caret position, caret line, caret column, layout number, row count, caret row, list of rows, first row, list of laid out rows, list of marks |
+
+When the engine failed on the other document that a request names, the message says so and the reason is 0, as 1 always
+means the document the request is for.
 
 The caret is the head of the selection that moved last; its line and its column in bytes let a host scroll to it when it
 is outside the rows. `find` gives at most 10,000 places. When bit 3 of its options is set, a `u8` follows the places: 1
-when there are more matches, else 0. Engines before this one ignore the bit and send no such byte. `copied` holds the selected texts joined by line breaks, or the
-whole lines of plain cursors when nothing is selected.
+when there are more matches, else 0. Engines before this one ignore the bit and send no such byte. `copied` holds the
+selected texts joined by line breaks, or the whole lines of plain cursors when nothing is selected.
 
 A fold is its first line, its last line and a kind `u8` (0 block, 1 comment, 2 imports, 3 section). To fold it, a host
 hides the lines after the first through the last. A closing bracket or tag stays in view below. Folds ascend, no two
@@ -197,6 +344,12 @@ start on one line, and one that starts inside another ends in it.
 A row is its position, its text, a `u8` (bit 0: colors are known, bit 1: the text was cut at 20,000 bytes), and a list
 of tokens: start, end, kind `u8`, in bytes from the row's start. What no token covers is plain text. A place is start,
 end, line, depth, kind `u8`, and the line's text.
+
+A laid out row is its line, its position, its indent in cells, its text, a `u8` (bit 0: colors are known, bit 1: the
+line goes on in the next row, bit 2: the row goes on from the one before), a list of tokens as in a row, and a list of
+characters, each its bytes `u8` and its cells `u8`. That list is empty when every character is one byte and one cell. A
+token that goes over a row's end is cut there. Only the first 20,000 bytes of a line have tokens. The list of marks
+holds those that touch one of the rows, and is there without any as well.
 
 After the rows of a document that has marks comes the list of the marks that touch them. A mark is its layer, start, end
 and id, and a `u8` that is 1 when text inside it changed since `mark`.

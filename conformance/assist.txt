@@ -1,9 +1,10 @@
 What typing, finding, replacing, brackets and folds answer. Each case is a file name and a title, one request on each
-line that starts with a colon, the text before, and the text after or the answer to the last request. `|` is the head
-of a selection and `^` its anchor, as in editing.txt; ¦ is a plain bar and ␍ a carriage return. Requests are named
-after docs/protocol.md: type and insert take the rest of the line, where ⏎ is a line break; replace takes options,
-scope, the pattern, ` => ` and the new text; find takes options and the pattern. Answers are `none`, `pair`, `single`
-or `unknown` with positions; folds as first line, last line and kind; matches as start and end.
+line that starts with a colon, the text before, and the text after or the answer to the last request. `|` is the head of
+a selection and `^` its anchor, as in editing.txt; ¦ is a plain bar and ␍ a carriage return. Requests are named after
+docs/protocol.md: type and insert take the rest of the line, where ⏎ is a line break; replace takes options, scope, the
+pattern, ` => ` and the new text; find takes options and the pattern; complete asks at the first cursor, and name is put
+name. Answers are `none`, `pair`, `single` or `unknown` with positions; folds as first line, last line and kind; matches
+as start and end; names as the start and end of what is there, then each with its kind.
 
 === a.js an opening bracket brings its partner
 : type (
@@ -1190,11 +1191,23 @@ b␍
 ---
 a,b,|c
 
-=== a.txt a cursor in a match goes behind the new text
+=== a.txt a cursor in a match goes behind a new text that is shorter
 : replace 0 0 word => x
 wo|rd word
 ---
 x| x
+
+=== a.txt and else keeps its distance from the start
+: replace 0 0 word => longer
+wo|rd |wo^rd word|
+---
+lo|nger |lo^nger longer|
+
+=== a.txt but stands inside of no character
+: replace 0 0 word => x日
+wo|rd
+---
+x|日
 
 === a.txt a replacement is one step
 : replace 0 0 a => b
@@ -1232,3 +1245,247 @@ f x'|
 f `|
 ---
 f `"|
+
+=== a.js names that start with what is there, nearest first
+: complete
+let total = 1, tone = 2;
+to|
+let top = 3, other = 4;
+---
+names 25-27, top name, tone name, total name
+
+=== a.js each name comes once, by its nearest place
+: complete
+count(cost);
+function count() { return count + co|; }
+---
+names 47-49, count name, cost name
+
+=== a.js the name at the position does not count, wherever the position is in it
+: complete
+let total; to|tals; total
+---
+names 11-13, total name
+
+=== a.js case matters
+: complete
+let Total, total; T|
+---
+names 18-19, Total type
+
+=== a.js words of comments and strings are not names
+: complete
+let a = "tone"; // tomorrow
+let top; to|
+---
+names 37-39, top name
+
+=== a.js in a comment they count too
+: complete
+let a = "tone"; // tomorrow
+let top; // to|
+---
+names 40-42, top name, tomorrow comment, tone string
+
+=== a.js so they do in a string
+: complete
+// tomorrow
+f("to|", top)
+---
+names 15-17, top name, tomorrow comment
+
+=== a.js behind a string is code again
+: complete
+// tomorrow
+let top = "a" + to|
+---
+names 28-30, top name
+
+=== a.js code in a string is code
+: complete
+let top; // tomorrow
+`${to|}`
+---
+names 24-26, top name
+
+=== a.js with nothing there all names are given
+: complete
+let a = b(1);
+|
+---
+names 14-14, b function, a name
+
+=== a.js behind a dot too
+: complete
+this.size = 1;
+this.|
+---
+names 20-20, size property
+
+=== a.js a keyword may be the start of a name
+: complete
+let index, inner; in|
+---
+names 18-20, inner name, index name
+
+=== a.js nothing is given in a number
+: complete
+let a1, b1; a = 1|
+---
+names 17-17
+
+=== a.txt words of running text
+: complete
+Some words, a wonder and wo| more 2wo
+---
+names 25-27, wonder name, words name
+
+=== a.php a dollar belongs to the name
+: complete
+<?php
+$name = $nap; $na|
+---
+names 20-23, $nap name, $name name
+
+=== a.css a dash belongs to the name
+: complete
+.a { --main-color: red; --main-size: 1px; color: var(--main-|); }
+---
+names 53-60, --main-size property, --main-color property
+
+=== a.css a name that goes on behind one known already counts too
+: complete
+.a {
+  --main-size: 1px;
+  --main: 2px;
+  color: var(--m|);
+}
+---
+names 53-56, --main property, --main-size property
+
+=== a.js letters of any script
+: complete
+let größe, grün; gr|
+---
+names 20-22, grün name, größe name
+
+=== a.txt a dash or a quotation mark is no part of a name
+: complete
+“hello” they said—helpful, and “he|
+---
+names 40-42, helpful name, hello name
+
+=== a.txt what stands before a dash belongs to another name
+: complete
+said, held; she said—he|
+---
+names 23-25, held name
+
+=== a.js nor is it one in code
+: complete
+let “hello” = hell—help…heap;
+said—he|
+---
+names 45-47, heap name, help name, hell name, hello name
+
+=== a.js nor in a comment
+: complete
+// «held» → heap
+// said—he|
+---
+names 31-33, heap comment, held comment
+
+=== a.js behind a dash all names are given
+: complete
+let some;
+said—|
+---
+names 17-17, said name, some name
+
+=== a.js what starts with a digit behind a dash is no name
+: complete
+let some, said—2nd;
+|
+---
+names 22-22, said name, some name
+
+=== a.js and nothing takes its place
+: complete
+let some, said—2nd; said—2n|
+---
+names 31-31
+
+=== a.txt marks belong to the letter before them
+: complete
+हिन्दी हिन्दू हिन|
+---
+names 38-47, हिन्दू name, हिन्दी name
+
+=== a.js an accent of its own does not end a name
+: complete
+let cafés, cafét; caf|
+---
+names 22-25, cafét name, cafés name
+
+=== a.js a digit behind a dash starts no name
+: complete
+let a, b;
+a—1|
+---
+names 15-15
+
+=== a.txt text without blanks is one word
+: complete
+日本語の文、日本|
+---
+names 18-24, 日本語の文 name
+
+=== a.js a name goes in behind a dash
+: name help
+said—he|
+---
+said—help|
+
+=== a.js a name takes the place of the part before every cursor
+: name total
+to| + (t|) + |
+---
+total| + (total|) + total|
+
+=== a.js and what is behind the cursor stays
+: name total
+to|tal
+---
+total|tal
+
+=== a.js two cursors in one name share it
+: name x
+to|ta|l
+---
+x|x|l
+
+=== a.js what is selected goes with it
+: name total
+let a = to^ta|, ^b|;
+---
+let a = total|, total|;
+
+=== a.php a name with its dollar
+: name $name
+<?php $na|
+---
+<?php $name|
+
+=== a.js nothing before the cursor is a name in a number
+: name x
+12|
+---
+12x|
+
+=== a.js putting a name is one step
+: type t
+: name total
+: undo
+|
+---
+t|

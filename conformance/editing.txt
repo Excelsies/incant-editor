@@ -1,7 +1,11 @@
-What editing requests do. Each case is a file name, a title and the requests, then the text before and after. `|` is
-the head of a selection and `^` its anchor; a head without an anchor is a plain cursor. ␍ is a carriage return.
-Requests are written as in docs/protocol.md: move direction unit count extend, erase direction unit, break, pick position unit add, lines action.
-One that ends in `refused` gets an error and changes nothing.
+What editing requests do. Each case is a file name, a title and the requests, then the text before and after. `|` is the
+head of a selection and `^` its anchor; a head without an anchor is a plain cursor. ␍ is a carriage return. Requests are
+written as in docs/protocol.md: move direction unit count extend, erase direction unit, break, pick position unit add,
+lines action, occurrence action, go line column, change old new and the starts, where ⏎ is a line break, take first and
+count in the other text, first and count in this one. The other text then stands between the two, tidy options, config
+and what the section of an .editorconfig file says; nothing when there is no such file. In the texts ␠ is a blank at the
+end of a line, which some editors would take away, and ⏎ a line break at the end. One that ends in `refused` gets an
+error and changes nothing.
 
 === a.txt a character forward and over the line break: move 1 0 2 0
 o|n
@@ -435,6 +439,37 @@ d|e
 a|c
 |e
 
+=== a.txt backward, marks typed by themselves go one by one: erase 0 0
+ที่|นี่
+שָׁ|
+---
+ที|นี่
+שָ|
+
+=== a.txt an accent and the parts of an emoji go with the rest: erase 0 0
+café|s
+👩‍👧|!
+🇫🇷|
+---
+caf|s
+|!
+|
+
+=== a.txt forward, a character is whole: erase 1 0
+|ที่นี่
+---
+|นี่
+
+=== a.txt a word goes to the end of its last letter's marks: move 1 1 1 0
+|ที่นี่ ดี
+---
+ที่นี่ |ดี
+
+=== a.txt picking a word takes its last letter's marks: pick 0 1 0
+ที่นี่ x|
+---
+^ที่นี่| x
+
 === a.txt erase the character after each cursor: erase 1 0
 ab|cd
 |e
@@ -516,3 +551,731 @@ a:
   ^- "b # c"
 
     d: e|
+
+=== a.txt a plain cursor becomes its word, and then whole words are added: occurrence 0, occurrence 0
+a fo|o food foo b
+---
+a ^foo| food ^foo| b
+
+=== a.txt a cursor behind a word belongs to it, and one in blanks to none: occurrence 0
+foo| (  |  )
+---
+^foo| (  |  )
+
+=== a.txt a cursor that touches no word stays: occurrence 0
+foo ( | ) foo
+---
+foo ( | ) foo
+
+=== a.txt cursors in one word become one selection: occurrence 0
+f|o|o é|té
+---
+^foo| ^été|
+
+=== a.txt a selection goes on with any place that holds its text, in the same case: occurrence 0
+^foo| Foo food
+---
+^foo| Foo ^foo|d
+
+=== a.txt the search goes around the end and passes over what is selected: occurrence 0, occurrence 0
+ab ab ^ab| ab
+---
+^ab| ab ^ab| ^ab|
+
+=== a.txt the text of a backward selection is looked for too: occurrence 0
+|ab^ ab
+---
+|ab^ ^ab|
+
+=== a.txt with no place left nothing changes: occurrence 0, occurrence 0, occurrence 1
+^ab| ab
+---
+^ab| ^ab|
+
+=== a.txt the last one is left for the next: occurrence 0, occurrence 1
+^ab| ab ab
+---
+^ab| ab ^ab|
+
+=== a.txt a single selection moves on, and stays when there is no other place: occurrence 1, occurrence 1
+^ab| ab
+---
+^ab| ab
+
+=== a.txt places that share characters with a selection are passed over: occurrence 0, occurrence 0
+aa^aa|aaa
+---
+^aa|^aa|^aa|a
+
+=== a.txt text over several lines: occurrence 0
+^a
+b|
+a
+b a
+---
+^a
+b|
+^a
+b| a
+
+=== a.txt a line break alone is not found inside of another: occurrence 0
+a^
+|b␍
+c
+d
+---
+a^
+|b␍
+c^
+|d
+
+=== a.txt picking the word keeps to its text only: pick 1 1 0, occurrence 0
+ab| abc
+---
+^ab| ^ab|c
+
+=== a.txt nor one that begins inside of another: occurrence 0
+a^
+␍|b
+␍
+c
+---
+a^
+␍|b
+␍
+c
+
+=== a.txt all that follow a word are whole words: occurrence 0, occurrence 0, occurrence 0
+a|b ab abc ab
+---
+^ab| ^ab| abc ^ab|
+
+=== a.txt a selection made otherwise ends the search for whole words: occurrence 0, pick 0 1 0, occurrence 0
+a|b abc
+---
+^ab| ^ab|c
+
+=== a.txt so does undo: insert q, occurrence 0, undo, occurrence 0
+^ab| abc
+---
+^ab| ^ab|c
+
+=== a.txt an edit ends the search for whole words: occurrence 0, insert x, undo, occurrence 0
+a|b abc
+---
+^ab| ^ab|c
+
+=== a.txt what was added is typed over in one step: occurrence 0, occurrence 0, insert new, undo
+fo|o foo
+---
+^foo| ^foo|
+
+=== a.txt go to a line and a character in it: go 1 2
+|one
+é👩‍💻two
+---
+one
+é👩‍💻|two
+
+=== a.txt past the end of a line is its end: go 0 99
+one␍
+t|wo
+---
+one|␍
+two
+
+=== a.txt past the last line is the end of the text: go 4294967295 0
+o|ne
+two
+---
+one
+two|
+
+=== a.txt go leaves one cursor: go 1 0
+^on|e
+tw|o
+---
+one
+|two
+
+=== a.txt a name is changed at the places given, in any order: change foo bar2 13 0
+foo food foo foo|
+---
+bar2 food foo bar2|
+
+=== a.txt all places are one step: change a bb 0 2 4, undo
+a a a|
+---
+a a a|
+
+=== a.txt selections stay on their text: change foo longer 0 8
+foo ^foo |foo b|ar
+---
+longer ^foo |longer b|ar
+
+=== a.txt cursors keep their distance from the start of a name: change foo longer 0 4
+f|oo fo^o|
+---
+l|onger lo^nger|
+
+=== a.txt new line breaks are the document's: change a b⏎c 0
+|a␍
+a␍
+---
+|b␍
+c␍
+a␍
+
+=== a.txt nothing changes when one place holds another text: change foo bar 0 4 refused
+|foo fob foo
+---
+|foo fob foo
+
+=== a.txt nor when two places share text: change aa b 0 1 refused
+|aaa
+---
+|aaa
+
+=== a.txt nor when one is given twice: change a b 0 0 refused
+|aaa
+---
+|aaa
+
+=== a.txt nor past the end: change a b 2 3 refused
+|aaa
+---
+|aaa
+
+=== a.txt nor inside of a character: change é b 1 refused
+|éé
+---
+|éé
+
+=== a.txt nor inside of a line break: change ⏎ b 2 refused
+|a␍
+b
+---
+|a␍
+b
+
+=== a.txt text next to a place may be one too: change ab c 0 2 4
+ab^ab|ab
+---
+c^c|c
+
+=== a.txt lines of the other text take the place of others: take 1 1 1 2
+one
+new
+lines
+th|ree
+---
+one
+two
+three
+---
+one
+two
+th|ree
+
+=== a.txt a line that went away comes back: take 1 1 1 0
+one
+th|ree
+---
+one
+two
+three
+---
+one
+two
+th|ree
+
+=== a.txt a line that came goes, and the cursor on it to the next: take 1 0 1 1
+one
+tw|o
+three
+---
+one
+three
+---
+one
+|three
+
+=== a.txt cursors stay at the text of lines that are there on both sides: take 0 3 0 3
+one
+two
+th|ree
+---
+three
+one
+two
+---
+th|ree
+one
+two
+
+=== a.txt lines get the breaks of this text: take 0 2 0 1
+|a␍
+b␍
+---
+c
+d
+e
+---
+|c␍
+d␍
+b␍
+
+=== a.txt a last line without a break gets one when another follows: take 0 1 0 0
+|b
+---
+a
+---
+a
+|b
+
+=== a.txt and when it is no longer the last: take 0 1 1 0
+|a
+---
+b
+---
+|a
+b
+
+=== a.txt taking lines is one step: take 0 2 0 1, undo
+|a
+b
+---
+c
+d
+---
+|a
+b
+
+=== a.txt the same lines change nothing and leave the cursor: take 0 1 0 1
+a|b
+---
+ab
+---
+a|b
+
+=== a.txt lines that are not there are refused: take 0 3 0 1 refused, take 0 1 0 4 refused, take 2 1 0 0 refused
+|a
+b
+---
+c
+d
+---
+|a
+b
+
+=== a.js blanks at line ends go: tidy 1
+let a;␠␠
+	␠
+b|;	
+c;␠
+---
+let a;
+
+b|;
+c;
+
+=== a.js cursors stay at their text: tidy 1
+let a;␠|␠
+␠␠|
+b;|␠␠
+---
+let a;|
+|
+b;|
+
+=== a.js blanks of a string that goes on stay, and those in its code do not: tidy 1
+|a = `b␠␠
+␠␠
+${c␠
+}␠
+` + "d";␠
+---
+|a = `b␠␠
+␠␠
+${c
+}␠
+` + "d";
+
+=== a.py so do those of a text in Python: tidy 1
+|a = """b␠
+"""␠
+---
+|a = """b␠
+"""
+
+=== a.js a string that its line ends keeps none: tidy 1
+|let a = "b␠
+c
+---
+|let a = "b
+c
+
+=== a.yaml and in YAML: tidy 1
+|a: >␠
+  b␠
+c: d␠
+---
+|a: >
+  b␠
+c: d
+
+=== a.sh blanks in a text up to a word stay, also where names are: tidy 1
+|cat <<EOF >b␠
+c␠
+␠
+ EOF␠
+$d␠
+"${e}"␠
+EOF
+f␠
+---
+|cat <<EOF >b
+c␠
+␠
+ EOF␠
+$d␠
+"${e}"␠
+EOF
+f
+
+=== a.sh and up to a word behind tabs: tidy 1
+|x=$(cat <<-'A' <<B␠
+	c␠
+ A␠
+	A
+$(d␠
+B
+)␠
+---
+|x=$(cat <<-'A' <<B
+	c␠
+ A␠
+	A
+$(d␠
+B
+)
+
+=== a.dockerfile so they do in a Dockerfile: tidy 1
+|RUN <<EOF␠
+a␠
+EOF
+USER b␠
+---
+|RUN <<EOF
+a␠
+EOF
+USER b
+
+=== a.php and in PHP: tidy 1
+|<?php $a = <<<EOT␠
+{$b␠
+EOT␠of␠
+␠
+␠EOT;␠
+f();␠
+---
+|<?php $a = <<<EOT
+{$b␠
+EOT␠of␠
+␠
+␠EOT;
+f();
+
+=== a.rb and in Ruby: tidy 1
+|a = b(<<~C, <<D)␠
+#{e␠
+C␠
+␠C
+␠D␠
+D
+a <<␠b␠
+---
+|a = b(<<~C, <<D)
+#{e␠
+C␠
+␠C
+␠D␠
+D
+a <<␠b
+
+=== a.pl and in Perl: tidy 1
+|print <<A;␠
+b␠
+A␠
+A
+c␠
+---
+|print <<A;
+b␠
+A␠
+A
+c
+
+=== a.tf and in Terraform: tidy 1
+|a = <<-B␠
+c␠
+${d␠
+}␠
+␠B
+c = 1␠
+---
+|a = <<-B
+c␠
+${d␠
+}␠
+␠B
+c = 1
+
+=== a.sh blank lines of a text that nothing ends stay: tidy 3
+|cat <<A
+b␠
+
+␠
+---
+|cat <<A
+b␠
+
+␠⏎
+
+=== a.js blanks of a comment go: tidy 1
+|/* a␠
+ *␠
+ */␠
+---
+|/* a
+ *
+ */
+
+=== a.html blanks inside a tag and in a script go, and those in an attribute stay: tidy 1
+|<a␠
+href="b␠
+c">␠
+<script>␠
+let a;␠
+</script>
+---
+|<a
+href="b␠
+c">
+<script>
+let a;
+</script>
+
+=== a.md blanks in a block of code go, and so do two that break a line: tidy 1
+|a␠␠
+```c␠
+b;␠
+```
+c␠
+---
+|a
+```c
+b;
+```
+c
+
+=== a.js what an open string ends with stays, but for a line break: tidy 3
+|`a␠⏎
+␠⏎⏎
+---
+|`a␠⏎
+␠⏎⏎
+
+=== a.js that is put behind it: tidy 3
+|`a␠
+b␠
+---
+|`a␠
+b␠⏎
+
+=== a.js a carriage return alone is part of its line: tidy 3
+|a␍ ␍
+b␍ ␍ 
+c␍
+---
+|a␍ ␍
+b␍ ␍ 
+c␍
+
+=== a.js line breaks are not looked at without being asked for: tidy 1
+|a␠⏎⏎⏎
+---
+|a⏎⏎⏎
+
+=== a.js one line break stays at the end: tidy 2
+|a␠⏎⏎⏎
+---
+|a␠⏎
+
+=== a.js one is added: tidy 2
+a|
+---
+a|⏎
+
+=== a.js none is added to an empty text: tidy 3
+|
+---
+|
+
+=== a.js nor to one that had only blanks: tidy 3
+␠␠|
+---
+|
+
+=== a.js blank lines at the end go with their blanks: tidy 3
+a␠
+␠
+
+␠|
+---
+a⏎|
+
+=== a.js without the first option they stay: tidy 2
+|a
+␠
+␠
+---
+|a
+␠
+␠⏎
+
+=== a.js the text keeps its own line breaks: tidy 3
+|a␍
+b␠␍
+c
+---
+|a␍
+b␍
+c␍⏎
+
+=== a.js tidying is one step: tidy 3, undo
+|a␠
+b␠
+---
+|a␠
+b␠
+
+=== a.js nothing to do is no step: insert x, tidy 3, undo
+|a⏎
+---
+|a⏎
+
+=== a.txt the project's step goes before what the text shows: config indent_size=2, lines 0
+a
+    b
+^c|
+---
+a
+    b
+^  c|
+
+=== a.txt also with cursors, up to the next stop: config indent_style=space indent_size=3, lines 0
+a|
+---
+a  |
+
+=== a.txt tabs stay when only their number is said: config indent_size=2, lines 0
+a
+	b
+^c|
+---
+a
+	b
+^	c|
+
+=== a.txt blanks take the place of tabs when they are asked for: config indent_style=space, lines 0
+a
+	b
+^c|
+---
+a
+	b
+^    c|
+
+=== a.txt and tabs that of blanks: config indent_style=tab, lines 0
+a
+  b
+|c
+---
+a
+  b
+	|c
+
+=== a.txt a step may take several tabs: config indent_style=tab indent_size=8 tab_width=4, lines 0
+|a
+---
+		|a
+
+=== a.txt and blanks for the rest: config indent_style=tab indent_size=4 tab_width=3, lines 0
+|a
+---
+	 |a
+
+=== a.txt a step back takes as much: config indent_style=tab indent_size=8 tab_width=4, lines 1
+			^a
+	b
+         c|
+---
+	^a
+b
+ c|
+
+=== a.txt and with blanks: config indent_style=space indent_size=3, lines 1
+    ^a
+ b
+		c|
+---
+ ^a
+b
+	c|
+
+=== a.js a new block is as far in: config indent_size=3, insert {, break
+|
+---
+{
+|
+
+=== a.txt new lines get the project's break: config end_of_line=crlf, break, insert x⏎y
+a|
+b
+---
+a␍
+x␍
+y|
+b
+
+=== a.txt or the other one: config end_of_line=lf, break
+a␍
+b|
+---
+a␍
+b
+|
+
+=== a.txt a carriage return cannot break lines here: config end_of_line=cr, break
+a|
+---
+a
+|
+
+=== a.txt without a file it goes by the text again: config end_of_line=crlf indent_size=2, config, break, lines 0
+a|
+---
+a
+    |
+
+=== a.txt what is said stays when an edit is undone: config end_of_line=crlf, break, undo, break
+a|
+---
+a␍
+|
+
+=== a.txt configuring is no step: insert x, config end_of_line=crlf, undo
+a|
+---
+a|

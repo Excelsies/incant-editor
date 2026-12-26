@@ -23,11 +23,12 @@ second, a cursor move or a save, and are stored as one change per cursor. Histor
 the last step. `save_point` names the state a save writes, and `saved` marks it once written, so edits made during the
 save still count as unsaved.
 
-Edits return `LineEdit`s, which the highlighter follows.
+Edits return `LineEdit`s, which the highlighter and the layout follow.
 
 `motion.rs` moves cursors and picks words and lines, `lines.rs` edits whole lines and keeps the selections on their
-text, and `search.rs` finds text. The step of an indent is read from the file's first 2,000 lines. The caret is the head
-of the selection that moved last.
+text, `search.rs` finds text, and `occurrence.rs` selects one place after another that holds the same. The step of an
+indent is what the project says, else it is read from the file's first 2,000 lines. The caret is the head of the
+selection that moved last.
 
 `comments.rs` toggles comments. Where a language has only comments with an end, these do not nest, so each line gets its
 own, and lines that hold a mark of another one are refused. The state at the first line of a run of lines says which
@@ -36,7 +37,22 @@ comment leaves the next one to start as it did.
 
 `typing.rs` does what one key does. To see whether a cursor is in a string it puts a mark there and colors the line. The
 document remembers the partners typing added until the cursor leaves them. `replace.rs` finds and replaces by regular
-expression; matches close to each other become one edit, which takes less memory than many.
+expression; matches close to each other become one edit, which takes less memory than many. Changes at places a host
+gives go the same way.
+
+`complete.rs` goes from the cursor outward line by line, the nearer side first, and stops when no farther name could be
+among the nearest 50. It keeps no list of words between requests. Reading tokens is what takes time, so it is done only
+for lines that hold the letters at the start of a word that is new. All of a search is counted in steps, which end it
+after about 10 ms.
+
+`tidy.rs` cleans line ends. Whether a blank is in a string is told by the colors, which are read only as far as the last
+line that depends on them. Where a string or a text up to a word may go on, the blanks stay.
+
+`config.rs` reads `.editorconfig` files. A section's name is matched by moving all places in the path that it may have
+come to at once, part by part. So the time is the length of the name times that of the path, also with many stars or
+brackets in brackets, and a count of steps ends it when both are very long. `*`, `?` and sets are those of the
+specification; as its tests ask, a set with a slash in it is plain text, `[a-z]` is a range, and `**/` also stands for
+no folder.
 
 `regex.rs` turns a pattern into a program of at most 4,000 instructions and follows all ways to match side by side, so
 the time is at most the text times the program. A search that takes more than 50 million steps and 16 for each byte of
@@ -49,10 +65,10 @@ one pass with the colors, without keeping either.
 
 A `Language` is a table: comments, quotes, words and a few switches. One lexer reads all code. `documents.rs` reads
 markup, Markdown, YAML, style details and diffs with the same states, and hands the code inside them to the lexer of its
-language. `literals.rs` reads what a table cannot say: sigils in Elixir, patterns and texts in Perl, apostrophes in
-Haskell and the like. Where a mark may mean two things it opens nothing, as a string that never ends costs more than one
-that is missed. The state at a line's start says which comments, strings and code inside strings are open, at most six
-deep.
+language. `literals.rs` reads what a table cannot say: sigils in Elixir, patterns in Perl and Ruby, texts up to a word
+in shells, PHP and Ruby, apostrophes in Haskell and the like. Where a mark may mean two things it opens nothing, as a
+string that never ends costs more than one that is missed. The state at a line's start says which comments, strings and
+code inside strings are open, at most six deep; most strings share a place with the code in them.
 
 `Highlighter` keeps that state for every line. After an edit it reads on from the changed line and stops at the first
 line that starts as it did before. `advance` takes a number of lines, so a frontend spreads a large file over several
@@ -60,6 +76,28 @@ frames; until a line is reached its tokens are a guess. The engine reads only as
 
 `scripts.rs` finds the language of a file whose name says nothing by the interpreter in its first 256 bytes. The lexers
 of the languages in a Markdown or HTML file are made when a line first needs them.
+
+## Rows of a set width
+
+A host may ask for lines broken into rows. `cells.rs` says how many cells a character takes, from three tables made of
+Unicode 18.0.0: the characters that take none, those that take two, and those that a selector turns into emoji.
+`examples/cells.rs` compares every character with Unicode's files, and a test notices when the tables change. `wrap.rs`
+finds where a row ends, from nothing but its text and its indent. Text of plain bytes, as most is, needs no look at
+single characters.
+
+`Layout` counts the rows of every line and keeps the count alone, in a byte: 0 is a hidden line, and 255 stands for a
+line in a short list. Where rows end is read again when they are asked for. A line over 64 KiB is counted in parts, each
+of which starts a row, so a key costs one line or one part, however long the line is. The last row of a part is read
+again with the text behind it when either changes, and ends as it would without parts, unless the next part would have
+to be counted for that alone. It then ends early, and a new layout counts the line on from there. The rows above a line
+are added up from the nearest place that is known: the start, the end, or what was looked for last on the screen or for
+the caret. Edits are followed in the turn they are made in. What an edit does to places is in `LineEdit`, which says
+where in its lines it starts and ends.
+
+A layout of plain text takes 1 to 3 ms for 1 MB and 30 to 100 ms for 32 MB, the more the narrower its rows are. Text
+with many other characters or tabs, such as Thai, Hindi or joined emoji, takes 0.2 to 1.6 s for 32 MB, and 32 million
+empty lines take 0.6 to 0.8 s. A slice takes 5 to 12 ms of that, and up to 20 ms on a busy machine. `examples/layout.rs`
+measures it. `rows.rs` moves cursors by rows. They ascend, so the rows of many are read once.
 
 ## Formatting
 
@@ -79,12 +117,17 @@ and one empty line between items stay.
 A formatted text is formatted again without a change: when the step read from the file differs from the one its first
 indented line shows, a text that is right by the latter is left alone.
 
-`version.rs` compares another version of the text line by line, by Myers' method without a trace, and gives up past
-2,000 lines removed or added; then everything between the first and the last difference is replaced. Where only blanks
-differ, only those are stored. `journey.rs` finds the cursors again. `packed.rs` holds the
-changes of both in one undo step, 12 bytes each besides their text, and makes those near each other in one edit.
+`version.rs` turns the text into another version of it, for `replace all` and `reload`. It compares them line by line,
+by Myers' method without a trace; past 2,000 lines removed or added, the lines that each text has once divide it into
+parts. `pairing.rs` decides which lines are the same: those that are but for their blanks, so that a bracket is not
+taken for one of another level when the indentation changes. Of the ways to pair as many lines, one that leaves more of
+them equal is better, and brackets and blank lines alone do not part a change. Where only blanks differ, only those are
+stored. `journey.rs` finds the cursors again. `packed.rs` holds the changes of both in one undo step, 12 bytes each
+besides their text, and makes those near each other in one edit.
 
-Either takes 6 to 40 ms for 1 MB, and about 1 s at most for 32 MB.
+Formatting takes 6 to 40 ms for 1 MB, and about 1 s at most for 32 MB. Replacing the whole text and reloading take 15 to
+20 ms for 1 MB when one line changed and 60 to 110 ms when most did, up to 0.5 s with 20,000 cursors, and 0.3 to 1.8 s
+for 20 MB.
 
 ## Navigation
 
@@ -108,9 +151,10 @@ process, which reads one file at a time and never holds up typing.
 ## Memory
 
 An open file takes its own size plus about 1 MiB for the program and 13 bytes per line. Nothing that can be computed
-again on request is kept: an outline is read anew each time, and takes about five times the file while it is read.
-Opening takes twice the file for a moment, as the request holds it too. The blocks of a screen of Markdown take about
-100 KiB while they are read, and those of a whole document two to seven times the file, the reply included.
+again on request is kept: an outline is read anew each time, and takes about five times the file while it is read. A
+layout takes 1 byte more per line, and as much again while the next one is counted. Opening takes twice the file for a
+moment, as the request holds it too. The blocks of a screen of Markdown take about 100 KiB while they are read, and
+those of a whole document two to seven times the file, the reply included.
 
 ## Comparing and marks
 
@@ -119,21 +163,29 @@ Opening takes twice the file for a moment, as the request holds it too. The bloc
 each and then read, so a line said to be the same is the same. Lines only added or removed are shown where they read
 best: starting with the line indented least, after a blank one if there is one.
 
-`marks.rs` moves the ranges of hosts along with each edit. When an edit puts in much of what it takes away, as moving
-lines or a formatter does, and a range starts or ends in that, `journey.rs` finds out what became of it: it matches
-lines as they are, then without blanks. A small block that is left is compared by words across its lines, which finds
-lines that were split, joined or edited beside new ones; what has too little in common for that is matched by letters and
-digits, and the rest is paired in order. Words are compared only where a range needs it. A range whose text is gone is
-looked for on lines that went away in one place and came in another. Cursors go the same way when the whole text is
-replaced or a file is reloaded, tied to the character beside them. The time for all of this is limited; past it lines are
-paired in order. In changes over 8 MiB, lines are matched with and without blanks only.
+Lines taken from another document are exchanged as whole lines.
+
+`marks.rs` moves the ranges of hosts along with each edit. The places that `replace` and `change places` put text in are
+kept one by one, so ranges follow each of them exactly. When an edit puts in much of what it takes away, as moving lines
+or a formatter does, and a range starts or ends in that, `journey.rs` finds out what became of it: it matches lines as
+`pairing.rs` does. A small block that is left is compared by words across its lines, which finds lines that were split,
+joined or edited beside new ones; what has too little in common for that is matched by letters and digits in any case,
+and the rest is paired in order. Words are compared only where a range needs it. A range whose text is gone is looked
+for on lines that went away in one place and came in another. Cursors go the same way when the whole text is replaced, a
+file is reloaded or lines are taken, tied to the character beside them. Words are compared without the blanks between
+them and in any case for these, and as many words that took the place of others are paired one by one, so that a cursor
+whose character is gone keeps its place in its word. The time for all of this is limited; past it lines are paired in
+order. In changes over 8 MiB, lines are matched without their blanks only. When many lines are in another order, the
+search between those that each text holds once has a limit for all of them together; past it they count as changed.
 
 ## Slow requests
 
 An outline and what needs one are read in slices of about 500 lines between other requests, after the colors of what is
 on the screen. A search that is not done within 2 million steps, about 10 ms, goes on in slices too, before any outline.
-A `Finding` keeps where it is: the line, the place in it and the ways to match that are open there. Everything else is
-answered at once, `replace` included, as the requests after an edit build on its result.
+A `Finding` keeps where it is: the line, the place in it and the ways to match that are open there. A layout that is not
+counted within about 10 ms goes on in slices as well, before the colors and the searches; edits made meanwhile
+send it back to the lines they touch. Everything else is answered at once, `replace` included, as the requests after an
+edit build on its result.
 
 ## Markdown
 
@@ -160,12 +212,15 @@ always kept, replacing a large file by an unrelated one keeps both until the nex
 
 `conformance/` holds the expected colors, declarations, Markdown blocks and results of edits as text, apart from the
 tests that read them. The tests of `incant-engine` talk to the program named by `INCANT_ENGINE` when it is set. Together
-they are what another implementation of the engine has to pass.
+they are what another implementation of the engine has to pass. `frames.txt` holds whole frames, byte by byte with what
+each means, for the tests of hosts as well; `answers.txt` holds those of a host that lays nothing out. `layout.txt` shows
+where rows end.
 
 ## Limits
 
 - What a line opens after its first 100,000 bytes, such as a comment, is not seen by the lines below it.
 - A link, emphasis or tag in Markdown is colored when it ends within 1,000 bytes, a regular expression within 2,000.
+  Brackets in a link count up to 32 deep, and a tag with a `<` in it is no tag.
 
 - Navigation goes by names, not types: members of the same name in different classes are all offered.
 - `.h` files are read as C++, so C names such as `new` and `class` are keywords in them. Raw names (`r#type` in Rust,
@@ -173,10 +228,45 @@ they are what another implementation of the engine has to pass.
 - Columns in SQL, `read name` in shells and names declared by macros are not declared. Names in a Python comprehension
   belong to the function around it.
 - In C and C++, `a * b;` alone on a line reads as a pointer named `b`, as only the types could tell.
+- `find` with whole words, and `occurrence` after a plain cursor, end a word before a mark that is a character of its
+  own: `cafe` is also found in `cafe` followed by a combining accent, and a Thai letter before its vowel.
+- Whatever stands behind a zero width joiner belongs to the character before it, also a blank or a comma: the caret
+  passes over both at once, and erasing backward takes them together.
 - `uses` of a PHP property finds `$name` or `->name`, not both.
+- With tabs whose width does not divide the step of an indent, every step is tabs and blanks of its own: two steps are
+  not made one run of tabs. Of `.editorconfig`, `charset` and `spelling_language` are not used.
+- Names to complete with may be missing where a search is cut short: far away in a file with many long lines, and past
+  the first 100,000 bytes of a line. Names over 1,000 bytes are not offered.
+- To `complete`, words in a script without blanks between them, such as Chinese and Japanese, are one name up to the
+  next mark. Emoji end a name, also where a language allows them in one. `complete` and `put name` may take different
+  parts for a name while colors are a guess.
+- An edit that brings a `\r` and a `\n` together moves a mark that starts or ends between them to before the `\r`, and
+  undo leaves it there.
+- When a block gets another one around it, a cursor on a bracket alone on its line may go to one beside it: which of
+  several such lines is new cannot be told.
+- When lines are indented anew and joined in one edit, a cursor on a line that is repeated often, such as `></script>`
+  in HTML, may go to another one like it. When much is deleted around a line that stayed, that line is in rare cases
+  not found, and a cursor on it goes beside what is left.
+- When lines are split, joined or emptied and most of their words replaced, all in one edit, a cursor may end up beside
+  another word near its place.
+- When `replace` puts text in at more than 500,000 places, those near each other count as one change, and marks between
+  them are looked for by their text.
+- `tidy` on a large file that was just opened and `take` of many thousand lines in a document with many marks hold up
+  other requests in proportion to their size.
 - Outline steps are short except on one very long line: its tokens are read at once, about 15 ms for 1 MB.
-- Up and down keep the column in characters, so a tab or a wide character counts as one.
-- Rows are cut at 20,000 bytes, so the rest of a longer line is not shown.
+- Without a layout, up and down keep the column in characters, so a tab or a wide character counts as one, and rows are
+  cut at 20,000 bytes, so the rest of a longer line is not shown. With one, only the colors end there.
+- A text over 32 MiB is not laid out. Rows end after blanks and beside wide characters, not after hyphens or slashes, and
+  not by the rules of Thai or other languages without blanks. The rows of a list's item hang by its blanks only.
+- The caret has no place at the right end of a row that goes on; it is shown at the start of the next.
+- A character's cells are those of Unicode. Those whose width it calls ambiguous take one, and a font may draw others
+  wider or narrower; the host draws each in its cells.
+- An edit that touches most of a large laid out text counts it again in its own turn, about as long as a layout takes.
+- What goes by every cursor, hidden range or line is done in one go, and other documents wait for it: 100,000 cursors
+  that move by rows, as many hidden ranges, or an edit that adds lines to millions of others. Cursors inside of one
+  character of very many marks each read all of it: 1,000 cursors in 1 MB of marks take 5 to 20 s for a step. In the same
+  way, a step by words reads the whole word for each cursor: 1,000 cursors in one word of 18 KB take about 1 s, and
+  16,000 in one of 280 KB up to 40 s.
 - HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text.
 - Emphasis, links and code in Markdown are found within one line, and blocks made by indentation are read as text.
 - The rendered view of Markdown differs from CommonMark and GitHub in these ways: footnotes, alerts, math and emoji
@@ -186,13 +276,28 @@ they are what another implementation of the engine has to pass.
   no colors, and other code has them in the first 4,000 bytes of a line.
 - A change anywhere in a Markdown document means going through its lines again from the start, and a long table or block
   of code is sent whole when any line of it is asked for.
-- Here-documents in shells and PHP are read as code, and `$'...'` ignores escaped quotes. Nix `''$` and `'''` are read
-  as quotes.
+- In shells, `$'...'` ignores escaped quotes, and a `<<` opens a text in a calculation that goes over several lines or
+  started more than 200 bytes before it. Nix `''$` and `'''` are read as quotes.
+- In Ruby, `list <<item` opens a text, `list /2/` a pattern and `list %w[a]` words, as they do behind the name of a
+  method, also when `list` is a variable. A pattern in slashes that goes over several lines is read as code behind a
+  word such as `when`, and so is what follows `__END__`. `%|it's|` and `%!it's!` without a letter are not read as
+  strings, and neither is the character `?\"`, so the quotes in them open one.
 - JSX text is read as code.
 - Haskell and Terraform have no outline: a function has no word before its name in one, and names are strings in the
   other.
-- Texts between words, as `<<EOF`, are known by eight bits of the word, so another word alone on a line ends one in 255
-  early.
+- A text up to a word, as `<<EOF` opens one, is known by 13 bits of the word's hash, so one in 8,000 other words alone
+  on a line ends it early. Code in it, as `$(...)`, ends with its line, but not in Terraform. A text whose end is
+  missing goes on to the end of the file.
+- Code in strings is read in five strings around each other, in four in the script of a page and in three in a code
+  block of Markdown. Kinds that have more to remember, such as raw strings and texts up to a word, are read in two, and
+  in one in a code block of Markdown. From where deeper code starts, every word of the line counts as a name, also in
+  quotes and comments, so that `uses` and `scan` miss none of them. The rest of that code, and the lines after the first
+  that it goes over, have the color of the string.
+- On one line, regular expressions in slashes are looked for until 32,000 bytes were searched in vain. Behind that, a
+  slash divides.
+- Names in strings as `\(name)` in Swift, `"$name"` in Fish and `{name}` in Rust have the color of the string, and
+  `uses` does not see them.
+- `tidy` leaves the blanks of an empty line alone that stands behind a text in YAML, as its color is that of the text.
 - Dart: closures in braces declare no parameters. Zig: in a function that returns `error{A}!T`, parameters are not
   found.
 - Elixir: names bound by `case`, `with`, `for` and `receive` are not declared, nor are module attributes. `#{}` in a
@@ -200,7 +305,7 @@ they are what another implementation of the engine has to pass.
 - Haskell: `[name|` opens a quotation unless a `]` without a bar follows on its line. Template Haskell's quotes are
   marks.
 - Perl: a slash after a name divides, also after a function without brackets that is not known to take a pattern. Code
-  in strings, `@{[ ... ]}`, and names in patterns, `qq` and texts have no colors. Formats are read as code. A second
+  in strings and texts, `@{[ ... ]}`, and names in patterns and `qq` have no colors. Formats are read as code. A second
   part of `s{...}` on a line of its own is read as code. Brackets in a string count up to seven deep.
 - PowerShell: names are looked for with their letters as written, though the language ignores case. `10-5` is one
   number.

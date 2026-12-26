@@ -23,6 +23,8 @@ pub enum Interpolation {
     Parens,
     /// `${code}` and `%{code}`, but not `$${` and `%%{`
     Template,
+    /// `${code}`, `$(code)` and `$name`
+    Shell,
     /// `$name`, and never code: a quote inside of brackets ends the string all the same.
     Names,
 }
@@ -32,7 +34,7 @@ impl Interpolation {
     pub(super) fn leads(self) -> [u8; 2] {
         match self {
             Self::None => [0; 2],
-            Self::DollarBraces | Self::Dollar | Self::Parens | Self::Names => [b'$'; 2],
+            Self::DollarBraces | Self::Dollar | Self::Parens | Self::Shell | Self::Names => [b'$'; 2],
             Self::Braces | Self::PrefixedBraces => [b'{'; 2],
             Self::Hash => [b'#'; 2],
             Self::Template => *b"$%",
@@ -45,10 +47,14 @@ impl Interpolation {
 pub enum Dialect {
     None,
     Elixir,
+    Docker,
     Haskell,
     Perl,
+    Php,
     PowerShell,
     R,
+    Ruby,
+    Shell,
     Terraform,
     Zig,
 }
@@ -61,8 +67,10 @@ impl Dialect {
             Self::Elixir => b":?~",
             Self::Haskell => b"-'{[#",
             Self::Perl => b"$@%&*<=/",
+            Self::Docker | Self::Php | Self::Shell => b"<",
             Self::PowerShell => b"$@-`",
             Self::R => b"`.",
+            Self::Ruby => b"<%/=$?",
             Self::Terraform => b"<-",
             Self::Zig => b"\\@",
         }
@@ -262,6 +270,7 @@ const STYLE: Language = Language {
 /// PHP without its tags, as code blocks in Markdown hold it.
 const PHP: Language = Language {
     name: "PHP",
+    dialect: Dialect::Php,
     name_marks: "$",
     shape: Shape::Named,
     attributes: true,
@@ -536,12 +545,13 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Shell",
+        dialect: Dialect::Shell,
         shape: Shape::Named,
         spaced_comments: true,
         escapes: true,
         extensions: "sh bash zsh ksh",
         file_names: ".bashrc .bash_profile .profile .zshrc pkgbuild",
-        quotes: &[with(block("\""), Interpolation::Dollar), literal("'")],
+        quotes: &[with(block("\""), Interpolation::Shell), literal("'")],
         keywords: "break case continue do done elif else esac eval exec exit export fi for function if in local \
             readonly return select set shift source then trap unset until while declare typeset",
         constants: "true false",
@@ -560,10 +570,11 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Ruby",
+        dialect: Dialect::Ruby,
         shape: Shape::Named,
         extensions: "rb rake gemspec",
         file_names: "gemfile rakefile",
-        quotes: &[block("\""), block("'"), quote("`")],
+        quotes: &[with(block("\""), Interpolation::Hash), block("'"), with(quote("`"), Interpolation::Hash)],
         keywords: "alias and begin break case class def defined? do else elsif end ensure for if in module next not or \
             redo rescue retry return self super then undef unless until when while yield",
         constants: "true false nil",
@@ -786,6 +797,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Dockerfile",
+        dialect: Dialect::Docker,
         extensions: "dockerfile containerfile",
         file_names: "dockerfile containerfile",
         keywords: "add arg as cmd copy entrypoint env expose from healthcheck label onbuild run shell stopsignal user \

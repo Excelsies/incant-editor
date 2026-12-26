@@ -253,7 +253,7 @@ impl Words {
 }
 
 /// The tokens of a line, with the kind of a name where they stand for one.
-pub(super) fn tokens_of(highlighter: &Highlighter, number: usize, line: &str, tokens: &mut Vec<Token>) {
+pub(crate) fn tokens_of(highlighter: &Highlighter, number: usize, line: &str, tokens: &mut Vec<Token>) {
     highlighter.tokens(number, line, tokens);
     (0..tokens.len()).for_each(|at| soften(highlighter.language().name, line, tokens, at));
 }

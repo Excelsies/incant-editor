@@ -1,5 +1,6 @@
 //! Edits of whole lines. Each acts on every line a selection touches, and the selections stay on their text.
 
+use crate::config::Style;
 use crate::document::{Document, LineEdit, Selection};
 use std::ops::Range;
 
@@ -46,7 +47,8 @@ impl Document {
                 let edits = self.selections().iter().map(|s| {
                     let start = self.text().line_start(self.text().line_of(s.head));
                     let wide = self.text().slice(start..s.head).chars().count();
-                    let text = if unit == "\t" { unit.clone() } else { " ".repeat(unit.len() - wide % unit.len()) };
+                    let text =
+                        if unit.starts_with('\t') { unit.clone() } else { " ".repeat(unit.len() - wide % unit.len()) };
                     (s.range(), text)
                 });
                 let edits = edits.collect();
@@ -57,10 +59,13 @@ impl Document {
                 self.edit_starts(now_ms, |line| (!line.is_empty()).then(|| (0..0, unit.clone())))
             }
             LineAction::Outdent => {
-                let unit = self.indent_unit().len().max(1);
+                let unit = self.indent_unit();
+                let tabs = blanks(unit.trim_end_matches(' ')).max(1);
+                let wide = self.style.indent.unwrap_or(unit.len());
                 self.edit_starts(now_ms, |line| {
-                    let spaces = line.bytes().take(unit).take_while(|&b| b == b' ').count();
-                    let width = if line.starts_with('\t') { 1 } else { spaces };
+                    let run = |most, blank| line.bytes().take(most).take_while(|&b| b == blank).count();
+                    let width =
+                        if line.starts_with(&unit) { unit.len() } else { run(tabs, b'\t').max(run(wide, b' ')) };
                     (width > 0).then(|| (0..width, String::new()))
                 })
             }
@@ -99,8 +104,23 @@ impl Document {
         self.selections().iter().map(place).collect()
     }
 
-    /// What one step of indentation is in this file.
+    /// What one step of indentation is in this file: what the project says, else what the text shows.
     pub(crate) fn indent_unit(&self) -> String {
+        let Style { tabs, indent, tab_width, .. } = self.style;
+        if tabs == Some(true) {
+            let (Some(indent), Some(tab)) = (indent, tab_width) else { return "\t".to_owned() };
+            // As many tabs as fit, and blanks for the rest.
+            return "\t".repeat(indent / tab) + &" ".repeat(indent % tab);
+        }
+        let shown = if tabs.is_none() || indent.is_none() { self.shown_indent_unit() } else { String::new() };
+        if shown.starts_with('\t') && tabs.is_none() {
+            return shown;
+        }
+        let shown = if shown.starts_with(' ') { shown.len() } else { 4 };
+        " ".repeat(indent.unwrap_or(shown))
+    }
+
+    fn shown_indent_unit(&self) -> String {
         let (mut tabs, mut spaces, mut steps, mut previous) = (0, 0, [0usize; 9], 0usize);
         let (mut lines, mut line) = (self.text().lines_from(0), String::new());
         for _ in 0..SAMPLE {
@@ -136,10 +156,13 @@ impl Document {
     pub(crate) fn edit_touched(&mut self, now_ms: u64, edit: impl Fn(&str) -> [Option<LocalEdit>; 2]) -> Vec<LineEdit> {
         let mut edits = Vec::new();
         let mut local: Vec<(usize, bool, Range<usize>, usize)> = Vec::new();
+        let mut text = String::new();
         for (first, last) in self.touched() {
+            let mut lines = self.text().lines_from(first);
             for line in first..=last {
-                let start = self.text().line_start(line);
-                for (behind, edit) in [false, true].into_iter().zip(edit(&self.text().line(line))) {
+                let start = lines.offset();
+                lines.next_into(&mut text);
+                for (behind, edit) in [false, true].into_iter().zip(edit(&text)) {
                     if let Some((range, text)) = edit {
                         local.push((line, behind, range.clone(), text.len()));
                         edits.push((start + range.start..start + range.end, text));
@@ -166,9 +189,11 @@ impl Document {
 
     fn toggle_comment(&mut self, mark: &'static str, now_ms: u64) -> Vec<LineEdit> {
         let (mut indent, mut all) = (usize::MAX, true);
+        let mut text = String::new();
         for (first, last) in self.touched() {
-            for line in first..=last {
-                let text = self.text().line(line);
+            let mut lines = self.text().lines_from(first);
+            for _ in first..=last {
+                lines.next_into(&mut text);
                 let width = blanks(&text);
                 if width < text.len() {
                     indent = indent.min(width);
@@ -199,19 +224,21 @@ impl Document {
         let mut edits = Vec::new();
         for &(first, last) in runs.iter().filter(|run| can(run)) {
             let (from, to) = if down { (first, last + 1) } else { (first - 1, last) };
-            let mut texts: Vec<_> = (from..=to).map(|l| self.text().line(l)).collect();
+            let range = self.text().line_start(from)..self.line_after(to);
+            let old = self.text().slice(range.clone());
+            let split = |line: &str| line.len() - line.ends_with('\n') as usize - line.ends_with("\r\n") as usize;
+            let mut texts: Vec<_> = old.split_inclusive('\n').map(|line| line.split_at(split(line))).collect();
+            // The file's last line may be empty.
+            texts.resize(to - from + 1, ("", ""));
+            let breaks: Vec<_> = texts.iter().map(|line| line.1).collect();
             if down {
                 texts.rotate_right(1)
             } else {
                 texts.rotate_left(1)
             }
-            let mut moved = String::new();
-            for (line, text) in (from..=to).zip(texts) {
-                moved.push_str(&text);
-                // The breaks stay where they are: the file's last line may have none.
-                moved.push_str(&self.text().slice(self.text().line_end(line)..self.line_after(line)));
-            }
-            edits.push((self.text().line_start(from)..self.line_after(to), moved));
+            // The breaks stay where they are: the file's last line may have none.
+            let moved = texts.into_iter().zip(breaks).flat_map(|(line, own)| [line.0, own]).collect();
+            edits.push((range, moved));
         }
         let after = self.places(|(line, column)| {
             // The end of a selection may be the start of the line below its run.

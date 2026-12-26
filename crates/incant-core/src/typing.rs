@@ -1,7 +1,8 @@
 //! What one keystroke does: partners for brackets and quotes, and the indentation of new lines.
 
 use crate::brackets::{Partner, REACH, opener_before, opens, partner_of};
-use crate::document::{Change, Document, Kind as Step, LineEdit, Selection, is_word};
+use crate::document::{Document, Kind as Step, LineEdit, Selection, is_word};
+use crate::marks::Moved;
 use crate::syntax::{Grammar, Highlighter, Kind, Token};
 use crate::text::Text;
 use std::ops::Range;
@@ -42,7 +43,21 @@ struct Reader<'a> {
     reach: usize,
 }
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
+    fn new(text: &'a Text, highlighter: &'a Highlighter) -> Self {
+        Self {
+            text,
+            highlighter,
+            line: usize::MAX,
+            start: 0,
+            body: String::new(),
+            probed: String::new(),
+            tokens: Vec::new(),
+            left: REACH,
+            reach: REACH,
+        }
+    }
+
     /// Reads the line of `at` and gives the place in it; nothing when that is too far along the line.
     fn go_to(&mut self, at: usize) -> Option<usize> {
         let line = self.text.line_of(at);
@@ -132,6 +147,13 @@ impl Reader<'_> {
     }
 }
 
+/// Whether what is typed at `at` is a word of a comment, a string or running text, and not of code.
+pub(crate) fn is_in_words(text: &Text, highlighter: &Highlighter, at: usize) -> bool {
+    let mut reader = Reader::new(text, highlighter);
+    let place = reader.go_to(at).map(|local| reader.place(local));
+    matches!(place, Some(Place::Inside | Place::Escaped | Place::Prose))
+}
+
 /// The edits of a keystroke, and how far they move what comes after them.
 #[derive(Default)]
 struct Edits {
@@ -156,18 +178,19 @@ fn blanks(text: &str) -> usize {
 }
 
 /// Keeps `pairs` on their marks through `changes`, and forgets those whose mark is gone or that no cursor is in.
-pub(crate) fn follow(pairs: &mut Vec<(usize, usize)>, changes: &[Change], selections: &[Selection]) {
+pub(crate) fn follow(pairs: &mut Vec<(usize, usize)>, changes: impl Iterator<Item = Moved>, selections: &[Selection]) {
     if pairs.is_empty() {
         return;
     }
+    let changes: Vec<_> = changes.collect();
     let mut moved = Vec::with_capacity(changes.len() + 1);
     moved.push(0isize);
-    for change in changes {
-        moved.push(moved[moved.len() - 1] + change.inserted.len() as isize - change.removed.len() as isize);
+    for change in &changes {
+        moved.push(moved[moved.len() - 1] + change.inserted as isize - change.removed as isize);
     }
     let place = |at: usize| {
         let before = changes.partition_point(|c| c.at <= at);
-        let gone = before > 0 && changes[before - 1].at + changes[before - 1].removed.len() > at;
+        let gone = before > 0 && changes[before - 1].at + changes[before - 1].removed > at;
         (!gone).then(|| at.wrapping_add_signed(moved[before]))
     };
     pairs.retain_mut(|pair| {
@@ -192,17 +215,7 @@ impl Document {
         }
         let opening = bracket && opens(key);
         let unit = if enter { self.indent_unit() } else { String::new() };
-        let mut reader = Reader {
-            text: self.text(),
-            highlighter,
-            line: usize::MAX,
-            start: 0,
-            body: String::new(),
-            probed: String::new(),
-            tokens: Vec::new(),
-            left: REACH,
-            reach: REACH,
-        };
+        let mut reader = Reader::new(self.text(), highlighter);
         let (mut edits, mut after, mut pairs) = (Edits::default(), Vec::new(), Vec::new());
         let selections = self.selections();
         for (i, s) in selections.iter().enumerate() {

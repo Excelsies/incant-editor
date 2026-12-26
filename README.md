@@ -38,7 +38,8 @@ What changed in a file since the last commit:
 
 All uses of a name in a project:
 
-![A list over the editor with the eight places in four files where a function is used](docs/screenshots/omnimux-uses.png)
+![A list over the editor with the eight places in four files where a function is
+used](docs/screenshots/omnimux-uses.png)
 
 The changes of a session with a note between the lines, and a merge request side by side:
 
@@ -50,12 +51,20 @@ The changes of a session with a note between the lines, and a merge request side
 
 - **Colors** for 45 languages and file formats, from C, C++, Rust, Go, Java and TypeScript to Markdown, YAML and SQL.
 - **Finding code:** where a name is declared, all its uses in a file or a project, and an outline of a file.
-- **Editing** with several cursors: undo and redo, partners for brackets and quotes, indentation, moving, copying and
-  commenting lines, and folding.
+- **Editing** with several cursors, also one after another at the places that hold the same text: undo and redo,
+  partners for brackets and quotes, indentation, moving, copying and commenting lines, and folding.
+- **Completion** with the names of the document, nearest first.
 - **Find and replace** with regular expressions of its own, which give up on a pattern that takes too long.
+- **Renaming:** a text is changed at the places given, in open files and others, or nowhere when one of them holds
+  another text by now.
 - **Formatting** of JSON, XML, CSS, SCSS and Less. For other languages, an application runs the project's own formatter
   and hands over the result; cursors stay at their text.
-- **Comparing** two versions of a file down to the words, for inline and side-by-side views.
+- **Tidying:** blanks at line ends and line breaks at the end of a text go, without touching strings.
+- **Project settings** from `.editorconfig` files: the step of an indent and the line break of new lines.
+- **Soft wrap** at any width, by words and with wide characters, also in a file of a single line, with an exact count of
+  the rows for the scrollbar.
+- **Comparing** two versions of a file down to the words, for inline and side-by-side views, and taking single changes
+  back or over.
 - **Markdown** as formatted blocks that an application draws natively, without a web view.
 - **Marks:** an application or its plugins can tie notes or findings to a range of text. They follow it through edits,
   moved lines and reloads.
@@ -67,9 +76,9 @@ language server.
 
 | | |
 |---|---|
-| The program | 1.1 MB, needs only the system's C runtime |
-| Memory with a 1 MB source file open | about 2.3 MB |
-| Memory with a 32 MB source file open | about 38 MB |
+| The program | 1.4 MB, needs only the system's C runtime |
+| Memory with a 1 MB source file open | about 4.5 MB, of which 2.5 MB is its own and the rest shared program code |
+| Memory with a 32 MB source file open | about 45 MB |
 | One keystroke in a 1 MB file | about 0.3 ms |
 | At rest | no processor time at all |
 
@@ -163,7 +172,8 @@ further, start elsewhere and give it more time:
 INCANT_FUZZ_SEED=42 INCANT_FUZZ_SECONDS=600 cargo test -p incant-engine random_requests -- --nocapture
 ```
 
-A failure prints the text, the last requests and the seed of its round; with that seed, the same commit fails at once.
+A request that takes far too long is a failure too. A failure prints the texts, the last requests and the seed of its
+round; with that seed, the same commit fails at once.
 Every week, GitHub does this for ten minutes from a new seed.
 
 [docs/architecture.md](docs/architecture.md) explains how the engine works inside.

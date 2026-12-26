@@ -5,9 +5,11 @@
 //! is paired in order. The words of two lines are compared only when a range starts or ends in the old one. A range
 //! whose text went away is then looked for on the lines the edit put in somewhere else.
 
-use crate::changes::{Blocks, MAX_FAILED, Words, aligned, hashed, is_blank, words};
+use crate::changes::{Blocks, MAX_FAILED, Words, aligned, hashed, words};
+use crate::cluster;
 use crate::document::Selection;
 use crate::marks::{Mark, Moved, carry};
+use crate::pairing::{Lines, paired};
 use crate::reader::Reader;
 use crate::text::Text;
 use crate::version::{Block, Search, compare};
@@ -32,6 +34,8 @@ pub(crate) struct Journey {
     changes: Vec<Moved>,
     // The text taken away by those that put in other text, or lines, where a range starts or ends; with their numbers.
     old: Vec<(usize, String)>,
+    // Whether the ranges are those of cursors, which care for the words more than for the blanks between them.
+    cursors: bool,
 }
 
 /// Changes of which none starts where the one before it ends.
@@ -75,24 +79,27 @@ impl Journey {
             // What only takes away or only puts in is exact as it is.
             old.clear();
         }
-        Self { changes, old }
+        Self { changes, old, cursors: false }
     }
 
-    /// Moves the marks to where they belong in `text`, which is that after the edit. `all` are its changes again.
-    pub(crate) fn end(self, text: &Text, all: impl Iterator<Item = Moved>, marks: &mut [Mark]) {
+    /// Moves the marks to where they belong in `text`, which is that after the edit. `all` are its changes again. Gives
+    /// the changes the marks went by.
+    pub(crate) fn end(self, text: &Text, all: impl Iterator<Item = Moved>, marks: &mut [Mark]) -> Vec<Moved> {
         if self.old.is_empty() {
             carry(marks, &self.changes);
-            return settle(text, marks, &self.changes);
+            settle(text, marks, &self.changes);
+            return self.changes;
         }
         let edges = edges(marks);
         let mut finder = Finder {
             edges: &edges,
             search: Search::with(MAX_STEPS),
             tries: MAX_FAILED,
-            levels: KEYS.len(),
+            levels: 2,
             moves: Vec::with_capacity(self.changes.len()),
             kept: Vec::new(),
             unlike: None,
+            cursors: self.cursors,
         };
         let mut touched = Vec::with_capacity(self.old.len());
         let mut old = self.old.into_iter().peekable();
@@ -121,14 +128,15 @@ impl Journey {
         let lost = |mark: &Mark, before: &Mark| {
             mark.changed && (!before.changed || mark.start == mark.end && before.start < before.end)
         };
+        let mut reader = Reader::new(text);
         if marks.iter().zip(&before).any(|(mark, before)| lost(mark, before))
-            && touched.iter().any(|part| part.has_line(text, &part.old))
+            && touched.iter().any(|part| part.has_line(&mut reader, &part.old))
             && self.changes.iter().all(|c| c.removed.max(c.inserted) <= MAX_MATCHED)
         {
-            let others = others(text, all, &touched);
+            let others = others(text, &mut reader, all, &touched);
             let mut parts: Vec<&Part> = touched.iter().chain(&others).collect();
             parts.sort_unstable_by_key(|part| part.at);
-            if let Some(elsewhere) = Elsewhere::new(text, &parts, &kept) {
+            if let Some(elsewhere) = Elsewhere::new(&mut reader, &parts, &kept) {
                 for (mark, before) in marks.iter_mut().zip(&before) {
                     if lost(mark, before)
                         && let Some(found) = elsewhere.find(before)
@@ -139,18 +147,19 @@ impl Journey {
             }
         }
         settle(text, marks, &moves);
+        moves
     }
 }
 
 /// The lines put in by the changes that are not among `touched`.
-fn others(text: &Text, all: impl Iterator<Item = Moved>, touched: &[Part]) -> Vec<Part> {
+fn others(text: &Text, reader: &mut Reader, all: impl Iterator<Item = Moved>, touched: &[Part]) -> Vec<Part> {
     let mut found = Vec::new();
     let mut touched = touched.iter().peekable();
     let mut longer = 0isize;
     for change in joined(all) {
         if touched.next_if(|part| part.at == change.at).is_none() && change.inserted > 0 {
             let part = Part::new(text, &change, longer, String::new());
-            if part.has_line(text, &part.new) {
+            if part.has_line(reader, &part.new) {
                 found.push(part);
             }
         }
@@ -163,12 +172,16 @@ fn others(text: &Text, all: impl Iterator<Item = Moved>, touched: &[Part]) -> Ve
 const MAX_REACH: usize = 1000;
 
 /// Both ends of selections on their way through an edit. One that the edit touches goes with the character beside it,
-/// so that a cursor stays at its word when only the blanks around it change.
+/// so that a cursor stays at its word when only the blanks around it change. When that character went away, it keeps
+/// its distance from the start of what was replaced.
 pub(crate) struct Ends {
     journey: Journey,
-    // Two for each selection, with their numbers.
+    // Two for each selection, and then one for each of `glued`, with their numbers.
     marks: Vec<Mark>,
-    sides: Vec<Side>,
+    // The same for where they are before the edit.
+    places: Vec<(usize, Side)>,
+    // Cursors right between an operator and what it is for.
+    glued: Vec<usize>,
     // Whether the head is before the anchor.
     backward: Vec<bool>,
 }
@@ -184,9 +197,15 @@ enum Side {
 
 impl Ends {
     pub(crate) fn new<I: Iterator<Item = Moved>>(text: &Text, selections: &[Selection], all: impl Fn() -> I) -> Self {
-        let (mut marks, mut sides) = (Vec::with_capacity(selections.len() * 2), Vec::new());
+        let (mut marks, mut places) = (Vec::with_capacity(selections.len() * 2), Vec::new());
+        let (mut glued, mut reader) = (Vec::new(), Reader::new(text));
+        let mut add = |at: usize, (range, side): (Range<usize>, Side)| {
+            let (start, end) = (range.start as u32, range.end as u32);
+            marks.push(Mark { start, end, id: marks.len() as u32, layer: 0, changed: false });
+            places.push((at, side));
+        };
         let (mut changes, mut last) = (all().peekable(), None);
-        for s in selections {
+        for (i, s) in selections.iter().enumerate() {
             let range = s.range();
             for (at, starts) in [(range.start, !s.is_empty()), (range.end, false)] {
                 while let Some(change) = changes.next_if(|c| c.at <= at) {
@@ -197,31 +216,91 @@ impl Ends {
                     // Or only blanks are between.
                     at <= end || at - end <= MAX_REACH && text.slice(end..at).bytes().all(|b| matches!(b, b' ' | b'\t'))
                 });
-                let (range, side) = if touched { beside(text, at, starts) } else { (at..at, Side::Before) };
-                let (start, end) = (range.start as u32, range.end as u32);
-                marks.push(Mark { start, end, id: marks.len() as u32, layer: 0, changed: false });
-                sides.push(side);
+                add(at, if touched { beside(text, at, starts) } else { (at..at, Side::Before) });
+                if touched && s.is_empty() && glued.last() != Some(&i) && is_behind_operator(&mut reader, at) {
+                    glued.push(i);
+                }
             }
         }
+        for &i in &glued {
+            let at = selections[i].head;
+            add(at, beside(text, at, true));
+        }
         let backward = selections.iter().map(|s| s.head < s.anchor).collect();
-        Self { journey: Journey::new(text, all(), &marks), marks, sides, backward }
+        let journey = Journey { cursors: true, ..Journey::new(text, all(), &marks) };
+        Self { journey, marks, places, glued, backward }
     }
 
     /// The selections in `text`, which is that after the edit.
     pub(crate) fn end(mut self, text: &Text, all: impl Iterator<Item = Moved>) -> Vec<Selection> {
-        self.journey.end(text, all, &mut self.marks);
+        let moves = self.journey.end(text, all, &mut self.marks);
         self.marks.sort_unstable_by_key(|mark| mark.id);
-        let place = |i: usize| match self.sides[i] {
-            Side::Before => self.marks[i].start as usize,
-            Side::Behind => self.marks[i].end as usize,
-            Side::Last => text.len(),
-        };
+        let count = self.backward.len() * 2;
+        let (mut found, mut reader) = (Vec::with_capacity(self.marks.len()), Reader::new(text));
+        for part in [0..count, count..self.marks.len()] {
+            let mut replaced = Replaced { moves: &moves, longer: 0 };
+            let ends = self.marks[part.clone()].iter().zip(&self.places[part]);
+            found.extend(ends.map(|(mark, &(at, side))| match side {
+                Side::Last => text.len(),
+                _ if mark.start == mark.end => cluster::edge(text, &mut reader, replaced.place(at), false),
+                Side::Before => cluster::edge(text, &mut reader, mark.start as usize, false),
+                // An accent may have come behind it.
+                Side::Behind => cluster::edge(text, &mut reader, mark.end as usize, true),
+            }));
+        }
         let selection = |(i, &backward): (usize, &bool)| {
-            let (one, other) = (place(2 * i), place(2 * i + 1));
+            let (one, other) = (found[2 * i], found[2 * i + 1]);
             let (start, end) = (one.min(other), one.max(other));
             if backward { Selection { anchor: end, head: start } } else { Selection { anchor: start, head: end } }
         };
-        self.backward.iter().enumerate().map(selection).collect()
+        let mut selections: Vec<_> = self.backward.iter().enumerate().map(selection).collect();
+        for (&i, &next) in self.glued.iter().zip(&found[count..]) {
+            let at = selections[i].head;
+            let blanks = |text: String| text.bytes().all(|b| matches!(b, b' ' | b'\t'));
+            if at < next && next - at <= MAX_REACH && blanks(text.slice(at..next)) {
+                selections[i] = Selection::cursor(next);
+            }
+        }
+        selections
+    }
+}
+
+/// Whether an operator, a comma or an opening bracket stands right before `at`, and right behind it neither a blank nor
+/// a closing bracket. Whoever types there goes on in front of that, also when blanks come between the two. The `++` or
+/// `--` behind a value is a part of it.
+fn is_behind_operator(text: &mut Reader, at: usize) -> bool {
+    at > 0
+        && at < text.len()
+        && b"=+-*/%<>&|^~!?:,;({[".contains(&text.byte(at - 1))
+        && !(at > 2
+            && matches!(text.byte(at - 1), b'+' | b'-')
+            && text.byte(at - 1) == text.byte(at - 2)
+            && matches!(text.byte(at - 3), b')' | b']' | b'_' | b'$' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | 0x80..))
+        && !matches!(text.byte(at), b' ' | b'\t' | b'\r' | b'\n' | b')' | b']' | b'}')
+}
+
+/// Finds places in what took the place of other text.
+struct Replaced<'a> {
+    // Those that end before the last place are gone, and this is how much longer they made the text.
+    moves: &'a [Moved],
+    longer: isize,
+}
+
+impl Replaced<'_> {
+    /// Where a place whose character went away is now, for ascending ones.
+    fn place(&mut self, at: usize) -> usize {
+        while let Some((c, rest)) = self.moves.split_first().filter(|(c, _)| c.at + c.removed < at) {
+            self.longer += c.inserted as isize - c.removed as isize;
+            self.moves = rest;
+        }
+        let Some(c) = self.moves.first().filter(|c| c.at <= at) else { return at.wrapping_add_signed(self.longer) };
+        let (start, off) = (c.at.wrapping_add_signed(self.longer), at - c.at);
+        // At the end, or in the part there that is as it was, it stays there, and else as far from the start.
+        if off >= c.removed - c.tail {
+            start + c.inserted - (c.removed - off)
+        } else {
+            start + off.min(c.inserted - c.tail)
+        }
     }
 }
 
@@ -246,6 +325,13 @@ fn beside(text: &Text, at: usize, starts: bool) -> (Range<usize>, Side) {
         (None, None) if line + 1 == text.line_count() => (at..at, Side::Last),
         (None, None) => (at..text.line_start(line + 1), Side::Before),
     }
+}
+
+/// Moves the marks along with changes that are known one by one, so that nothing has to be looked for. `text` is that
+/// after them.
+pub(crate) fn follow(text: &Text, changes: &[Moved], marks: &mut [Mark]) {
+    carry(marks, changes);
+    settle(text, marks, changes);
 }
 
 /// Where marks start and end, ascending.
@@ -312,15 +398,21 @@ impl Part {
         Self { at: change.at, old, new_at, new: text.slice(new_at..new_at + change.inserted) }
     }
 
-    /// Whether it starts and ends where a line does. That is so before the edit when it is after it.
-    fn on_lines(&self, text: &Text) -> (bool, bool) {
+    /// Whether it starts and ends where a line does. That is so before the edit when it is after it. `text` is read by
+    /// its bytes, as there may be a change on each of very many lines.
+    fn on_lines(&self, text: &mut Reader) -> (bool, bool) {
         let end = self.new_at + self.new.len();
-        let starts = text.line_start(text.line_of(self.new_at)) == self.new_at;
-        (starts, text.line_end(text.line_of(end)) == end)
+        let starts = self.new_at == 0 || text.byte(self.new_at - 1) == b'\n';
+        let ends = match text.byte(end) {
+            b'\n' => end == 0 || text.byte(end - 1) != b'\r',
+            b'\r' => text.byte(end + 1) == b'\n',
+            _ => end == text.len(),
+        };
+        (starts, ends)
     }
 
     /// Whether `own`, one of its texts, may hold a whole line.
-    fn has_line(&self, text: &Text, own: &str) -> bool {
+    fn has_line(&self, text: &mut Reader, own: &str) -> bool {
         own.contains('\n') || !own.is_empty() && self.on_lines(text) == (true, true)
     }
 }
@@ -348,27 +440,45 @@ struct Finder<'a> {
     search: Search,
     // What is left of the time for large blocks of lines with little in common.
     tries: usize,
-    // How many of the `KEYS` are used.
+    // One for lines matched without blanks, and one more for those matched by letters.
     levels: usize,
     moves: Vec<Moved>,
     // Where lines that stayed are before the edit and after it.
     kept: Vec<(Range<usize>, Range<usize>)>,
     // The last block that had too little in common, before the edit and after it.
     unlike: Option<(Range<usize>, Range<usize>)>,
+    cursors: bool,
 }
 
-/// How much of two lines has to be the same for them to be matched.
-const KEYS: [fn(&str) -> u64; 3] = [
-    |line| hash(line.bytes()),
-    |line| hash(line.bytes().filter(|&b| !is_blank(b) && b != b'\n')),
-    |line| hash(line.bytes().filter(|b| b.is_ascii_alphanumeric() || !b.is_ascii())),
-];
+/// A number for the letters and digits of a line, whatever their case.
+fn letters(line: &str) -> u64 {
+    hash(line.bytes().filter(|b| b.is_ascii_alphanumeric() || !b.is_ascii()).map(|b| b.to_ascii_lowercase()))
+}
 
 impl Finder<'_> {
     fn lines(&mut self, part: &Part) {
-        let (a, b) = (lines_of(&part.old), lines_of(&part.new));
-        self.levels = if part.old.len().max(part.new.len()) > MAX_MATCHED { 2 } else { KEYS.len() };
+        let (mut a, mut b) = (lines_of(&part.old), lines_of(&part.new));
+        self.levels = if part.old.len().max(part.new.len()) > MAX_MATCHED { 1 } else { 2 };
+        // Blanks before the text that goes on behind the change are no line of it.
+        let blanks = |text: &str, lines: &mut Vec<Range<usize>>| {
+            let is_start = |line: &mut Range<usize>| text[line.clone()].bytes().all(|b| matches!(b, b' ' | b'\t'));
+            lines.pop_if(is_start).unwrap_or(text.len()..text.len())
+        };
+        let ends_line = |text: &str, lines: &[Range<usize>]| {
+            lines
+                .last()
+                .is_none_or(|last| text[last.clone()].trim_end_matches([' ', '\t']).is_empty() || text.ends_with('\n'))
+        };
+        let mut rest = None;
+        if ends_line(&part.old, &a) && ends_line(&part.new, &b) {
+            rest = Some((blanks(&part.old, &mut a), blanks(&part.new, &mut b)));
+        }
         self.matched(part, 0, &a, &b, 0);
+        if let Some((a, b)) = rest
+            && part.old[a.clone()] != part.new[b.clone()]
+        {
+            self.moves.push(Moved::between(part.at + a.start, &part.old[a], &part.new[b]));
+        }
     }
 
     /// `at` is where the lines `a` are in the old text, or would be.
@@ -377,15 +487,26 @@ impl Finder<'_> {
             return self.in_order(part, at, a, b);
         }
         // Lines that were split or joined have the same letters as only one of them.
-        if level == 2 && a.len() != b.len() && self.as_one(part, a, b) {
+        if level == 1 && a.len() != b.len() && self.as_one(part, a, b) {
             return;
         }
-        let key = KEYS[level];
-        let keys = |text: &str, lines: &[Range<usize>]| lines.iter().map(|l| key(&text[l.clone()])).collect::<Vec<_>>();
-        let mut blocks = Blocks(Vec::new());
-        aligned(&keys(&part.old, a), &keys(&part.new, b), &mut blocks, &mut self.tries);
+        let blocks = if level == 0 {
+            let lines = |text: &str, lines: &[Range<usize>]| {
+                let mut found = Lines::with_capacity(lines.len());
+                lines.iter().for_each(|line| found.push(text[line.clone()].bytes()));
+                found
+            };
+            paired(&lines(&part.old, a), &lines(&part.new, b), &mut self.tries)
+        } else {
+            let keys = |text: &str, lines: &[Range<usize>]| {
+                lines.iter().map(|l| letters(&text[l.clone()])).collect::<Vec<_>>()
+            };
+            let mut blocks = Blocks(Vec::new());
+            aligned(&keys(&part.old, a), &keys(&part.new, b), &mut blocks, &mut self.tries);
+            blocks.0
+        };
         let (mut i, mut j) = (0, 0);
-        for block in blocks.0 {
+        for block in blocks {
             self.same(part, &a[i..block.a.0], &b[j..block.b.0]);
             let at = a.get(block.a.0).map_or(a[a.len() - 1].end, |line| line.start);
             self.matched(part, at, &a[block.a.0..block.a.1], &b[block.b.0..block.b.1], level + 1);
@@ -466,7 +587,7 @@ impl Finder<'_> {
             self.moves.push(whole);
             return true;
         }
-        let (a, b) = (words(old, 0, false), words(new, 0, false));
+        let (a, b) = (words(old, 0, self.cursors, self.cursors), words(new, 0, self.cursors, self.cursors));
         let Some(blocks) = compare(&mut self.search, &a.hashes, &b.hashes) else {
             if any {
                 self.moves.push(whole);
@@ -475,6 +596,10 @@ impl Finder<'_> {
         };
         if !any && !is_likely((old, &a), (new, &b), &blocks) {
             return false;
+        }
+        if self.cursors {
+            self.word_by_word(at, (old, &a), (new, &b), &blocks);
+            return true;
         }
         for mut block in blocks {
             // Blanks at either end go with the blanks in their place, if there are any, and the rest with the rest.
@@ -505,6 +630,50 @@ impl Finder<'_> {
             }
         }
         true
+    }
+
+    /// Notes what is not in common of words without the blanks between them, and those by themselves. As many words
+    /// that took the place of others go one by one.
+    fn word_by_word(&mut self, at: usize, (old, a): (&str, &Words), (new, b): (&str, &Words), blocks: &[Block]) {
+        let mut pairs = Vec::new();
+        let (mut i, mut j) = (0, 0);
+        // The same but for the case of its letters, or another quote.
+        let alike = |i: usize, j: usize| {
+            let (one, other) = (&old[a.range((i, i + 1), old.len())], &new[b.range((j, j + 1), new.len())]);
+            one.eq_ignore_ascii_case(other) || [one, other].iter().all(|word| matches!(*word, "'" | "\"" | "`"))
+        };
+        let end = Block { a: (a.hashes.len(), a.hashes.len()), b: (b.hashes.len(), b.hashes.len()) };
+        for block in blocks.iter().chain([&end]) {
+            pairs.extend((i..block.a.0).zip(j..block.b.0).map(|(i, j)| ((i, i + 1), (j, j + 1))));
+            (i, j) = (block.a.0, block.b.0);
+            // Where one side has more, what is alike at either end is not part of the rest.
+            let is_same_count = |i: usize, j: usize| block.a.1 - i == block.b.1 - j;
+            while i < block.a.1 && j < block.b.1 && (is_same_count(i, j) || alike(i, j)) {
+                pairs.push(((i, i + 1), (j, j + 1)));
+                (i, j) = (i + 1, j + 1);
+            }
+            let left = (block.a.1 - i).min(block.b.1 - j);
+            let last = (0..left).take_while(|n| alike(block.a.1 - 1 - n, block.b.1 - 1 - n)).count();
+            let (a_end, b_end) = (block.a.1 - last, block.b.1 - last);
+            if i < a_end && j < b_end {
+                pairs.push(((i, a_end), (j, b_end)));
+            }
+            pairs.extend((0..last).map(|n| ((a_end + n, a_end + n + 1), (b_end + n, b_end + n + 1))));
+            (i, j) = (block.a.1, block.b.1);
+        }
+        let mut from = (0, 0);
+        let mut note = |a: Range<usize>, b: Range<usize>| {
+            if old[a.clone()] != new[b.clone()] {
+                self.moves.push(Moved::between(at + a.start, &old[a], &new[b]));
+            }
+        };
+        for (one, other) in pairs {
+            let (one, other) = (a.range(one, old.len()), b.range(other, new.len()));
+            note(from.0..one.start, from.1..other.start);
+            from = (one.end, other.end);
+            note(one, other);
+        }
+        note(from.0..old.len(), from.1..new.len());
     }
 }
 
@@ -555,7 +724,7 @@ struct Elsewhere<'a> {
 
 impl<'a> Elsewhere<'a> {
     /// Nothing when no line can have moved.
-    fn new(text: &Text, parts: &[&'a Part], kept: &[(Range<usize>, Range<usize>)]) -> Option<Self> {
+    fn new(text: &mut Reader, parts: &[&'a Part], kept: &[(Range<usize>, Range<usize>)]) -> Option<Self> {
         let mut found = Self { old: Vec::new(), new: Vec::new(), to: Vec::new() };
         for part in parts {
             found.add(text, part, kept);
@@ -569,7 +738,7 @@ impl<'a> Elsewhere<'a> {
     }
 
     /// Adds the whole lines of a change that did not stay.
-    fn add(&mut self, text: &Text, part: &'a Part, kept: &[(Range<usize>, Range<usize>)]) {
+    fn add(&mut self, text: &mut Reader, part: &'a Part, kept: &[(Range<usize>, Range<usize>)]) {
         let (starts, ends) = part.on_lines(text);
         let is_whole = |all: &str, line: &Range<usize>| {
             (line.start > 0 || starts) && (line.end < all.len() || all.ends_with('\n') || ends)
@@ -651,5 +820,25 @@ impl<'a> Elsewhere<'a> {
         let new_end = to.at + if with_break { to.text.len() } else { end - last.at };
         let changed = mark.changed || with_break && last.text != to.text;
         Some(Mark { start: (from.at + start - first.at) as u32, end: new_end as u32, changed, ..*mark })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_part_is_on_lines_where_the_text_says_so() {
+        for whole in ["", "a", "a\nb", "a\r\nb\r\n", "\r\r\n\n\r", "é\n\ré\r\n\n"] {
+            let text = Text::new(whole);
+            let places = || (0..=whole.len()).filter(|&at| whole.is_char_boundary(at));
+            for (start, end) in places().flat_map(|start| places().map(move |end| (start, end))).filter(|(a, b)| a <= b)
+            {
+                let part = Part::new(&text, &Moved::new(start, 0, end - start), 0, String::new());
+                let starts = text.line_start(text.line_of(start)) == start;
+                let wanted = (starts, text.line_end(text.line_of(end)) == end);
+                assert_eq!(part.on_lines(&mut Reader::new(&text)), wanted, "{whole:?} from {start} to {end}");
+            }
+        }
     }
 }

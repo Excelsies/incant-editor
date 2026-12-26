@@ -1,7 +1,9 @@
 use incant_core::markdown::{Block, BlockKind, Content, IMAGE, LINK, MAX_BYTES, MAX_DEPTH, Markdown};
 use incant_core::text::Text;
 use std::ops::Range;
-use std::time::{Duration, Instant};
+
+#[path = "support/clock.rs"]
+mod clock;
 
 struct Random(u64);
 
@@ -273,17 +275,17 @@ fn hostile_text_takes_time_in_proportion_to_its_length() {
         "- - a\n\n",
         "> - > a\n\n",
     ];
-    let mut slow = Vec::new();
-    let mut time = |name: &str, source: String| {
-        let text = Text::new(&source);
-        let start = Instant::now();
-        let mut read = Markdown::read(&text, 0..usize::MAX).unwrap();
-        let mut content = Content::default();
-        (0..read.blocks.len()).for_each(|i| read.content(i, &mut content));
-        let took = start.elapsed();
-        if took > Duration::from_secs(3) {
-            slow.push((name.to_owned(), took));
-        }
+    let time = |name: &str, source: String| {
+        clock::within(
+            name,
+            3000,
+            || Text::new(&source),
+            |text| {
+                let mut read = Markdown::read(text, 0..usize::MAX).unwrap();
+                let mut content = Content::default();
+                (0..read.blocks.len()).for_each(|i| read.content(i, &mut content));
+            },
+        );
     };
     let size = 1 << 19;
     for piece in repeated {
@@ -311,7 +313,6 @@ fn hostile_text_takes_time_in_proportion_to_its_length() {
         let lines = "a: '\" /* {\n".repeat(size / 12);
         time(&format!("{language} lines"), format!("```{language}\n{lines}"));
     }
-    assert!(slow.is_empty(), "{slow:?}");
 }
 
 #[test]

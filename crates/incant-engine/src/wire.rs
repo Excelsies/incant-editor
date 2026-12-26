@@ -65,6 +65,11 @@ impl Frame {
         frame
     }
 
+    #[cfg(test)]
+    pub fn request(&self) -> usize {
+        u32::from_le_bytes([self.0[4], self.0[5], self.0[6], self.0[7]]) as usize
+    }
+
     pub fn byte(&mut self, value: u8) {
         self.0.push(value);
     }

@@ -189,3 +189,77 @@ fn comments_take_no_more_room_than_there_is() {
     assert_eq!(doc.toggle_comments(&colors, 12, 0).unwrap().len(), 4);
     assert_eq!(doc.text().slice(0..doc.text().len()), "/* a */\n\n/* b */");
 }
+
+/// Adding places one after another selects what looking at every place in turn does.
+#[test]
+fn occurrences_are_those_that_a_plain_search_finds() {
+    let pieces = ["a", "b", "ab", "é", " ", "\n", "\r\n", "\r", "_", "aa"];
+    let (mut added, mut words, mut over_lines) = (0, 0, 0);
+    for seed in 0..20_000 {
+        let mut random = Random(seed * 7919 + 1);
+        let source: String = (0..random.below(16)).map(|_| pieces[random.below(pieces.len())]).collect();
+        let mut doc = Document::open(source.as_bytes()).unwrap();
+        let mut place = || random.below(source.len() + 1);
+        let start: Vec<_> = (0..1 + seed % 2).map(|_| Selection { anchor: place(), head: place() }).collect();
+        doc.select(&start);
+        let mut whole = false;
+        for _ in 0..4 {
+            let (before, last) = (doc.selections().to_vec(), doc.selections()[doc.primary()]);
+            let leave = random.below(3) == 0;
+            doc.add_occurrence(leave);
+            let touches = |at: usize| {
+                let word = |c: char| c.is_alphanumeric() || c == '_';
+                source[..at].chars().next_back().is_some_and(word) || source[at..].chars().next().is_some_and(word)
+            };
+            if before.iter().any(|s| s.is_empty() && touches(s.head)) {
+                whole = last.is_empty();
+                words += 1;
+                assert!(doc.selections().iter().all(|s| !s.is_empty() || !touches(s.head)), "seed {seed}");
+                continue;
+            }
+            let (range, clamp) = (last.range(), |at: usize| doc.text().clamp(at) == at);
+            let fits = |at: usize| {
+                let end = at + range.len();
+                let free = |s: &Selection| s.is_empty() || s.range().end <= at || s.range().start >= end;
+                source.get(at..end) == Some(&source[range.clone()])
+                    && clamp(at)
+                    && clamp(end)
+                    && before.iter().all(free)
+                    && !(whole && [at, end].iter().any(|&at| edge_in_word(&source, at)))
+            };
+            let mut places = (range.end..source.len()).chain(0..range.start);
+            let expected = if range.is_empty() { None } else { places.find(|&at| fits(at)) };
+            let Some(at) = expected else {
+                assert_eq!(doc.selections(), before, "seed {seed}");
+                break;
+            };
+            added += 1;
+            over_lines += usize::from(source[range.clone()].contains('\n'));
+            let mut wanted = before.clone();
+            let joins = |s: &Selection| s.is_empty() && at <= s.head && s.head <= at + range.len();
+            wanted.retain(|s| !(leave && *s == last || joins(s)));
+            wanted.push(Selection { anchor: at, head: at + range.len() });
+            wanted.sort_by_key(|s| s.range().start);
+            assert_eq!(doc.selections(), wanted, "seed {seed}: {source:?} {before:?}");
+            assert_eq!(doc.caret(), at + range.len(), "seed {seed}");
+        }
+    }
+    assert!(added > 3000 && words > 1500 && over_lines > 300, "{added} {words} {over_lines}");
+}
+
+fn edge_in_word(source: &str, at: usize) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    source[..at].chars().next_back().is_some_and(word) && source[at..].chars().next().is_some_and(word)
+}
+
+#[test]
+fn a_line_with_a_wide_character_far_in_can_be_broken() {
+    // As far as blanks are looked for, one that takes three bytes begins and ends in every way.
+    for before in 996..=1001 {
+        let line = format!("  {}\u{feff}x", "a".repeat(before));
+        let mut doc = Document::open(line.as_bytes()).unwrap();
+        doc.select(&[Selection::cursor(line.len())]);
+        doc.insert_line_break(0);
+        assert_eq!(doc.text().to_string(), format!("{line}\n  "));
+    }
+}

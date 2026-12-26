@@ -34,11 +34,15 @@ pub struct Change {
 }
 
 /// The changed lines, in order, with at least one unchanged line between two changes. A line is compared with its
-/// break, unless `ignore_blanks`, and the end of a text that ends in a break is no line of its own.
+/// break, unless `ignore_blanks`, and the end of a text that ends in a break is no line of its own. They are the fewest,
+/// unless only breaks differ in all of the texts: then each line is compared with the one in its place.
 pub fn changes(old: &Text, new: &Text, ignore_blanks: bool) -> Vec<Change> {
     let (a, b) = (hashes(old, ignore_blanks), hashes(new, ignore_blanks));
     let mut blocks = Blocks(Vec::new());
-    aligned(&a, &b, &mut blocks, &mut { MAX_FAILED });
+    // Where the same lines have breaks of both kinds, the fewest changes may pair a line with another one.
+    if ignore_blanks || !only_breaks(old, 0, new, 0, (a.len(), b.len())) {
+        aligned(&a, &b, &mut blocks, &mut { MAX_FAILED });
+    }
     let mut blocks = verified(old, new, &blocks.0, (a.len(), b.len()), ignore_blanks);
     if blocks.len() > MAX_CHANGES {
         blocks.truncate(MAX_CHANGES);
@@ -102,22 +106,24 @@ impl Blocks {
 /// Finds the fewest changed lines, or, where the texts have too little in common for that, those between the lines that
 /// each text holds once. `tries` is how many large stretches without a short way may still be met.
 pub(crate) fn aligned(a: &[u64], b: &[u64], found: &mut Blocks, tries: &mut usize) {
-    let mut attempt = |a: &[u64], b: &[u64]| {
+    let mut attempt = |search: &mut Search, a: &[u64], b: &[u64]| {
         if *tries == 0 && a.len() + b.len() > SMALL {
             return None;
         }
-        let blocks = compare(&mut Search::default(), a, b);
+        let blocks = compare(search, a, b);
         *tries -= usize::from(blocks.is_none());
         blocks
     };
-    if let Some(blocks) = attempt(a, b) {
+    if let Some(blocks) = attempt(&mut Search::default(), a, b) {
         blocks.into_iter().for_each(|block| found.push(block));
         return;
     }
     let mut from = (0, 0);
+    // The stretches share its steps, as there may be thousands without a short way. What is left then counts as changed.
+    let mut search = Search::default();
     for anchor in anchors(a, b).into_iter().chain([(a.len(), b.len())]) {
         let whole = Block { a: (from.0, anchor.0), b: (from.1, anchor.1) };
-        match attempt(&a[from.0..anchor.0], &b[from.1..anchor.1]) {
+        match attempt(&mut search, &a[from.0..anchor.0], &b[from.1..anchor.1]) {
             Some(blocks) => {
                 for block in blocks {
                     let (a, b) = ((from.0 + block.a.0, from.0 + block.a.1), (from.1 + block.b.0, from.1 + block.b.1));
@@ -290,24 +296,27 @@ pub(crate) fn bytes_of(text: &Text, lines: (usize, usize)) -> Range<usize> {
     start(lines.0)..start(lines.1)
 }
 
+/// Whether as many lines from two places on, of which `count` says how many, are the same but for their breaks.
+fn only_breaks(old: &Text, mut old_at: usize, new: &Text, mut new_at: usize, count: (usize, usize)) -> bool {
+    let (mut a, mut b) = (Reader::new(old), Reader::new(new));
+    count.0 == count.1
+        && (0..count.0).all(|_| {
+            let ((a_end, a_next), (b_end, b_next)) = (a.line(old_at), b.line(new_at));
+            let equal = same(&mut a, old_at..a_end, &mut b, new_at..b_end, false);
+            (old_at, new_at) = (a_next.unwrap_or(a_end), b_next.unwrap_or(b_end));
+            equal
+        })
+}
+
 fn kind(old: &Text, new: &Text, block: &Block) -> ChangeKind {
     let (a_range, b_range) = (bytes_of(old, block.a), bytes_of(new, block.b));
     if a_range.is_empty() || b_range.is_empty() {
         return ChangeKind::Text;
     }
-    let (mut a, mut b) = (Reader::new(old), Reader::new(new));
-    let count = block.a.1 - block.a.0;
-    let (mut a_at, mut b_at) = (a_range.start, b_range.start);
-    let only_breaks = count == block.b.1 - block.b.0
-        && (0..count).all(|_| {
-            let ((a_end, a_next), (b_end, b_next)) = (a.line(a_at), b.line(b_at));
-            let equal = same(&mut a, a_at..a_end, &mut b, b_at..b_end, false);
-            (a_at, b_at) = (a_next.unwrap_or(a_end), b_next.unwrap_or(b_end));
-            equal
-        });
-    if only_breaks {
+    let count = (block.a.1 - block.a.0, block.b.1 - block.b.0);
+    if only_breaks(old, a_range.start, new, b_range.start, count) {
         ChangeKind::LineBreaks
-    } else if same(&mut a, a_range, &mut b, b_range, true) {
+    } else if same(&mut Reader::new(old), a_range, &mut Reader::new(new), b_range, true) {
         ChangeKind::Blanks
     } else {
         ChangeKind::Text
@@ -393,8 +402,9 @@ impl Words {
     }
 }
 
-/// Words, runs of blanks unless they are ignored, and every other character by itself.
-pub(crate) fn words(text: &str, from: usize, ignore_blanks: bool) -> Words {
+/// Words, runs of blanks unless they are ignored, and every other character by itself. Letters may differ in case when
+/// that is ignored.
+pub(crate) fn words(text: &str, from: usize, ignore_blanks: bool, ignore_case: bool) -> Words {
     let mut found = Words { hashes: Vec::new(), spans: Vec::new(), solid: vec![0] };
     let bytes = text.as_bytes();
     let class = |b: u8| -> u8 {
@@ -411,7 +421,7 @@ pub(crate) fn words(text: &str, from: usize, ignore_blanks: bool) -> Words {
         // Beside the byte, not over it: a `!` must not count as a blank.
         let mut hash = u64::from(own) << 8;
         while at < bytes.len() && (at == start || own > 0 && class(bytes[at]) == own) {
-            hash = hashed(hash, bytes[at]);
+            hash = hashed(hash, if ignore_case { bytes[at].to_ascii_lowercase() } else { bytes[at] });
             at += 1;
         }
         if own == 1 && ignore_blanks {
@@ -433,8 +443,8 @@ fn words_between(
     b_range: Range<usize>,
     ignore_blanks: bool,
 ) -> Option<Pairs> {
-    let a = words(&old.slice(a_range.clone()), a_range.start, ignore_blanks);
-    let b = words(&new.slice(b_range.clone()), b_range.start, ignore_blanks);
+    let a = words(&old.slice(a_range.clone()), a_range.start, ignore_blanks, false);
+    let b = words(&new.slice(b_range.clone()), b_range.start, ignore_blanks, false);
     let blocks = compare(&mut Search::default(), &a.hashes, &b.hashes)?;
     if a.has_little_in_common(&b, &blocks) {
         return None;
@@ -458,7 +468,8 @@ mod tests {
 
     #[test]
     fn no_two_characters_count_as_the_same_word() {
-        let mut found: Vec<u64> = (0..128u8).map(|b| words(&char::from(b).to_string(), 0, false).hashes[0]).collect();
+        let mut found: Vec<u64> =
+            (0..128u8).map(|b| words(&char::from(b).to_string(), 0, false, false).hashes[0]).collect();
         found.sort_unstable();
         found.dedup();
         assert_eq!(found.len(), 128);

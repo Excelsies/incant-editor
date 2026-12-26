@@ -3,7 +3,9 @@
 
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::time::Instant;
+
+#[path = "support/worked.rs"]
+mod worked;
 
 struct Host {
     child: Child,
@@ -270,13 +272,8 @@ fn a_keystroke_in_a_large_file_is_answered_quickly() {
     host.open(1, "A.java", &content);
     host.ask(3, 1, &[&number(10_000), &number(60)]).rows();
     host.ask(4, 1, &[&number(1), &number(590_000), &number(590_000)]).rows();
-    let mut times: Vec<_> = (0..500)
-        .map(|_| {
-            let start = Instant::now();
-            host.ask(5, 1, &[&text("k")]);
-            start.elapsed().as_secs_f64() * 1e3
-        })
-        .collect();
+    let mut times: Vec<_> =
+        (0..500).map(|_| worked::time(&mut host, |host| &host.child, |host| host.ask(5, 1, &[&text("k")])).0).collect();
     times.sort_by(f64::total_cmp);
     println!("1.2 MB, 60 rows: p50 {:.2} ms, p99 {:.2} ms, max {:.2} ms", times[250], times[495], times[499]);
     assert!(times[250] < 4.0, "half of the keystrokes took over {:.2} ms", times[250]);
@@ -294,12 +291,17 @@ fn unmark(marked: &str) -> (String, Vec<(usize, usize)>) {
             '^' if head.is_some() => selections.push((text.len(), head.take().unwrap())),
             '^' => anchor = Some(text.len()),
             '␍' => text.push('\r'),
+            '␠' => text.push(' '),
+            '⏎' => text.push('\n'),
             c => text.push(c),
         }
     }
     selections.extend(head.map(|at| (at, at)));
     (text, selections)
 }
+
+/// The document that a case takes lines from has the number of the case and this.
+const OTHERS: usize = 100_000;
 
 #[test]
 fn editing_conformance() {
@@ -310,9 +312,11 @@ fn editing_conformance() {
         let (head, body) = case.split_once('\n').unwrap();
         let (before, after) = body.trim_end_matches('\n').split_once("\n---\n").unwrap();
         let (file, title) = head.split_once(' ').unwrap();
+        let (other, after) = after.split_once("\n---\n").unwrap_or(("", after));
         let ((content, start), (expected, end)) = (unmark(before), unmark(after));
         count += 1;
         host.open(count, file, &content);
+        host.open(OTHERS + count, file, &unmark(other).0);
         let mut fields = number(start.len()).to_vec();
         start.iter().for_each(|s| fields.extend([number(s.0), number(s.1)].concat()));
         let mut rows = host.ask(4, count, &[&fields]).rows();
@@ -320,7 +324,7 @@ fn editing_conformance() {
             let words: Vec<_> = step.split(' ').collect();
             let n = |i: usize| words[i].parse::<usize>().unwrap();
             let reply = match words[0] {
-                "insert" => host.ask(5, count, &[&text(words[1])]),
+                "insert" => host.ask(5, count, &[&text(&words[1].replace('⏎', "\n"))]),
                 "break" => host.ask(6, count, &[]),
                 "erase" => host.ask(7, count, &[&[n(1) as u8, n(2) as u8]]),
                 "undo" => host.ask(8, count, &[]),
@@ -328,6 +332,25 @@ fn editing_conformance() {
                 "move" => host.ask(15, count, &[&[n(1) as u8, n(2) as u8], &number(n(3)), &[n(4) as u8]]),
                 "pick" => host.ask(16, count, &[&number(n(1)), &[n(2) as u8, n(3) as u8]]),
                 "lines" => host.ask(19, count, &[&[n(1) as u8]]),
+                "occurrence" => host.ask(37, count, &[&[n(1) as u8]]),
+                "change" => {
+                    let starts: Vec<u8> =
+                        (3..words.len()).filter(|&i| words[i] != "refused").flat_map(|i| number(n(i))).collect();
+                    let (old, new) = (words[1].replace('⏎', "\n"), words[2].replace('⏎', "\n"));
+                    host.ask(41, count, &[&text(&old), &text(&new), &number(starts.len() / 4), &starts])
+                }
+                "take" => {
+                    let lines: Vec<u8> = (1..5).flat_map(|i| number(n(i))).collect();
+                    host.ask(43, count, &[&number(OTHERS + count), &lines])
+                }
+                "config" => {
+                    let says = format!("[*]\n{}", words[1..].join("\n"));
+                    let files = if words.len() > 1 { vec![("a", says.as_str())] } else { vec![] };
+                    assert_eq!(host.ask(45, count, &[&settings(&files)]).byte(), 16);
+                    host.ask(3, count, &[&number(0), &number(1)])
+                }
+                "tidy" => host.ask(44, count, &[&[n(1) as u8]]),
+                "go" => host.ask(38, count, &[&number(n(1)), &number(n(2))]),
                 other => panic!("{other}"),
             };
             if words.last() == Some(&"refused") {
@@ -505,6 +528,15 @@ fn a_document_the_engine_failed_on_is_never_saved_but_can_be_rescued() {
     assert_eq!(host.ask(255, 1, &[]).error(), broken);
     assert_eq!(host.ask(5, 1, &[&text("x")]).error(), broken);
     assert_eq!(host.ask(13, 1, &[]).error(), broken);
+    // A request for another document that names this one says so, with the reason of any refusal.
+    for (operation, fields) in [(34, &[0][..]), (35, &[0; 17]), (43, &[0; 16])] {
+        for (document, other, reason) in [(1, 2, 1), (2, 1, 0)] {
+            let mut reply = host.ask(operation, document, &[&number(other), fields]);
+            assert_eq!(reply.byte(), 0);
+            let said = if document == 1 { broken.to_owned() } else { broken.replace("this", "the other") };
+            assert_eq!((reply.text(), reply.byte()), (said, reason), "operation {operation}");
+        }
+    }
     let mut rescued = host.ask(21, 1, &[]);
     assert_eq!((rescued.byte(), rescued.number(), rescued.text().as_str()), (4, u32::MAX as usize, "xone"));
     assert_eq!(host.ask(2, 1, &[]).byte(), 5);
@@ -530,16 +562,23 @@ fn many_cursors_and_long_lines_stay_usable() {
     let mut host = Host::start();
     host.open(1, "a.txt", &"a\n".repeat(200_000));
     host.open(2, "b.txt", &"word ".repeat(200_000));
-    let started = Instant::now();
-    select_all_starts(&mut host, 1, 10_000, 4);
-    for (operation, fields) in [(6, vec![]), (19, vec![3]), (19, vec![4]), (19, vec![5]), (8, vec![]), (19, vec![6])] {
-        host.ask(operation, 1, &[&fields]).rows();
-    }
-    select_all_starts(&mut host, 2, 10_000, 5);
-    host.ask(7, 2, &[&[1, 0]]).rows();
-    select_all_starts(&mut host, 2, 100, 5);
-    host.ask(15, 2, &[&[1, 0], &number(1000), &[0]]).rows();
-    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    let (time, ()) = worked::time(
+        &mut host,
+        |host| &host.child,
+        |host| {
+            select_all_starts(host, 1, 10_000, 4);
+            for (operation, fields) in
+                [(6, vec![]), (19, vec![3]), (19, vec![4]), (19, vec![5]), (8, vec![]), (19, vec![6])]
+            {
+                host.ask(operation, 1, &[&fields]).rows();
+            }
+            select_all_starts(host, 2, 10_000, 5);
+            host.ask(7, 2, &[&[1, 0]]).rows();
+            select_all_starts(host, 2, 100, 5);
+            host.ask(15, 2, &[&[1, 0], &number(1000), &[0]]).rows();
+        },
+    );
+    assert!(time < 20_000.0, "{time} ms");
 }
 
 #[test]
@@ -587,4 +626,63 @@ fn a_search_says_whether_there_are_more_matches_when_asked() {
         }
     }
     assert_eq!(host.ask(18, 1, &[&text(""), &[8]]).0.last(), Some(&0));
+}
+
+/// Fields of `configure` for files given as in editorconfig.txt.
+fn settings(files: &[(&str, &str)]) -> Vec<u8> {
+    let fields: Vec<_> = files.iter().flat_map(|(path, content)| [text(path), text(content)].concat()).collect();
+    let count = files.len();
+    [&number(count)[..], &fields].concat()
+}
+
+/// What a reply of `configure` says, in the words of editorconfig.txt.
+fn style(host: &mut Host, files: &[(&str, &str)]) -> String {
+    let mut reply = host.ask(45, 1, &[&settings(files)]);
+    assert_eq!(reply.byte(), 16);
+    let kind = ["-", "tabs", "spaces"][reply.byte() as usize];
+    let mut columns = || Some(reply.number()).filter(|&n| n > 0).map_or("-".to_owned(), |n| n.to_string());
+    let (size, tab) = (columns(), columns());
+    let line_break = ["-", "lf", "crlf", "cr"][reply.byte() as usize];
+    let trims = ["-", "go", "stay"][reply.byte() as usize];
+    let ends = ["-", "yes", "no"][reply.byte() as usize];
+    format!("{kind} {size} {tab} {line_break} {trims} {ends}")
+}
+
+#[test]
+fn editorconfig_conformance() {
+    let data = include_str!("../../../conformance/editorconfig.txt");
+    let (cases, patterns) = data.split_once("\n=== patterns\n").unwrap();
+    let mut host = Host::start();
+    host.open(1, "a.txt", "");
+    let mut wrong = Vec::new();
+    for case in cases.split("\n=== ").skip(1) {
+        let (title, body) = case.split_once('\n').unwrap();
+        let (files, want) = body.trim_end().rsplit_once("---\n").unwrap();
+        let files: Vec<_> = files.split("@ ").skip(1).map(|file| file.split_once('\n').unwrap()).collect();
+        let got = style(&mut host, &files);
+        if got != want {
+            wrong.push(format!("{title}\n  got  {got}\n  want {want}"));
+        }
+        let ends: Vec<_> = files.iter().map(|(path, content)| (*path, content.replace('\n', "\r\n"))).collect();
+        let ends: Vec<_> = ends.iter().map(|(path, content)| (*path, content.as_str())).collect();
+        assert_eq!(style(&mut host, &ends), got, "{title}, with other line breaks");
+    }
+    for line in patterns.lines().filter(|line| !line.starts_with('?')) {
+        // The paths come after the last bracket that a blank follows and that is not one of them.
+        let end = line.find("] ").map(|end| if line.starts_with("[ ") { line.find(" ] ").unwrap() + 1 } else { end });
+        let (pattern, paths) = line.split_at(end.unwrap() + 1);
+        let content = format!("{pattern}\nindent_size = 5");
+        let mut want = true;
+        for path in paths.split_whitespace() {
+            if path == "!" {
+                want = false;
+                continue;
+            }
+            let got = style(&mut host, &[(&path.replace('␠', " "), &content)]) == "- 5 5 - - -";
+            if got != want {
+                wrong.push(format!("{pattern} {} {path}", if got { "matches" } else { "does not match" }));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }

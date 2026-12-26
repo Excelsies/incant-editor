@@ -4,21 +4,55 @@
 //! INCANT_FUZZ_SEED starts it elsewhere. A round that fails tells its own seed, which as INCANT_FUZZ_SEED repeats that
 //! round first. The texts are cut from the files of this repository, so that holds for the same commit only.
 
+mod laid_out;
+
 use super::*;
 use incant_core::document::HISTORY_BYTES;
+use incant_core::layout::LONG;
 use incant_core::syntax::{Language, Token, for_file};
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::{Read, Seek};
 use std::path::Path;
 use std::time::Duration;
 
 /// Rounds of a normal test run.
 const ROUNDS: u64 = 1000;
 const SEED: u64 = 1;
-/// The document that is edited, and one that keeps the text it started with, to compare with.
-const EDITED: usize = 1;
-const OLDER: usize = 2;
-const REQUEST: usize = 7;
+/// Two documents that are edited, the second one opened with the other line break. Then one that keeps the text the
+/// first one started with, and one that the engine failed on.
+const EDITED: [usize; 2] = [1, 2];
+const OLDER: usize = 3;
+const FAILED: usize = 4;
+/// Texts over this many bytes are made to take long.
+const LARGE: usize = 12_000;
+/// Processor time that no request, and no slice of reading, takes on the texts here, by far.
+const SLOW: Duration = Duration::from_millis(700);
 /// Reads of one slice that no text here needs.
 const ENDLESS: usize = 100_000;
+
+/// Parts of `.editorconfig` files.
+const SETTINGS: [&str; 19] = [
+    "[",
+    "]",
+    "[*]\n",
+    "[*.js]\n",
+    "{a,b}",
+    "**/",
+    "/",
+    "{1..3}",
+    "*",
+    "=",
+    "\n",
+    "\r\n",
+    "\\",
+    "unset",
+    "indent_style=tab\n",
+    "indent_size=3\ntab_width=2\n",
+    "indent_style=space\n",
+    "end_of_line=crlf\n",
+    "end_of_line=lf\n",
+];
 
 /// What opens, closes, escapes or breaks something in one language or another, and characters of many sizes.
 #[rustfmt::skip]
@@ -39,8 +73,11 @@ const KEYS: &[&str] = &["(", ")", "[", "]", "{", "}", "\"", "'", "`", "\n", "a",
 #[rustfmt::skip]
 const ASKED: &[u8] = &[
     3, 4, 4, 5, 5, 6, 7, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 22, 23, 24, 25, 26, 27, 27,
-    27, 28, 30, 31, 32, 33, 34, 35, 36,
+    27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 41, 41, 42,
+    43, 43, 39, 39, 40, 40, 44, 44, 45, 46, 46, 46, 47, 47,
 ];
+/// Those that change nothing. Some are sent before others are done, so that they wait or go by guessed colors.
+const READING: &[u8] = &[3, 3, 10, 10, 11, 11, 12, 12, 17, 18, 18, 18, 24, 25, 26, 32, 33, 34, 35, 39, 39, 47];
 
 struct Random(u64);
 
@@ -89,6 +126,21 @@ impl Random {
             }
         }
         mixture
+    }
+
+    /// A text of many lines, of long ones, or of both, which shows what takes far too long.
+    fn large(&mut self, sources: &Sources) -> String {
+        let mut large = String::new();
+        for _ in 0..1 + self.below(3) {
+            let piece = match self.below(3) {
+                0 => "\n".to_owned(),
+                1 => self.of(&["a", "é", "foo ", "a.", "日本"]).to_string(),
+                _ => self.mixture(sources),
+            };
+            let size = [2_000, 30_000, 100_000][self.below(3)];
+            large.push_str(&piece.repeat(size / piece.len().max(1)));
+        }
+        large
     }
 
     /// The name of a file in any language.
@@ -159,8 +211,75 @@ fn number(value: usize) -> [u8; 4] {
     (value as u32).to_le_bytes()
 }
 
+/// Tells the processor time this thread took so far, so that a busy machine does not look like a slow request.
+struct Clock(Option<File>);
+
+impl Clock {
+    fn start() -> Self {
+        Self(File::open("/proc/thread-self/schedstat").ok())
+    }
+
+    fn now(&mut self) -> Duration {
+        // The system counts it when the thread stops running.
+        std::thread::yield_now();
+        self.used().unwrap_or_else(|| std::time::UNIX_EPOCH.elapsed().unwrap())
+    }
+
+    fn used(&mut self) -> Option<Duration> {
+        let (file, mut line) = (self.0.as_mut()?, [0; 60]);
+        file.rewind().ok()?;
+        let length = file.read(&mut line).ok()?;
+        str::from_utf8(&line[..length]).ok()?.split(' ').next()?.parse().ok().map(Duration::from_nanos)
+    }
+}
+
+/// The text with the other line break.
+fn turned(text: &str) -> String {
+    let plain = text.replace("\r\n", "\n");
+    if plain.len() < text.len() { plain } else { plain.replace('\n', "\r\n") }
+}
+
 fn text(value: &str) -> Vec<u8> {
     [&number(value.len())[..], value.as_bytes()].concat()
+}
+
+/// Where `old` stands in a text, never overlapping.
+fn places(text: &str, old: &str) -> Vec<usize> {
+    text.match_indices(old).map(|(at, _)| at).collect()
+}
+
+/// The text after `change places` or `rewrite` with these fields; nothing when they have to be refused.
+fn changed_places(text: &str, own: &str, fields: &[u8]) -> Option<String> {
+    let mut fields = Fields(fields);
+    let (old, new) = (fields.text().ok()?, fields.text().ok()?);
+    let mut starts = (0..fields.number().ok()?).map(|_| fields.number()).collect::<Result<Vec<_>, _>>().ok()?;
+    starts.sort_unstable();
+    let new = new.replace("\r\n", "\n").replace('\r', "\n").replace('\n', own);
+    let inside = |at: usize| text[..at].ends_with('\r') && text[at..].starts_with('\n');
+    let (mut out, mut last) = (String::new(), 0);
+    for at in starts {
+        let end = at + old.len();
+        if at < last || old.is_empty() || text.get(at..end) != Some(old) || inside(at) || inside(end) {
+            return None;
+        }
+        out = out + &text[last..at] + &new;
+        last = end;
+    }
+    (!old.is_empty() && !new.contains('\0')).then(|| out + &text[last..])
+}
+
+/// The text with every line indented by `blanks`, or with these for all others too, which changes it in many places.
+fn with_blanks(text: &str, blanks: &str, everywhere: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let rest = line.trim_start_matches([' ', '\t']);
+        out.push_str(blanks);
+        match everywhere {
+            true => out.push_str(&rest.split(' ').filter(|word| !word.is_empty()).collect::<Vec<_>>().join(blanks)),
+            false => out.push_str(rest),
+        }
+    }
+    out
 }
 
 /// The answer to a request.
@@ -169,43 +288,77 @@ struct Reply {
     fields: Vec<u8>,
 }
 
+/// A document that is edited.
+struct Edited {
+    /// The text that was opened.
+    first: String,
+    /// The text and the selections when all was last checked and well.
+    good: (String, Vec<Selection>),
+    /// About the most that undo may hold by now.
+    history: usize,
+}
+
 struct Round {
     session: Session,
     random: Random,
     name: String,
-    /// The text that was opened.
-    first: String,
-    /// The text and the selections when all was last checked and well, and the requests since then.
-    good: (String, Vec<Selection>),
+    edited: [Edited; 2],
+    /// Which of the two the next request is for.
+    own: usize,
+    /// The requests since all was last checked and well.
     since: Vec<String>,
     requests: usize,
-    /// About the most that undo may hold by now.
-    history: usize,
+    /// Those that have no answer yet.
+    waiting: Vec<usize>,
+    clock: Clock,
+    /// The operations that were done while the document was laid out.
+    laid_out: BTreeSet<u8>,
 }
 
 impl Round {
     fn new(seed: u64, sources: &Sources) -> Self {
         let mut random = Random::new(seed);
         let (name, first) = match random.below(8) {
+            _ if random.one_in(20) => (random.name(), random.large(sources)),
+            // Few, as they take long: a line that is laid out in several parts, between others.
+            _ if random.one_in(60) => {
+                let part =
+                    random.mixture(sources).replace(['\r', '\n'], "") + *random.of(&["x", " ", "日", "🇦", "e\u{301}"]);
+                let bytes = LONG + random.below(3 * LONG);
+                let line = part.repeat(bytes / part.len());
+                (random.name(), [random.mixture(sources), line, random.mixture(sources)].join("\n"))
+            }
             0 => random.of(&sources.cases).clone(),
             1 => random.of(&sources.layouts).clone(),
             2 | 3 => {
                 let (name, text) = random.of(&sources.files);
                 let name = if random.one_in(2) { name.clone() } else { random.name() };
-                (name, random.part(text, 12_000).to_owned())
+                (name, random.part(text, LARGE).to_owned())
             }
             _ => {
                 let count = random.below(12);
                 (random.name(), (0..count).map(|_| random.mixture(sources)).collect())
             }
         };
-        let good = (first.clone(), Vec::new());
-        let (session, since) = (Session::new(), Vec::new());
-        Self { session, random, name, first, good, since, requests: 0, history: 0 }
+        let texts = [first.clone(), turned(&first)];
+        let edited = texts.map(|first| Edited { good: (first.clone(), Vec::new()), first, history: 0 });
+        let (since, waiting) = (Vec::new(), Vec::new());
+        Self {
+            session: Session::new(),
+            random,
+            name,
+            edited,
+            own: 0,
+            since,
+            requests: 0,
+            waiting,
+            clock: Clock::start(),
+            laid_out: BTreeSet::new(),
+        }
     }
 
     fn document(&self) -> &Document {
-        &self.session.documents[&EDITED].doc
+        &self.session.documents[&EDITED[self.own]].doc
     }
 
     fn text(&self) -> String {
@@ -213,39 +366,89 @@ impl Round {
     }
 
     fn run(&mut self, sources: &Sources) -> Result<(), String> {
-        for document in [EDITED, OLDER] {
-            let fields = [text(&self.name), text(&self.first)].concat();
+        let [first, second] = [0, 1].map(|i| self.edited[i].first.clone());
+        for (document, content) in [(EDITED[0], &first), (EDITED[1], &second), (OLDER, &first), (FAILED, &first)] {
+            let fields = [text(&self.name), text(content)].concat();
             if self.ask(1, document, &fields)?.kind != 1 {
                 return Err("the text does not open".to_owned());
             }
         }
+        self.session.documents.get_mut(&FAILED).unwrap().fail();
         // What the document calls its text is without a byte order mark.
-        self.first = self.text();
-        let steps = if self.first.len() > 4000 { 8 } else { 25 };
+        for own in [1, 0] {
+            self.own = own;
+            self.edited[own].first = self.text();
+        }
+        let steps = if first.len() > 4000 { 8 } else { 25 };
         for i in 0..steps {
             // Formatted before anything else, as edits soon leave a text that is refused.
             let format = i == 0 && has_formatter(for_file(&self.name).name);
             let operation = if format { 22 } else { *self.random.of(ASKED) };
+            self.own = usize::from(!format && self.random.one_in(4));
+            if format && self.random.one_in(2) {
+                self.step(46, sources)?;
+            }
+            if first.len() > LARGE || self.random.one_in(4) {
+                self.ask_and_go_on(sources)?;
+            }
             self.step(operation, sources)?;
             // Colors are not read every time, so that edits also meet some that are out of date.
             let all = self.random.one_in(3);
             self.check(all)?;
         }
         self.check(true)?;
-        self.check_history()
+        for own in 0..2 {
+            self.own = own;
+            self.check_history()?;
+        }
+        Ok(())
+    }
+
+    /// Does part of the engine's work, which must not hold up the next request for long.
+    fn timed<T>(&mut self, work: impl FnOnce(&mut Session) -> T) -> Result<T, String> {
+        let before = self.clock.now();
+        let done = work(&mut self.session);
+        let took = self.clock.now().saturating_sub(before);
+        if took > SLOW { Err(format!("this held up others for {took:?}")) } else { Ok(done) }
+    }
+
+    /// Sends one request, and gives its number and what is said at once.
+    fn send(&mut self, operation: u8, document: usize, fields: &[u8]) -> Result<(usize, Vec<Frame>), String> {
+        self.requests += 1;
+        self.waiting.push(self.requests);
+        let shown = fields[..fields.len().min(2000)].escape_ascii();
+        self.since.push(format!("{operation} on {document}, {} bytes: b\"{shown}\"", fields.len()));
+        let frame = [&number(self.requests)[..], &[operation], &number(document), fields].concat();
+        Ok((self.requests, self.timed(|session| session.answer(&frame))??))
+    }
+
+    /// Requests that only read, one after another. The engine gets to little of what they leave to do before the next.
+    fn ask_and_go_on(&mut self, sources: &Sources) -> Result<(), String> {
+        for _ in 0..1 + self.random.below(4) {
+            let operation = *self.random.of(READING);
+            let fields = self.fields(operation, sources);
+            let (_, mut frames) = self.send(operation, EDITED[self.own], &fields)?;
+            for _ in 0..self.random.below(3) {
+                frames.extend(self.timed(Session::read_on)?.0);
+            }
+            self.take_in(frames, 0)?;
+        }
+        Ok(())
     }
 
     /// Sends one request and gives its answer, which may take some reading. An engine that failed is an error here.
     fn ask(&mut self, operation: u8, document: usize, fields: &[u8]) -> Result<Reply, String> {
-        self.requests += 1;
-        self.since.push(format!("{operation} on {document}: b\"{}\"", fields.escape_ascii()));
-        let frame = [&number(REQUEST)[..], &[operation], &number(document), fields].concat();
-        let mut frames = self.session.answer(&frame)?;
+        let (request, mut frames) = self.send(operation, document, fields)?;
         let mut reads = 0;
         loop {
-            let (more, busy) = self.session.read_on();
+            let (more, busy) = self.timed(Session::read_on)?;
             frames.extend(more);
-            if !busy {
+            // An answer to the next request may come before all is read, or a layout counted.
+            let answered = |&request: &usize| frames.iter().any(|frame| frame.request() == request);
+            if !busy && self.timed(Session::read_on)?.1 {
+                return Err("it goes on after it came to rest".to_owned());
+            }
+            if !busy || self.waiting.iter().all(answered) && self.random.one_in(4) {
                 break;
             }
             reads += 1;
@@ -253,6 +456,15 @@ impl Round {
                 return Err("reading does not end".to_owned());
             }
         }
+        let answer = self.take_in(frames, request)?;
+        if !self.waiting.is_empty() {
+            return Err(format!("no answer to {:?}", self.waiting));
+        }
+        answer.ok_or_else(|| "no answer".to_owned())
+    }
+
+    /// Checks that every reply answers a request that waits, and gives the one to `request`.
+    fn take_in(&mut self, frames: Vec<Frame>, wanted: usize) -> Result<Option<Reply>, String> {
         let mut answer = None;
         for frame in frames {
             let mut bytes = Vec::new();
@@ -264,25 +476,30 @@ impl Round {
                 return Err("the engine failed; the message above says where".to_owned());
             }
             // Rows may come again on their own.
-            if request == 0 && kind == 2 {
+            if request == 0 && matches!(kind, 2 | 17) {
                 continue;
             }
-            if request != REQUEST || answer.is_some() {
+            let Some(at) = self.waiting.iter().position(|&waits| waits == request) else {
                 return Err(format!("an answer too many, of kind {kind} to request {request}"));
+            };
+            self.waiting.remove(at);
+            if request == wanted {
+                answer = Some(Reply { kind, fields });
             }
-            answer = Some(Reply { kind, fields });
         }
-        answer.ok_or_else(|| "no answer".to_owned())
+        Ok(answer)
     }
 
     fn step(&mut self, mut operation: u8, sources: &Sources) -> Result<(), String> {
+        let own = EDITED[self.own];
         let mut fields = self.fields(operation, sources);
-        let mut ends_early = false;
+        let (mut ends_early, mut odd) = (false, false);
         if self.random.one_in(40) {
             // Also reaches operations that are not known here yet. A document that was closed has nothing to check.
             operation = *self.random.of(&OPERATIONS);
             operation = if operation == 2 { 30 } else { operation };
             fields = (0..self.random.below(20)).map(|_| self.random.below(5) as u8).collect();
+            odd = true;
         } else if !fields.is_empty() && self.random.one_in(40) {
             fields.truncate(self.random.below(fields.len()));
             ends_early = true;
@@ -291,24 +508,77 @@ impl Round {
         let typing = matches!(operation, 5 | 7 | 27);
         let apart = !typing || self.random.one_in(2);
         if typing && apart {
-            self.ask(13, EDITED, &[])?;
+            self.ask(13, own, &[])?;
         }
         let state = |round: &Self| (round.text(), round.document().selections().to_vec());
-        let (before, marks) = (state(self), self.document().marks().to_vec());
-        let reply = self.ask(operation, EDITED, &fields)?;
+        let (before, marks, view) = (state(self), self.document().marks().to_vec(), self.view());
+        let counted = self.session.documents[&own].is_counting();
+        let reply = self.ask(operation, own, &fields)?;
         let after = state(self);
-        self.history += if before.0 == after.0 { 0 } else { (before.0.len() + after.0.len()) * 64 };
+        self.edited[self.own].history += if before.0 == after.0 { 0 } else { (before.0.len() + after.0.len()) * 64 };
         if reply.kind == 0 && (after != before || self.document().marks() != marks) {
             return Err("a request that was refused changed something".to_owned());
+        }
+        // A layout that was still counted may have taken its place.
+        let counts = self.session.documents[&own].is_counting();
+        // The tab of `configure` is for typing: the cells of one in a layout are those the host asked for.
+        if (reply.kind == 0 || operation == 45) && !counted && !counts && self.view() != view {
+            return Err("a request that was refused, or only sets how to type, changed the rows".to_owned());
+        }
+        if view.is_some() && reply.kind != 0 {
+            self.laid_out.insert(operation);
         }
         if ends_early && reply.kind != 0 {
             return Err("a request that ends early was answered".to_owned());
         }
+        let names_failed = || Fields(&fields).number() == Ok(FAILED);
+        if matches!(operation, 34 | 35 | 43) && !ends_early && !odd && names_failed() {
+            let said = [&text(OTHER_BROKEN)[..], &[0]].concat();
+            if reply.kind != 0 || reply.fields != said {
+                return Err(format!("the other document failed, and the answer is {:?}", reply.fields.escape_ascii()));
+            }
+        }
         match operation {
+            46 if reply.kind != 0 && Self::has_too_many(&fields) => return Err("a list was too long".to_owned()),
+            39 if reply.kind != 0 => self.check_names(&before.0, &fields, &reply.fields)?,
+            45 if reply.kind != 0 => {
+                let same = before.0 == after.0 && before.1 == after.1;
+                let line_break = self.document().line_break();
+                let said = reply.fields[9];
+                if !same || reply.fields.len() != 12 || (said == 1 || said == 2) && said as usize != line_break.len() {
+                    return Err(format!("wrong settings: {:?}", reply.fields));
+                }
+            }
+            44 if reply.kind != 0 && !fields.is_empty() => {
+                self.check_tidy(&before.0, &after.0, fields[0])?;
+                let again = self.ask(44, own, &fields)?;
+                if again.kind == 0 || self.document().text().to_string() != after.0 {
+                    return Err("tidying again changes the text".to_owned());
+                }
+            }
+            43 if reply.kind != 0 => self.check_taken(&before.0, &after.0, &fields)?,
+            41 if !ends_early && fields.len() >= 12 => {
+                let wanted = changed_places(&before.0, self.document().line_break(), &fields);
+                if (reply.kind != 0) != wanted.is_some() || after.0 != wanted.unwrap_or(before.0.clone()) {
+                    return Err(format!("places were changed to {:?}", after.0));
+                }
+            }
+            42 if !ends_early && fields.len() > 20 => {
+                let given = Fields(&reply.fields).number()? == 0 && reply.kind == 4;
+                let given = given.then(|| String::from_utf8(reply.fields[8..].to_vec()).unwrap());
+                // Places count from behind a byte order mark.
+                let body = before.0.strip_prefix('\u{feff}').unwrap_or(&before.0);
+                let mark = &before.0[..before.0.len() - body.len()];
+                let crlf = body.matches("\r\n").count() * 2 > body.matches('\n').count();
+                let own = if crlf { "\r\n" } else { "\n" };
+                if given != changed_places(body, own, &fields).map(|text| mark.to_owned() + &text) {
+                    return Err(format!("the rewritten file is {given:?}"));
+                }
+            }
             22 if reply.kind != 0 => self.check_format(&before.0, &after.0)?,
             36 if reply.kind != 0 => {
                 let file = Fields(&fields).bytes()?;
-                let rescued = self.ask(21, EDITED, &[])?;
+                let rescued = self.ask(21, own, &[])?;
                 let mut held = Fields(&rescued.fields);
                 held.number()?;
                 if held.bytes()? != file || self.document().is_modified() {
@@ -319,7 +589,7 @@ impl Round {
         }
         if before.0 != after.0 && apart && !matches!(operation, 8 | 9) {
             for (operation, name, wanted) in [(8, "undo", &before), (9, "redo", &after)] {
-                self.ask(operation, EDITED, &[])?;
+                self.ask(operation, own, &[])?;
                 if state(self) != *wanted {
                     return Err(format!("{name} gives {:?} and not {wanted:?}", state(self)));
                 }
@@ -330,12 +600,24 @@ impl Round {
 
     /// What a request of this kind takes, with places and numbers a little past the end now and then.
     fn fields(&mut self, operation: u8, sources: &Sources) -> Vec<u8> {
+        if matches!(operation, 46 | 47) {
+            return self.laid_out_fields(operation);
+        }
         let current = self.text();
         let past = current.len() + 3;
+        // One to compare with or to take lines from.
+        let other = match self.random.below(20) {
+            0 => self.random.below(6),
+            1 => FAILED,
+            2..8 => EDITED[1 - self.own],
+            _ => OLDER,
+        };
+        let other_lines = self.session.documents.get(&other).map_or(0, |open| open.doc.text().line_count());
+        let shown = if self.random.one_in(4) { self.document().text().line_count() + 3 } else { 60 };
         let random = &mut self.random;
         let mut out = Vec::new();
         match operation {
-            3 | 24 => (0..2).for_each(|_| out.extend(number(random.below(60)))),
+            3 | 24 => (0..2).for_each(|_| out.extend(number(random.below(shown)))),
             4 => {
                 let count = 1 + random.below(4);
                 out.extend(number(count));
@@ -384,6 +666,9 @@ impl Round {
                 if random.one_in(5) {
                     new = new.replace("\r\n", "\n");
                 }
+                if random.one_in(5) {
+                    new = with_blanks(&new, random.of::<&str>(&["", " ", "    ", "\t"]), random.one_in(3));
+                }
                 out = text(&new);
             }
             27 => out = text(random.of::<&str>(KEYS)),
@@ -399,13 +684,116 @@ impl Round {
                 (0..2).for_each(|_| out.extend([number(random.below(50)), number(random.below(20))].concat()));
             }
             34 | 35 => {
-                out.extend(number(OLDER));
+                out.extend(number(other));
                 (0..if operation == 35 { 4 } else { 0 }).for_each(|_| out.extend(number(random.below(12))));
                 out.push(random.below(2) as u8);
             }
+            37 => out.push(random.below(2) as u8),
+            39 => out.extend(number(random.below(past))),
+            40 => out = text(random.of::<&str>(&["name", "$name", "é", "", "a\nb"])),
+            43 => {
+                out.extend(number(other));
+                for count in [other_lines, current.split_inclusive('\n').count()] {
+                    let first = random.below(count + 2);
+                    out.extend([number(first), number(random.below(count + 3 - first))].concat());
+                }
+            }
+            41 | 42 => {
+                let old = random.part(&current, 6);
+                // Places that hold the text, most of the time all of them.
+                let mut starts: Vec<_> = if old.is_empty() { Vec::new() } else { places(&current, old) };
+                starts.retain(|_| !random.one_in(8));
+                if random.one_in(6) {
+                    starts.push(random.below(past));
+                }
+                let new: &str = random.of::<&str>(&["", "x", "é\n", "\r", "longer than it was", "\0"]);
+                out = [&text(old)[..], &text(new), &number(starts.len())].concat();
+                starts.iter().for_each(|&at| out.extend(number(at)));
+                if operation == 42 {
+                    out.extend(text(&current));
+                }
+            }
+            44 => out.push(random.below(4) as u8),
+            45 => {
+                let count = random.below(3);
+                out.extend(number(count));
+                for _ in 0..count {
+                    let mut content = String::new();
+                    (0..random.below(12)).for_each(|_| content.push_str(random.of::<&str>(&SETTINGS)));
+                    out.extend([text(random.of::<&str>(&["a.js", "b/a.js", ""])), text(&content)].concat());
+                }
+            }
+            38 => (0..2).for_each(|_| out.extend(number(random.below(40)))),
             _ => {}
         }
         out
+    }
+
+    /// Tidying takes away blanks at line ends and line breaks at the end of the text, and leaves the rest.
+    fn check_tidy(&self, before: &str, after: &str, options: u8) -> Result<(), String> {
+        let bare = |text: &str| -> String {
+            let lines = text.trim_end_matches([' ', '\t', '\r', '\n']).split('\n');
+            lines.map(|line| line.trim_end_matches('\r').trim_end_matches([' ', '\t'])).collect::<Vec<_>>().join("\n")
+        };
+        if bare(before) != bare(after) {
+            return Err("tidying changed more than blanks".to_owned());
+        }
+        if options & 1 == 0 && !before.starts_with(after.trim_end_matches(['\r', '\n'])) {
+            return Err("tidying took blanks that nobody asked about".to_owned());
+        }
+        if options & 2 == 0 && before.matches('\n').count() != after.matches('\n').count() {
+            return Err("tidying took line breaks that nobody asked about".to_owned());
+        }
+        if options & 2 != 0 && !(after.is_empty() || after.ends_with(['\r', '\n'])) {
+            return Err("tidying left no line break at the end".to_owned());
+        }
+        Ok(())
+    }
+
+    /// The names given start with what is before the position, stand somewhere in the text, and come once each.
+    fn check_names(&self, text: &str, asked: &[u8], names: &[u8]) -> Result<(), String> {
+        let (at, mut names) = (Fields(asked).number()?, Fields(names));
+        let (start, end) = (names.number()?, names.number()?);
+        let part = text.get(start..end).ok_or("a wrong part of a name")?;
+        let mut given = Vec::new();
+        for _ in 0..names.number()? {
+            given.push(names.text()?);
+            if names.byte()? > 13 {
+                return Err("a name of a wrong kind".to_owned());
+            }
+        }
+        let fits = |name: &&str| name.starts_with(part) && !name.is_empty() && text.contains(*name);
+        let once = (1..given.len()).all(|i| !given[..i].contains(&given[i]));
+        if end != self.document().text().clamp(at) || given.len() > 50 || !given.iter().all(fits) || !once {
+            return Err(format!("wrong names for {part:?} at {start}: {given:?}"));
+        }
+        Ok(())
+    }
+
+    /// The lines taken stand where they should, between the others.
+    fn check_taken(&self, before: &str, after: &str, fields: &[u8]) -> Result<(), String> {
+        let mut fields = Fields(fields);
+        let mut numbers = [0; 5];
+        for number in &mut numbers {
+            *number = fields.number()?;
+        }
+        let [other, first, count, at, gone] = numbers;
+        let lines = |text| -> Vec<&str> { str::split_inclusive(text, '\n').collect() };
+        let other = self.session.documents[&other].doc.text().to_string();
+        let (old, other) = (lines(before), lines(&other));
+        let part = |lines: &[&str], from: usize, to: usize| lines[from.min(lines.len())..to.min(lines.len())].concat();
+        let (head, tail) = (part(&old, 0, at), part(&old, at + gone, usize::MAX));
+        let middle = after.strip_prefix(&head).and_then(|rest| rest.strip_suffix(&tail));
+        // Line breaks are the document's own, and one may be needed on either side.
+        let plain = |text: &str| text.replace('\r', "");
+        let wanted = part(&other, first, first + count);
+        let middle = middle.map(plain);
+        let start = if head.is_empty() || head.ends_with('\n') || wanted.is_empty() { "" } else { "\n" };
+        let end = if tail.is_empty() || wanted.is_empty() || wanted.ends_with('\n') { "" } else { "\n" };
+        if middle != Some(plain(&format!("{start}{wanted}{end}"))) {
+            return Err(format!("the lines taken are {middle:?} and not {wanted:?}"));
+        }
+        Ok(())
     }
 
     /// Formatting changes blanks only, and nothing when it is done again.
@@ -414,7 +802,7 @@ impl Round {
         if solid(before) != solid(after) {
             return Err(format!("formatting changed more than blanks: {after:?}"));
         }
-        self.ask(22, EDITED, &[])?;
+        self.ask(22, EDITED[self.own], &[])?;
         if self.text() != after {
             return Err(format!("formatting {after:?} again gives {:?}", self.text()));
         }
@@ -423,7 +811,21 @@ impl Round {
 
     /// What must hold at any time; with `colors` also that those kept up to date are those of the text read anew.
     fn check(&mut self, colors: bool) -> Result<(), String> {
-        let open = self.session.documents.get_mut(&EDITED).unwrap();
+        let current = self.own;
+        for own in 0..2 {
+            self.own = own;
+            self.check_laid_out(colors)?;
+            self.check_document(colors)?;
+        }
+        self.own = current;
+        if colors {
+            self.since.clear();
+        }
+        Ok(())
+    }
+
+    fn check_document(&mut self, colors: bool) -> Result<(), String> {
+        let open = self.session.documents.get_mut(&EDITED[self.own]).unwrap();
         let (doc, content) = (&open.doc, open.doc.text());
         let whole = content.to_string();
         if whole.len() != content.len() || whole.matches('\n').count() + 1 != content.line_count() {
@@ -466,8 +868,7 @@ impl Round {
                 last = end;
             }
         }
-        self.good = (whole, doc.selections().to_vec());
-        self.since.clear();
+        self.edited[self.own].good = (whole, doc.selections().to_vec());
         Ok(())
     }
 
@@ -475,16 +876,16 @@ impl Round {
     fn check_history(&mut self) -> Result<(), String> {
         // A new change takes away what could be redone.
         let last = self.text() + ".";
-        self.ask(23, EDITED, &text(&last))?;
-        let (last, first) = (self.text(), self.first.clone());
+        self.ask(23, EDITED[self.own], &text(&last))?;
+        let (last, first) = (self.text(), self.edited[self.own].first.clone());
         // What undo holds is limited, and then the first steps are gone.
-        if self.history + last.len() * 128 > HISTORY_BYTES {
+        if self.edited[self.own].history + last.len() * 128 > HISTORY_BYTES {
             return Ok(());
         }
         let requests = self.requests;
         for (operation, name, wanted) in [(8, "undoing", &first), (9, "redoing", &last)] {
             for _ in 0..requests {
-                self.ask(operation, EDITED, &[])?;
+                self.ask(operation, EDITED[self.own], &[])?;
             }
             if self.text() != *wanted {
                 return Err(format!("{name} everything gives {:?} and not {wanted:?}", self.text()));
@@ -495,14 +896,14 @@ impl Round {
     }
 
     fn report(&self, seed: u64, failure: &str) -> String {
-        format!(
-            "{failure}\n\nINCANT_FUZZ_SEED={seed} repeats this.\nfile: {}\ntext before: {:?}\nselections before: {:?}\n\
-             requests since then, the last one failed:\n  {}\n",
-            self.name,
-            self.good.0,
-            self.good.1,
-            self.since.join("\n  ")
-        )
+        let mut report = format!("{failure}\n\nINCANT_FUZZ_SEED={seed} repeats this.\nfile: {}\n", self.name);
+        for (document, edited) in EDITED.iter().zip(&self.edited) {
+            let (text, selections) = &edited.good;
+            let start = &text[..text.floor_char_boundary(4000)];
+            report += &format!("text {document} before, of {} bytes: {start:?}\n", text.len());
+            report += &format!("selections {document} before: {selections:?}\n");
+        }
+        report + "requests since then, the last one failed:\n  " + &self.since.join("\n  ") + "\n"
     }
 }
 
@@ -515,7 +916,7 @@ fn random_requests_leave_every_document_in_order() {
     let (first, time) = (setting("INCANT_FUZZ_SEED").unwrap_or(SEED), setting("INCANT_FUZZ_SECONDS"));
     println!("INCANT_FUZZ_SEED={first}");
     let (sources, started) = (Sources::read(), Instant::now());
-    let (mut rounds, mut requests) = (0, 0);
+    let (mut rounds, mut requests, mut laid_out) = (0, 0, BTreeSet::new());
     while time.map_or(rounds < ROUNDS, |seconds| started.elapsed() < Duration::from_secs(seconds)) {
         let seed = first.wrapping_add(rounds);
         let mut round = Round::new(seed, &sources);
@@ -526,6 +927,13 @@ fn random_requests_leave_every_document_in_order() {
         }
         rounds += 1;
         requests += round.requests;
+        laid_out.append(&mut round.laid_out);
+    }
+    if time.is_none() {
+        // Blocks are those of Markdown, of which there is little here, and have nothing to do with rows.
+        laid_out.insert(24);
+        let missing: Vec<_> = ASKED.iter().filter(|&operation| !laid_out.contains(operation)).collect();
+        assert!(missing.is_empty(), "never done while a document is laid out: {missing:?}");
     }
     println!("{rounds} rounds, {requests} requests, {:.1} s", started.elapsed().as_secs_f64());
 }

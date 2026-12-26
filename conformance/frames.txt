@@ -1,0 +1,536 @@
+Frames of a host that lays out a document and of the engine that answers, in order, as described in docs/protocol.md. Each
+line holds the bytes of one field in hexadecimal and what they mean, from column 49 on. A host's tests read and write
+these, and the engine's own test sends the requests and expects each reply to the byte. The document is
+
+    /* one two three four */
+        x = "日本語 text";
+    // hidden
+    end 👍🏽
+
+with a tab before `x`. In 12 cells it has these rows, as the third line is hidden; `·` stands for the indent of a row
+that goes on, and the blank a row ends with is not shown.
+
+    0  /* one two
+    1  three four
+    2  */
+    3      x = "日
+    4  ····本語
+    5  ····text";
+    6  end 👍🏽
+
+=== request: open a file
+5b 00 00 00                                     bytes that follow
+01 00 00 00                                     number of the request
+01                                              operation: open
+01 00 00 00                                     document
+04 00 00 00                                     file name, its length in bytes
+61 2e 72 73                                     `a.rs`
+46 00 00 00                                     content, its length in bytes
+2f 2a 20 6f 6e 65 20 74 77 6f 20 74 68 72 65 65 `/* one two three`
+20 66 6f 75 72 20 2a 2f 0a 09 78 20 3d 20 22    ` four */\n\tx = "`
+e6 97 a5 e6 9c ac e8 aa 9e 20 74 65 78 74 22 3b `日本語 text";`
+0a 2f 2f 20 68 69 64 64 65 6e 0a 65 6e 64 20    `\n// hidden\nend `
+f0 9f 91 8d f0 9f 8f bd                         `👍🏽`
+
+=== reply: opened
+0e 00 00 00                                     bytes that follow
+01 00 00 00                                     number of the request
+01                                              kind: opened
+04 00 00 00                                     language, its length in bytes
+52 75 73 74                                     `Rust`
+00                                              line break: LF
+
+=== request: mark the word `text`
+1d 00 00 00                                     bytes that follow
+02 00 00 00                                     number of the request
+1f                                              operation: mark
+01 00 00 00                                     document
+01 00 00 00                                     layer
+01 00 00 00                                     marks
+29 00 00 00                                     start
+2d 00 00 00                                     end
+09 00 00 00                                     id
+
+=== reply: rows, as nothing is laid out; it holds none, as `view` asked for none
+2e 00 00 00                                     bytes that follow
+02 00 00 00                                     number of the request
+02                                              kind: rows
+01 00 00 00                                     document
+04 00 00 00                                     line count
+00                                              modified: no
+01 00 00 00                                     selections
+00 00 00 00                                     anchor
+00 00 00 00                                     head
+00 00 00 00                                     caret, its line
+00 00 00 00                                     caret, its column in bytes
+00 00 00 00                                     first line
+00 00 00 00                                     rows
+00 00 00 00                                     marks
+
+=== request: lay out in 12 cells
+39 00 00 00                                     bytes that follow
+03 00 00 00                                     number of the request
+2e                                              operation: lay out
+01 00 00 00                                     document
+05 00 00 00                                     layout number
+0c 00 00 00                                     width in cells
+04 00 00 00                                     cells of a tab
+00 00 00 00                                     position
+00 00 00 00                                     rows above it
+05 00 00 00                                     row count
+01 00 00 00                                     hidden ranges
+02 00 00 00                                     first hidden line
+02 00 00 00                                     last hidden line
+02 00 00 00                                     lines
+00 00 00 00                                     line
+01 00 00 00                                     line
+
+=== reply: laid out rows; the mark is in none of them
+42 01 00 00                                     bytes that follow
+03 00 00 00                                     number of the request
+11                                              kind: laid out rows
+01 00 00 00                                     document
+04 00 00 00                                     line count
+00                                              modified: no
+01 00 00 00                                     selections
+00 00 00 00                                     anchor
+00 00 00 00                                     head
+00 00 00 00                                     caret, its position
+00 00 00 00                                     caret, its line
+00 00 00 00                                     caret, its column in bytes
+05 00 00 00                                     layout number
+07 00 00 00                                     row count
+00 00 00 00                                     caret, its row
+02 00 00 00                                     list of rows
+03 00 00 00                                     first row below line 0
+06 00 00 00                                     first row below line 1, whose next line is hidden
+00 00 00 00                                     first row
+05 00 00 00                                     rows
+00 00 00 00                                     row 0: its line
+00 00 00 00                                     position
+00 00 00 00                                     indent in cells
+0b 00 00 00                                     text, its length in bytes
+2f 2a 20 6f 6e 65 20 74 77 6f 20                `/* one two `
+03                                              colors are known + goes on in the next row
+01 00 00 00                                     tokens
+00 00 00 00                                     start
+0b 00 00 00                                     end
+00                                              kind: comment
+00 00 00 00                                     characters: each is one byte and one cell
+00 00 00 00                                     row 1: its line
+0b 00 00 00                                     position
+00 00 00 00                                     indent in cells
+0b 00 00 00                                     text, its length in bytes
+74 68 72 65 65 20 66 6f 75 72 20                `three four `
+07                                              colors are known + goes on in the next row + goes on from the one before
+01 00 00 00                                     tokens
+00 00 00 00                                     start
+0b 00 00 00                                     end
+00                                              kind: comment
+00 00 00 00                                     characters: each is one byte and one cell
+00 00 00 00                                     row 2: its line
+16 00 00 00                                     position
+00 00 00 00                                     indent in cells
+02 00 00 00                                     text, its length in bytes
+2a 2f                                           `*/`
+05                                              colors are known + goes on from the one before
+01 00 00 00                                     tokens
+00 00 00 00                                     start
+02 00 00 00                                     end
+00                                              kind: comment
+00 00 00 00                                     characters: each is one byte and one cell
+01 00 00 00                                     row 3: its line
+19 00 00 00                                     position
+00 00 00 00                                     indent in cells
+09 00 00 00                                     text, its length in bytes
+09 78 20 3d 20 22 e6 97 a5                      `\tx = "日`
+03                                              colors are known + goes on in the next row
+03 00 00 00                                     tokens
+01 00 00 00                                     start
+02 00 00 00                                     end
+08                                              kind: name
+03 00 00 00                                     start
+04 00 00 00                                     end
+0c                                              kind: operator
+05 00 00 00                                     start
+09 00 00 00                                     end
+01                                              kind: string
+07 00 00 00                                     characters
+01                                              bytes of `\t`
+04                                              cells
+01                                              bytes of `x`
+01                                              cells
+01                                              bytes of ` `
+01                                              cells
+01                                              bytes of `=`
+01                                              cells
+01                                              bytes of ` `
+01                                              cells
+01                                              bytes of `"`
+01                                              cells
+03                                              bytes of `日`
+02                                              cells
+01 00 00 00                                     row 4: its line
+22 00 00 00                                     position
+04 00 00 00                                     indent in cells
+07 00 00 00                                     text, its length in bytes
+e6 9c ac e8 aa 9e 20                            `本語 `
+07                                              colors are known + goes on in the next row + goes on from the one before
+01 00 00 00                                     tokens
+00 00 00 00                                     start
+07 00 00 00                                     end
+01                                              kind: string
+03 00 00 00                                     characters
+03                                              bytes of `本`
+02                                              cells
+03                                              bytes of `語`
+02                                              cells
+01                                              bytes of ` `
+01                                              cells
+00 00 00 00                                     marks
+
+=== request: look at the row of the letter `t` of `text`, with one row above it
+16 00 00 00                                     bytes that follow
+04 00 00 00                                     number of the request
+2f                                              operation: look
+01 00 00 00                                     document
+01                                              from: the row of a position
+29 00 00 00                                     position
+01 00 00 00                                     rows above it
+0a 00 00 00                                     row count
+
+=== reply: laid out rows, as many as there are
+fc 00 00 00                                     bytes that follow
+04 00 00 00                                     number of the request
+11                                              kind: laid out rows
+01 00 00 00                                     document
+04 00 00 00                                     line count
+00                                              modified: no
+01 00 00 00                                     selections
+00 00 00 00                                     anchor
+00 00 00 00                                     head
+00 00 00 00                                     caret, its position
+00 00 00 00                                     caret, its line
+00 00 00 00                                     caret, its column in bytes
+05 00 00 00                                     layout number
+07 00 00 00                                     row count
+00 00 00 00                                     caret, its row
+02 00 00 00                                     list of rows
+03 00 00 00                                     first row below line 0
+06 00 00 00                                     first row below line 1, whose next line is hidden
+04 00 00 00                                     first row
+03 00 00 00                                     rows
+01 00 00 00                                     row 4: its line
+22 00 00 00                                     position
+04 00 00 00                                     indent in cells
+07 00 00 00                                     text, its length in bytes
+e6 9c ac e8 aa 9e 20                            `本語 `
+07                                              colors are known + goes on in the next row + goes on from the one before
+01 00 00 00                                     tokens
+00 00 00 00                                     start
+07 00 00 00                                     end
+01                                              kind: string
+03 00 00 00                                     characters
+03                                              bytes of `本`
+02                                              cells
+03                                              bytes of `語`
+02                                              cells
+01                                              bytes of ` `
+01                                              cells
+01 00 00 00                                     row 5: its line
+29 00 00 00                                     position
+04 00 00 00                                     indent in cells
+06 00 00 00                                     text, its length in bytes
+74 65 78 74 22 3b                               `text";`
+05                                              colors are known + goes on from the one before
+02 00 00 00                                     tokens
+00 00 00 00                                     start
+05 00 00 00                                     end
+01                                              kind: string
+05 00 00 00                                     start
+06 00 00 00                                     end
+0d                                              kind: punctuation
+00 00 00 00                                     characters: each is one byte and one cell
+03 00 00 00                                     row 6: its line
+3a 00 00 00                                     position
+00 00 00 00                                     indent in cells
+0c 00 00 00                                     text, its length in bytes
+65 6e 64 20 f0 9f 91 8d f0 9f 8f bd             `end 👍🏽`
+01                                              colors are known
+02 00 00 00                                     tokens
+00 00 00 00                                     start
+03 00 00 00                                     end
+08                                              kind: name
+04 00 00 00                                     start
+0c 00 00 00                                     end
+08                                              kind: name
+05 00 00 00                                     characters
+01                                              bytes of `e`
+01                                              cells
+01                                              bytes of `n`
+01                                              cells
+01                                              bytes of `d`
+01                                              cells
+01                                              bytes of ` `
+01                                              cells
+08                                              bytes of `👍🏽`
+02                                              cells
+01 00 00 00                                     marks
+01 00 00 00                                     layer
+29 00 00 00                                     start
+2d 00 00 00                                     end
+09 00 00 00                                     id
+00                                              its text changed: no
+
+=== request: put the caret behind the name `x`
+15 00 00 00                                     bytes that follow
+05 00 00 00                                     number of the request
+04                                              operation: select
+01 00 00 00                                     document
+01 00 00 00                                     selections
+1b 00 00 00                                     anchor
+1b 00 00 00                                     head
+
+=== reply: laid out rows; the caret is above them
+fc 00 00 00                                     bytes that follow
+05 00 00 00                                     number of the request
+11                                              kind: laid out rows
+01 00 00 00                                     document
+04 00 00 00                                     line count
+00                                              modified: no
+01 00 00 00                                     selections
+1b 00 00 00                                     anchor
+1b 00 00 00                                     head
+1b 00 00 00                                     caret, its position
+01 00 00 00                                     caret, its line
+02 00 00 00                                     caret, its column in bytes
+05 00 00 00                                     layout number
+07 00 00 00                                     row count
+03 00 00 00                                     caret, its row
+02 00 00 00                                     list of rows
+03 00 00 00                                     first row below line 0
+06 00 00 00                                     first row below line 1, whose next line is hidden
+04 00 00 00                                     first row
+03 00 00 00                                     rows
+01 00 00 00                                     row 4: its line
+22 00 00 00                                     position
+04 00 00 00                                     indent in cells
+07 00 00 00                                     text, its length in bytes
+e6 9c ac e8 aa 9e 20                            `本語 `
+07                                              colors are known + goes on in the next row + goes on from the one before
+01 00 00 00                                     tokens
+00 00 00 00                                     start
+07 00 00 00                                     end
+01                                              kind: string
+03 00 00 00                                     characters
+03                                              bytes of `本`
+02                                              cells
+03                                              bytes of `語`
+02                                              cells
+01                                              bytes of ` `
+01                                              cells
+01 00 00 00                                     row 5: its line
+29 00 00 00                                     position
+04 00 00 00                                     indent in cells
+06 00 00 00                                     text, its length in bytes
+74 65 78 74 22 3b                               `text";`
+05                                              colors are known + goes on from the one before
+02 00 00 00                                     tokens
+00 00 00 00                                     start
+05 00 00 00                                     end
+01                                              kind: string
+05 00 00 00                                     start
+06 00 00 00                                     end
+0d                                              kind: punctuation
+00 00 00 00                                     characters: each is one byte and one cell
+03 00 00 00                                     row 6: its line
+3a 00 00 00                                     position
+00 00 00 00                                     indent in cells
+0c 00 00 00                                     text, its length in bytes
+65 6e 64 20 f0 9f 91 8d f0 9f 8f bd             `end 👍🏽`
+01                                              colors are known
+02 00 00 00                                     tokens
+00 00 00 00                                     start
+03 00 00 00                                     end
+08                                              kind: name
+04 00 00 00                                     start
+0c 00 00 00                                     end
+08                                              kind: name
+05 00 00 00                                     characters
+01                                              bytes of `e`
+01                                              cells
+01                                              bytes of `n`
+01                                              cells
+01                                              bytes of `d`
+01                                              cells
+01                                              bytes of ` `
+01                                              cells
+08                                              bytes of `👍🏽`
+02                                              cells
+01 00 00 00                                     marks
+01 00 00 00                                     layer
+29 00 00 00                                     start
+2d 00 00 00                                     end
+09 00 00 00                                     id
+00                                              its text changed: no
+
+=== request: insert text
+0f 00 00 00                                     bytes that follow
+06 00 00 00                                     number of the request
+05                                              operation: insert
+01 00 00 00                                     document
+02 00 00 00                                     text, its length in bytes
+79 7a                                           `yz`
+
+=== reply: laid out rows; a word went to the next row
+04 01 00 00                                     bytes that follow
+06 00 00 00                                     number of the request
+11                                              kind: laid out rows
+01 00 00 00                                     document
+04 00 00 00                                     line count
+01                                              modified: yes
+01 00 00 00                                     selections
+1d 00 00 00                                     anchor
+1d 00 00 00                                     head
+1d 00 00 00                                     caret, its position
+01 00 00 00                                     caret, its line
+04 00 00 00                                     caret, its column in bytes
+05 00 00 00                                     layout number
+07 00 00 00                                     row count
+03 00 00 00                                     caret, its row
+02 00 00 00                                     list of rows
+03 00 00 00                                     first row below line 0
+06 00 00 00                                     first row below line 1, whose next line is hidden
+04 00 00 00                                     first row
+03 00 00 00                                     rows
+01 00 00 00                                     row 4: its line
+20 00 00 00                                     position
+04 00 00 00                                     indent in cells
+0b 00 00 00                                     text, its length in bytes
+22 e6 97 a5 e6 9c ac e8 aa 9e 20                `"日本語 `
+07                                              colors are known + goes on in the next row + goes on from the one before
+01 00 00 00                                     tokens
+00 00 00 00                                     start
+0b 00 00 00                                     end
+01                                              kind: string
+05 00 00 00                                     characters
+01                                              bytes of `"`
+01                                              cells
+03                                              bytes of `日`
+02                                              cells
+03                                              bytes of `本`
+02                                              cells
+03                                              bytes of `語`
+02                                              cells
+01                                              bytes of ` `
+01                                              cells
+01 00 00 00                                     row 5: its line
+2b 00 00 00                                     position
+04 00 00 00                                     indent in cells
+06 00 00 00                                     text, its length in bytes
+74 65 78 74 22 3b                               `text";`
+05                                              colors are known + goes on from the one before
+02 00 00 00                                     tokens
+00 00 00 00                                     start
+05 00 00 00                                     end
+01                                              kind: string
+05 00 00 00                                     start
+06 00 00 00                                     end
+0d                                              kind: punctuation
+00 00 00 00                                     characters: each is one byte and one cell
+03 00 00 00                                     row 6: its line
+3c 00 00 00                                     position
+00 00 00 00                                     indent in cells
+0c 00 00 00                                     text, its length in bytes
+65 6e 64 20 f0 9f 91 8d f0 9f 8f bd             `end 👍🏽`
+01                                              colors are known
+02 00 00 00                                     tokens
+00 00 00 00                                     start
+03 00 00 00                                     end
+08                                              kind: name
+04 00 00 00                                     start
+0c 00 00 00                                     end
+08                                              kind: name
+05 00 00 00                                     characters
+01                                              bytes of `e`
+01                                              cells
+01                                              bytes of `n`
+01                                              cells
+01                                              bytes of `d`
+01                                              cells
+01                                              bytes of ` `
+01                                              cells
+08                                              bytes of `👍🏽`
+02                                              cells
+01 00 00 00                                     marks
+01 00 00 00                                     layer
+2b 00 00 00                                     start
+2f 00 00 00                                     end
+09 00 00 00                                     id
+00                                              its text changed: no
+
+=== request: look that ends before its last field
+0e 00 00 00                                     bytes that follow
+07 00 00 00                                     number of the request
+2f                                              operation: look
+01 00 00 00                                     document
+00                                              from: a row
+00 00 00 00                                     row
+
+=== reply: error
+20 00 00 00                                     bytes that follow
+07 00 00 00                                     number of the request
+00                                              kind: error
+16 00 00 00                                     message, its length in bytes
+74 68 65 20 72 65 71 75 65 73 74 20 65 6e 64 73 `the request ends`
+20 65 61 72 6c 79                               ` early`
+00                                              reason: refused
+
+=== request: end the layout
+29 00 00 00                                     bytes that follow
+08 00 00 00                                     number of the request
+2e                                              operation: lay out
+01 00 00 00                                     document
+06 00 00 00                                     layout number
+00 00 00 00                                     width in cells: none
+04 00 00 00                                     cells of a tab
+00 00 00 00                                     position
+00 00 00 00                                     rows above it
+00 00 00 00                                     row count
+00 00 00 00                                     hidden ranges
+00 00 00 00                                     lines
+
+=== reply: rows again
+2e 00 00 00                                     bytes that follow
+08 00 00 00                                     number of the request
+02                                              kind: rows
+01 00 00 00                                     document
+04 00 00 00                                     line count
+01                                              modified: yes
+01 00 00 00                                     selections
+1d 00 00 00                                     anchor
+1d 00 00 00                                     head
+01 00 00 00                                     caret, its line
+04 00 00 00                                     caret, its column in bytes
+00 00 00 00                                     first line
+00 00 00 00                                     rows
+00 00 00 00                                     marks
+
+=== request: look when nothing is laid out
+16 00 00 00                                     bytes that follow
+09 00 00 00                                     number of the request
+2f                                              operation: look
+01 00 00 00                                     document
+00                                              from: a row
+00 00 00 00                                     row
+00 00 00 00                                     rows above it
+01 00 00 00                                     row count
+
+=== reply: error
+26 00 00 00                                     bytes that follow
+09 00 00 00                                     number of the request
+00                                              kind: error
+1c 00 00 00                                     message, its length in bytes
+74 68 65 20 64 6f 63 75 6d 65 6e 74 20 69 73 20 `the document is `
+6e 6f 74 20 6c 61 69 64 20 6f 75 74             `not laid out`
+00                                              reason: refused

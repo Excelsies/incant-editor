@@ -1,7 +1,8 @@
 //! Moving the cursors, picking words and lines, and what copying takes.
 
 use crate::cluster;
-use crate::document::{Around, Document, Selection, Unit, class};
+use crate::document::{Document, Selection, Stretch, Unit, run_after, run_before};
+use crate::wrap::Wrap;
 
 /// Moving by characters and words goes no further than this at once.
 const MAX_STEPS: usize = 1000;
@@ -29,7 +30,23 @@ pub enum Pick {
 #[derive(Default)]
 pub(crate) struct Goals {
     selections: Vec<Selection>,
-    columns: Vec<usize>,
+    pub(crate) columns: Vec<usize>,
+    // The layout the columns are cells of; characters of a line without one.
+    wrap: Option<Wrap>,
+}
+
+impl Goals {
+    /// None when there is not a column for each selection.
+    pub(crate) fn new(selections: &[Selection], columns: Vec<usize>, wrap: Option<Wrap>) -> Self {
+        if columns.len() != selections.len() {
+            return Self::default();
+        }
+        Self { selections: selections.to_vec(), columns, wrap }
+    }
+
+    pub(crate) fn are_for(&self, selections: &[Selection], wrap: Option<Wrap>) -> bool {
+        self.selections == selections && self.wrap == wrap
+    }
 }
 
 /// Characters in front of byte `at` of `line`.
@@ -52,8 +69,8 @@ fn byte_of(line: &str, column: usize) -> usize {
 impl Document {
     /// Moves every head by `count` units; the anchors follow unless `extend`.
     pub fn move_heads(&mut self, forward: bool, motion: Motion, count: usize, extend: bool) {
-        let (mut columns, mut around) = (Vec::new(), Around::default());
-        let known = self.goals.selections == self.selections();
+        let (mut columns, mut near) = (Vec::new(), Stretch::default());
+        let known = self.goals.are_for(self.selections(), None);
         let mut moved = Vec::with_capacity(self.selections().len());
         let steps = count.min(MAX_STEPS).min((MAX_ALL_STEPS / self.selections().len()).max(1));
         for (i, s) in self.selections().iter().enumerate() {
@@ -66,8 +83,8 @@ impl Document {
                         s.range().start
                     }
                 }
-                Motion::Character => self.steps(&mut around, s.head, forward, Unit::Character, steps),
-                Motion::Word => self.steps(&mut around, s.head, forward, Unit::Word, steps),
+                Motion::Character => self.steps(&mut near, s.head, forward, Unit::Character, steps),
+                Motion::Word => self.steps(&mut near, s.head, forward, Unit::Word, steps),
                 Motion::LineEdge => self.line_edge(s.head, forward),
                 Motion::Line => {
                     let line = self.text().line_of(s.head);
@@ -91,19 +108,25 @@ impl Document {
             moved.push(Selection { anchor: if extend { s.anchor } else { head }, head });
         }
         self.place(moved, self.primary());
-        self.goals = if columns.len() == self.selections().len() {
-            Goals { selections: self.selections().to_vec(), columns }
-        } else {
-            Goals::default()
-        };
+        self.goals = Goals::new(self.selections(), columns, None);
     }
 
-    fn line_edge(&self, at: usize, forward: bool) -> usize {
+    /// Leaves one cursor, before character `column` of `line`. What is past the end of the line or the text is its end.
+    pub fn go_to(&mut self, line: usize, column: usize) {
+        let at = self.text().line_start(line) + byte_of(&self.text().line(line), column);
+        self.place(vec![Selection::cursor(at)], 0);
+    }
+
+    pub(crate) fn line_edge(&self, at: usize, forward: bool) -> usize {
         let line = self.text().line_of(at);
         if forward {
             return self.text().line_end(line);
         }
-        let (start, text) = (self.text().line_start(line), self.text().line(line));
+        let (start, mut text) = (self.text().line_start(line), String::new());
+        self.text().lines_from(line).next_start(&mut text, 1024);
+        if text.trim_start().is_empty() {
+            text = self.text().line(line);
+        }
         let first = start + text.len() - text.trim_start().len();
         if at == first { start } else { first }
     }
@@ -127,9 +150,9 @@ impl Document {
         let picked = match what {
             Pick::Cursor => Selection::cursor(at),
             Pick::Word => {
-                let (start, text) = (self.text().line_start(line), self.text().line(line));
-                let word = word_at(&text, (at - start).min(text.len()));
-                Selection { anchor: start + word.0, head: start + word.1 }
+                let (anchor, head) =
+                    self.look_near(&mut Stretch::default(), at, |near, local| near.whole(local, word_at));
+                Selection { anchor, head }
             }
             Pick::Line => Selection { anchor: self.text().line_start(line), head: self.line_after(line) },
             Pick::Document => Selection { anchor: 0, head: self.text().len() },
@@ -160,9 +183,7 @@ impl Document {
 
 /// The word, the blanks or the marks around byte `at`; at a line's end, what stands before it.
 fn word_at(line: &str, at: usize) -> (usize, usize) {
-    let Some(c) = line[at..].chars().next().or_else(|| line[..at].chars().next_back()) else { return (0, 0) };
-    let kind = class(c);
-    let start = line[..at].char_indices().rev().take_while(|(_, c)| class(*c) == kind).last().map_or(at, |(i, _)| i);
-    let end = line[at..].find(|c| class(c) != kind).map_or(line.len(), |i| at + i);
-    (start, end)
+    let next = line[at..].chars().next().map_or(at, |c| at + c.len_utf8());
+    let (start, kind) = run_before(line, next);
+    (start, run_after(line, next, kind))
 }

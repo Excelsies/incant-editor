@@ -2,7 +2,9 @@ use incant_core::document::Document;
 use incant_core::navigation::{Outline, OutlineReader, Symbol, SymbolKind, name_at, uses};
 use incant_core::syntax::{Highlighter, for_file};
 use std::collections::HashMap;
-use std::time::Instant;
+
+#[path = "support/clock.rs"]
+mod clock;
 
 fn open(file: &str, source: &str) -> (Document, Highlighter) {
     let doc = Document::open(source.as_bytes()).unwrap();
@@ -174,18 +176,8 @@ fn time_grows_with_the_input_and_not_with_its_square() {
         ("a.php", "<?php foreach(["),
         ("a.sh", "export a "),
     ];
-    let time = |file: &str, source: &str| {
-        let (doc, highlighter) = open(file, source);
-        let read = || {
-            let start = Instant::now();
-            assert!(Outline::read(doc.text(), &highlighter).symbols().len() <= source.len());
-            start.elapsed().as_secs_f64()
-        };
-        (0..3).map(|_| read()).fold(f64::MAX, f64::min)
-    };
     for (file, piece) in pieces {
-        let once = time(file, &piece.repeat(8_000));
-        let four = time(file, &piece.repeat(32_000));
-        assert!(four < once * 9.0 + 0.02, "{file}: {piece:?} took {once} s, and {four} s for four times as much");
+        let read = |(doc, highlighter): &mut (Document, Highlighter)| drop(Outline::read(doc.text(), highlighter));
+        clock::grows(&format!("{file}: {piece:?}"), 16_000, |n| open(file, &piece.repeat(n)), read);
     }
 }

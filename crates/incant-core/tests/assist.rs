@@ -1,6 +1,8 @@
 use incant_core::brackets::{Partner, REACH, bracket_at};
+use incant_core::complete::complete;
 use incant_core::document::{Document, LineEdit, Selection, Unit};
 use incant_core::folds::folds;
+use incant_core::marks::Mark;
 use incant_core::regex::{Matcher, Pattern};
 use incant_core::replace::{ReplaceError, Search, find_pattern};
 use incant_core::search::{Finding, find};
@@ -8,24 +10,8 @@ use incant_core::syntax::{Highlighter, for_file};
 use incant_core::text::Text;
 use std::rc::Rc;
 
-/// The processor time this test took so far, so that a busy machine does not fail it.
-struct Clock(std::time::Duration);
-
-impl Clock {
-    fn start() -> Self {
-        Self(Self::now())
-    }
-
-    fn now() -> std::time::Duration {
-        let own = std::fs::read_to_string("/proc/thread-self/schedstat").ok();
-        let used = own.and_then(|line| line.split(' ').next()?.parse().ok());
-        used.map_or_else(|| std::time::UNIX_EPOCH.elapsed().unwrap(), std::time::Duration::from_nanos)
-    }
-
-    fn elapsed(&self) -> std::time::Duration {
-        Self::now() - self.0
-    }
-}
+#[path = "support/clock.rs"]
+mod clock;
 
 struct Random(u64);
 
@@ -419,7 +405,7 @@ fn folds_are_apart_or_inside_each_other() {
 
 #[test]
 fn many_replacements_come_out_as_in_a_plain_string() {
-    for (gap, count) in [(3, 30_000), (100, 9_000), (300, 6_000), (5_000, 300)] {
+    for (gap, count) in [(1, 600_000), (3, 30_000), (100, 9_000), (300, 6_000), (5_000, 300)] {
         let source = format!("word{}\n", "-".repeat(gap)).repeat(count);
         let mut doc = Document::open(source.as_bytes()).unwrap();
         let at = source.len() / 2 / (gap + 5) * (gap + 5);
@@ -560,9 +546,8 @@ fn finding_agrees_with_trying_every_place() {
 #[test]
 fn finding_what_repeats_itself_does_not_take_long() {
     let quick = |text: &str, pattern: &str, case: bool, whole: bool, count: usize| {
-        let (text, start) = (Text::new(text), Clock::start());
-        assert_eq!(find(&text, pattern, case, whole, usize::MAX).len(), count);
-        assert!(start.elapsed().as_millis() < 1500, "{:?}", start.elapsed());
+        let found = |text: &mut Text| assert_eq!(find(text, pattern, case, whole, usize::MAX).len(), count);
+        clock::within("find", 1500, || Text::new(text), found);
     };
     let lines = "equal\n".repeat(200_000);
     quick(&lines, &lines[..6 * 20_000], true, false, 10);
@@ -570,26 +555,54 @@ fn finding_what_repeats_itself_does_not_take_long() {
     let letters = "a".repeat(1_000_000);
     quick(&letters, &"A".repeat(5000), false, false, 200);
     quick(&letters, &"a".repeat(5000), true, true, 0);
+    // Each line is too short to hold it.
+    quick(&"\n".repeat(100_000), &"a".repeat(100_000), true, false, 0);
+    quick(&"\n".repeat(100_000), &"a".repeat(100_000), false, false, 0);
 }
 
 #[test]
 fn a_set_of_many_characters_does_not_take_long() {
     let set: String = (0..3200).filter_map(|i| char::from_u32(0x4E00 + i * 2)).collect();
-    let text = Text::new(&"丁".repeat(200_000));
-    let start = Clock::start();
     let search = Search { pattern: &format!("[{set}]{{10}}x"), match_case: true, whole_words: false, regex: true };
-    drop(find_pattern(&text, search, usize::MAX));
-    assert!(start.elapsed().as_millis() < 1500, "{:?}", start.elapsed());
+    let ready = || Text::new(&"丁".repeat(200_000));
+    clock::within("find", 1500, ready, |text| drop(find_pattern(text, search, usize::MAX)));
 }
 
 #[test]
 fn many_matches_on_short_lines_do_not_take_long() {
-    let mut doc = Document::open("a\n".repeat(3_000_000).as_bytes()).unwrap();
-    let start = Clock::start();
+    let ready = || Document::open("a\n".repeat(3_000_000).as_bytes()).unwrap();
     let search = Search { pattern: "a", match_case: true, whole_words: false, regex: false };
-    doc.replace_matches(search, "b", false, usize::MAX, 0).unwrap();
-    assert_eq!(doc.text().to_string(), "b\n".repeat(3_000_000));
-    assert!(start.elapsed().as_millis() < 2500, "{:?}", start.elapsed());
+    clock::within("replace", 2500, ready, |doc| {
+        doc.replace_matches(search, "b", false, usize::MAX, 0).unwrap();
+        assert_eq!(doc.text().to_string(), "b\n".repeat(3_000_000));
+    });
+}
+
+#[test]
+fn marks_follow_each_of_only_so_many_replacements() {
+    let search = Search { pattern: "a", match_case: true, whole_words: false, regex: false };
+    for (count, changed) in [(500_000, false), (500_001, true)] {
+        let mut doc = Document::open("ab ".repeat(count).as_bytes()).unwrap();
+        let start = (count as u32 / 2) * 3 + 1;
+        assert!(doc.set_marks(1, &[Mark { start, end: start + 1, id: 1, layer: 1, changed: false }]));
+        doc.replace_matches(search, "cd", false, usize::MAX, 0).unwrap();
+        assert_eq!(doc.text().to_string(), "cdb ".repeat(count));
+        assert_eq!(doc.marks()[0].changed, changed, "{count}");
+    }
+}
+
+#[test]
+fn completing_a_long_name_among_short_lines_does_not_take_long() {
+    // Each line is too short to hold the name, and being ready to look for one takes long.
+    let text = "ab\n".repeat(200_000) + &"a".repeat(1000);
+    let ready = || {
+        let text = Text::new(&text);
+        let mut colors = Highlighter::new(for_file("a.txt"), &text);
+        colors.advance(&text, usize::MAX);
+        (text, colors)
+    };
+    let names = |(text, colors): &mut (Text, Highlighter)| assert!(complete(text, colors, text.len()).names.is_empty());
+    clock::within("complete", 60, ready, names);
 }
 
 #[test]
@@ -674,5 +687,24 @@ fn a_search_in_small_steps_finds_the_same() {
             let there = text.to_string().match_indices(pattern).map(|(i, m)| i..i + m.len()).collect::<Vec<_>>();
             assert_eq!(whole, there, "{pattern:?}");
         }
+    }
+}
+
+#[test]
+fn a_name_that_starts_out_of_reach_is_not_offered_in_part() {
+    const MOST: usize = 1024 * 1024;
+    let lines = (". ".repeat(500) + "\n").repeat(MOST / 1001);
+    for first in ["xhelo_far = 1", "xhelo_far"] {
+        let near = format!("\nhelo_near\n{lines}");
+        // As many bytes in the first line that it is cut behind the `x`.
+        let rest = MOST - (first.len() - 1) - near.len() - 4;
+        let text = format!("{first}{near}{}\nhel", " ".repeat(rest));
+        let at = text.len();
+        assert_eq!(&text[at - MOST..at - MOST + 8], "helo_far");
+        let text = Text::new(&text);
+        let mut colors = Highlighter::new(for_file("a.txt"), &text);
+        colors.advance(&text, usize::MAX);
+        let names: Vec<_> = complete(&text, &colors, at).names.into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["helo_near"]);
     }
 }

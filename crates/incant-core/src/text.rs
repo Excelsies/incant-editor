@@ -29,20 +29,33 @@ fn count_breaks(text: &str) -> usize {
     text.bytes().filter(|&b| b == b'\n').count()
 }
 
-/// Where the text after line break `number` starts, counted from 1. There are at least that many.
-fn after_break(text: &str, number: usize) -> usize {
+/// Where the text after line break `number` starts, counted from 1. When there are not that many, how many there are.
+fn after_break(text: &str, number: usize) -> Result<usize, usize> {
     let (mut left, mut start) = (number, 0);
     // Counting a block is far cheaper than stopping at each break.
     for block in text.as_bytes().chunks(256) {
         let count = block.iter().filter(|&&b| b == b'\n').count();
         if count >= left {
             let mut breaks = block.iter().enumerate().filter(|(_, b)| **b == b'\n');
-            return start + breaks.nth(left - 1).map_or(block.len(), |(at, _)| at + 1);
+            return Ok(start + breaks.nth(left - 1).map_or(block.len(), |(at, _)| at + 1));
         }
         left -= count;
         start += block.len();
     }
-    text.len()
+    Err(number - left)
+}
+
+/// Where the first line break is. Most lines are short, and `str::find` takes longer to start than to pass over them.
+fn next_break(bytes: &[u8]) -> Option<usize> {
+    let (blocks, rest) = bytes.as_chunks::<16>();
+    for (i, block) in blocks.iter().enumerate() {
+        // Each byte of a block at once, which the compiler makes one comparison of.
+        let found = block.iter().enumerate().fold(0u16, |found, (at, &b)| found | u16::from(b == b'\n') << at);
+        if found != 0 {
+            return Some(i * 16 + found.trailing_zeros() as usize);
+        }
+    }
+    rest.iter().position(|&b| b == b'\n').map(|at| blocks.len() * 16 + at)
 }
 
 fn split(text: &str, chunks: &mut Vec<String>, sizes: &mut Vec<Size>) {
@@ -85,6 +98,11 @@ impl Text {
     /// One more than the number of line breaks.
     pub fn line_count(&self) -> usize {
         self.breaks + 1
+    }
+
+    /// Whether nothing stands behind the last line break; true for an empty text.
+    pub fn ends_with_break(&self) -> bool {
+        self.is_empty() || self.byte(self.len - 1) == Some(b'\n')
     }
 
     /// The pieces that, joined, are the text.
@@ -196,7 +214,7 @@ impl Text {
         let (mut rest, mut before) = (line, 0);
         for (i, size) in self.sizes.iter().enumerate() {
             if rest <= size.breaks {
-                return (i, after_break(&self.chunks[i], rest), before);
+                return (i, after_break(&self.chunks[i], rest).unwrap_or(size.bytes), before);
             }
             rest -= size.breaks;
             before += size.bytes;
@@ -212,12 +230,33 @@ impl Text {
         before + self.chunks[chunk].as_bytes()[..local].iter().filter(|&&b| b == b'\n').count()
     }
 
+    /// The line of `offset` and where that starts.
+    pub fn line_at(&self, offset: usize) -> (usize, usize) {
+        let (chunk, local) = self.locate(offset);
+        let last_break =
+            |chunk: usize, to: usize| self.chunks[chunk].as_bytes()[..to].iter().rposition(|&b| b == b'\n');
+        let before: usize = self.sizes[..chunk].iter().map(|s| s.breaks).sum();
+        let line = before + self.chunks[chunk].as_bytes()[..local].iter().filter(|&&b| b == b'\n').count();
+        let mut start = offset - local;
+        if let Some(at) = last_break(chunk, local) {
+            return (line, start + at + 1);
+        }
+        for (i, size) in self.sizes[..chunk].iter().enumerate().rev() {
+            start -= size.bytes;
+            if size.breaks > 0 {
+                return (line, start + last_break(i, size.bytes).map_or(0, |at| at + 1));
+            }
+        }
+        (line, 0)
+    }
+
     /// The offset where the text of `line` ends, before its line break.
     pub fn line_end(&self, line: usize) -> usize {
-        let start = self.line_start(line);
-        let mut text = String::new();
-        self.lines_from(line).next_into(&mut text);
-        start + text.len()
+        if line >= self.breaks {
+            return self.len;
+        }
+        let end = self.line_start(line + 1) - 1;
+        end - usize::from(end > 0 && self.byte(end - 1) == Some(b'\r'))
     }
 
     /// The text of `line` without its line break; empty past the last line.
@@ -251,10 +290,60 @@ pub struct Lines<'a> {
     done: bool,
 }
 
-impl Lines<'_> {
+impl<'a> Lines<'a> {
     /// Where the next line starts.
     pub fn offset(&self) -> usize {
         self.offset
+    }
+
+    /// Passes over `count` lines.
+    pub(crate) fn skip(&mut self, count: usize) {
+        let mut left = count;
+        while left > 0 && !self.done {
+            let rest = &self.text.chunks[self.chunk][self.local..];
+            let whole = self.text.sizes[self.chunk];
+            let found =
+                if self.local == 0 && whole.breaks < left { Err(whole.breaks) } else { after_break(rest, left) };
+            match found {
+                Ok(at) => {
+                    self.local += at;
+                    self.offset += at;
+                    return;
+                }
+                Err(breaks) => {
+                    left -= breaks;
+                    self.offset += rest.len();
+                    self.done = self.chunk + 1 == self.text.chunks.len();
+                    self.chunk += usize::from(!self.done);
+                    self.local = 0;
+                }
+            }
+        }
+    }
+
+    /// Gives the next line without its line break, from where it is stored if it lies there in one piece, and its
+    /// length. Of a line over `enough` bytes that may be more than is given, and may count a `\r` before the break.
+    pub(crate) fn next_piece<'b>(&mut self, buffer: &'b mut String, enough: usize) -> Option<(&'b str, usize)>
+    where
+        'a: 'b,
+    {
+        if self.done {
+            return None;
+        }
+        let text = self.text;
+        if text.sizes[self.chunk].breaks > 0
+            && let rest = &text.chunks[self.chunk][self.local..]
+            && let Some(at) = next_break(rest.as_bytes())
+        {
+            self.local += at + 1;
+            self.offset += at + 1;
+            let line = rest[..at].strip_suffix('\r').unwrap_or(&rest[..at]);
+            return Some((line, line.len()));
+        }
+        let start = self.offset;
+        self.next_start(buffer, enough);
+        let bytes = if buffer.len() > enough { self.offset - start - usize::from(!self.done) } else { buffer.len() };
+        Some((buffer, bytes))
     }
 
     /// Puts the next line, without its line break, in `out`; false when there is none.

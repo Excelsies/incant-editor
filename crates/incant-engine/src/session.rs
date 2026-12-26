@@ -2,12 +2,15 @@
 
 #[cfg(test)]
 mod fuzz;
+mod laid_out;
 
 use crate::blocks::blocks;
 use crate::wire::{Fields, Frame};
 use incant_core::brackets::{Partner, bracket_at};
 use incant_core::changes::{Change, ChangeKind, changed_words, changes};
-use incant_core::document::{Document, LineEdit, OpenError, Selection, StateId, Unit};
+use incant_core::complete::complete;
+use incant_core::config::{LineBreak, MAX_FILES, Style, TooMuch};
+use incant_core::document::{Document, LineEdit, LinesError, OpenError, Selection, StateId, Unit};
 use incant_core::folds::{FoldKind, folds};
 use incant_core::format::has_formatter;
 use incant_core::lines::LineAction;
@@ -18,14 +21,16 @@ use incant_core::replace::{ReplaceError, Search};
 use incant_core::search::Finding;
 use incant_core::syntax::{Highlighter, Kind, for_content, languages};
 use incant_core::text::Text;
+use laid_out::LaidOut;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 /// Every operation there is.
-const OPERATIONS: [u8; 35] = [
+const OPERATIONS: [u8; 46] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32,
-    33, 34, 35, 36,
+    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
 ];
 const MAX_ROW: usize = 20_000;
 const MAX_ROWS: usize = 2_000;
@@ -37,11 +42,13 @@ const MAX_PASTE: usize = 64 * 1024 * 1024;
 /// The largest file whose declarations are read; that takes several times its size in memory.
 const MAX_OUTLINE: usize = 32 * 1024 * 1024;
 const BROKEN: &str = "the engine failed on this document; it can only be rescued or closed";
+const OTHER_BROKEN: &str = "the engine failed on the other document; it can only be rescued or closed";
 const CHANGED: &str = "the text changed";
 const REPLACED: &str = "a later request took its place";
 const CLOSED: &str = "the document was closed";
 /// What a host may want to tell apart, numbered from 1; every other error is a 0.
 const REASONS: [&str; 4] = [BROKEN, CHANGED, REPLACED, CLOSED];
+const NO_LINES: &str = "no such lines";
 const TOO_LARGE: &str = "the document would grow too large";
 const MAX_EXCERPT: usize = 400;
 /// Lines that are read one after another rather than looked for.
@@ -60,6 +67,8 @@ struct Open {
     count: usize,
     // The rows last sent held guessed colors.
     guessed: bool,
+    // Most documents have no layout.
+    laid_out: Option<Box<LaidOut>>,
     saves: Vec<StateId>,
     // Requests that are answered once enough was read, the first one first.
     jobs: Vec<Job>,
@@ -161,14 +170,42 @@ impl Session {
         Ok(replies)
     }
 
-    /// What changed from another document to this one.
-    fn compare(&self, request: usize, operation: u8, number: usize, fields: &mut Fields) -> Result<Frame, String> {
-        let find = |number: usize| match self.documents.get(&number) {
+    fn find(&self, number: usize) -> Result<&Document, String> {
+        match self.documents.get(&number) {
             None => Err("no such document".to_owned()),
             Some(open) if open.broken => Err(BROKEN.to_owned()),
             Some(open) => Ok(&open.doc),
+        }
+    }
+
+    /// The document a request names beside its own one. Its failure is not that of the request's document, for which a
+    /// host would take the reason that goes with [`BROKEN`].
+    fn find_other(&self, number: usize) -> Result<&Document, String> {
+        let broken = self.documents.get(&number).is_some_and(|open| open.broken);
+        if broken { Err(OTHER_BROKEN.to_owned()) } else { self.find(number) }
+    }
+
+    /// Lines of another document for this one, and those they take the place of.
+    fn taken(&self, number: usize, fields: &mut Fields) -> Result<(String, Range<usize>), String> {
+        let doc = self.find(number)?;
+        let other = fields.number()?;
+        if other == number {
+            return Err("a document takes no lines from itself".to_owned());
+        }
+        let (other, new, old) = (self.find_other(other)?, lines(fields)?, lines(fields)?);
+        let (Some(added), Some(removed)) = (other.size_of(new.clone()), doc.size_of(old.clone())) else {
+            return Err(NO_LINES.to_owned());
         };
-        let (new, old) = (find(number)?, find(fields.number()?)?);
+        // Before they are copied. Their breaks may become a byte shorter each.
+        if added.saturating_sub(new.len()) > removed.saturating_add(room(doc)) {
+            return Err(TOO_LARGE.to_owned());
+        }
+        Ok((other.lines(new).unwrap_or_default(), old))
+    }
+
+    /// What changed from another document to this one.
+    fn compare(&self, request: usize, operation: u8, number: usize, fields: &mut Fields) -> Result<Frame, String> {
+        let (new, old) = (self.find(number)?, self.find_other(fields.number()?)?);
         let marked = (old.has_byte_order_mark(), new.has_byte_order_mark());
         let (new, old) = (new.text(), old.text());
         if operation == 34 {
@@ -189,11 +226,7 @@ impl Session {
             frame.byte(u8::from(marked.0) | u8::from(marked.1) << 1);
             return Ok(frame);
         }
-        let mut lines = || -> Result<_, String> {
-            let (first, count) = (fields.number()?, fields.number()?);
-            Ok(first..first.saturating_add(count))
-        };
-        let change = Change { old: lines()?, new: lines()?, kind: ChangeKind::Text };
+        let change = Change { old: lines(fields)?, new: lines(fields)?, kind: ChangeKind::Text };
         let words = changed_words(old, new, &change, fields.byte()? & 1 != 0);
         let mut frame = Frame::new(request, 14);
         for side in [words.0, words.1] {
@@ -249,16 +282,23 @@ impl Session {
         if operation == 30 {
             return Ok(hello(request));
         }
+        if operation == 42 {
+            return rewrite(request, fields);
+        }
         if matches!(operation, 34 | 35) {
             return self.compare(request, operation, number, fields);
         }
+        let (taken, replaced) = if operation == 43 { self.taken(number, fields)? } else { Default::default() };
         let open = self.documents.get_mut(&number).ok_or("no such document")?;
         if open.broken && !matches!(operation, 2 | 21) {
             return Err(BROKEN.to_owned());
         }
         match operation {
             2 => return Ok(Frame::new(request, 5)),
-            3 => (open.first, open.count) = (fields.number()?, fields.number()?.min(MAX_ROWS)),
+            3 => {
+                (open.first, open.count) = (fields.number()?, fields.number()?.min(MAX_ROWS));
+                open.view_laid_out();
+            }
             4 => {
                 let count = fields.number()?;
                 let mut selections = Vec::new();
@@ -301,18 +341,12 @@ impl Session {
                 open.follow_edits(edits);
             }
             21 => {
-                let mut frame = Frame::new(request, 4);
                 // No save has this number, so a rescued text never counts as saved.
-                frame.number(u32::MAX as usize);
-                frame.pieces(open.doc.file_pieces().map(str::len).sum(), open.doc.file_pieces());
-                return Ok(frame);
+                return Ok(content(request, u32::MAX as usize, &open.doc));
             }
             13 => {
                 open.saves.push(open.doc.save_point());
-                let mut frame = Frame::new(request, 4);
-                frame.number(open.saves.len() - 1);
-                frame.pieces(open.doc.file_pieces().map(str::len).sum(), open.doc.file_pieces());
-                return Ok(frame);
+                return Ok(content(request, open.saves.len() - 1, &open.doc));
             }
             14 => {
                 let state = *open.saves.get(fields.number()?).ok_or("no such save")?;
@@ -327,7 +361,7 @@ impl Session {
                 if direction > 1 {
                     return Err("no such direction".to_owned());
                 }
-                open.doc.move_heads(direction == 1, unit, count, extend);
+                open.move_heads(direction == 1, unit, count, extend);
             }
             16 => {
                 let (at, unit, add) = (fields.number()?, fields.byte()?, fields.byte()? != 0);
@@ -468,6 +502,51 @@ impl Session {
                 let edits = open.doc.reload(content, now).map_err(not_text)?;
                 open.follow_edits(edits);
             }
+            37 => match fields.byte()? {
+                action @ (0 | 1) => open.doc.add_occurrence(action == 1),
+                _ => return Err("no such action".to_owned()),
+            },
+            38 => {
+                let (line, column) = (fields.number()?, fields.number()?);
+                open.doc.go_to(line, column);
+            }
+            39 => return open.complete(request, fields.number()?),
+            40 => {
+                let text = fields.text()?;
+                if text.contains('\0') {
+                    return Err("text cannot hold a zero byte".to_owned());
+                }
+                let added = open.doc.with_line_breaks(text).len().saturating_mul(open.doc.selections().len());
+                open.has_room(added)?;
+                open.read_to(open.doc.caret());
+                let edits = open.doc.put_name(text, &open.highlighter, now);
+                open.follow_edits(edits);
+            }
+            41 => {
+                let edits = PlaceChange::read(fields)?.make(&mut open.doc, now)?;
+                open.follow_edits(edits);
+            }
+            43 => {
+                let edits = open.doc.replace_lines(replaced, &taken, open.room(), now);
+                let edits = edits.map_err(|error| match error {
+                    LinesError::NotThere => NO_LINES,
+                    LinesError::TooLarge => TOO_LARGE,
+                })?;
+                open.follow_edits(edits);
+            }
+            44 => {
+                let options = fields.byte()?;
+                open.has_room(open.doc.line_break().len())?;
+                let edits = open.doc.tidy(options & 1 != 0, options & 2 != 0, &mut open.highlighter, now);
+                open.follow_edits(edits);
+            }
+            45 => {
+                let style = read_style(fields)?;
+                open.doc.configure(style);
+                return Ok(style_frame(request, style));
+            }
+            46 => open.lay_out(fields)?,
+            47 => open.look(fields)?,
             // Tests see what a failure does.
             255 if std::env::var_os("INCANT_FAULT").is_some() => panic!("asked to fail"),
             _ => return Err("no such operation".to_owned()),
@@ -490,6 +569,7 @@ impl Session {
             first: 0,
             count: 0,
             guessed: false,
+            laid_out: None,
             saves: Vec::new(),
             jobs: Vec::new(),
             dropped: Vec::new(),
@@ -499,9 +579,18 @@ impl Session {
         Ok(frame)
     }
 
-    /// Reads on in one document: first where the rows on screen have guessed colors, then for the requests that wait.
+    /// Reads on in one document: first to count a new layout, then where the rows on screen have guessed colors, then
+    /// for the requests that wait. Colors go by all the text above them, so far down they take much longer than rows.
     /// Gives what can be sent now, and whether there is more to read.
     pub fn read_on(&mut self) -> (Vec<Frame>, bool) {
+        if let Some((&number, open)) = self.documents.iter_mut().find(|(_, o)| o.is_counting()) {
+            let counted = catch_unwind(AssertUnwindSafe(|| open.count_part().then(|| open.rows(0, number))));
+            let replies = counted.map(|rows| rows.into_iter().collect()).unwrap_or_else(|_| {
+                open.fail();
+                open.dropped.drain(..).map(|(request, why)| error(request, why)).collect()
+            });
+            return (replies, true);
+        }
         let guessed = |o: &Open| !o.broken && o.guessed;
         if let Some((&number, open)) = self.documents.iter_mut().find(|(_, o)| guessed(o)) {
             let read = catch_unwind(AssertUnwindSafe(|| open.highlighter.advance(open.doc.text(), SLICE)));
@@ -509,8 +598,8 @@ impl Session {
                 open.fail();
                 return (open.dropped.drain(..).map(|(request, why)| error(request, why)).collect(), true);
             }
-            let last = (open.first + open.count).min(open.doc.text().line_count());
-            let known = open.highlighter.is_known(last.saturating_sub(1));
+            let last = open.last_shown_line();
+            let known = open.highlighter.is_known(last);
             return (known.then(|| open.rows(0, number)).into_iter().collect(), true);
         }
         // Someone waits for a search, which is mostly shorter than what the others need.
@@ -526,6 +615,42 @@ impl Session {
         });
         (replies, true)
     }
+}
+
+/// Reads what `.editorconfig` files say about a file.
+fn read_style(fields: &mut Fields) -> Result<Style, String> {
+    let mut files = Vec::new();
+    for _ in 0..fields.number()? {
+        let file = (fields.text()?, fields.bytes()?);
+        // One more shows that there are too many.
+        if files.len() <= MAX_FILES {
+            files.push(file);
+        }
+    }
+    Style::read(&files).map_err(|TooMuch| "the project's settings are too large".to_owned())
+}
+
+fn style_frame(request: usize, style: Style) -> Frame {
+    let choice = |yes: Option<bool>| yes.map_or(0, |yes| if yes { 1 } else { 2 });
+    let mut frame = Frame::new(request, 16);
+    frame.byte(choice(style.tabs));
+    frame.number(style.indent.unwrap_or(0));
+    frame.number(style.tab_width.unwrap_or(0));
+    frame.byte(match style.line_break {
+        None => 0,
+        Some(LineBreak::Lf) => 1,
+        Some(LineBreak::CrLf) => 2,
+        Some(LineBreak::Cr) => 3,
+    });
+    frame.byte(choice(style.trims));
+    frame.byte(choice(style.ends));
+    frame
+}
+
+/// The first line and the line count of a part of a text.
+fn lines(fields: &mut Fields) -> Result<Range<usize>, String> {
+    let (first, count) = (fields.number()?, fields.number()?);
+    Ok(first..first.saturating_add(count))
 }
 
 fn error(request: usize, message: &str) -> Frame {
@@ -564,6 +689,18 @@ fn hello(request: usize) -> Frame {
     frame
 }
 
+/// Writes what every reply with rows starts with.
+fn write_state(frame: &mut Frame, doc: &Document, number: usize) {
+    frame.number(number);
+    frame.number(doc.text().line_count());
+    frame.byte(u8::from(doc.is_modified()));
+    frame.number(doc.selections().len());
+    for s in doc.selections() {
+        frame.number(s.anchor);
+        frame.number(s.head);
+    }
+}
+
 fn write_marks<'a>(frame: &mut Frame, marks: impl Iterator<Item = &'a Mark>) {
     let marks: Vec<_> = marks.collect();
     frame.number(marks.len());
@@ -599,6 +736,52 @@ fn scan(request: usize, name: &str, file: &str, content: &[u8]) -> Result<Frame,
     Ok(frame)
 }
 
+/// Texts to put in place of another one, at places given by their starts.
+struct PlaceChange<'a> {
+    old: &'a str,
+    new: &'a str,
+    starts: Vec<usize>,
+}
+
+impl<'a> PlaceChange<'a> {
+    fn read(fields: &mut Fields<'a>) -> Result<Self, String> {
+        let (old, new) = (fields.text()?, fields.text()?);
+        let mut starts = Vec::new();
+        for _ in 0..fields.number()? {
+            starts.push(fields.number()?);
+        }
+        Ok(Self { old, new, starts })
+    }
+
+    fn make(self, doc: &mut Document, now: u64) -> Result<Vec<LineEdit>, String> {
+        if self.new.contains('\0') {
+            return Err("text cannot hold a zero byte".to_owned());
+        }
+        doc.change_places(self.old, self.new, self.starts, room(doc), now).map_err(refusal)
+    }
+}
+
+/// The most one change may add to a document.
+fn room(doc: &Document) -> usize {
+    MAX_FILE.saturating_sub(doc.text().len()).min(MAX_PASTE)
+}
+
+/// Changes places in a file that is not open, and gives all of it.
+fn rewrite(request: usize, fields: &mut Fields) -> Result<Frame, String> {
+    let change = PlaceChange::read(fields)?;
+    let mut doc = read(fields.bytes()?)?;
+    change.make(&mut doc, 0)?;
+    Ok(content(request, 0, &doc))
+}
+
+/// All of a document as its file holds it.
+fn content(request: usize, save: usize, doc: &Document) -> Frame {
+    let mut frame = Frame::new(request, 4);
+    frame.number(save);
+    frame.pieces(doc.file_pieces().map(str::len).sum(), doc.file_pieces());
+    frame
+}
+
 impl Open {
     /// Whether `added` more bytes keep the document within its limits.
     fn has_room(&self, added: usize) -> Result<(), String> {
@@ -610,7 +793,7 @@ impl Open {
 
     /// The most one change may add.
     fn room(&self) -> usize {
-        MAX_FILE.saturating_sub(self.doc.text().len()).min(MAX_PASTE)
+        room(&self.doc)
     }
 
     fn can_outline(&self) -> Result<(), String> {
@@ -623,10 +806,20 @@ impl Open {
             return;
         }
         self.highlighter.edited(&edits);
+        self.lay_out_edits(&edits);
         self.drop_jobs(CHANGED);
     }
 
+    /// The line of the last row that replies hold.
+    fn last_shown_line(&self) -> usize {
+        let end = (self.first + self.count).min(self.doc.text().line_count());
+        self.last_laid_out_line().unwrap_or(end.saturating_sub(1))
+    }
+
     fn rows(&mut self, request: usize, number: usize) -> Frame {
+        if let Some(rows) = self.laid_out_rows(request, number) {
+            return rows;
+        }
         let text = self.doc.text();
         let end = (self.first + self.count).min(text.line_count());
         if end > 0 && !self.highlighter.is_known(end - 1) {
@@ -634,14 +827,7 @@ impl Open {
             self.highlighter.advance(text, SLICE);
         }
         let mut frame = Frame::new(request, 2);
-        frame.number(number);
-        frame.number(text.line_count());
-        frame.byte(u8::from(self.doc.is_modified()));
-        frame.number(self.doc.selections().len());
-        for s in self.doc.selections() {
-            frame.number(s.anchor);
-            frame.number(s.head);
-        }
+        write_state(&mut frame, &self.doc, number);
         let caret = self.doc.caret();
         let line = text.line_of(caret);
         frame.number(line);
@@ -722,6 +908,7 @@ impl Open {
 
     fn fail(&mut self) {
         self.broken = true;
+        self.laid_out = None;
         self.drop_jobs(BROKEN);
     }
 
@@ -862,6 +1049,23 @@ impl Open {
         Ok(frame)
     }
 
+    fn complete(&mut self, request: usize, at: usize) -> Result<Frame, String> {
+        if at > self.doc.text().len() {
+            return Err("no such position".to_owned());
+        }
+        self.read_to(at);
+        let found = complete(self.doc.text(), &self.highlighter, at);
+        let mut frame = Frame::new(request, 15);
+        frame.number(found.part.start);
+        frame.number(found.part.end);
+        frame.number(found.names.len());
+        for (name, kind) in &found.names {
+            frame.text(name);
+            frame.byte(token_number(*kind));
+        }
+        Ok(frame)
+    }
+
     fn whole_outline(&self, request: usize, outline: Option<&Outline>) -> Frame {
         let mut frame = Frame::new(request, 3);
         frame.byte(2);
@@ -907,6 +1111,9 @@ fn refusal(error: ReplaceError) -> String {
         ReplaceError::TooLong => "this pattern takes too long on this text".to_owned(),
         ReplaceError::TooLarge => "the new text would be too large".to_owned(),
         ReplaceError::NothingSelected => "nothing is selected".to_owned(),
+        ReplaceError::NoText => "there is no text to change".to_owned(),
+        ReplaceError::OtherText(at) => format!("the text at byte {at} is not the one to change"),
+        ReplaceError::Overlap(at) => format!("the place at byte {at} overlaps the one before it"),
     }
 }
 

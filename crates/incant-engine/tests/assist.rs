@@ -2,7 +2,9 @@
 
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::time::Instant;
+
+#[path = "support/worked.rs"]
+mod worked;
 
 struct Host {
     child: Child,
@@ -107,6 +109,12 @@ fn unmark(marked: &str) -> (String, Vec<(usize, usize)>) {
     (text, selections)
 }
 
+#[rustfmt::skip]
+const KINDS: [&str; 14] = [
+    "comment", "string", "escape", "number", "keyword", "type", "function", "constant", "name", "property",
+    "annotation", "directive", "operator", "punctuation",
+];
+
 /// What a reply says, in the words of the conformance file. Rows give their selections.
 fn told(mut reply: Reply) -> Result<Vec<(usize, usize)>, String> {
     let pair = |reply: &mut Reply| (reply.number(), reply.number());
@@ -146,6 +154,11 @@ fn told(mut reply: Reply) -> Result<Vec<(usize, usize)>, String> {
             let folds = folds.collect::<Vec<_>>().join("\n");
             if folds.is_empty() { "no folds".to_owned() } else { folds }
         }
+        15 => {
+            let (start, end) = pair(&mut reply);
+            let names = (0..reply.number()).map(|_| format!(", {} {}", reply.text(), KINDS[reply.byte() as usize]));
+            format!("names {start}-{end}{}", names.collect::<String>())
+        }
         other => panic!("a reply of kind {other}"),
     })
 }
@@ -183,6 +196,8 @@ fn assist_conformance() {
                 "move" => host.ask(15, count, &[&[n(0) as u8, n(1) as u8], &number(n(2)), &[n(3) as u8]]),
                 "find" => host.ask(18, count, &[&text(&rest[2..]), &[n(0) as u8]]),
                 "bracket" => host.ask(25, count, &[&number(n(0))]),
+                "complete" => host.ask(39, count, &[&number(start[0].1)]),
+                "name" => host.ask(40, count, &[&text(rest)]),
                 "folds" => host.ask(26, count, &[]),
                 "type" => host.ask(27, count, &[&text(rest)]),
                 "replace" => {
@@ -214,9 +229,7 @@ fn best_and_middle(mut times: Vec<f64>) -> (f64, f64) {
 }
 
 fn timed(host: &mut Host, operation: u8, fields: &[&[u8]]) -> (f64, Reply) {
-    let start = Instant::now();
-    let reply = host.ask(operation, 1, fields);
-    (start.elapsed().as_secs_f64() * 1e3, reply)
+    worked::time(host, |host| &host.child, |host| host.ask(operation, 1, fields))
 }
 
 /// Lines of code, about 1.2 MB, with one long block around all of them.
@@ -277,11 +290,10 @@ fn a_request_over_a_large_file_does_not_take_long() {
 fn a_search_without_end_is_refused() {
     let mut host = Host::start();
     host.open(1, "a.txt", &"a".repeat(1_000_000));
-    let start = Instant::now();
-    let mut reply = host.ask(18, 1, &[&text("(?:a?){900}b"), &[4]]);
-    println!("refused after {:.1} s", start.elapsed().as_secs_f64());
+    let (time, mut reply) = timed(&mut host, 18, &[&text("(?:a?){900}b"), &[4]]);
+    println!("refused after {:.1} s", time / 1e3);
     assert_eq!((reply.byte(), reply.text().as_str()), (0, "this pattern takes too long on this text"));
-    assert!(start.elapsed().as_secs() < 30);
+    assert!(time < 30_000.0);
 }
 
 #[test]

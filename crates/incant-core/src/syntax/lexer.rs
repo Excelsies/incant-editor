@@ -1,7 +1,7 @@
 //! One lexer for every language described by a table.
 
 use super::languages::{Dialect, Grammar, Interpolation, Language, fenced};
-use super::literals::{END, POD};
+use super::literals::{END, POD, is_text};
 use super::{Kind, Token};
 use std::sync::OnceLock;
 
@@ -21,6 +21,12 @@ const RAW: u8 = 253; // C++ raw string; value: a hash of its delimiter
 const TAGGED: u8 = 248; // code between tags in markup; the numbers between are those of `documents.rs`
 // The numbers from here down are those of `literals.rs`.
 pub(super) const PARENS: u8 = 247; // code inside a string up to a round bracket; value: open ones
+// Code in a string and the string itself in one frame, which leaves room for twice as many; value: open brackets. The
+// tags hold the string's quote, whether it is one with a letter in front that takes code, and whether the code is round.
+const JOINED: u8 = 192;
+/// The quotes that fit below the numbers of `literals.rs`. No language has as many.
+const JOINED_QUOTES: u8 = 11;
+const WITH_CODE: u8 = 0x40;
 
 impl State {
     /// Something from an earlier line goes on: a comment, a string, a tag or a code block.
@@ -30,6 +36,11 @@ impl State {
 
     pub fn in_comment(&self) -> bool {
         matches!(self.top(), Some((COMMENT | POD | END, _)))
+    }
+
+    /// It is in lines that go on up to one with a word on it, or in code between them.
+    pub fn in_text(&self) -> bool {
+        self.frames[..self.len as usize].iter().any(|frame| is_text(frame.0))
     }
 
     pub(super) fn depth(&self) -> usize {
@@ -77,9 +88,49 @@ impl State {
         self.frames[self.len as usize] = (0, 0);
     }
 
+    /// Opens code inside the string on top. `outer` frames are in use before these.
+    fn open_code(&mut self, round: bool, outer: usize) -> bool {
+        let used = self.depth() + outer;
+        match self.top() {
+            // Without room for a string in the code, its quotes would open none.
+            Some((quote, value)) if quote < JOINED_QUOTES && value & !WITH_CODE == 0 => {
+                let fits = used < DEPTH;
+                if fits {
+                    let tag = JOINED + quote * 4 + (value >> 5) + u8::from(round);
+                    self.frames[self.len as usize - 1] = (tag, 0);
+                }
+                fits
+            }
+            _ => used + 2 <= DEPTH && self.push(if round { PARENS } else { CODE }, 0),
+        }
+    }
+
+    /// Whether the code on top ends with a round bracket, and how many brackets are open in it.
+    fn code(&self) -> Option<(bool, u8)> {
+        match self.top()? {
+            (CODE, open) => Some((false, open)),
+            (PARENS, open) => Some((true, open)),
+            (tag, open) => joined(tag).map(|(_, _, round)| (round, open)),
+        }
+    }
+
+    /// Goes back to the string that the code on top is in.
+    fn close_code(&mut self) {
+        match self.top().and_then(|(tag, _)| joined(tag)) {
+            Some((quote, value, _)) => self.frames[self.len as usize - 1] = (quote, value),
+            None => self.pop(),
+        }
+    }
+
     pub(super) fn set(&mut self, value: u8) {
         self.frames[self.len as usize - 1].1 = value;
     }
+}
+
+/// The quote and the value of the string that a frame of both holds, and whether its code ends with a round bracket.
+fn joined(tag: u8) -> Option<(u8, u8, bool)> {
+    let parts = tag.checked_sub(JOINED).filter(|parts| *parts < JOINED_QUOTES * 4)?;
+    Some((parts / 4, (parts & 2) << 5, parts & 1 != 0))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -132,9 +183,19 @@ pub(super) struct Sink<'a> {
     pub(super) previous: Option<(Kind, u8)>,
     // Texts announced on this line that start on the next one, the first of them first.
     pub(super) after: State,
+    /// Frames of the document that the code stands in. With any, all lines of the code may be indented.
+    pub(super) outer: usize,
+    // Where code starts that is nested too deep to be read.
+    deep: Option<usize>,
+    // Bytes in which a regular expression was looked for in vain.
+    looked: usize,
 }
 
-impl Sink<'_> {
+impl<'a> Sink<'a> {
+    fn new(out: Option<&'a mut Vec<Token>>) -> Self {
+        Self { out, previous: None, after: State::default(), outer: 0, deep: None, looked: 0 }
+    }
+
     pub(super) fn add(&mut self, line: &[u8], start: usize, end: usize, kind: Kind) {
         if start == end {
             return;
@@ -200,12 +261,12 @@ impl Lexer {
     /// Puts the tokens of `line` in `out` and returns how the next line starts.
     pub fn line(&self, line: &str, state: State, out: &mut Vec<Token>) -> State {
         out.clear();
-        self.read_document(line, state, &mut Sink { out: Some(out), previous: None, after: State::default() })
+        self.read_document(line, state, &mut Sink::new(Some(out)))
     }
 
     /// Only how the next line starts.
     pub fn skim(&self, line: &str, state: State) -> State {
-        self.read_document(line, state, &mut Sink { out: None, previous: None, after: State::default() })
+        self.read_document(line, state, &mut Sink::new(None))
     }
 
     pub(super) fn word(&self, text: &str) -> Option<Kind> {
@@ -242,15 +303,26 @@ impl Lexer {
         while at < line.len() {
             at = match state.top() {
                 None if self.language.tagged => in_markup(line, at, &mut state, sink),
-                Some((tag, value)) if !matches!(tag, CODE | TAGGED | PARENS) => {
+                Some((tag, value)) if tag != TAGGED && state.code().is_none() => {
                     self.in_open(line, at, tag, value, &mut state, sink)
                 }
                 _ => self.in_code(text, at, &mut state, sink),
             };
         }
+        if let Some(from) = sink.deep.take() {
+            self.show_names(line, from, sink);
+        }
         // A string that may not span lines ends here, and the code inside it with it.
         while let Some(open) = (0..state.len as usize).find(|&i| self.ends_with_line(state.frames[i].0, line)) {
             while state.len as usize > open {
+                state.pop();
+            }
+        }
+        // A line of a text is one of it whatever is open there, so that its end is seen. Terraform's own rule is not so.
+        if self.language.dialect != Dialect::Terraform
+            && let Some(text) = (0..state.len as usize).rfind(|&i| is_text(state.frames[i].0))
+        {
+            while state.len as usize > text + 1 {
                 state.pop();
             }
         }
@@ -274,12 +346,15 @@ impl Lexer {
         match tag {
             COMMENT => self.in_comment(line, at, at, value, state, sink),
             RAW => in_raw(line, at, at, value, state, sink),
-            END..=PARENS => self.in_literal(line, at, at, tag, value, state, sink),
+            tag if is_text(tag) || (END..=PARENS).contains(&tag) => {
+                self.in_literal(line, at, at, tag, value, state, sink)
+            }
             _ => self.in_quote(line, at, at, tag, value, state, sink),
         }
     }
 
     fn ends_with_line(&self, tag: u8, line: &[u8]) -> bool {
+        let tag = joined(tag).map_or(tag, |(quote, _, _)| quote);
         self.language.quotes.get(tag as usize).is_some_and(|quote| {
             let continues =
                 quote.escape == Some(b'\\') && line.iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 1;
@@ -400,8 +475,11 @@ impl Lexer {
         let rest = &line[at..];
         if let Some(open) = interpolation(style, code, rest) {
             let round = rest[open - 1] == b'(';
-            if !state.push(if round { PARENS } else { CODE }, 0) {
-                return None;
+            if !state.open_code(round, sink.outer) {
+                // As a part of this string, the quotes in it come in pairs.
+                sink.deep.get_or_insert(at + open);
+                sink.add(line, from, at + open, Kind::String);
+                return Some((at + open, false));
             }
             sink.add(line, from, at, Kind::String);
             // The bracket is a token by itself, so that it finds its partner.
@@ -415,7 +493,11 @@ impl Lexer {
             sink.add(line, at, at + 3, Kind::Escape);
             return Some((at + 3, false));
         }
-        if !matches!(style, Interpolation::Dollar | Interpolation::Names | Interpolation::Parens) || rest[0] != b'$' {
+        let names = matches!(
+            style,
+            Interpolation::Dollar | Interpolation::Names | Interpolation::Parens | Interpolation::Shell
+        );
+        if !names || rest[0] != b'$' {
             return None;
         }
         let mut end = self.variable_end(line, at + 1)?;
@@ -429,6 +511,36 @@ impl Lexer {
         sink.add(line, at, name, Kind::Punctuation);
         sink.add(line, name, end, Kind::Name);
         Some((end, false))
+    }
+
+    /// Makes a name of every word in strings and comments from `from` on. Code nested too deep to be read starts there,
+    /// so that what they are is a guess, and somebody who looks for a name wants all of its places.
+    fn show_names(&self, line: &[u8], from: usize, sink: &mut Sink) {
+        let Some(out) = &mut sink.out else { return };
+        let first = out.partition_point(|token| token.end as usize <= from);
+        for token in out.split_off(first) {
+            let (mut start, end) = (token.start as usize, token.end as usize);
+            let mut at = start;
+            while at < end && matches!(token.kind, Kind::String | Kind::Comment) {
+                let next = self.name_end(line, at).min(end);
+                if next == at {
+                    at += 1 + usize::from(line[at] == b'\\' && line.get(at + 1).is_some_and(u8::is_ascii));
+                    continue;
+                }
+                let word = std::str::from_utf8(&line[at..next]).ok().and_then(|word| self.word(word));
+                if self.class(line, at) == Class::Name && word != Some(Kind::Keyword) {
+                    if start < at {
+                        out.push(Token { start: start as u32, end: at as u32, kind: token.kind });
+                    }
+                    out.push(Token { start: at as u32, end: next as u32, kind: Kind::Name });
+                    start = next;
+                }
+                at = next;
+            }
+            if start < end {
+                out.push(Token { start: start as u32, ..token });
+            }
+        }
     }
 
     /// Where the name at `at` ends, after a dollar.
@@ -499,7 +611,15 @@ impl Lexer {
         for (tag, quote) in self.language.quotes.iter().enumerate() {
             if rest.starts_with(quote.open.as_bytes()) && !(self.language.lifetimes && self.is_lifetime(line, at)) {
                 let code = quote.interpolation == Interpolation::Braces;
-                return Some(self.open_quote(line, at, at + quote.open.len(), tag, u8::from(code) << 6, state, sink));
+                return Some(self.open_quote(
+                    line,
+                    at,
+                    at + quote.open.len(),
+                    tag,
+                    u8::from(code) * WITH_CODE,
+                    state,
+                    sink,
+                ));
             }
         }
         None
@@ -624,9 +744,9 @@ impl Lexer {
                 end
             }
             b'{' | b'}' => {
-                if let Some((CODE, depth)) = state.top() {
+                if let Some((false, depth)) = state.code() {
                     if byte == b'}' && depth == 0 {
-                        state.pop();
+                        state.close_code();
                     } else {
                         state.set(if byte == b'{' { depth.saturating_add(1) } else { depth - 1 });
                     }
@@ -635,9 +755,9 @@ impl Lexer {
                 at + 1
             }
             b'(' | b')' | b'[' | b']' | b',' | b';' => {
-                if let (b'(' | b')', Some((PARENS, depth))) = (byte, state.top()) {
+                if let (b'(' | b')', Some((true, depth))) = (byte, state.code()) {
                     if byte == b')' && depth == 0 {
-                        state.pop();
+                        state.close_code();
                     } else {
                         state.set(if byte == b'(' { depth.saturating_add(1) } else { depth - 1 });
                     }
@@ -666,7 +786,7 @@ impl Lexer {
                 sink.add(line, at, end, Kind::Annotation);
                 end
             }
-            b'/' if self.language.regexes && starts_value(sink.previous) => match regex_end(line, at) {
+            b'/' if self.language.regexes && starts_value(sink.previous) => match regex_end(line, at, sink) {
                 Some(end) => {
                     let end = self.name_end(line, end);
                     sink.add(line, at, end, Kind::String);
@@ -708,6 +828,7 @@ fn interpolation(style: Interpolation, enabled: bool, rest: &[u8]) -> Option<usi
     match style {
         Interpolation::DollarBraces | Interpolation::Dollar => rest.starts_with(b"${").then_some(2),
         Interpolation::Hash => rest.starts_with(b"#{").then_some(2),
+        Interpolation::Shell => (rest.starts_with(b"${") || rest.starts_with(b"$(")).then_some(2),
         Interpolation::Parens => rest.starts_with(b"$(").then_some(2),
         Interpolation::Template => (rest.starts_with(b"${") || rest.starts_with(b"%{")).then_some(2),
         Interpolation::Braces | Interpolation::PrefixedBraces if enabled => {
@@ -744,8 +865,13 @@ pub(super) fn starts_value(previous: Option<(Kind, u8)>) -> bool {
 
 /// Bytes a regular expression may take. Without a limit, a line of slashes would be searched once for each.
 const MAX_REGEX: usize = 2000;
+/// Bytes of a line that are searched in vain at most. Slashes behind them divide.
+const MAX_LOOKED: usize = 16 * MAX_REGEX;
 
-fn regex_end(line: &[u8], at: usize) -> Option<usize> {
+pub(super) fn regex_end(line: &[u8], at: usize, sink: &mut Sink) -> Option<usize> {
+    if sink.looked >= MAX_LOOKED {
+        return None;
+    }
     let line = &line[..line.len().min(at + MAX_REGEX)];
     let (mut i, mut set) = (at + 1, false);
     while i < line.len() {
@@ -758,5 +884,6 @@ fn regex_end(line: &[u8], at: usize) -> Option<usize> {
         }
         i += 1;
     }
+    sink.looked += line.len() - at;
     None
 }
