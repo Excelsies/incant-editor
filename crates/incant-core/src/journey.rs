@@ -171,17 +171,20 @@ fn others(text: &Text, reader: &mut Reader, all: impl Iterator<Item = Moved>, to
 /// Bytes beside a cursor looked over for text.
 const MAX_REACH: usize = 1000;
 
-/// Both ends of selections on their way through an edit. One that the edit touches goes with the character beside it,
-/// so that a cursor stays at its word when only the blanks around it change. When that character went away, it keeps
-/// its distance from the start of what was replaced.
+/// Both ends of selections on their way through an edit. A cursor that the edit touches goes with the character beside
+/// it, so that it stays at its word when only the blanks around it change. An end of what is selected goes with the
+/// character on its inner side, as nothing that comes beside it was selected. When that character went away, the place
+/// keeps its distance from the start of what was replaced.
 pub(crate) struct Ends {
     journey: Journey,
-    // Two for each selection, and then one for each of `glued`, with their numbers.
+    // Two for each selection, and then one for each of `glued` and those that `near` tells of.
     marks: Vec<Mark>,
     // The same for where they are before the edit.
     places: Vec<(usize, Side)>,
     // Cursors right between an operator and what it is for.
     glued: Vec<usize>,
+    // Ends of what is selected that go with a blank or a line break.
+    near: Vec<Near>,
     // Whether the head is before the anchor.
     backward: Vec<bool>,
 }
@@ -195,30 +198,60 @@ enum Side {
     Last,
 }
 
+/// Any line that comes has a break and maybe such blanks. The letters around an end tell which are the right ones.
+struct Near {
+    // These two are the numbers of its mark, odd for one behind its character, and of that for a letter of its line.
+    end: usize,
+    letter: usize,
+    // What it goes with.
+    own: u8,
+    what: Kind,
+}
+
+enum Kind {
+    /// So far behind the letter.
+    Blank(isize),
+    /// With the number of the mark for the next letter behind the line.
+    Break(Option<usize>),
+}
+
 impl Ends {
     pub(crate) fn new<I: Iterator<Item = Moved>>(text: &Text, selections: &[Selection], all: impl Fn() -> I) -> Self {
         let (mut marks, mut places) = (Vec::with_capacity(selections.len() * 2), Vec::new());
-        let (mut glued, mut reader) = (Vec::new(), Reader::new(text));
+        let (mut glued, mut inner, mut near) = (Vec::new(), Vec::new(), Vec::new());
+        let mut reader = Reader::new(text);
         let mut add = |at: usize, (range, side): (Range<usize>, Side)| {
             let (start, end) = (range.start as u32, range.end as u32);
             marks.push(Mark { start, end, id: marks.len() as u32, layer: 0, changed: false });
             places.push((at, side));
+            marks.len() - 1
         };
         let (mut changes, mut last) = (all().peekable(), None);
         for (i, s) in selections.iter().enumerate() {
             let range = s.range();
-            for (at, starts) in [(range.start, !s.is_empty()), (range.end, false)] {
+            for (at, starts) in [(range.start, true), (range.end, false)] {
                 while let Some(change) = changes.next_if(|c| c.at <= at) {
                     last = Some(change);
                 }
-                let touched = last.is_some_and(|c| {
-                    let end = c.at + c.removed;
-                    // Or only blanks are between.
-                    at <= end || at - end <= MAX_REACH && text.slice(end..at).bytes().all(|b| matches!(b, b' ' | b'\t'))
-                });
-                add(at, if touched { beside(text, at, starts) } else { (at..at, Side::Before) });
-                if touched && s.is_empty() && glued.last() != Some(&i) && is_behind_operator(&mut reader, at) {
-                    glued.push(i);
+                // What comes at the end of a line may bring a break like the one that is selected.
+                let is_blank = |b| matches!(b, b' ' | b'\t') || !s.is_empty() && matches!(b, b'\r' | b'\n');
+                let only_blanks =
+                    |from: usize, to: usize| to - from <= MAX_REACH && text.slice(from..to).bytes().all(is_blank);
+                let touched = last.is_some_and(|c| at <= c.at + c.removed || only_blanks(c.at + c.removed, at))
+                    || starts && !s.is_empty() && changes.peek().is_some_and(|c| only_blanks(at, c.at));
+                if !touched {
+                    add(at, (at..at, Side::Before));
+                } else if s.is_empty() {
+                    add(at, beside(text, at, false));
+                    if glued.last() != Some(&i) && is_behind_operator(&mut reader, at) {
+                        glued.push(i);
+                    }
+                } else {
+                    let own = within(text, at, starts);
+                    if matches!(reader.byte(own.end - 1), b' ' | b'\t' | b'\n') {
+                        inner.push((2 * i + usize::from(!starts), own.clone()));
+                    }
+                    add(at, (own, if starts { Side::Before } else { Side::Behind }));
                 }
             }
         }
@@ -226,9 +259,27 @@ impl Ends {
             let at = selections[i].head;
             add(at, beside(text, at, true));
         }
+        for (end, own) in inner {
+            let (letter, side) = beside(text, own.start, false);
+            if letter.is_empty() || matches!(reader.byte(letter.start), b' ' | b'\t' | b'\r' | b'\n') {
+                continue;
+            }
+            let ends = end % 2 == 1;
+            let from = if matches!(side, Side::Behind) { letter.end } else { letter.start };
+            let letter = add(from, (letter, side));
+            let what = if reader.byte(own.end - 1) == b'\n' {
+                let next = text.slice(own.end..text.clamp(own.end + MAX_REACH).max(own.end));
+                let next = next.char_indices().find(|(_, c)| !c.is_ascii_whitespace());
+                let next = next.map(|(i, c)| own.end + i..own.end + i + c.len_utf8());
+                Kind::Break(next.map(|next| add(next.start, (next, Side::Before))))
+            } else {
+                Kind::Blank((if ends { own.end } else { own.start }) as isize - from as isize)
+            };
+            near.push(Near { end, letter, own: reader.byte(own.start), what });
+        }
         let backward = selections.iter().map(|s| s.head < s.anchor).collect();
         let journey = Journey { cursors: true, ..Journey::new(text, all(), &marks) };
-        Self { journey, marks, places, glued, backward }
+        Self { journey, marks, places, glued, near, backward }
     }
 
     /// The selections in `text`, which is that after the edit.
@@ -236,17 +287,24 @@ impl Ends {
         let moves = self.journey.end(text, all, &mut self.marks);
         self.marks.sort_unstable_by_key(|mark| mark.id);
         let count = self.backward.len() * 2;
-        let (mut found, mut reader) = (Vec::with_capacity(self.marks.len()), Reader::new(text));
-        for part in [0..count, count..self.marks.len()] {
-            let mut replaced = Replaced { moves: &moves, longer: 0 };
-            let ends = self.marks[part.clone()].iter().zip(&self.places[part]);
-            found.extend(ends.map(|(mark, &(at, side))| match side {
+        let (mut found, mut reader) = (vec![0; self.marks.len()], Reader::new(text));
+        let mut replaced = Replaced { moves: &moves, longer: 0, last: 0 };
+        let mut order: Vec<usize> = (0..found.len()).collect();
+        order.sort_by_key(|&i| self.places[i].0);
+        for i in order {
+            let (mark, (at, side)) = (self.marks[i], self.places[i]);
+            found[i] = match side {
                 Side::Last => text.len(),
                 _ if mark.start == mark.end => cluster::edge(text, &mut reader, replaced.place(at), false),
                 Side::Before => cluster::edge(text, &mut reader, mark.start as usize, false),
                 // An accent may have come behind it.
                 Side::Behind => cluster::edge(text, &mut reader, mark.end as usize, true),
-            }));
+            };
+        }
+        for near in &self.near {
+            if let Some(at) = near.place(text, &mut reader, &self.marks, &found) {
+                found[near.end] = at;
+            }
         }
         let selection = |(i, &backward): (usize, &bool)| {
             let (one, other) = (found[2 * i], found[2 * i + 1]);
@@ -262,6 +320,45 @@ impl Ends {
             }
         }
         selections
+    }
+}
+
+impl Near {
+    /// Where the end belongs when that is not where its mark is, going by the `found` places of all marks.
+    fn place(&self, text: &Text, reader: &mut Reader, marks: &[Mark], found: &[usize]) -> Option<usize> {
+        let (letter, line) = (found[self.letter], text.line_of(found[self.letter]));
+        let is_there = marks[self.letter].start < marks[self.letter].end;
+        match self.what {
+            Kind::Blank(behind) if is_there && text.line_of(found[self.end]) != line => {
+                let mut blanks = |place: &dyn Fn(usize) -> Option<usize>| {
+                    let is_blank = |&i: &usize| place(i).is_some_and(|at| matches!(reader.byte(at), b' ' | b'\t'));
+                    (0..behind.unsigned_abs()).take_while(is_blank).count()
+                };
+                Some(if behind > 0 {
+                    letter + blanks(&|i| Some(letter + i))
+                } else {
+                    letter - blanks(&|i| letter.checked_sub(i + 1))
+                })
+            }
+            Kind::Blank(_) => {
+                // The mark holds all that came beside the blank, too, and maybe one like it at each end.
+                let places = |i: usize| (marks[i].start as usize, marks[i].end as usize);
+                let (start, end) = places(self.end);
+                let is_first = start < end && reader.byte(start) == self.own;
+                let is_last = start < end && reader.byte(end - 1) == self.own;
+                match self.end % 2 {
+                    // When only this blank is selected, both ends go with the same one.
+                    0 if is_last && !(is_first && places(self.end + 1) == (start, end)) => Some(end - 1),
+                    1 if is_first => Some(start + 1),
+                    _ => None,
+                }
+            }
+            Kind::Break(_) if !is_there => None,
+            // The next line came to this one, and what is between them took the place of the break.
+            Kind::Break(Some(next)) if text.line_of(found[next]) == line => (self.end % 2 == 1).then_some(found[next]),
+            Kind::Break(_) if self.end % 2 == 1 => Some(text.line_start(line + 1)),
+            Kind::Break(_) => Some(text.line_end(line)),
+        }
     }
 }
 
@@ -284,11 +381,14 @@ struct Replaced<'a> {
     // Those that end before the last place are gone, and this is how much longer they made the text.
     moves: &'a [Moved],
     longer: isize,
+    last: usize,
 }
 
 impl Replaced<'_> {
     /// Where a place whose character went away is now, for ascending ones.
     fn place(&mut self, at: usize) -> usize {
+        debug_assert!(self.last <= at, "places must ascend");
+        self.last = at;
         while let Some((c, rest)) = self.moves.split_first().filter(|(c, _)| c.at + c.removed < at) {
             self.longer += c.inserted as isize - c.removed as isize;
             self.moves = rest;
@@ -302,6 +402,14 @@ impl Replaced<'_> {
             start + off.min(c.inserted - c.tail)
         }
     }
+}
+
+/// The character at an end of what is selected, on its inner side. A blank and a line break are characters, too.
+fn within(text: &Text, at: usize, starts: bool) -> Range<usize> {
+    if !starts {
+        return text.clamp(at.saturating_sub(1))..at;
+    }
+    at..(at + 1..at + 4).find(|&end| text.clamp(end) == end).unwrap_or(at + 4)
 }
 
 /// The character a cursor belongs to: the one it touches, else the one before it on its line, else the next one there,

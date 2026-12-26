@@ -813,6 +813,61 @@ th|ree
 one
 two
 
+=== a.txt a line that comes right behind a selection is not in it: take 1 1 1 0
+^one
+|three
+---
+one
+two
+three
+---
+^one
+|two
+three
+
+=== a.txt nor when the head is in front: take 1 1 1 0
+|one
+^three
+---
+one
+two
+three
+---
+|one
+^two
+three
+
+=== a.txt nor is one that comes right before it: take 1 1 1 0
+one
+^three|
+---
+one
+two
+three
+---
+one
+two
+^three|
+
+=== a.txt the selected break stays the last one selected when its line gets more, too: take 0 2 0 1
+^one
+|three
+---
+one;
+two
+three
+---
+^one;
+|two
+three
+
+=== a.txt and blanks that come beside a selected blank are not in it: take 0 1 0 1
+a^ |b
+---
+a = b
+---
+a^ |= b
+
 === a.txt lines get the breaks of this text: take 0 2 0 1
 |a␍
 b␍

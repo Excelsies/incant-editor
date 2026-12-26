@@ -172,11 +172,13 @@ or a formatter does, and a range starts or ends in that, `journey.rs` finds out 
 joined or edited beside new ones; what has too little in common for that is matched by letters and digits in any case,
 and the rest is paired in order. Words are compared only where a range needs it. A range whose text is gone is looked
 for on lines that went away in one place and came in another. Cursors go the same way when the whole text is replaced, a
-file is reloaded or lines are taken, tied to the character beside them. Words are compared without the blanks between
-them and in any case for these, and as many words that took the place of others are paired one by one, so that a cursor
-whose character is gone keeps its place in its word. The time for all of this is limited; past it lines are paired in
-order. In changes over 8 MiB, lines are matched without their blanks only. When many lines are in another order, the
-search between those that each text holds once has a limit for all of them together; past it they count as changed.
+file is reloaded or lines are taken, tied to the character beside them, and the ends of what is selected to its first
+and last one. Any line may have a blank or a break like that one, so for these the letters around them tell which it is.
+Words are compared without the blanks between them and in any case for these, and as many words that took the place of
+others are paired one by one, so that a cursor whose character is gone keeps its place in its word. The time for all of
+this is limited; past it lines are paired in order. In changes over 8 MiB, lines are matched without their blanks only.
+When many lines are in another order, the search between those that each text holds once has a limit for all of them
+together; past it they count as changed.
 
 ## Slow requests
 
@@ -249,6 +251,8 @@ where rows end.
   not found, and a cursor on it goes beside what is left.
 - When lines are split, joined or emptied and most of their words replaced, all in one edit, a cursor may end up beside
   another word near its place.
+- When a word on a changed line starts as one that comes in front of it does, `replace all` cannot tell which of the two
+  has the letters they share: in `one three` that becomes `one two three`, a selected `three` has `two` in it as well.
 - When `replace` puts text in at more than 500,000 places, those near each other count as one change, and marks between
   them are looked for by their text.
 - `tidy` on a large file that was just opened and `take` of many thousand lines in a document with many marks hold up

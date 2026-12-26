@@ -989,6 +989,164 @@ fn words_that_stay_are_on_the_same_side_of_the_cursors() {
     }
 }
 
+#[test]
+fn what_comes_beside_a_selection_is_not_in_it() {
+    let cases = [
+        // A line behind it and before it.
+        ("^abc\n|def\n", "^abc\n|new\ndef\n"),
+        ("abc\n^def|\n", "abc\nnew\n^def|\n"),
+        ("^abc\n|", "^abc\n|new\n"),
+        ("abc\n^\n|def\n", "abc\n^\n|new\ndef\n"),
+        // When its own line gets more as well.
+        ("^abc\n|def\n", "^abc;\n|new\ndef\n"),
+        ("a\n^    foo()\n|b\n", "a\n    bar();\n^    foo();\n|b\n"),
+        ("a\n  ^  foo()\n|b\n", "a\n    bar();\n  ^  foo();\n|b\n"),
+        // Text on the same line.
+        ("^abc|\ndef\n", "^abc|;\ndef\n"),
+        ("abc^\n|def\n", "abc;^\n|def\n"),
+        ("a ^bc| d\n", "a new ^bc| new d\n"),
+        ("a^ |d\n", "a!^ |d\n"),
+        ("a^ |d\n", "a^ |new d\n"),
+        ("^a |d\n", "^a |new d\n"),
+        ("^abc\n|def\n", "^abc\n|    def\n"),
+        // A line that comes to the end of another one.
+        ("some words^\n|and others\n", "some words^ |and others\n"),
+        ("^some words\n|and others\n", "^some words |and others\n"),
+        ("^some words\n|and others\n", "^some words plus |and others\n"),
+        ("^some words {\n|}\n", "^some words {|}\n"),
+        ("^some words {\n|\n\n}\n", "^some words {|}\n"),
+        // Lines that change places.
+        ("^some words\n|and others\n", "and others\n^some words\n|"),
+        // The break behind it goes.
+        ("^abc\n|", "^abc|"),
+        ("^some words\n|", "^some words;|"),
+        // Several, of which one ends at text that is another one now.
+        (
+            "^abc\n|def\nsame line here\n1\n2\n3\n4\nthat too\n^the last word|\n",
+            "^abc;\n|new\nsame line here\nthat too\n^the last ones|\n",
+        ),
+    ];
+    for (old, want) in cases {
+        for way in WAYS {
+            for other in [false, old.matches('^').count() == 1] {
+                let turned = |text: &str| {
+                    let turn = |c| match c {
+                        '^' if other => '|',
+                        '|' if other => '^',
+                        c => c,
+                    };
+                    text.chars().map(turn).collect()
+                };
+                let (old, want): (String, String) = (turned(old), turned(want));
+                let mut doc = placed(&old);
+                become_by(way, &mut doc, &want.replace(['|', '^'], ""));
+                assert_eq!(shown(&doc), want, "{old:?} {way}");
+                doc.undo();
+                assert_eq!(shown(&doc), old, "{old:?} {way}, undone");
+                doc.redo();
+                assert_eq!(shown(&doc), want, "{old:?} {way}, done again");
+            }
+        }
+    }
+    // The next line goes in front of this one, and a text of which too little stays is another one as a whole.
+    for (old, want) in [("^some other words\n|and\n", "and ^some other words\n|"), ("^;\t|", "^ba\nx;\t|")] {
+        let mut doc = placed(old);
+        doc.reload(want.replace(['|', '^'], "").as_bytes(), 0).unwrap();
+        assert_eq!(shown(&doc), want, "{old:?}");
+    }
+}
+
+/// Lines go, come and get other words, blanks and breaks. What is selected holds the characters it held then, whichever
+/// way round it was made: nothing that comes in front of its first one or behind its last one is in it.
+#[test]
+fn a_selection_takes_in_nothing_that_comes_beside_it() {
+    let mut random = Random(0x05E1_EC7E_D0E5_0F1A);
+    let mut beside = 0;
+    for round in 0..45_000 {
+        let way = WAYS[round % 3];
+        // Where each character that stays was and is, with its length then and now. Of blanks and empty lines beside new
+        // ones, nobody knows which of them stayed.
+        let (mut old, mut new, mut kept) = (String::new(), String::new(), Vec::<[usize; 4]>::new());
+        let keep = |old: &mut String, new: &mut String, kept: &mut Vec<[usize; 4]>, was: &str, is: &str| {
+            kept.push([old.len(), was.len(), new.len(), is.len()]);
+            old.push_str(was);
+            new.push_str(is);
+        };
+        // Where others come, a line that goes may be taken for one of those, and so may several that change.
+        let (goes, count) = (round % 8 == 0, 1 + random.below(6));
+        for line in 0..count {
+            let changes = !goes && line % 2 == round % 2;
+            match random.below(16) {
+                _ if goes && (line == 0 || random.below(3) > 0) => {}
+                _ if goes => {
+                    old.push_str(&format!("gone{line}\n"));
+                    continue;
+                }
+                _ if !changes => {}
+                0 | 1 => new.push_str(&format!("new{line}\n")),
+                // The end of this indentation may be that of the next line where only what differs is put in.
+                2 if way != "replace all" => new.push_str(&format!("    more{line} of it\nand{line}\n")),
+                3 => {
+                    new.push('\n');
+                    kept.pop_if(|c| new[c[2]..].starts_with(['\r', '\n']));
+                }
+                _ => {}
+            }
+            let (words, change) = (1 + random.below(3), if changes { random.below(12) } else { 12 });
+            let indents = ["", "  ", "    ", "\t"];
+            let indent = random.below(4);
+            match change {
+                0 | 1 => {
+                    old.push_str(indents[indent]);
+                    new.push_str([indents[random.below(4)], &format!("{}first ", indents[indent])][change]);
+                }
+                _ => indents[indent].split_inclusive(|_| true).for_each(|c| keep(&mut old, &mut new, &mut kept, c, c)),
+            }
+            for word in 0..words {
+                if word > 0 && change == 2 {
+                    old.push(' ');
+                    new.push_str(["  ", " plus ", "\t"][random.below(3)]);
+                } else if word > 0 {
+                    keep(&mut old, &mut new, &mut kept, " ", " ");
+                }
+                for c in format!("w{line}é{word}x").split_inclusive(|_| true) {
+                    keep(&mut old, &mut new, &mut kept, c, c);
+                }
+            }
+            new.push_str(["", ";", " last", "  "][[3, 4, 5].iter().position(|&c| c == change).map_or(0, |i| i + 1)]);
+            if line + 1 < count || random.below(2) == 0 {
+                let breaks = ["\n", if change == 6 { "\r\n" } else { "\n" }];
+                keep(&mut old, &mut new, &mut kept, breaks[random.below(2)], breaks[random.below(2)]);
+            }
+        }
+        // The others give what comes the breaks of the document.
+        if way != "reload" && (old.contains('\r') || new.contains('\r')) {
+            continue;
+        }
+        let mut doc = Document::open(old.as_bytes()).unwrap();
+        let [anchor, head] = [0; 2].map(|_| doc.text().clamp(random.below(old.len() + 1)));
+        if anchor == head {
+            continue;
+        }
+        doc.select(&[Selection { anchor, head }]);
+        become_by(way, &mut doc, &new);
+        let (start, end) = (anchor.min(head), anchor.max(head));
+        let made = doc.selections()[0];
+        let is = made.range();
+        let context = format!("{round}, {way}: {old:?} from {anchor} to {head} in {new:?} gave {made:?}");
+        assert!(is.is_empty() || (made.anchor < made.head) == (anchor < head), "{context}");
+        for &[from, long, to, now_long] in &kept {
+            let was_in = start <= from && from < end;
+            let is_in = is.start <= to && to + now_long <= is.end;
+            assert!(if was_in { is_in } else { to + now_long <= is.start || is.end <= to }, "{to}, {context}");
+            assert!(from != start || is.start == to, "{context}");
+            assert!(from + long != end || is.end == to + now_long, "{context}");
+            beside += usize::from(from == start) + usize::from(from + long == end);
+        }
+    }
+    assert!(beside > 30_000, "{beside} ends beside a character that stayed");
+}
+
 /// Where cursors at `places` are when `old` became `new`.
 fn moved_cursors(old: &str, new: &str, places: &[usize]) -> Vec<usize> {
     let mut doc = Document::open(old.as_bytes()).unwrap();
