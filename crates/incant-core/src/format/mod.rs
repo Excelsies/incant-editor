@@ -279,7 +279,7 @@ impl Document {
         if changes.outgrows(room) {
             return Err(TOO_LARGE.to_owned());
         }
-        Ok(self.change(changes, now_ms))
+        Ok(self.change(changes, false, now_ms))
     }
 
     fn layout<'a>(

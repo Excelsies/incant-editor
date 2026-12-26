@@ -868,6 +868,94 @@ a = b
 ---
 a^ |= b
 
+=== a.txt a selected line that moves is followed: take 0 4 0 4
+one
+^two
+|three
+four
+---
+one
+three
+two
+four
+---
+one
+three
+^two
+|four
+
+=== a.txt when one of the selected lines moves away, the first ones stay selected: take 0 5 0 5
+one
+^two
+three
+|four
+five
+---
+one
+two
+four
+five
+three
+---
+one
+^two
+|four
+five
+three
+
+=== a.txt also with the head in front: take 0 5 0 5
+one
+|two
+three
+^four
+five
+---
+one
+two
+four
+five
+three
+---
+one
+|two
+^four
+five
+three
+
+=== a.txt and when one that was not selected comes between them: take 0 5 0 5
+one
+^two
+three
+|four
+five
+---
+one
+two
+four
+three
+five
+---
+one
+^two
+|four
+three
+five
+
+=== a.txt a new line between them is selected: take 0 4 0 3
+one
+^two
+three|
+---
+one
+two
+new
+three
+---
+one
+^two
+new
+three|
+
 === a.txt lines get the breaks of this text: take 0 2 0 1
 |a␍
 b␍

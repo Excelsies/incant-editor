@@ -175,8 +175,7 @@ Where `format`, `replace all`, `tidy`, `take` or `reload` change the text around
 beside it, also when only the blanks there change, as when lines are indented anew or a block gets another one around
 it. A selection stays with the characters in it, whichever of its ends is the head: its start with the one behind it and
 its end with the one before it, be that a letter, a blank or a line break. Text that comes beside a selection is not in
-it then, such as a line that comes right behind the selected ones. When the last selected line moves further down, the
-selection goes on to it.
+it then, such as a line that comes right behind the selected ones.
 
 When that character is replaced too, a place before the replaced text stays before it, one at its end is at the end of
 the new text, and one inside is as far from the start as it was, at most at the end, unless the text behind it is as it
@@ -184,6 +183,12 @@ was: `sel|ect` becomes `SEL|ECT`. A cursor right between an operator, a comma or
 stays in front of that when blanks come between them: `x=|1` becomes `x = |1`. After these operations, `replace` and
 `change places`, none is inside of a character joined of several, such as a letter and its accent, unless that goes on
 for more than 1,000 bytes. Undo puts the cursors back to where they were, and redo to where they went.
+
+When lines move, a selection does not take in text that was there and not selected. One selected line is followed to its
+new place. When what was selected is in several places then, the part at the start of the selection stays selected, up
+to the first text that was not. When nothing of it is there, it is the part at the end, else the first one that is left,
+and with nothing left the selection becomes a cursor. New text between two characters that were selected is selected,
+too. `architecture.md` lists what counts as new.
 
 `tidy` is for a host that cleans a text before it saves, as one undo step. With bit 0 it takes away the blanks and tabs
 at line ends, but not those of a string or a text such as that behind `<<EOF` that goes on to the next line. With bit 1

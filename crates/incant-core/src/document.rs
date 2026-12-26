@@ -437,7 +437,7 @@ impl Document {
         let mut lines = Vec::new();
         if !changes.is_empty() {
             changes.finish();
-            lines = self.change(changes, now_ms);
+            lines = self.change(changes, true, now_ms);
             if let Some(step) = self.undo.back_mut() {
                 step.file = Some([(self.bom, self.line_break), (file.bom, file.line_break)]);
             }
@@ -452,7 +452,7 @@ impl Document {
     fn exchange_lines(&mut self, edits: Vec<(Range<usize>, String)>, now_ms: u64) -> Vec<LineEdit> {
         let primary = self.primary;
         let moved = |(range, new): &(Range<usize>, String)| Moved::new(range.start, range.len(), new.len());
-        let ends = Ends::new(&self.text, &self.selections, || edits.iter().map(moved));
+        let ends = Ends::new(&self.text, &self.selections, true, || edits.iter().map(moved));
         let lines = self.apply(edits, Kind::Other, now_ms);
         let transaction = self.undo.back().and_then(|step| step.transactions.last());
         let selections = transaction.map(|made| ends.end(&self.text, made.moves(true)));
@@ -712,15 +712,15 @@ impl Document {
         }
     }
 
-    /// Makes many changes as one undo step. `after` gives each selection its place in the new text.
-    pub(crate) fn change(&mut self, packed: Packed, now_ms: u64) -> Vec<LineEdit> {
+    /// Makes many changes as one undo step. `reorders` is whether lines may be in other places then.
+    pub(crate) fn change(&mut self, packed: Packed, reorders: bool, now_ms: u64) -> Vec<LineEdit> {
         if packed.is_empty() {
             return Vec::new();
         }
         let before = self.cursors();
         let after = Cursors::default();
         let mut transaction = Transaction { changes: Vec::new(), packed, exact: false, before, after };
-        let ends = Ends::new(&self.text, &self.selections, || transaction.moves(true));
+        let ends = Ends::new(&self.text, &self.selections, reorders, || transaction.moves(true));
         let lines = self.make(&transaction, true);
         self.settle(ends.end(&self.text, transaction.moves(true)), self.primary);
         self.pairs.clear();

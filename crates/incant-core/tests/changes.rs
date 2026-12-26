@@ -1017,6 +1017,31 @@ fn what_comes_beside_a_selection_is_not_in_it() {
         ("^some words {\n|\n\n}\n", "^some words {|}\n"),
         // Lines that change places.
         ("^some words\n|and others\n", "and others\n^some words\n|"),
+        ("0\n^1 a\n2 b\n|3 c\n4 d\n5 e\n", "0\n^1 a\n|3 c\n4 d\n5 e\n2 b\n"),
+        ("0\n^1 a\n2 b|\n3 c\n4 d\n5 e\n", "0\n^1 a\n|3 c\n4 d\n5 e\n2 b\n"),
+        ("0\n1 ^a\n2 b|\n3 c\n4 d\n5 e\n", "2 b\n0\n1 ^a\n|3 c\n4 d\n5 e\n"),
+        ("0\n^1 a\n2 b\n|3 c\n4 d\n5 e\n", "0\n2 b\n^1 a\n|3 c\n4 d\n5 e\n"),
+        ("0\n^1 a\n2 b\n|3 c\n4 d\n5 e\n", "0\n3 c\n4 d\n^1 a\n2 b\n|5 e\n"),
+        ("^1 a\n2 b\n3 c\n4 d\n|", "2 b\n3 c\n4 d\n^1 a\n|"),
+        // The lines at its start or its end go, too.
+        ("0\n^1 a\n2 b\n|3 c\n4 d\n5 e\n", "0\n4 d\n^2 b\n|3 c\n5 e\n"),
+        ("0\n^1 a\n2 b\n6 f\n|3 c\n4 d\n5 e\n", "0\n4 d\n^2 b\n|3 c\n5 e\n"),
+        ("0\n^1 a\n2 b\n6 f\n|3 c\n4 d\n5 e\n", "0\n4 d\n^2 b\n|5 e\n3 c\n"),
+        ("0^\n1 a\n2 b\n|3 c\n4 d\n5 e\n", "0^\n|4 d\n3 c\n5 e\n"),
+        ("0 x^\n\n|1 a\n2 b\n3 c\n", "0 x^\n|2 b\n\n1 a\n3 c\n"),
+        // One that comes in between, once more or changed as well.
+        ("0\n^1 a\n2 b\n|3 c\n4 d\n5 e\n", "0\n^1 a\n|4 d\n2 b\n3 c\n5 e\n"),
+        ("0\n^1 a\n2 b\n|3 c\n4 d\n5 e\n", "0\n^1 a\n|4 d\n2 b\n3 c\n4 d\n5 e\n"),
+        ("0\n^1 a\n2 b\n|3 c\n4 d word\n5 e\n", "0\n^1 a\n|4 d word more\n2 b\n3 c\n5 e\n"),
+        ("0\n^1 a\n2 b\n|3 c\n4 d\n5 e\n", "0\n^1 a\nnew\n2 b\n|3 c\n4 d\n5 e\n"),
+        // Common lines, of which nobody can tell where they are from.
+        ("0\n^1 a\n2 b\n|return x\n4 d\nreturn x\n", "0\n^1 a\nreturn x\n2 b\n|return x\n4 d\nreturn x\n"),
+        ("0\n^1 a\n2 b\n|}\n4 d\n", "0\n^1 a\n}\n2 b\n|}\n4 d\n"),
+        // One that only looks like another one now.
+        ("0\n^call(first)\n|call(second)\n3 c\n", "0\n^call(second)\n|call(second)\n3 c\n"),
+        // Words that are still where they were, or may be those that were selected.
+        ("some = 0\n^1 a\n2 b\n|5 e\n", "some = 0\n^1 a\ncall some\n2 b\n|5 e\n"),
+        ("0\n^1 a\n2 b\nsome c\n|5 some\n6 f\n", "0\n^1 a\ncall some\n2 b\n|7 g\n6 f\n"),
         // The break behind it goes.
         ("^abc\n|", "^abc|"),
         ("^some words\n|", "^some words;|"),
@@ -1145,6 +1170,143 @@ fn a_selection_takes_in_nothing_that_comes_beside_it() {
         }
     }
     assert!(beside > 30_000, "{beside} ends beside a character that stayed");
+}
+
+#[test]
+fn a_selection_whose_text_is_gone_becomes_a_cursor() {
+    let cases = [
+        ("0\n1 a\n2 b\n3 c\n", "1 a\n", "0\n2 b\n3 c\n"),
+        ("0\n1 a\n2 b\n3 c\n", "1 a\n2 b\n", "0\n3 c\n"),
+        // The next line is not the same any more.
+        ("0\nab cd ef\nghi\n5 e\n", "cd", "0\nghix\n5 e\n"),
+    ];
+    for (old, own, new) in cases {
+        for way in WAYS {
+            let mut doc = Document::open(old.as_bytes()).unwrap();
+            let at = old.find(own).unwrap();
+            doc.select(&[Selection { anchor: at, head: at + own.len() }]);
+            become_by(way, &mut doc, new);
+            assert!(doc.selections()[0].is_empty(), "{old:?} {own:?} {way}: {:?}", doc.selections());
+        }
+    }
+}
+
+/// Lines of letters of which each is there only once move, change places, are doubled, go, come and change. Whatever is
+/// selected then was selected before or is new.
+#[test]
+fn no_text_from_outside_gets_into_a_selection() {
+    let mut random = Random(0x0DD5_EED5_0FA1_1E55);
+    let (mut ways, mut moved, mut left) = ([0; 3], 0, 0);
+    for round in 0..90_000 {
+        let mut next = 0x4E00;
+        let mut letters = |count: usize| -> String {
+            next += count as u32;
+            (next - count as u32..next).filter_map(char::from_u32).collect()
+        };
+        let indents = ["", "", "  ", "\t"];
+        let mut lines: Vec<String> = (0..1 + random.below(14))
+            .map(|_| match random.below(12) {
+                0 => String::new(),
+                1 => format!("{}{} {}", indents[random.below(4)], letters(1 + random.below(3)), letters(2)),
+                _ => format!("{}{}", indents[random.below(4)], letters(1 + random.below(5))),
+            })
+            .collect();
+        let way = round % 3;
+        // The others leave the end of the text.
+        let ends = ["\n", ""][usize::from(WAYS[way] == "reload" && random.below(4) == 0)];
+        let old = lines.join("\n") + ends;
+        for _ in 0..1 + random.below(5) {
+            let (from, to) = (random.below(lines.len()), random.below(lines.len()));
+            match random.below(8) {
+                0 | 1 => {
+                    let line = lines.remove(from);
+                    lines.insert(to, line);
+                }
+                2 => lines.swap(from, to),
+                // A copy that is changed as well is new.
+                3 if old.contains(lines[from].trim()) => {
+                    let line = lines[from].clone();
+                    lines.insert(to, line);
+                }
+                4 if lines.len() > 1 => drop(lines.remove(from)),
+                5 => lines.insert(to, letters(1 + random.below(4))),
+                6 => lines[from] = format!("{}{}", indents[random.below(4)], lines[from].trim_start()),
+                7 if lines.iter().filter(|line| line.trim() == lines[from].trim()).count() == 1 => {
+                    let more = format!(" {}", letters(1));
+                    lines[from].push_str(&more);
+                }
+                _ => {}
+            }
+        }
+        let new = lines.join("\n") + ends;
+        let mut doc = Document::open(old.as_bytes()).unwrap();
+        let mut places: Vec<usize> = (0..2 * (1 + random.below(3)))
+            .map(|_| {
+                let at = doc.text().clamp(random.below(old.len() + 1));
+                // Whole lines are what is selected most often.
+                if random.below(2) == 0 { doc.text().line_start(doc.text().line_of(at)) } else { at }
+            })
+            .collect();
+        places.sort_unstable();
+        places.dedup();
+        let backward = random.below(2) == 0;
+        let turned = |pair: &[usize]| match backward {
+            true => Selection { anchor: pair[1], head: pair[0] },
+            false => Selection { anchor: pair[0], head: pair[1] },
+        };
+        let selections: Vec<_> = places.as_chunks::<2>().0.iter().map(|pair| turned(pair)).collect();
+        if selections.is_empty() {
+            continue;
+        }
+        doc.select(&selections);
+        let before = doc.selections().to_vec();
+        become_by(WAYS[way], &mut doc, &new);
+        ways[way] += 1;
+        let after = doc.selections().to_vec();
+        for s in &after {
+            let context = || format!("{round}, {}: {old:?} with {before:?} became {new:?} with {after:?}", WAYS[way]);
+            assert!(s.is_empty() || (s.head < s.anchor) == backward, "{}", context());
+            let (mut is_in, mut has_old) = (vec![true; before.len()], false);
+            for (at, c) in new[s.range()].char_indices().filter(|(_, c)| !c.is_whitespace()) {
+                let Some(was) = old.find(c) else { continue };
+                assert!(before.iter().any(|s| s.range().contains(&was)), "{c} came in, {}", context());
+                is_in.iter_mut().zip(&before).for_each(|(is_in, s)| *is_in &= s.range().contains(&was));
+                moved += usize::from(was != s.range().start + at);
+                has_old = true;
+            }
+            // Selections that meet become one.
+            assert!(!has_old || after.len() < before.len() || is_in.contains(&true), "{}", context());
+        }
+        // While one of the lines that are selected as a whole is there, something is selected.
+        if let [s] = before[..] {
+            let starts = old[..s.range().start].is_empty() || old[..s.range().start].ends_with('\n');
+            let own = old[s.range()].split_inclusive('\n').skip(usize::from(!starts));
+            let own: Vec<&str> = own.filter(|line| line.ends_with('\n')).map(str::trim).collect();
+            let is_left = new.lines().any(|line| !line.trim().is_empty() && own.contains(&line.trim()));
+            assert!(
+                !is_left || !new[after[0].range()].trim().is_empty(),
+                "{round}, {}: {old:?} {before:?} {new:?} {after:?}",
+                WAYS[way]
+            );
+        }
+        // A line that is still there is selected as before, if nothing else was.
+        if let [s] = before[..]
+            && let own = old[s.range()].trim_end_matches('\n')
+            && !own.trim().is_empty()
+            && !old[s.range()].trim_end_matches('\n').contains('\n')
+            && old[s.range()].matches('\n').count() < 2
+            && (old[..s.range().start].is_empty() || old[..s.range().start].ends_with('\n'))
+            && (old[..s.range().end].ends_with('\n') || old[s.range().end..].is_empty())
+            && new.matches(own.trim()).count() == 1
+            && new.split('\n').any(|line| line == own)
+        {
+            let is = new[after[0].range()].trim_end_matches('\n');
+            assert!(is == own, "{round}, {}: {old:?} {before:?} {new:?} {after:?}", WAYS[way]);
+            left += 1;
+        }
+    }
+    assert!(ways.iter().all(|&count| count > 10_000), "{ways:?}");
+    assert!(moved > 10_000 && left > 1_000, "{moved} {left}");
 }
 
 /// Where cursors at `places` are when `old` became `new`.

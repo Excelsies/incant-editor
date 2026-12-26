@@ -180,6 +180,11 @@ this is limited; past it lines are paired in order. In changes over 8 MiB, lines
 When many lines are in another order, the search between those that each text holds once has a limit for all of them
 together; past it they count as changed.
 
+The ends of a selection that went to different places would have everything between them selected. `held.rs` goes over
+what is between them and keeps the part that was selected. Text that the edit left alone is known by its place. A line
+that text was put in is looked up among those of the text before, and a word on a new line when each of the two texts
+has it once. Nothing is looked up in changes over 8 MiB and on lines over 4,096 bytes.
+
 ## Slow requests
 
 An outline and what needs one are read in slices of about 500 lines between other requests, after the colors of what is
@@ -251,6 +256,9 @@ where rows end.
   not found, and a cursor on it goes beside what is left.
 - When lines are split, joined or emptied and most of their words replaced, all in one edit, a cursor may end up beside
   another word near its place.
+- A line from outside that comes into a selection and is changed in the same edit counts as new text, and is selected
+  then, unless it has a word that the text had once and has once now. So does one of signs only, and one that was there
+  several times. A copy of a line that was there once does not, but it does when it is changed as well.
 - When a word on a changed line starts as one that comes in front of it does, `replace all` cannot tell which of the two
   has the letters they share: in `one three` that becomes `one two three`, a selected `three` has `two` in it as well.
 - When `replace` puts text in at more than 500,000 places, those near each other count as one change, and marks between

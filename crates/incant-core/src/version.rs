@@ -56,7 +56,7 @@ impl Document {
         if changes.outgrows(room) {
             return None;
         }
-        Some(self.change(changes, now_ms))
+        Some(self.change(changes, true, now_ms))
     }
 
     /// What turns the text into `new`: byte for byte when `exact`, else lines keep their breaks or get the document's.
