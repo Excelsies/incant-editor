@@ -1048,15 +1048,6 @@ fn what_comes_beside_a_selection_is_not_in_it() {
         ("^import a\n|x = 1\n", "  ^import a\n|x = 1\nimport a\n"),
         // The first sign that is left of it is in a line that is another one now.
         ("x^\n  a b;\n  c {\ni j }\nk l\n  f(\n  |g h;\n", "x\n  g h;\n^  c {\nk l\n  f(\n  a b;\n|"),
-        // A formatter split it, and other lines are like some of the new ones.
-        (
-            "^\tassert!(b.first <= b.last && b.last < 9, \"{b:?}\");\n|\t\tassert!(\n",
-            "^    assert!(\n        b.first <= b.last\n            && b.last < 9,\n        \"{b:?}\"\n    );\n|",
-        ),
-        (
-            "assert!(\n^assert!(read(&new(&\"a\".repeat(5)), 0..1).is_none());|\n",
-            "^assert!(\n    read(\n        &new(&\"a\".repeat(5)),\n        0..1\n    )\n    .is_none()\n);|\n",
-        ),
         // Words that are still where they were, or may be those that were selected.
         ("some = 0\n^1 a\n2 b\n|5 e\n", "some = 0\n^1 a\ncall some\n2 b\n|5 e\n"),
         ("0\n^1 a\n2 b\nsome c\n|5 some\n6 f\n", "0\n^1 a\ncall some\n2 b\n|7 g\n6 f\n"),
@@ -1474,6 +1465,118 @@ fn many_new_lines_do_not_hide_what_comes_behind_them() {
         doc.reload(expected.replace(['^', '|'], "").as_bytes(), 0).unwrap();
         assert_eq!(shown(&doc), expected);
     }
+}
+
+/// The nearest line like the one that was selected is one that was not, and much between the two goes.
+#[test]
+fn a_line_that_is_gone_is_not_found_in_a_copy_that_stayed() {
+    let line = "        continue;\n";
+    let more = |from: usize, to: usize| (from..to).map(|i| format!("f{i:04}();\n")).collect::<String>();
+    for (near, all) in [(810, 830), (400, 440), (900, 1000), (10, 30)] {
+        for now in ["", "        return 1;\n"] {
+            let below = (
+                format!("a\n{line}{}{line}b\n", more(0, all)),
+                format!("a\n{now}{}{line}b\n", more(all - near, all)),
+                2,
+            );
+            let above = (
+                format!("a\n{line}{}{line}b\n", more(0, all)),
+                format!("a\n{line}{}{now}b\n", more(0, near)),
+                2 + line.len() + all * 9,
+            );
+            for (old, new, at) in [below, above] {
+                for way in WAYS {
+                    let mut doc = Document::open(old.as_bytes()).unwrap();
+                    doc.select(&[Selection { anchor: at, head: at + line.len() }]);
+                    become_by(way, &mut doc, &new);
+                    let is = &new[doc.selections()[0].range()];
+                    assert!(now.contains(is.trim()), "{is:?} {way} {near} of {all}");
+                }
+            }
+        }
+    }
+}
+
+/// Lines that are there several times go, come, move, change and are split, with much text between them. One that is
+/// indented anew may as well be another one like it, and none is.
+#[test]
+fn no_line_that_stayed_and_was_not_selected_gets_into_a_selection() {
+    let mut random = Random(0x0C09_1E5A_11A1_1CE5);
+    let kinds: Vec<Vec<String>> = (0..5)
+        .map(|kind| {
+            (0..4)
+                .map(|part| (0..3).filter_map(|i| char::from_u32(0x4E00 + kind * 12 + part * 3 + i)).collect())
+                .collect()
+        })
+        .collect();
+    let (mut stayed, mut whole) = (0, 0);
+    for round in 0..9_000 {
+        let mut fill = 0;
+        let mut some = |random: &mut Random| match random.below(3) {
+            0 => {
+                fill += 1;
+                format!("{fill}{}", ".".repeat([10, 1000, 2500, 4000][random.below(4)]))
+            }
+            _ => kinds[random.below(kinds.len())].join(" "),
+        };
+        let mut lines: Vec<String> = (0..2 + random.below(8)).map(|_| some(&mut random)).collect();
+        let count = lines.len();
+        let old = lines.join("\n") + "\n";
+        for _ in 0..1 + random.below(4) {
+            let (from, to) = (random.below(lines.len()), random.below(lines.len()));
+            match random.below(5) {
+                0 if lines.len() > 1 => drop(lines.remove(from)),
+                1 => lines.insert(to, some(&mut random)),
+                2 => {
+                    let line = lines.remove(from);
+                    lines.insert(to, line);
+                }
+                3 => lines[from] = lines[from].replace(' ', "\n  "),
+                _ => lines[from] = format!("{}!", lines[from]),
+            }
+        }
+        let new = lines.join("\n") + "\n";
+        let first = random.below(count);
+        let starts =
+            |text: &str| [0].into_iter().chain(text.match_indices('\n').map(|(at, _)| at + 1)).collect::<Vec<_>>();
+        let (olds, news) = (starts(&old), starts(&new));
+        let own = olds[first]..olds[(first + 1 + random.below(2)).min(count)];
+        let mut doc = Document::open(old.as_bytes()).unwrap();
+        doc.select(&[Selection { anchor: own.start, head: own.end }]);
+        let edits = match round % 3 {
+            0 => doc.reload(new.as_bytes(), 0).unwrap(),
+            1 => doc.replace_all(&new, usize::MAX, 0).unwrap(),
+            _ => doc.replace_lines(0..doc.text().line_count(), &new, usize::MAX, 0).unwrap(),
+        };
+        let is = doc.selections()[0].range();
+        whole += usize::from(solid(&new[is.clone()]) == solid(&old[own.clone()]));
+        // What is between the edits, of which the last comes first, was left alone.
+        let (mut was, mut now) = (0, 0);
+        for edit in edits.iter().rev().map(Some).chain([None]) {
+            let old_start = edit.map_or(old.len(), |edit| olds[edit.first] + edit.column);
+            let start = now + old_start - was;
+            assert_eq!(old[was..old_start], new[now..start], "{edits:?}");
+            for at in now.max(is.start)..start.min(is.end) {
+                if !new.as_bytes()[at].is_ascii() {
+                    let context = || {
+                        let own = &old[own.clone()];
+                        let all = format!("{round}: {own:?} of {old:?} became {:?} of {new:?}", &new[is.clone()]);
+                        all.replace(&".".repeat(10), "")
+                    };
+                    assert!(own.contains(&(was + at - now)), "{}", context());
+                    stayed += 1;
+                }
+            }
+            if let Some(edit) = edit {
+                was = olds[edit.first + edit.removed] + edit.old_end;
+                now = match edit.inserted {
+                    0 => start + edit.new_end - edit.column,
+                    more => news[news.partition_point(|&line| line <= start) - 1 + more] + edit.new_end,
+                };
+            }
+        }
+    }
+    assert!(stayed > 100_000 && whole > 5_000, "{stayed} {whole}");
 }
 
 /// Only blanks and breaks change. Selections that touch keep their text, each its own.

@@ -16,9 +16,6 @@ use std::rc::Rc;
 /// Longer lines are not looked up.
 const MAX_LINE: usize = 4096;
 
-/// How many selections that lost some of their text are looked for as a whole.
-const MAX_LOST: usize = 256;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     /// It was selected.
@@ -88,8 +85,6 @@ pub(crate) struct Held<'a> {
     puts: Vec<Put>,
     // Whether a line may be in another place.
     moves: bool,
-    // How many more may be looked for as a whole.
-    lost: usize,
     // Only looked up when it is needed.
     known: Option<Rc<Known>>,
 }
@@ -161,7 +156,7 @@ impl<'a> Held<'a> {
             starts.extend(piece.match_indices('\n').map(|(i, _)| (at + i + 1) as u32));
             at += piece.len();
         }
-        Self { old, new, before, text, nobodys: Runs::of(16), starts, puts, moves, lost: MAX_LOST, known: None }
+        Self { old, new, before, text, nobodys: Runs::of(16), starts, puts, moves, known: None }
     }
 
     /// The line at a place in the text after the edit, with its break.
@@ -191,47 +186,7 @@ impl<'a> Held<'a> {
                 let from = cluster::edge(self.text, &mut self.new, part.start, true);
                 *ends = [from, cluster::edge(self.text, &mut self.new, part.end, true).max(from)];
             }
-            if let Some([start, end]) = self.whole(&own, *ends) {
-                let at_edge = |(at, ends)| cluster::edge(self.text, &mut self.new, at, ends);
-                *ends = [(start, false), (end, true)].map(at_edge);
-            }
         }
-    }
-
-    /// Where all of what was selected is, when some of it is not between its ends though it stayed together about where
-    /// it was. A line that was split may have parts that look like other lines.
-    fn whole(&mut self, own: &Range<usize>, [start, end]: [usize; 2]) -> Option<[usize; 2]> {
-        let (from, to) = trimmed(&mut self.old, own.clone());
-        if to - from > MAX_LINE || self.lost == 0 {
-            return None;
-        }
-        let solid =
-            |text: &str| String::from_utf8(text.bytes().filter(|&byte| !is_out(byte)).collect()).unwrap_or_default();
-        let text = solid(&self.before.slice(from..to));
-        // New text may have come in between.
-        let mut there = (start..end).map(|at| self.new.byte(at));
-        if text.len() < 8 || text.bytes().all(|byte| there.any(|now| now == byte)) {
-            return None;
-        }
-        self.lost -= 1;
-        // Another one like it may have been there, or have come.
-        let once = |all: &Text, at: usize| {
-            let first = all.clamp(at.saturating_sub(MAX_LINE));
-            let near = all.slice(first..all.clamp(at + 2 * MAX_LINE));
-            let all = solid(&near);
-            let found = all.find(&text).filter(|&found| all.rfind(&text) == Some(found))?;
-            let mut places = near.bytes().enumerate().filter(|&(_, byte)| !is_out(byte)).map(|(at, _)| first + at);
-            Some([places.nth(found)?, places.nth(text.len() - 2)? + 1])
-        };
-        let [start, end] = once(self.text, self.place(from, false)).filter(|_| once(self.before, from).is_some())?;
-        // With the blanks at its start, all when it had the start of the line, and its break.
-        let has_start = own.start == 0 || (own.start - 1..from).any(|at| self.old.byte(at) == b'\n');
-        let blanks = if has_start { MAX_LINE } else { from - own.start };
-        let is_there = |i: &usize| start > *i && is_blank(self.new.byte(start - i - 1));
-        let start = start - (0..blanks).take_while(is_there).count();
-        let has_break = (to..own.end).any(|at| self.old.byte(at) == b'\n');
-        let next = (end..end + MAX_LINE).find(|&at| !is_blank(self.new.byte(at))).filter(|_| has_break);
-        Some([start, next.filter(|&next| self.new.byte(next) == b'\n').map_or(end, |next| next + 1)])
     }
 
     /// Where a place in the text before the edit is now, or the start or the end of what took its place.
