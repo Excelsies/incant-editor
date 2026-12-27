@@ -120,7 +120,7 @@ fn each_line(text: &Text, mut take: impl FnMut(Range<usize>, &str)) {
 /// Calls `take` with the place and the number of every word of a line at `at`, if it has a letter.
 fn each_word(line: impl Iterator<Item = u8>, at: usize, mut take: impl FnMut(Range<usize>, u64)) {
     let mut word: Option<(usize, u64, bool)> = None;
-    for (at, byte) in (at..).zip(line.chain([b'\n'])) {
+    for (at, byte) in (at..).zip(line.chain(std::iter::once(b'\n'))) {
         if is_letter(byte) || byte == b'_' {
             let (_, number, has_letter) = word.get_or_insert((at, 0xCBF2_9CE4_8422_2325, false));
             *number = hashed(*number, byte);
