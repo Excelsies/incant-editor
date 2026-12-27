@@ -1048,6 +1048,15 @@ fn what_comes_beside_a_selection_is_not_in_it() {
         ("^import a\n|x = 1\n", "  ^import a\n|x = 1\nimport a\n"),
         // The first sign that is left of it is in a line that is another one now.
         ("x^\n  a b;\n  c {\ni j }\nk l\n  f(\n  |g h;\n", "x\n  g h;\n^  c {\nk l\n  f(\n  a b;\n|"),
+        // A formatter split it, and other lines are like some of the new ones.
+        (
+            "^\tassert!(b.first <= b.last && b.last < 9, \"{b:?}\");\n|\t\tassert!(\n",
+            "^    assert!(\n        b.first <= b.last\n            && b.last < 9,\n        \"{b:?}\"\n    );\n|",
+        ),
+        (
+            "assert!(\n^assert!(read(&new(&\"a\".repeat(5)), 0..1).is_none());|\n",
+            "^assert!(\n    read(\n        &new(&\"a\".repeat(5)),\n        0..1\n    )\n    .is_none()\n);|\n",
+        ),
         // Words that are still where they were, or may be those that were selected.
         ("some = 0\n^1 a\n2 b\n|5 e\n", "some = 0\n^1 a\ncall some\n2 b\n|5 e\n"),
         ("0\n^1 a\n2 b\nsome c\n|5 some\n6 f\n", "0\n^1 a\ncall some\n2 b\n|7 g\n6 f\n"),
@@ -1220,6 +1229,8 @@ fn a_selection_whose_text_is_gone_becomes_a_cursor() {
         ("0\n1 a\n2 b\n3 c\n", "1 a\n2 b\n", "0\n3 c\n"),
         // The next line is not the same any more.
         ("0\nab cd ef\nghi\n5 e\n", "cd", "0\nghix\n5 e\n"),
+        // Another one like it is there still.
+        ("return value;\nx\nreturn value;\n", "return value;\n", "x y\nreturn value;\n"),
     ];
     for (old, own, new) in cases {
         for way in WAYS {
@@ -1422,6 +1433,46 @@ fn a_selected_line_is_followed_among_those_that_look_like_it() {
             let is = &new[doc.selections()[0].range()];
             assert_eq!(is, &old[range.clone()], "{round}, {way}: {old:?} became {new:?}");
         }
+    }
+}
+
+#[test]
+fn a_line_is_known_when_the_edit_only_took_text_away_beside_it() {
+    let cases = [
+        // The line at its start is gone, and only the one at its end is somewhere else.
+        ("(\nx;\n", 0..3, "x;\n\n(", 0..1),
+        // A line became one like it when a word in front of it went away, by itself or with what was before.
+        ("b c;\nd\nx b c;\n", 0..5, "d\nb c;\n", 2..7),
+        ("b c;\nd\nx b c;\n", 0..5, "q r\nb c;\n", 4..9),
+    ];
+    for (old, own, new, now) in cases {
+        let mut doc = Document::open(old.as_bytes()).unwrap();
+        doc.select(&[Selection { anchor: own.start, head: own.end }]);
+        doc.reload(new.as_bytes(), 0).unwrap();
+        assert_eq!(doc.selections(), [Selection { anchor: now.start, head: now.end }], "{old:?} to {new:?}");
+    }
+}
+
+#[test]
+fn many_new_lines_do_not_hide_what_comes_behind_them() {
+    let (more, blank) = ("new\n".repeat(40), "\n".repeat(24));
+    let cases = [
+        // A line that was not selected, and one with a word that was not.
+        ("^a b\nc d\n|1\n2\ne f\ng h\n", format!("^a b\n|{more}e f\nc d\n1\n2\ng h\n")),
+        ("^a b\nc d\n|e long f\ng h\n", format!("^a b\n|{more}i long j\nx y\nc d\ng h\n")),
+        // The blank one is the last of what was selected that is still in front of another line.
+        ("^a b\n\nc d\n|e f\ng h\n", format!("^a b\n{more}\n|e f\nc d\ng h\n")),
+        // Blank ones in front of a line that was selected, of a word that was, and up to where the selection was.
+        ("^(} |\nx y \n{ cd ef \n  \n", format!("x y \n{{ cd ef \n^(}} \n{blank}(}} | \n")),
+        (" ^  foo=\n  |{\n=\n\n}", format!("  {{\n^=\n\n{blank}}}   foo|=\n")),
+        ("= {\n^(}\n= |\n", format!("cd ef= {{\n= \n^(}}{blank}|\n")),
+    ];
+    for (marked, expected) in cases {
+        let (at, end) = (marked.find('^').unwrap(), marked.find('|').unwrap() - 1);
+        let mut doc = Document::open(marked.replace(['^', '|'], "").as_bytes()).unwrap();
+        doc.select(&[Selection { anchor: at, head: end }]);
+        doc.reload(expected.replace(['^', '|'], "").as_bytes(), 0).unwrap();
+        assert_eq!(shown(&doc), expected);
     }
 }
 

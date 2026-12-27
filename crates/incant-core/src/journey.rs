@@ -11,7 +11,7 @@ use crate::document::Selection;
 use crate::held::Held;
 use crate::marks::{Mark, Moved, carry};
 use crate::pairing::{Lines, paired};
-use crate::reader::Reader;
+use crate::reader::{Reader, Runs};
 use crate::text::Text;
 use crate::version::{Block, Search, compare};
 use std::collections::HashMap;
@@ -299,7 +299,7 @@ impl Ends {
         let moves = self.journey.end(text, all, &mut self.marks);
         self.marks.sort_unstable_by_key(|mark| mark.id);
         let count = self.backward.len() * 2;
-        let (mut found, mut reader) = (vec![0; self.marks.len()], Reader::new(text));
+        let (mut found, mut reader, mut runs) = (vec![0; self.marks.len()], Reader::new(text), Runs::of(MAX_REACH));
         let mut replaced = Replaced { moves: &moves, longer: 0, last: 0 };
         let mut order: Vec<usize> = (0..found.len()).collect();
         order.sort_by_key(|&i| self.places[i].0);
@@ -314,7 +314,7 @@ impl Ends {
             };
         }
         for near in &self.near {
-            if let Some(at) = near.place(text, &mut reader, &self.marks, &found) {
+            if let Some(at) = near.place(&mut reader, &mut runs, &self.marks, &found) {
                 found[near.end] = cluster::edge(text, &mut reader, at, near.end % 2 == 1);
             }
         }
@@ -359,11 +359,11 @@ fn set_apart(selections: &mut [Selection]) {
 
 impl Near {
     /// Where the end belongs when that is not where its mark is, going by the `found` places of all marks.
-    fn place(&self, text: &Text, reader: &mut Reader, marks: &[Mark], found: &[usize]) -> Option<usize> {
+    fn place(&self, reader: &mut Reader, runs: &mut Runs, marks: &[Mark], found: &[usize]) -> Option<usize> {
         let letter = found[self.letter];
         let is_there = marks[self.letter].start < marks[self.letter].end;
         match self.what {
-            Kind::Blank(behind) if is_there && !on_one_line(reader, found[self.end], letter) => {
+            Kind::Blank(behind) if is_there && !on_one_line(reader, runs, found[self.end], letter) => {
                 let mut blanks = |place: &dyn Fn(usize) -> Option<usize>| {
                     let is_blank = |&i: &usize| place(i).is_some_and(|at| matches!(reader.byte(at), b' ' | b'\t'));
                     (0..behind.unsigned_abs()).take_while(is_blank).count()
@@ -387,11 +387,14 @@ impl Near {
             }
             Kind::Break(_) if !is_there => None,
             // The next line came to this one, and what is between them took the place of the break.
-            Kind::Break(Some(next)) if on_one_line(reader, found[next], letter) => {
+            Kind::Break(Some(next)) if on_one_line(reader, runs, found[next], letter) => {
                 (self.end % 2 == 1).then_some(found[next])
             }
-            Kind::Break(_) if self.end % 2 == 1 => Some(reader.line(letter).1.unwrap_or(text.len())),
-            Kind::Break(_) => Some(reader.line(letter).0),
+            Kind::Break(_) => {
+                let end = line_end(reader, runs, letter, reader.len());
+                let is_two = end > letter && reader.byte(end) == b'\n' && reader.byte(end - 1) == b'\r';
+                Some(if self.end % 2 == 1 { (end + 1).min(reader.len()) } else { end - usize::from(is_two) })
+            }
         }
     }
 }
@@ -445,8 +448,13 @@ fn char_end(text: &mut Reader, at: usize) -> usize {
 }
 
 /// Whether there is no line break between two places.
-fn on_one_line(text: &mut Reader, a: usize, b: usize) -> bool {
-    !(a.min(b)..a.max(b)).any(|at| text.byte(at) == b'\n')
+fn on_one_line(text: &mut Reader, runs: &mut Runs, a: usize, b: usize) -> bool {
+    line_end(text, runs, a.min(b), a.max(b)) == a.max(b)
+}
+
+/// The next line break from `at` on, or `end`. The ends of many selections may be on one long line.
+fn line_end(text: &mut Reader, runs: &mut Runs, at: usize, end: usize) -> usize {
+    runs.end(at, end, |at| text.byte(at) != b'\n')
 }
 
 /// The character at an end of what is selected, on its inner side. A blank and a line break are characters, too.

@@ -190,7 +190,14 @@ does not hold for the words that lines have in common: of `import a` and `import
 `import` alone. So a line that text was put in is first looked up among those of the text before. When it is there once
 and is no longer in its place, it is that line, and the ends of a selection in it go with it. Only then do letters that
 are still in their place count, and else a word that each of the two texts has once. Nothing is looked up in changes
-over 8 MiB and on lines over 4,096 bytes.
+over 8 MiB, and no line over 4,096 bytes, on either side.
+
+A formatter may split a line into parts that look like other lines, such as `);`. When some of what was selected is
+missing in the end, all of it is looked for near its place, up to 4,096 bytes before and 8,192 behind, whatever its
+blanks. It has to be there once in both texts. That is done for texts of 8 to 4,096 bytes, and for 256 selections.
+
+Many selections may have their ends on one long line or around the same lines. So where a long line ends and how far
+blank and new lines go is only looked for once, by `Runs` in `reader.rs`.
 
 ## Slow requests
 
@@ -271,7 +278,8 @@ where rows end.
   does not, but it does when it is changed as well, or starts or ends as the line it takes the place of.
 - A selected line is followed to its new place when only its blanks changed, and it was there once and is there once.
   One that is changed in the same edit is only found by the words that stayed together, so the selection may become a
-  cursor. Selected lines that change their order among themselves keep only a part selected.
+  cursor. Selected lines that change their order among themselves keep only a part selected. So may one that a formatter
+  splits and changes, for example by a comma behind the last argument.
 - When a word on a changed line starts as one that comes in front of it does, `replace all` cannot tell which of the two
   has the letters they share: in `one three` that becomes `one two three`, a selected `three` has `two` in it as well.
 - When `replace` puts text in at more than 500,000 places, those near each other count as one change, and marks between

@@ -7,7 +7,7 @@ use crate::changes::{hashed, is_blank};
 use crate::cluster;
 use crate::journey::MAX_MATCHED;
 use crate::marks::Moved;
-use crate::reader::Reader;
+use crate::reader::{Reader, Runs};
 use crate::text::Text;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -15,6 +15,9 @@ use std::rc::Rc;
 
 /// Longer lines are not looked up.
 const MAX_LINE: usize = 4096;
+
+/// How many selections that lost some of their text are looked for as a whole.
+const MAX_LOST: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -78,11 +81,15 @@ pub(crate) struct Held<'a> {
     new: Reader<'a>,
     before: &'a Text,
     text: &'a Text,
-    // Where the lines of `text` start.
+    // Which of its lines have nothing from before.
+    nobodys: Runs,
+    // Where its lines start.
     starts: Vec<u32>,
     puts: Vec<Put>,
     // Whether a line may be in another place.
     moves: bool,
+    // How many more may be looked for as a whole.
+    lost: usize,
     // Only looked up when it is needed.
     known: Option<Rc<Known>>,
 }
@@ -154,7 +161,7 @@ impl<'a> Held<'a> {
             starts.extend(piece.match_indices('\n').map(|(i, _)| (at + i + 1) as u32));
             at += piece.len();
         }
-        Self { old, new, before, text, starts, puts, moves, known: None }
+        Self { old, new, before, text, nobodys: Runs::of(16), starts, puts, moves, lost: MAX_LOST, known: None }
     }
 
     /// The line at a place in the text after the edit, with its break.
@@ -184,6 +191,57 @@ impl<'a> Held<'a> {
                 let from = cluster::edge(self.text, &mut self.new, part.start, true);
                 *ends = [from, cluster::edge(self.text, &mut self.new, part.end, true).max(from)];
             }
+            if let Some([start, end]) = self.whole(&own, *ends) {
+                let at_edge = |(at, ends)| cluster::edge(self.text, &mut self.new, at, ends);
+                *ends = [(start, false), (end, true)].map(at_edge);
+            }
+        }
+    }
+
+    /// Where all of what was selected is, when some of it is not between its ends though it stayed together about where
+    /// it was. A line that was split may have parts that look like other lines.
+    fn whole(&mut self, own: &Range<usize>, [start, end]: [usize; 2]) -> Option<[usize; 2]> {
+        let (from, to) = trimmed(&mut self.old, own.clone());
+        if to - from > MAX_LINE || self.lost == 0 {
+            return None;
+        }
+        let solid =
+            |text: &str| String::from_utf8(text.bytes().filter(|&byte| !is_out(byte)).collect()).unwrap_or_default();
+        let text = solid(&self.before.slice(from..to));
+        // New text may have come in between.
+        let mut there = (start..end).map(|at| self.new.byte(at));
+        if text.len() < 8 || text.bytes().all(|byte| there.any(|now| now == byte)) {
+            return None;
+        }
+        self.lost -= 1;
+        // Another one like it may have been there, or have come.
+        let once = |all: &Text, at: usize| {
+            let first = all.clamp(at.saturating_sub(MAX_LINE));
+            let near = all.slice(first..all.clamp(at + 2 * MAX_LINE));
+            let all = solid(&near);
+            let found = all.find(&text).filter(|&found| all.rfind(&text) == Some(found))?;
+            let mut places = near.bytes().enumerate().filter(|&(_, byte)| !is_out(byte)).map(|(at, _)| first + at);
+            Some([places.nth(found)?, places.nth(text.len() - 2)? + 1])
+        };
+        let [start, end] = once(self.text, self.place(from, false)).filter(|_| once(self.before, from).is_some())?;
+        // With the blanks at its start, all when it had the start of the line, and its break.
+        let has_start = own.start == 0 || (own.start - 1..from).any(|at| self.old.byte(at) == b'\n');
+        let blanks = if has_start { MAX_LINE } else { from - own.start };
+        let is_there = |i: &usize| start > *i && is_blank(self.new.byte(start - i - 1));
+        let start = start - (0..blanks).take_while(is_there).count();
+        let has_break = (to..own.end).any(|at| self.old.byte(at) == b'\n');
+        let next = (end..end + MAX_LINE).find(|&at| !is_blank(self.new.byte(at))).filter(|_| has_break);
+        Some([start, next.filter(|&next| self.new.byte(next) == b'\n').map_or(end, |next| next + 1)])
+    }
+
+    /// Where a place in the text before the edit is now, or the start or the end of what took its place.
+    fn place(&self, old: usize, ends: bool) -> usize {
+        let next = self.puts.partition_point(|c| c.at + c.removed < old || ends && c.at + c.removed == old);
+        let last = next.checked_sub(1).map(|last| &self.puts[last]);
+        let longer = last.map_or(0, |c| (c.new_at + c.inserted) as isize - (c.at + c.removed) as isize);
+        match self.puts.get(next).filter(|c| c.at <= old) {
+            Some(c) => c.new_at + if ends { c.inserted } else { 0 },
+            None => old.wrapping_add_signed(longer),
         }
     }
 
@@ -223,25 +281,23 @@ impl<'a> Held<'a> {
         let same = &known.same[next.checked_sub(1)?];
         let old = same.old as usize..same.old_end as usize;
         let is_copied = next > 1 && known.same[next - 2].old == same.old;
-        if is_copied || old.end <= at || old.len() > MAX_LINE || self.stayed(old.clone(), same.new as usize) {
+        if is_copied || old.end <= at || self.stayed(old.clone(), same.new as usize) {
             return None;
         }
         Some((old, self.line_at(same.new as usize)))
     }
 
     /// Whether the line at a place in the text before the edit is another one now.
-    fn is_touched(&mut self, at: usize) -> bool {
+    fn is_touched(&self, at: usize) -> bool {
         let change = self.puts.get(self.puts.partition_point(|c| c.at + c.removed <= at));
         let (old_end, new_end) = change.map_or((self.before.len(), self.text.len()), |c| (c.at, c.new_at));
         at >= old_end || self.is_changed(self.line_at(new_end - (old_end - at)))
     }
 
     /// Whether the edit made a line what it is. Whole lines may have come or gone in front of it.
-    fn is_changed(&mut self, line: Range<usize>) -> bool {
-        let next = self.puts.partition_point(|c| c.new_at + c.inserted < line.start);
-        self.puts[next..].iter().take_while(|c| c.new_at < line.end).any(|c| {
-            c.new_at + c.inserted > line.start || c.removed > 0 && self.old.byte(c.at + c.removed - 1) != b'\n'
-        })
+    fn is_changed(&self, line: Range<usize>) -> bool {
+        let next = self.puts.partition_point(|c| c.new_at + c.inserted <= line.start);
+        self.puts.get(next).is_some_and(|c| c.new_at < line.end)
     }
 
     /// Whether a line of the text before the edit is still where it was, and not at `new`.
@@ -375,7 +431,7 @@ impl<'a> Held<'a> {
             let change = self.puts.get(next);
             let (old_end, new_end) = change.map_or((self.before.len(), self.text.len()), |c| (c.at, c.new_at));
             let end = old_end.min(range.end);
-            let first = trimmed(&mut self.old, at..end.max(at)).0;
+            let first = (at..end).find(|&at| !is_out(self.old.byte(at))).unwrap_or(end);
             if first < end {
                 let is_now = |at: usize| new_end - (old_end - at);
                 return Some(Kept { new: is_now(at), text: is_now(first), old: first..end });
@@ -390,13 +446,28 @@ impl<'a> Held<'a> {
 
     /// Tells `take` the pieces of `range` in order, until it says no.
     fn forward(&mut self, range: Range<usize>, own: &Range<usize>, mut take: impl FnMut(Range<usize>, Kind) -> bool) {
-        let mut at = range.start;
+        let (mut at, mut steps) = (range.start, 0);
         while at < range.end {
             let line = self.line_at(at);
+            steps += 1;
+            if steps > 16 && at == line.start {
+                let next = self.past_new(at, own).min(range.end);
+                if next > line.end {
+                    if !take(at..next, Kind::New) {
+                        return;
+                    }
+                    at = next;
+                    continue;
+                }
+            }
             // The lines before the next one that changed are as they were.
             let next = self.puts.partition_point(|c| c.new_at + c.inserted <= at);
             let changed = self.puts.get(next).map_or(self.text.len(), |c| self.line_at(c.new_at).start);
-            let (pieces, end) = if at == line.start && changed > at {
+            // The edit may have taken away the start of this one.
+            let is_cut = next.checked_sub(1).map(|last| self.puts[last]).is_some_and(|c| {
+                c.new_at + c.inserted == at && c.removed > 0 && self.old.byte(c.at + c.removed - 1) != b'\n'
+            });
+            let (pieces, end) = if at == line.start && changed > at && !is_cut {
                 (self.aligned(at..changed, own), changed)
             } else {
                 (self.line(line.clone(), at..range.end.min(line.end), own), line.end)
@@ -430,6 +501,40 @@ impl<'a> Held<'a> {
             }
             at = start;
         }
+    }
+
+    /// The next line from the one at `at` on that may be of interest to someone who selected `own`, by going past those
+    /// that nobody had: blank ones, and new ones not known from before. The ends of many selections may have them in
+    /// between.
+    fn past_new(&mut self, at: usize, own: &Range<usize>) -> usize {
+        let line = |starts: &[u32], at: usize| starts.partition_point(|&start| start as usize <= at) - 1;
+        let first = line(&self.starts, at);
+        let mut runs = std::mem::take(&mut self.nobodys);
+        let next = runs.end(first, self.starts.len(), |line| self.is_nobodys(line));
+        self.nobodys = runs;
+        // Some of the blanks may be among what was selected.
+        let (from, to) = (line(&self.starts, self.place(own.start, false)), self.place(own.end, true));
+        let next = if first < from { next.min(from) } else { next };
+        if first >= from && at < to {
+            return at;
+        }
+        self.starts.get(next).map_or(self.text.len(), |&start| start as usize)
+    }
+
+    /// Whether a line has no text that was there before the edit, wherever that was.
+    fn is_nobodys(&mut self, line: usize) -> bool {
+        let line = self.line_at(self.starts[line] as usize);
+        if !has_text(&mut self.new, line.clone()) {
+            return true;
+        }
+        let pieces = self.aligned(line.clone(), &(0..0));
+        if pieces.into_iter().any(|(piece, kind)| kind == Kind::Foreign && has_text(&mut self.new, piece)) {
+            return false;
+        }
+        let known = self.known();
+        let next = known.words.partition_point(|(word, _)| word.start < line.start);
+        known.lines.binary_search_by_key(&line.start, |line| line.at).is_err()
+            && known.words.get(next).is_none_or(|(word, _)| word.start >= line.end)
     }
 
     /// The pieces of a whole line, of which `asked` is of interest.
@@ -561,7 +666,9 @@ impl<'a> Held<'a> {
             let mut at = first.max(last);
             while (at <= put.start || at < put.end) && at < self.text.len() {
                 last = self.line_at(at).end;
-                if let Some((number, has_letters)) = solid((at..last).map(|at| self.new.byte(at))) {
+                if last - at <= MAX_LINE
+                    && let Some((number, has_letters)) = solid((at..last).map(|at| self.new.byte(at)))
+                {
                     let next = numbers.len();
                     known.lines.push(Line { at, places: *numbers.entry(number).or_insert(next), has_letters });
                 }
@@ -578,7 +685,9 @@ impl<'a> Held<'a> {
         let is_none = |number: u64| !some[number as usize % (1 << 16)];
         each_line(self.before, |range, line| {
             let number = solid(line.bytes()).filter(|&(number, _)| !is_none(number));
-            if let Some(&i) = number.and_then(|(number, _)| numbers.get(&number)) {
+            if range.len() <= MAX_LINE
+                && let Some(&i) = number.and_then(|(number, _)| numbers.get(&number))
+            {
                 known.places[i].push(range.start as u32);
                 ends[i] = range.end as u32;
             }
@@ -670,7 +779,7 @@ fn compared(old: &mut Reader, new: &mut Reader, all: Put, is_split: bool, puts: 
             {
                 same -= 1;
             }
-            let is_out = |byte: Option<u8>| byte.is_some_and(|b| is_blank(b) || b == b'\n');
+            let is_out = |byte: Option<u8>| byte.is_some_and(is_out);
             let gone = (same..).take_while(|&i| is_out(old_byte(i))).count();
             let came = (same..).take_while(|&i| is_out(new_byte(i))).count();
             let goes_on =
@@ -699,19 +808,23 @@ fn compared(old: &mut Reader, new: &mut Reader, all: Put, is_split: bool, puts: 
     }
 }
 
+/// Whether it does not count as text.
+fn is_out(byte: u8) -> bool {
+    is_blank(byte) || byte == b'\n'
+}
+
 /// Whether there is more than blanks and line breaks.
 fn has_text(text: &mut Reader, mut range: Range<usize>) -> bool {
-    range.any(|at| !is_blank(text.byte(at)) && text.byte(at) != b'\n')
+    range.any(|at| !is_out(text.byte(at)))
 }
 
 /// Where a line starts and ends without the blanks at its ends and its break.
 fn trimmed(text: &mut Reader, line: Range<usize>) -> (usize, usize) {
     let (mut start, mut end) = (line.start, line.end);
-    let mut is_out = |at: usize| is_blank(text.byte(at)) || text.byte(at) == b'\n';
-    while start < end && is_out(start) {
+    while start < end && is_out(text.byte(start)) {
         start += 1;
     }
-    while start < end && is_out(end - 1) {
+    while start < end && is_out(text.byte(end - 1)) {
         end -= 1;
     }
     (start, end)
