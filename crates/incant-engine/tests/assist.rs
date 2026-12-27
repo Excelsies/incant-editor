@@ -313,7 +313,8 @@ fn bad_requests_change_nothing() {
     assert_eq!(host.saved(1), "text");
 }
 
-/// KiB the engine takes at the moment (`VmRSS`), or the most since `clear_refs` was written (`VmHWM`).
+/// KiB the engine takes at the moment (`VmRSS`), of that what it asked for itself (`RssAnon`) and not the parts of the program
+/// that the system has loaded, or the most since `clear_refs` was written (`VmHWM`).
 #[cfg(target_os = "linux")]
 fn memory(host: &Host, which: &str) -> usize {
     let status = std::fs::read_to_string(format!("/proc/{}/status", host.child.id())).unwrap();
@@ -330,16 +331,16 @@ fn requests_take_little_memory_and_keep_none() {
     host.open(1, "A.java", &content);
     host.ask(3, 1, &[&number(0), &number(60)]);
     let mut run = |name: &str, most: usize, kept: usize, operation: u8, fields: &[&[u8]]| {
-        let before = memory(&host, "VmRSS");
+        let (before, own) = (memory(&host, "VmRSS"), memory(&host, "RssAnon"));
         std::fs::write(format!("/proc/{}/clear_refs", host.child.id()), "5").unwrap();
         assert_ne!(host.ask(operation, 1, fields).byte(), 0, "{name}");
         // A reply is freed after it is sent; the next answer comes later than that.
         host.ask(3, 1, &[&number(0), &number(60)]);
-        let (peak, after) = (memory(&host, "VmHWM") - before, memory(&host, "VmRSS").saturating_sub(before));
+        let (peak, after) = (memory(&host, "VmHWM") - before, memory(&host, "RssAnon").saturating_sub(own));
         println!("1.2 MB, {name}: {peak} KiB at most, {after} KiB stay");
         assert!(peak < most && after < kept, "{name}: {peak} KiB at most, {after} KiB stay");
     };
-    // The first request of a kind also loads its part of the program.
+    // The first request of a kind also loads its part of the program, which counts for the most and not for what stays.
     run("bracket", 512, 256, 25, &[&number(8)]);
     run("folds", 1500, 256, 26, &[]);
     run("find", 1500, 256, 18, &[&text(r"\w+\(\w+ \w+\)"), &[4]]);
