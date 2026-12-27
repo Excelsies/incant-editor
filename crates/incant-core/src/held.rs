@@ -11,6 +11,7 @@ use crate::reader::Reader;
 use crate::text::Text;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 
 /// Longer lines are not looked up.
 const MAX_LINE: usize = 4096;
@@ -34,6 +35,14 @@ struct Line {
     has_letters: bool,
 }
 
+/// A line that the text before the edit has once, and one like it that the edit put text in.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Same {
+    old: u32,
+    old_end: u32,
+    new: u32,
+}
+
 /// What the edit put in that the text before it had in other places.
 #[derive(Default)]
 struct Known {
@@ -42,11 +51,12 @@ struct Known {
     places: Vec<Vec<u32>>,
     // Words on other lines that each text has once, with where the one before the edit has them.
     words: Vec<(Range<usize>, usize)>,
-    // Where lines that it has once were and are, by the former.
-    moved: Vec<(u32, u32)>,
+    // By where they were.
+    same: Vec<Same>,
 }
 
 /// A change with its place in the text after the edit.
+#[derive(Clone, Copy)]
 struct Put {
     at: usize,
     removed: usize,
@@ -54,6 +64,13 @@ struct Put {
     breaks: bool,
     new_at: usize,
     inserted: usize,
+}
+
+impl Put {
+    fn without(self, head: usize, tail: usize) -> Self {
+        let (at, new_at) = (self.at + head, self.new_at + head);
+        Self { at, new_at, removed: self.removed - head - tail, inserted: self.inserted - head - tail, ..self }
+    }
 }
 
 pub(crate) struct Held<'a> {
@@ -64,8 +81,10 @@ pub(crate) struct Held<'a> {
     // Where the lines of `text` start.
     starts: Vec<u32>,
     puts: Vec<Put>,
+    // Whether a line may be in another place.
+    moves: bool,
     // Only looked up when it is needed.
-    known: Option<Known>,
+    known: Option<Rc<Known>>,
 }
 
 fn is_letter(byte: u8) -> bool {
@@ -84,15 +103,15 @@ fn solid(line: impl Iterator<Item = u8>) -> Option<(u64, bool)> {
     (!is_empty).then_some((number, has_letters))
 }
 
-/// Calls `take` with the start and the text of every line.
-fn each_line(text: &Text, mut take: impl FnMut(usize, &str)) {
+/// Calls `take` with the place and the text of every line. The place is with its break.
+fn each_line(text: &Text, mut take: impl FnMut(Range<usize>, &str)) {
     let (mut lines, mut line) = (text.lines_from(0), String::new());
     loop {
         let at = lines.offset();
         if !lines.next_into(&mut line) {
             break;
         }
-        take(at, &line);
+        take(at..lines.offset(), &line);
     }
 }
 
@@ -111,25 +130,31 @@ fn each_word(line: impl Iterator<Item = u8>, at: usize, mut take: impl FnMut(Ran
 }
 
 impl<'a> Held<'a> {
-    /// `moves` lead from the text `before` the edit to `text`.
-    pub(crate) fn new(before: &'a Text, text: &'a Text, moves: &[Moved]) -> Self {
-        let (mut old, mut longer) = (Reader::new(before), 0isize);
-        let put = |c: &Moved| {
-            let new_at = (c.at + c.head).wrapping_add_signed(longer);
+    /// `moves` lead from the text `before` the edit to `text`. `ends` are where selections started and ended, in order.
+    pub(crate) fn new(before: &'a Text, text: &'a Text, moves: &[Moved], ends: impl Iterator<Item = usize>) -> Self {
+        let (mut old, mut new) = (Reader::new(before), Reader::new(text));
+        let (mut puts, mut ends, mut longer) = (Vec::with_capacity(moves.len()), ends.peekable(), 0isize);
+        for c in moves {
+            let new_at = c.at.wrapping_add_signed(longer);
             longer += c.inserted as isize - c.removed as isize;
-            let kept = c.head + c.tail;
-            let (at, removed) = (c.at + c.head, c.removed - kept);
-            let breaks = (at..at + removed).any(|at| old.byte(at) == b'\n');
-            Put { at, removed, breaks, new_at, inserted: c.inserted - kept }
-        };
-        let puts = moves.iter().map(put).filter(|c| c.removed + c.inserted > 0).collect();
+            while ends.next_if(|&at| at <= c.at).is_some() {}
+            let all = Put { at: c.at, removed: c.removed, new_at, inserted: c.inserted, breaks: false };
+            let is_split = ends.peek().is_some_and(|&at| at < c.at + c.removed);
+            compared(&mut old, &mut new, all, is_split, &mut puts);
+        }
+        puts.retain(|c| c.removed + c.inserted > 0);
+        for c in &mut puts {
+            c.breaks = (c.at..c.at + c.removed).any(|at| old.byte(at) == b'\n');
+        }
+        let moves = puts.len() > 1
+            || puts.iter().any(|c| c.breaks || (c.new_at..c.new_at + c.inserted).any(|at| new.byte(at) == b'\n'));
         let mut starts = vec![0];
         let mut at = 0;
         for piece in text.chunks() {
             starts.extend(piece.match_indices('\n').map(|(i, _)| (at + i + 1) as u32));
             at += piece.len();
         }
-        Self { old, new: Reader::new(text), before, text, starts, puts, known: None }
+        Self { old, new, before, text, starts, puts, moves, known: None }
     }
 
     /// The line at a place in the text after the edit, with its break.
@@ -141,17 +166,13 @@ impl<'a> Held<'a> {
     /// Takes what was selected, with where it starts and ends now. Those places become the ends of the part at its
     /// start that stayed together, or of the one at its end when nothing of it is at the start.
     pub(crate) fn keep<'b>(&mut self, selections: impl Iterator<Item = (Range<usize>, &'b mut [usize; 2])>) {
-        let all = 0..self.before.len();
         for (own, ends) in selections.filter(|(own, _)| !own.is_empty()) {
-            let [start, end] = *ends;
-            // The ends pass each other when lines change places.
-            let mut is_mixed = start >= end;
-            if !is_mixed && own != all {
-                self.forward(start..end, &own, |_, kind| {
-                    is_mixed = kind == Kind::Foreign;
-                    !is_mixed
-                });
+            let mut is_mixed = self.is_mixed(&own, *ends);
+            if let Some(moved) = self.followed(&own, *ends, is_mixed) {
+                *ends = moved;
+                is_mixed = self.is_mixed(&own, *ends);
             }
+            let [start, end] = *ends;
             let part = if is_mixed {
                 Some(self.part(&own, start, end).unwrap_or(start..start))
             } else if has_text(&mut self.new, start..end) {
@@ -161,9 +182,113 @@ impl<'a> Held<'a> {
             };
             if let Some(part) = part {
                 let from = cluster::edge(self.text, &mut self.new, part.start, true);
-                *ends = [from, cluster::edge(self.text, &mut self.new, part.end, false).max(from)];
+                *ends = [from, cluster::edge(self.text, &mut self.new, part.end, true).max(from)];
             }
         }
+    }
+
+    /// Whether there is text from elsewhere between two places. They pass each other when lines change places.
+    fn is_mixed(&mut self, own: &Range<usize>, [start, end]: [usize; 2]) -> bool {
+        let mut is_mixed = start >= end;
+        if !is_mixed {
+            self.forward(start..end, own, |_, kind| {
+                is_mixed = kind == Kind::Foreign;
+                !is_mixed
+            });
+        }
+        is_mixed
+    }
+
+    /// Where the ends of what was selected are when they go with their lines, if those are in other places. Some words
+    /// may have been found in a line that only looks like the one they were in.
+    fn followed(&mut self, own: &Range<usize>, ends: [usize; 2], is_mixed: bool) -> Option<[usize; 2]> {
+        if !self.moves || !self.is_touched(own.start) && !self.is_touched(own.end - 1) {
+            return None;
+        }
+        let known = self.known();
+        let (first, last) = (self.moved(&known, own.start), self.moved(&known, own.end - 1));
+        // Lines that changed places among themselves are all there still.
+        let is_one = first.is_some() && first == last;
+        if !is_one && !is_mixed || first.is_none() && last.is_none() {
+            return None;
+        }
+        let start = first.map_or(ends[0], |line| self.place_in(line, own.start, true));
+        let end = last.map_or(ends[1], |line| self.place_in(line, own.end, false));
+        Some([(start, false), (end, true)].map(|(at, end)| cluster::edge(self.text, &mut self.new, at, end)))
+    }
+
+    /// The line at a place in the text before the edit and the same one now, when there is one and it is no copy.
+    fn moved(&mut self, known: &Known, at: usize) -> Option<(Range<usize>, Range<usize>)> {
+        let next = known.same.partition_point(|same| same.old as usize <= at);
+        let same = &known.same[next.checked_sub(1)?];
+        let old = same.old as usize..same.old_end as usize;
+        let is_copied = next > 1 && known.same[next - 2].old == same.old;
+        if is_copied || old.end <= at || old.len() > MAX_LINE || self.stayed(old.clone(), same.new as usize) {
+            return None;
+        }
+        Some((old, self.line_at(same.new as usize)))
+    }
+
+    /// Whether the line at a place in the text before the edit is another one now.
+    fn is_touched(&mut self, at: usize) -> bool {
+        let change = self.puts.get(self.puts.partition_point(|c| c.at + c.removed <= at));
+        let (old_end, new_end) = change.map_or((self.before.len(), self.text.len()), |c| (c.at, c.new_at));
+        at >= old_end || self.is_changed(self.line_at(new_end - (old_end - at)))
+    }
+
+    /// Whether the edit made a line what it is. Whole lines may have come or gone in front of it.
+    fn is_changed(&mut self, line: Range<usize>) -> bool {
+        let next = self.puts.partition_point(|c| c.new_at + c.inserted < line.start);
+        self.puts[next..].iter().take_while(|c| c.new_at < line.end).any(|c| {
+            c.new_at + c.inserted > line.start || c.removed > 0 && self.old.byte(c.at + c.removed - 1) != b'\n'
+        })
+    }
+
+    /// Whether a line of the text before the edit is still where it was, and not at `new`.
+    fn stayed(&mut self, old: Range<usize>, new: usize) -> bool {
+        let there = self.first_kept(old.clone()).map(|kept| self.line_at(kept.text));
+        there
+            .filter(|there| there.start != new && there.len() <= MAX_LINE)
+            .is_some_and(|there| solid(there.map(|at| self.new.byte(at))) == solid(old.map(|at| self.old.byte(at))))
+    }
+
+    /// Where a place in a line is in the same line now, which may have other blanks.
+    fn place_in(&mut self, (old, new): (Range<usize>, Range<usize>), at: usize, starts: bool) -> usize {
+        let (from, to) = trimmed(&mut self.old, old.clone());
+        let (new_from, new_to) = trimmed(&mut self.new, new.clone());
+        if at <= from {
+            return new_from.saturating_sub(from - at).max(new.start);
+        }
+        if at >= to {
+            let has_break = new.end > new_to && self.new.byte(new.end - 1) == b'\n';
+            return match self.old.byte(at - 1) {
+                b'\n' => new.end,
+                _ => (new_to + at - to).min(new.end - usize::from(has_break)),
+            };
+        }
+        // Behind as many letters and signs, and the blanks that come next.
+        let mut count = (from..at).filter(|&at| !is_blank(self.old.byte(at))).count();
+        let mut blanks = (from..at).rev().take_while(|&at| is_blank(self.old.byte(at))).count();
+        if starts && !is_blank(self.old.byte(at)) {
+            blanks = usize::MAX;
+        }
+        let mut now = new_from;
+        while now < new_to && (count > 0 || blanks > 0 && is_blank(self.new.byte(now))) {
+            match is_blank(self.new.byte(now)) {
+                true if count == 0 => blanks -= 1,
+                true => {}
+                false => count -= 1,
+            }
+            now += 1;
+        }
+        now
+    }
+
+    fn known(&mut self) -> Rc<Known> {
+        if self.known.is_none() {
+            self.known = Some(Rc::new(self.look_up()));
+        }
+        self.known.clone().unwrap_or_default()
     }
 
     /// The part to be selected, of what is between two places or beside one of them when they changed sides. One that
@@ -189,7 +314,20 @@ impl<'a> Held<'a> {
 
     /// The part with the first text that is left, wherever that is now.
     fn left(&mut self, own: &Range<usize>) -> Option<Range<usize>> {
-        let from = self.first_left(own)?;
+        if !has_text(&mut self.old, own.clone()) {
+            return None;
+        }
+        let mut at = own.start;
+        while let Some(kept) = self.first_kept(at..own.end) {
+            // It may be a sign in a line that is another one now.
+            let part = kept.new..self.last_own(own, kept.new..self.text.len()).unwrap_or(kept.new);
+            if has_text(&mut self.new, part.clone()) {
+                return Some(part);
+            }
+            let Range { start, end } = kept.old;
+            at = (start..end).find(|&at| self.old.byte(at) == b'\n').map_or(end, |at| at + 1);
+        }
+        let from = self.first_moved(own)?;
         Some(from..self.last_own(own, from..self.text.len())?)
     }
 
@@ -221,28 +359,33 @@ impl<'a> Held<'a> {
         last
     }
 
-    /// Where the first text that is left starts now, or else the first line that is somewhere else. Blanks do not count.
-    fn first_left(&mut self, own: &Range<usize>) -> Option<usize> {
-        if !has_text(&mut self.old, own.clone()) {
-            return None;
-        }
-        let next = self.puts.partition_point(|c| c.at + c.removed <= own.start);
-        let mut at = own.start;
-        let changes = self.puts[next..].iter().map(|c| (c.at, c.new_at, c.at + c.removed));
-        for (change, new_change, behind) in changes.chain([(self.before.len(), self.text.len(), self.before.len())]) {
-            if has_text(&mut self.old, at..change.min(own.end)) {
-                return Some(new_change - (change - at));
+    /// Where the first line that is somewhere else starts now.
+    fn first_moved(&mut self, own: &Range<usize>) -> Option<usize> {
+        let known = self.known();
+        let next = known.same.partition_point(|same| (same.old as usize) < own.start);
+        let same = known.same.get(next).filter(|same| (same.old as usize) < own.end)?;
+        // Of the last line, it may be only the indentation.
+        has_text(&mut self.old, same.old as usize..own.end.min(same.old_end as usize)).then_some(same.new as usize)
+    }
+
+    /// The first part of a range of the text before the edit that has text and was left alone.
+    fn first_kept(&mut self, range: Range<usize>) -> Option<Kept> {
+        let mut at = range.start;
+        for next in self.puts.partition_point(|c| c.at + c.removed <= at)..=self.puts.len() {
+            let change = self.puts.get(next);
+            let (old_end, new_end) = change.map_or((self.before.len(), self.text.len()), |c| (c.at, c.new_at));
+            let end = old_end.min(range.end);
+            let first = trimmed(&mut self.old, at..end.max(at)).0;
+            if first < end {
+                let is_now = |at: usize| new_end - (old_end - at);
+                return Some(Kept { new: is_now(at), text: is_now(first), old: first..end });
             }
-            at = at.max(behind);
-            if at >= own.end {
+            at = at.max(change.map_or(old_end, |c| c.at + c.removed));
+            if at >= range.end {
                 break;
             }
         }
-        let known = self.known.take().unwrap_or_else(|| self.look_up());
-        let next = known.moved.partition_point(|&(old, _)| (old as usize) < own.start);
-        let found = known.moved.get(next).filter(|&&(old, _)| (old as usize) < own.end).map(|&(_, new)| new as usize);
-        self.known = Some(known);
-        found
+        None
     }
 
     /// Tells `take` the pieces of `range` in order, until it says no.
@@ -256,8 +399,7 @@ impl<'a> Held<'a> {
             let (pieces, end) = if at == line.start && changed > at {
                 (self.aligned(at..changed, own), changed)
             } else {
-                let end = line.end.min(at + MAX_LINE);
-                (self.line(line, at..range.end.min(end), own), end)
+                (self.line(line.clone(), at..range.end.min(line.end), own), line.end)
             };
             for (piece, kind) in pieces {
                 let piece = piece.start.max(at)..piece.end.min(range.end);
@@ -301,16 +443,28 @@ impl<'a> Held<'a> {
             *kind != Kind::Own && has_text(&mut self.new, piece)
         });
         // One that kept some of its letters is no other line, though it may look like one now.
-        let mut is_kept = |(piece, kind): &(Range<usize>, Kind)| {
-            *kind == Kind::Own && piece.clone().any(|at| is_letter(self.new.byte(at)))
-        };
-        if !has_new || aligned.iter().any(&mut is_kept) {
+        let is_kept = !has_new
+            || aligned
+                .iter()
+                .any(|(piece, kind)| *kind == Kind::Own && piece.clone().any(|at| is_letter(self.new.byte(at))));
+        if is_kept && !(self.moves && self.is_changed(range.clone())) {
             return aligned;
         }
-        let known = self.known.take().unwrap_or_else(|| self.look_up());
-        let pieces = self.as_known(&known, range, own).unwrap_or_else(|| by_words(&known.words, own, aligned));
-        self.known = Some(known);
-        pieces
+        let known = self.known();
+        let line = known.lines.binary_search_by_key(&range.start, |line| line.at).ok().map(|i| &known.lines[i]);
+        let places = line.map_or(&[][..], |line| &known.places[line.places]);
+        let is_moved = match *places {
+            [at] => {
+                let end = self.old.line(at as usize).0;
+                !self.stayed(at as usize..end, range.start)
+            }
+            _ => false,
+        };
+        if is_kept && !is_moved {
+            return aligned;
+        }
+        let has_letters = line.is_some_and(|line| line.has_letters);
+        self.as_known(places, has_letters, range, own).unwrap_or_else(|| by_words(&known.words, own, aligned))
     }
 
     /// The pieces of a part of the text by the places where the edit put text in.
@@ -349,42 +503,36 @@ impl<'a> Held<'a> {
     /// The pieces of a line that the edit put text in, when the text before it had one like it.
     fn as_known(
         &mut self,
-        known: &Known,
+        places: &[u32],
+        has_letters: bool,
         range: Range<usize>,
         own: &Range<usize>,
     ) -> Option<Vec<(Range<usize>, Kind)>> {
-        let line = &known.lines[known.lines.binary_search_by_key(&range.start, |line| line.at).ok()?];
-        let places = &known.places[line.places];
         let next = places.partition_point(|&at| (at as usize) < own.start);
         let near = [places.get(next), next.checked_sub(1).map(|i| &places[i])];
         let near = near.into_iter().flatten().map(|&at| at as usize);
-        let (start, end) = trimmed(&mut self.new, range.clone());
+        let (from, to) = trimmed(&mut self.new, range.clone());
         let mut part = None;
         for at in near {
             let whole = at..self.old.line(at).1.unwrap_or(self.before.len());
-            let (from, to) = trimmed(&mut self.old, whole.clone());
-            if own.start <= from && to <= own.end {
-                let start = if own.start <= whole.start { range.start } else { start };
-                let end = if whole.end <= own.end { range.end } else { end };
-                return Some(vec![
-                    (range.start..start, Kind::New),
-                    (start..end, Kind::Own),
-                    (end..range.end, Kind::New),
-                ]);
+            let held = own.start.max(whole.start)..own.end.min(whole.end);
+            if !has_text(&mut self.old, held.clone()) {
+                continue;
             }
-            if from < own.end && own.start < to && to - from == end - start {
-                let (own_start, own_end) = (start + own.start.max(from) - from, start + own.end.min(to) - from);
-                part = part.or(Some(vec![
-                    (range.start..start, Kind::New),
-                    (start..own_start, Kind::Foreign),
-                    (own_start..own_end, Kind::Own),
-                    (own_end..end, Kind::Foreign),
-                    (end..range.end, Kind::New),
-                ]));
+            let start = self.place_in((whole.clone(), range.clone()), held.start, true);
+            let end = self.place_in((whole, range.clone()), held.end, false);
+            if part.is_none() || start <= from && to <= end {
+                part = Some(vec![
+                    (range.start..start.min(from), Kind::New),
+                    (from..start, Kind::Foreign),
+                    (start..end, Kind::Own),
+                    (end..to, Kind::Foreign),
+                    (end.max(to)..range.end, Kind::New),
+                ]);
             }
         }
         // Signs alone are the same in many places.
-        let is_foreign = places.len() == 1 && line.has_letters;
+        let is_foreign = places.len() == 1 && has_letters;
         part.or(is_foreign.then(|| vec![(range, Kind::Foreign)]))
     }
 
@@ -398,19 +546,20 @@ impl<'a> Held<'a> {
         let mut last = 0;
         for i in 0..self.puts.len() {
             let put = self.puts[i].new_at..self.puts[i].new_at + self.puts[i].inserted;
-            if !has_text(&mut self.new, put.clone()) {
+            // One that only took text away may have made a line the same as another one.
+            let taken = self.puts[i].at..self.puts[i].at + self.puts[i].removed;
+            if !has_text(&mut self.new, put.clone()) && !has_text(&mut self.old, taken) {
                 continue;
             }
             let first = self.line_at(put.start).start;
-            // With what is beside it, which may belong to the same word.
-            let from = first.max(put.start.saturating_sub(1));
-            each_word((from..put.end + 1).map(|at| self.new.byte(at)), from, |word, number| {
-                if put.start <= word.start && word.end <= put.end {
+            // With what is behind it, which may belong to the same word.
+            each_word((put.start..put.end + 1).map(|at| self.new.byte(at)), put.start, |word, number| {
+                if word.end <= put.end {
                     words.push((word, number));
                 }
             });
             let mut at = first.max(last);
-            while at < put.end {
+            while (at <= put.start || at < put.end) && at < self.text.len() {
                 last = self.line_at(at).end;
                 if let Some((number, has_letters)) = solid((at..last).map(|at| self.new.byte(at))) {
                     let next = numbers.len();
@@ -422,11 +571,21 @@ impl<'a> Held<'a> {
         // How often each text has a word, and where.
         let mut found: HashMap<u64, [usize; 3]> = words.iter().map(|&(_, number)| (number, [0; 3])).collect();
         known.places = vec![Vec::new(); numbers.len()];
-        each_line(self.before, |at, line| {
-            if let Some(&i) = solid(line.bytes()).and_then(|(number, _)| numbers.get(&number)) {
-                known.places[i].push(at as u32);
+        let mut ends = vec![0; numbers.len()];
+        // Most lines and words of a large text are none of these, and that is known sooner this way.
+        let mut some = vec![false; 1 << 16];
+        numbers.keys().chain(found.keys()).for_each(|&number| some[number as usize % (1 << 16)] = true);
+        let is_none = |number: u64| !some[number as usize % (1 << 16)];
+        each_line(self.before, |range, line| {
+            let number = solid(line.bytes()).filter(|&(number, _)| !is_none(number));
+            if let Some(&i) = number.and_then(|(number, _)| numbers.get(&number)) {
+                known.places[i].push(range.start as u32);
+                ends[i] = range.end as u32;
             }
-            each_word(line.bytes(), at, |place, number| {
+            each_word(line.bytes(), range.start, |place, number| {
+                if is_none(number) {
+                    return;
+                }
                 if let Some([_, before, at]) = found.get_mut(&number) {
                     (*before, *at) = (*before + 1, place.start);
                 }
@@ -434,8 +593,11 @@ impl<'a> Held<'a> {
         });
         found.retain(|_, [_, before, _]| *before == 1);
         if !found.is_empty() {
-            each_line(self.text, |at, line| {
-                each_word(line.bytes(), at, |_, number| {
+            each_line(self.text, |range, line| {
+                each_word(line.bytes(), range.start, |_, number| {
+                    if is_none(number) {
+                        return;
+                    }
                     if let Some([now, ..]) = found.get_mut(&number) {
                         *now += 1;
                     }
@@ -443,18 +605,23 @@ impl<'a> Held<'a> {
             });
         }
         known.lines.retain(|line| !known.places[line.places].is_empty());
-        let mut moved: Vec<_> = known
-            .lines
-            .iter()
-            .filter(|line| line.has_letters && known.places[line.places].len() == 1)
-            .map(|line| (known.places[line.places][0], line.at as u32))
-            .collect();
-        moved.sort_unstable();
-        known.moved = moved;
+        for line in &known.lines {
+            if let &[old] = &known.places[line.places][..] {
+                known.same.push(Same { old, old_end: ends[line.places], new: line.at as u32 });
+            }
+        }
+        known.same.sort_unstable();
         let once = |(word, number)| found.get(&number).filter(|[now, ..]| *now == 1).map(|&[.., at]| (word, at));
         known.words = words.into_iter().filter_map(once).collect();
         known
     }
+}
+
+/// Text that an edit left alone: where it is now, and the first of it that is not blank, now and before with the rest.
+struct Kept {
+    new: usize,
+    text: usize,
+    old: Range<usize>,
 }
 
 /// The pieces of a line that is a new one, but where `words` are that were somewhere else and are no longer there.
@@ -478,6 +645,58 @@ fn by_words(
     }
     pieces.retain(|(piece, _)| !piece.is_empty());
     pieces
+}
+
+/// Splits a change into the parts that differ, as far as it has the same text but for blanks and breaks at its start and
+/// its end. With `is_split` not, what is different there is one part.
+fn compared(old: &mut Reader, new: &mut Reader, all: Put, is_split: bool, puts: &mut Vec<Put>) {
+    let mut rest = all;
+    for from_end in [false, true] {
+        let first = puts.len();
+        loop {
+            let place = |start: usize, len: usize, i: usize| start + if from_end { len - 1 - i } else { i };
+            let (at, removed, new_at, inserted) = (rest.at, rest.removed, rest.new_at, rest.inserted);
+            let mut old_byte = |i: usize| (i < removed).then(|| old.byte(place(at, removed, i)));
+            let mut new_byte = |i: usize| (i < inserted).then(|| new.byte(place(new_at, inserted, i)));
+            let mut same = (0..).take_while(|&i| old_byte(i).is_some_and(|b| Some(b) == new_byte(i))).count();
+            // Only whole characters.
+            let is_inside = |byte: Option<u8>| byte.is_some_and(|b| b & 0xC0 == 0x80);
+            while same > 0
+                && if from_end {
+                    is_inside(old_byte(same - 1))
+                } else {
+                    is_inside(old_byte(same)) || is_inside(new_byte(same))
+                }
+            {
+                same -= 1;
+            }
+            let is_out = |byte: Option<u8>| byte.is_some_and(|b| is_blank(b) || b == b'\n');
+            let gone = (same..).take_while(|&i| is_out(old_byte(i))).count();
+            let came = (same..).take_while(|&i| is_out(new_byte(i))).count();
+            let goes_on =
+                is_split && gone + came > 0 && old_byte(same + gone).is_some_and(|b| Some(b) == new_byte(same + came));
+            rest = if from_end { rest.without(0, same) } else { rest.without(same, 0) };
+            if !goes_on {
+                break;
+            }
+            let (old_len, new_len) = (rest.removed - gone, rest.inserted - came);
+            let (skip, new_skip) = if from_end { (old_len, new_len) } else { (0, 0) };
+            puts.push(Put {
+                at: rest.at + skip,
+                removed: gone,
+                new_at: rest.new_at + new_skip,
+                inserted: came,
+                breaks: false,
+            });
+            let (at, new_at) = if from_end { (rest.at, rest.new_at) } else { (rest.at + gone, rest.new_at + came) };
+            rest = Put { at, removed: old_len, new_at, inserted: new_len, breaks: false };
+        }
+        if from_end {
+            puts[first..].reverse();
+            puts.insert(first, rest);
+            return;
+        }
+    }
 }
 
 /// Whether there is more than blanks and line breaks.

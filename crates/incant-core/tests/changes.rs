@@ -5,6 +5,7 @@ use incant_core::marks::{MAX_MARKS, Mark};
 use incant_core::motion::Motion;
 use incant_core::replace::Search;
 use incant_core::text::Text;
+use std::cmp::Ordering;
 
 struct Random(u64);
 
@@ -785,9 +786,12 @@ fn a_cursor_stays_when_lines_are_split_or_joined() {
 /// The text with its cursors as `|` and the anchors of what is selected as `^`.
 fn shown(doc: &Document) -> String {
     let mut text = doc.text().to_string();
-    let ends = |s: &Selection| if s.is_empty() { vec![(s.head, '|')] } else { vec![(s.anchor, '^'), (s.head, '|')] };
-    let mut places: Vec<_> = doc.selections().iter().flat_map(ends).collect();
-    places.sort_unstable();
+    let ends = |s: &Selection| match s.anchor.cmp(&s.head) {
+        Ordering::Less => vec![(s.anchor, '^'), (s.head, '|')],
+        Ordering::Equal => vec![(s.head, '|')],
+        Ordering::Greater => vec![(s.head, '|'), (s.anchor, '^')],
+    };
+    let places: Vec<_> = doc.selections().iter().flat_map(ends).collect();
     places.iter().rev().for_each(|&(at, mark)| text.insert(at, mark));
     text
 }
@@ -1039,6 +1043,11 @@ fn what_comes_beside_a_selection_is_not_in_it() {
         ("0\n^1 a\n2 b\n|}\n4 d\n", "0\n^1 a\n}\n2 b\n|}\n4 d\n"),
         // One that only looks like another one now.
         ("0\n^call(first)\n|call(second)\n3 c\n", "0\n^call(second)\n|call(second)\n3 c\n"),
+        ("0\n^call(first)\n|call(second)\n3 c\nend\n", "0\n^call(second)\n|call(second)\n3 c\nend.\n"),
+        // One that is still there, and once more.
+        ("^import a\n|x = 1\n", "  ^import a\n|x = 1\nimport a\n"),
+        // The first sign that is left of it is in a line that is another one now.
+        ("x^\n  a b;\n  c {\ni j }\nk l\n  f(\n  |g h;\n", "x\n  g h;\n^  c {\nk l\n  f(\n  a b;\n|"),
         // Words that are still where they were, or may be those that were selected.
         ("some = 0\n^1 a\n2 b\n|5 e\n", "some = 0\n^1 a\ncall some\n2 b\n|5 e\n"),
         ("0\n^1 a\n2 b\nsome c\n|5 some\n6 f\n", "0\n^1 a\ncall some\n2 b\n|7 g\n6 f\n"),
@@ -1050,6 +1059,33 @@ fn what_comes_beside_a_selection_is_not_in_it() {
             "^abc\n|def\nsame line here\n1\n2\n3\n4\nthat too\n^the last word|\n",
             "^abc;\n|new\nsame line here\nthat too\n^the last ones|\n",
         ),
+        // Those that touch stay two, and what comes between them is in one of them.
+        ("^foo\n|^\tbar|\n", "^foo |^bar|\n"),
+        ("^foo(\n|^  a)|\n", "^foo( |^a)|\n"),
+        ("^a = b\n|^    + c\n|^    + d;\n|x\n", "^a = b |^+ c |^+ d;\n|x\n"),
+        // Lines that look alike change places.
+        ("^import alpha\n|x = 1\ny = 2\nimport beta\n", "import beta\nx = 1\ny = 2\n^import alpha\n|"),
+        ("import alpha\nx = 1\ny = 2\n^import beta|\n", "^import beta|\nx = 1\ny = 2\nimport alpha\n"),
+        ("^  \"b\": 1,\n|  \"x\": 2,\n  \"a\": 4,\n", "  \"a\": 4,\n  \"x\": 2,\n^  \"b\": 1,\n|"),
+        ("^one;\n|two;\nthree;\nfour;\n", "four;\ntwo;\nthree;\n^one;\n|"),
+        ("^import os\n|x = 1\ny = 2\nimport os.path\n", "import os.path\nx = 1\ny = 2\n^import os\n|"),
+        ("import os\nx = 1\ny = 2\n^import os.path\n|", "^import os.path\n|x = 1\ny = 2\nimport os\n"),
+        ("^import alpha\n|x = 1\n", "import gamma\nx = 1\n^import alpha\n|"),
+        ("^import alpha\n|x = 1\n", "^import gamma\n|x = 1\nimport alpha\nimport alpha\n"),
+        ("^import alpha\nfoo\n|x = 1\nimport beta\n", "import beta\n^foo\n|x = 1\n"),
+        ("a^\nimport alpha\n|x = 1\nimport beta\n", "a\nimport beta\nx = 1\n^import alpha\n|"),
+        ("t^wo;\nae\n|\tone a\ntwo\n", "two\nae\n\tone a\nt^wo;\n|"),
+        ("ae\n ^ ret|urn x\n", "\n^ret|urn x\nae\n"),
+        ("0\n^}\n|1 a\n2 b\n", "0\n1 a\n^}\n|2 b\n"),
+        ("0 x\n^1 a|", "^1 a|\t\n0 x"),
+        ("0 x\n^1 a  |\n", "^1 a |\n0 x\n"),
+        // An accent comes behind its last letter.
+        ("x = fo^o|\n", "x\n= fo^o\u{301}|\n"),
+        // Its word gets longer, and lines come behind it.
+        ("x = ^foo|\ny\n", "x = ^foo|_bar\nq()\ny\n"),
+        ("^x = foo|\ny\n", "^x = foo|_bar\nq()\ny\n"),
+        ("a = ^b|\nz\n", "a = ^b|c\nnew line\nz\n"),
+        ("import a\n\n^x = 1|\n", "import a\n\n^x = 1|2\ny = 2\n"),
     ];
     for (old, want) in cases {
         for way in WAYS {
@@ -1073,6 +1109,11 @@ fn what_comes_beside_a_selection_is_not_in_it() {
             }
         }
     }
+    // Longer lines are not looked up.
+    let long = "word ".repeat(1000);
+    let mut doc = placed(&format!("^one a\ntwo b\n|q\n{long}\n"));
+    doc.reload(format!("one a\n{long}\ntwo b\nq\n").as_bytes(), 0).unwrap();
+    assert_eq!(shown(&doc), format!("^one a\n{long}\ntwo b\n|q\n"));
     // The next line goes in front of this one, and a text of which too little stays is another one as a whole.
     for (old, want) in [("^some other words\n|and\n", "and ^some other words\n|"), ("^;\t|", "^ba\nx;\t|")] {
         let mut doc = placed(old);
@@ -1189,21 +1230,29 @@ fn a_selection_whose_text_is_gone_becomes_a_cursor() {
             assert!(doc.selections()[0].is_empty(), "{old:?} {own:?} {way}: {:?}", doc.selections());
         }
     }
+    // Or is behind it, and blanks that were not selected are between the two.
+    for (old, own, new) in [("\ntwo b\n", "two b\n", "two b_q\n\n"), ("  \none;\n", "ne", "one; more\n  \n")] {
+        let mut doc = Document::open(old.as_bytes()).unwrap();
+        let at = old.find(own).unwrap();
+        doc.select(&[Selection { anchor: at, head: at + own.len() }]);
+        doc.reload(new.as_bytes(), 0).unwrap();
+        assert!(doc.selections()[0].is_empty(), "{old:?} {own:?}: {:?}", doc.selections());
+    }
 }
 
-/// Lines of letters of which each is there only once move, change places, are doubled, go, come and change. Whatever is
-/// selected then was selected before or is new.
+/// Lines of letters of which each is there only once move, change places, are doubled, go, come and change; in every
+/// other round they all start alike. Whatever is selected then was selected before or is new.
 #[test]
 fn no_text_from_outside_gets_into_a_selection() {
     let mut random = Random(0x0DD5_EED5_0FA1_1E55);
-    let (mut ways, mut moved, mut left) = ([0; 3], 0, 0);
+    let (mut ways, mut moved, mut left, mut apart) = ([0; 3], 0, 0, 0);
     for round in 0..90_000 {
         let mut next = 0x4E00;
         let mut letters = |count: usize| -> String {
             next += count as u32;
             (next - count as u32..next).filter_map(char::from_u32).collect()
         };
-        let indents = ["", "", "  ", "\t"];
+        let indents = ["", "", "  ", "\t"].map(|indent| format!("{indent}{}", ["", "use a::"][round / 3 % 2]));
         let mut lines: Vec<String> = (0..1 + random.below(14))
             .map(|_| match random.below(12) {
                 0 => String::new(),
@@ -1223,15 +1272,17 @@ fn no_text_from_outside_gets_into_a_selection() {
                     lines.insert(to, line);
                 }
                 2 => lines.swap(from, to),
-                // A copy that is changed as well is new.
-                3 if old.contains(lines[from].trim()) => {
+                // A copy that is changed as well is new, and so may one be that starts as the line it is put in for.
+                3 if indents[0].is_empty() && old.contains(lines[from].trim()) => {
                     let line = lines[from].clone();
                     lines.insert(to, line);
                 }
                 4 if lines.len() > 1 => drop(lines.remove(from)),
-                5 => lines.insert(to, letters(1 + random.below(4))),
-                6 => lines[from] = format!("{}{}", indents[random.below(4)], lines[from].trim_start()),
-                7 if lines.iter().filter(|line| line.trim() == lines[from].trim()).count() == 1 => {
+                5 => lines.insert(to, format!("{}{}", indents[0], letters(1 + random.below(4)))),
+                6 => lines[from] = format!("{}{}", ["", "", "  ", "\t"][random.below(4)], lines[from].trim_start()),
+                7 if indents[0].is_empty()
+                    && lines.iter().filter(|line| line.trim() == lines[from].trim()).count() == 1 =>
+                {
                     let more = format!(" {}", letters(1));
                     lines[from].push_str(&more);
                 }
@@ -1249,12 +1300,20 @@ fn no_text_from_outside_gets_into_a_selection() {
             .collect();
         places.sort_unstable();
         places.dedup();
+        // Or every line, so that the selections touch.
+        let touch = random.below(4) == 0;
+        if touch {
+            places = old.match_indices('\n').flat_map(|(at, _)| [at + 1; 2]).collect();
+            places.insert(0, 0);
+            places.push(old.len());
+        }
         let backward = random.below(2) == 0;
         let turned = |pair: &[usize]| match backward {
             true => Selection { anchor: pair[1], head: pair[0] },
             false => Selection { anchor: pair[0], head: pair[1] },
         };
-        let selections: Vec<_> = places.as_chunks::<2>().0.iter().map(|pair| turned(pair)).collect();
+        let pairs = places.as_chunks::<2>().0.iter().filter(|pair| pair[0] < pair[1]);
+        let selections: Vec<_> = pairs.map(|pair| turned(pair)).collect();
         if selections.is_empty() {
             continue;
         }
@@ -1267,7 +1326,7 @@ fn no_text_from_outside_gets_into_a_selection() {
             let context = || format!("{round}, {}: {old:?} with {before:?} became {new:?} with {after:?}", WAYS[way]);
             assert!(s.is_empty() || (s.head < s.anchor) == backward, "{}", context());
             let (mut is_in, mut has_old) = (vec![true; before.len()], false);
-            for (at, c) in new[s.range()].char_indices().filter(|(_, c)| !c.is_whitespace()) {
+            for (at, c) in new[s.range()].char_indices().filter(|(_, c)| !c.is_whitespace() && !c.is_ascii()) {
                 let Some(was) = old.find(c) else { continue };
                 assert!(before.iter().any(|s| s.range().contains(&was)), "{c} came in, {}", context());
                 is_in.iter_mut().zip(&before).for_each(|(is_in, s)| *is_in &= s.range().contains(&was));
@@ -1276,6 +1335,20 @@ fn no_text_from_outside_gets_into_a_selection() {
             }
             // Selections that meet become one.
             assert!(!has_old || after.len() < before.len() || is_in.contains(&true), "{}", context());
+        }
+        // Each line that is still there is selected.
+        if touch {
+            let there: Vec<&str> = new.lines().map(str::trim).collect();
+            for line in old.lines().map(str::trim).filter(|line| !line.is_empty()) {
+                let count = there.iter().filter(|now| **now == line).count();
+                let is_in = |s: &Selection| new[s.range()].contains(line);
+                assert!(
+                    count != 1 || after.iter().any(is_in),
+                    "{line}, {round}, {}: {old:?} became {new:?} with {after:?}",
+                    WAYS[way]
+                );
+                apart += count;
+            }
         }
         // While one of the lines that are selected as a whole is there, something is selected.
         if let [s] = before[..] {
@@ -1306,7 +1379,91 @@ fn no_text_from_outside_gets_into_a_selection() {
         }
     }
     assert!(ways.iter().all(|&count| count > 10_000), "{ways:?}");
-    assert!(moved > 10_000 && left > 1_000, "{moved} {left}");
+    assert!(moved > 10_000 && left > 1_000 && apart > 50_000, "{moved} {left} {apart}");
+}
+
+/// Lists of lines that differ in a word are sorted, and two lines change places.
+#[test]
+fn a_selected_line_is_followed_among_those_that_look_like_it() {
+    let mut random = Random(0x51A1_1A12_0B5E_55ED);
+    let words = "alpha beta gamma delta state store reader writer config client server error parser lexer token buffer \
+                 layout motion search replace format folds marks lines words cells rows wrap text undo";
+    let words: Vec<&str> = words.split_whitespace().collect();
+    for round in 0..12_000 {
+        let mut names = words.clone();
+        let line = |name: &str, number: usize| match round % 6 {
+            0 => format!("import {name}"),
+            1 => format!("use crate::{name}::{name};"),
+            2 => format!("  \"{name}\": {number},"),
+            3 => format!("import {{ {name} }} from './{name}'"),
+            4 => format!("  {name}: {number}px;"),
+            _ => format!("    {name},"),
+        };
+        let lines: Vec<String> =
+            (0..8).map(|_| line(names.swap_remove(random.below(names.len())), random.below(100))).collect();
+        let mut new = lines.clone();
+        let (one, other) = (random.below(8), random.below(7));
+        match random.below(3) {
+            0 => new.sort(),
+            1 => new.swap(one, other),
+            _ => new.swap(other, other + 1),
+        }
+        let own = random.below(8);
+        let start: usize = lines[..own].iter().map(|line| line.len() + 1).sum();
+        let mut range = start..start + lines[own].len() + 1;
+        if random.below(2) == 0 {
+            range = range.end - 1 - lines[own].trim_start().len()..range.end - 1;
+        }
+        let (old, new) = (lines.join("\n") + "\n", new.join("\n") + "\n");
+        for way in WAYS {
+            let mut doc = Document::open(old.as_bytes()).unwrap();
+            doc.select(&[Selection { anchor: range.start, head: range.end }]);
+            become_by(way, &mut doc, &new);
+            let is = &new[doc.selections()[0].range()];
+            assert_eq!(is, &old[range.clone()], "{round}, {way}: {old:?} became {new:?}");
+        }
+    }
+}
+
+/// Only blanks and breaks change. Selections that touch keep their text, each its own.
+#[test]
+fn selections_that_touch_stay_as_many() {
+    let mut random = Random(0x70_0C41_4765_7E57);
+    for round in 0..30_000 {
+        let blanks = ["", " ", "  ", "\t", "\n", "\n  ", "\n\t", " \n", "\n\n"];
+        let (mut old, mut new, mut places) = (String::new(), String::new(), vec![0]);
+        for word in 0..2 + random.below(8) {
+            let word = [format!("w{word}x"), format!("v{word}("), format!(".{word}y"), format!("+ {word};")];
+            let (word, is_line) = (&word[random.below(4)], random.below(2) == 0);
+            old.push_str(word);
+            new.push_str(word);
+            places.extend((random.below(4) == 0).then_some(old.len()));
+            old.push_str(if is_line { "\n" } else { " " });
+            places.extend((random.below(2) == 0).then_some(old.len()));
+            old.push_str(blanks[random.below(4)]);
+            new.push_str([" ", "\n"][random.below(2)]);
+            new.push_str(blanks[random.below(blanks.len())]);
+        }
+        places.push(old.len());
+        places.dedup();
+        old.push('\n');
+        new.push('\n');
+        let ranges = places.windows(2).map(|pair| pair[0]..pair[1]);
+        let selections: Vec<_> = ranges.map(|range| Selection { anchor: range.start, head: range.end }).collect();
+        let held = |doc: &Document, text: &str| -> Vec<String> {
+            let held = doc.selections().iter().map(|s| solid(&text[s.range()]));
+            held.filter(|text: &String| !text.is_empty()).collect()
+        };
+        // Taken lines are compared with those in their place first, and a word may have gone to the next one.
+        for way in ["reload", "replace all"] {
+            let mut doc = Document::open(old.as_bytes()).unwrap();
+            doc.select(&selections);
+            let before = held(&doc, &old);
+            become_by(way, &mut doc, &new);
+            let context = format!("{round}, {way}: {old:?} at {places:?} to {new:?}: {:?}", doc.selections());
+            assert_eq!(held(&doc, &new), before, "{context}");
+        }
+    }
 }
 
 /// Where cursors at `places` are when `old` became `new`.
@@ -1556,7 +1713,7 @@ fn cursors_land_where_steps_by_characters_do() {
         "\u{1F1EA}",
         "\u{FE0F}",
     ];
-    for round in 0..20_000 {
+    for round in 0..100_000 {
         let mut text = || (0..random.below(14)).map(|_| parts[random.below(parts.len())]).collect::<String>();
         let (old, new) = (text(), text());
         let mut doc = Document::open(old.as_bytes()).unwrap();
@@ -1567,17 +1724,21 @@ fn cursors_land_where_steps_by_characters_do() {
             starts.push(at);
         }
         let at = starts[random.below(starts.len())];
-        doc.select(&[Selection { anchor: at, head: at }]);
+        // And the ends of what is selected.
+        let anchor = if random.below(2) == 0 { at } else { starts[random.below(starts.len())] };
+        doc.select(&[Selection { anchor, head: at }]);
         let way = ["reload", "replace all"][round % 2];
         match way {
             "reload" => drop(doc.reload(new.as_bytes(), 0).unwrap()),
             _ => drop(doc.replace_all(&new, usize::MAX, 0).unwrap()),
         }
-        let (head, mut place) = (doc.caret(), 0);
-        while place < head {
-            place = doc.after(place, Unit::Character);
+        for end in [doc.selections()[0].anchor, doc.caret()] {
+            let mut place = 0;
+            while place < end {
+                place = doc.after(place, Unit::Character);
+            }
+            assert_eq!(place, end, "{way}: {old:?} from {anchor} to {at}, {:?}", doc.text().to_string());
         }
-        assert_eq!(place, head, "{way}: {old:?} at {at} to {:?}", doc.text().to_string());
     }
 }
 

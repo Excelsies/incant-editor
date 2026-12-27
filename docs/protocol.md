@@ -184,11 +184,14 @@ stays in front of that when blanks come between them: `x=|1` becomes `x = |1`. A
 `change places`, none is inside of a character joined of several, such as a letter and its accent, unless that goes on
 for more than 1,000 bytes. Undo puts the cursors back to where they were, and redo to where they went.
 
-When lines move, a selection does not take in text that was there and not selected. One selected line is followed to its
-new place. When what was selected is in several places then, the part at the start of the selection stays selected, up
-to the first text that was not. When nothing of it is there, it is the part at the end, else the first one that is left,
-and with nothing left the selection becomes a cursor. New text between two characters that were selected is selected,
-too. `architecture.md` lists what counts as new.
+When lines move, a selection does not take in lines that were there and not selected, as far as these are still the
+same. One selected line that is still there once, with nothing but its blanks changed, is followed to its new place,
+also among others that look like it. When what was selected is in several places then, the part at the start of the
+selection stays selected, up to the first text that was not. When nothing of it is there, it is the part at the end,
+else the first one that is left, and with nothing left the selection becomes a cursor. So of lines that change their
+order among themselves, some may not be selected any more. New text between two characters that were selected is
+selected, too. Selections do not come to overlap, and two that touch stay two while each has something. The limits in
+`architecture.md` tell what counts as new and which lines are not followed.
 
 `tidy` is for a host that cleans a text before it saves, as one undo step. With bit 0 it takes away the blanks and tabs
 at line ends, but not those of a string or a text such as that behind `<<EOF` that goes on to the next line. With bit 1

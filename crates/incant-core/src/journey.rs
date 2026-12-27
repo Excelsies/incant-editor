@@ -315,13 +315,14 @@ impl Ends {
         }
         for near in &self.near {
             if let Some(at) = near.place(text, &mut reader, &self.marks, &found) {
-                found[near.end] = at;
+                found[near.end] = cluster::edge(text, &mut reader, at, near.end % 2 == 1);
             }
         }
         if let Some(before) = &self.before {
             let ends = found[..count].as_chunks_mut::<2>().0.iter_mut();
             let own = self.places[..count].as_chunks::<2>().0.iter().map(|[start, end]| start.0..end.0);
-            Held::new(before, text, &moves).keep(own.zip(ends));
+            let places = self.places[..count].iter().map(|place| place.0);
+            Held::new(before, text, &moves, places).keep(own.zip(ends));
         }
         let selection = |(i, &backward): (usize, &bool)| {
             let (one, other) = (found[2 * i], found[2 * i + 1]);
@@ -336,7 +337,23 @@ impl Ends {
                 selections[i] = Selection::cursor(next);
             }
         }
+        set_apart(&mut selections);
         selections
+    }
+}
+
+/// Selections that did not overlap before do not do so after. What two of them claim, as the blank that took the place of
+/// a break and what was behind it, goes to the first one.
+fn set_apart(selections: &mut [Selection]) {
+    let mut order: Vec<usize> = (0..selections.len()).filter(|&i| !selections[i].is_empty()).collect();
+    order.sort_by_key(|&i| selections[i].range().start);
+    let mut behind = 0;
+    for i in order {
+        let selection = &mut selections[i];
+        let range = selection.range();
+        let start = if selection.anchor < selection.head { &mut selection.anchor } else { &mut selection.head };
+        *start = range.start.max(behind).min(range.end);
+        behind = behind.max(range.end);
     }
 }
 
@@ -346,7 +363,7 @@ impl Near {
         let letter = found[self.letter];
         let is_there = marks[self.letter].start < marks[self.letter].end;
         match self.what {
-            Kind::Blank(behind) if is_there && !on_one_line(text, reader, found[self.end], letter) => {
+            Kind::Blank(behind) if is_there && !on_one_line(reader, found[self.end], letter) => {
                 let mut blanks = |place: &dyn Fn(usize) -> Option<usize>| {
                     let is_blank = |&i: &usize| place(i).is_some_and(|at| matches!(reader.byte(at), b' ' | b'\t'));
                     (0..behind.unsigned_abs()).take_while(is_blank).count()
@@ -359,20 +376,18 @@ impl Near {
             }
             Kind::Blank(_) => {
                 // The mark holds all that came beside the blank, too, and maybe one like it at each end.
-                let places = |i: usize| (marks[i].start as usize, marks[i].end as usize);
-                let (start, end) = places(self.end);
+                let (start, end) = (marks[self.end].start as usize, marks[self.end].end as usize);
                 let is_first = start < end && reader.byte(start) == self.own;
                 let is_last = start < end && reader.byte(end - 1) == self.own;
                 match self.end % 2 {
-                    // When only this blank is selected, both ends go with the same one.
-                    0 if is_last && !(is_first && places(self.end + 1) == (start, end)) => Some(end - 1),
+                    0 if is_last => Some(end - 1),
                     1 if is_first => Some(start + 1),
                     _ => None,
                 }
             }
             Kind::Break(_) if !is_there => None,
             // The next line came to this one, and what is between them took the place of the break.
-            Kind::Break(Some(next)) if on_one_line(text, reader, found[next], letter) => {
+            Kind::Break(Some(next)) if on_one_line(reader, found[next], letter) => {
                 (self.end % 2 == 1).then_some(found[next])
             }
             Kind::Break(_) if self.end % 2 == 1 => Some(reader.line(letter).1.unwrap_or(text.len())),
@@ -430,11 +445,8 @@ fn char_end(text: &mut Reader, at: usize) -> usize {
 }
 
 /// Whether there is no line break between two places.
-fn on_one_line(text: &Text, reader: &mut Reader, a: usize, b: usize) -> bool {
-    match a.abs_diff(b) {
-        0..=MAX_REACH => !(a.min(b)..a.max(b)).any(|at| reader.byte(at) == b'\n'),
-        _ => text.line_of(a) == text.line_of(b),
-    }
+fn on_one_line(text: &mut Reader, a: usize, b: usize) -> bool {
+    !(a.min(b)..a.max(b)).any(|at| text.byte(at) == b'\n')
 }
 
 /// The character at an end of what is selected, on its inner side. A blank and a line break are characters, too.
