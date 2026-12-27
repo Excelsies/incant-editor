@@ -813,6 +813,173 @@ th|ree
 one
 two
 
+=== a.txt a line that comes right behind a selection is not in it: take 1 1 1 0
+^one
+|three
+---
+one
+two
+three
+---
+^one
+|two
+three
+
+=== a.txt nor when the head is in front: take 1 1 1 0
+|one
+^three
+---
+one
+two
+three
+---
+|one
+^two
+three
+
+=== a.txt nor is one that comes right before it: take 1 1 1 0
+one
+^three|
+---
+one
+two
+three
+---
+one
+two
+^three|
+
+=== a.txt a selected line goes along to its new place, also among others like it: take 0 4 0 4
+^import alpha
+|x = 1
+import beta
+y = 2
+---
+import beta
+x = 1
+import alpha
+y = 2
+---
+import beta
+x = 1
+^import alpha
+|y = 2
+
+=== a.txt two selections that touch stay two when their lines are joined: take 0 1 0 2
+^one
+|^  two|
+---
+one two
+---
+^one |^two|
+
+=== a.txt the selected break stays the last one selected when its line gets more, too: take 0 2 0 1
+^one
+|three
+---
+one;
+two
+three
+---
+^one;
+|two
+three
+
+=== a.txt and blanks that come beside a selected blank are not in it: take 0 1 0 1
+a^ |b
+---
+a = b
+---
+a^ |= b
+
+=== a.txt a selected line that moves is followed: take 0 4 0 4
+one
+^two
+|three
+four
+---
+one
+three
+two
+four
+---
+one
+three
+^two
+|four
+
+=== a.txt when one of the selected lines moves away, the first ones stay selected: take 0 5 0 5
+one
+^two
+three
+|four
+five
+---
+one
+two
+four
+five
+three
+---
+one
+^two
+|four
+five
+three
+
+=== a.txt also with the head in front: take 0 5 0 5
+one
+|two
+three
+^four
+five
+---
+one
+two
+four
+five
+three
+---
+one
+|two
+^four
+five
+three
+
+=== a.txt and when one that was not selected comes between them: take 0 5 0 5
+one
+^two
+three
+|four
+five
+---
+one
+two
+four
+three
+five
+---
+one
+^two
+|four
+three
+five
+
+=== a.txt a new line between them is selected: take 0 4 0 3
+one
+^two
+three|
+---
+one
+two
+new
+three
+---
+one
+^two
+new
+three|
+
 === a.txt lines get the breaks of this text: take 0 2 0 1
 |a␍
 b␍

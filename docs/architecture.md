@@ -156,6 +156,10 @@ layout takes 1 byte more per line, and as much again while the next one is count
 moment, as the request holds it too. The blocks of a screen of Markdown take about 100 KiB while they are read, and
 those of a whole document two to seven times the file, the reply included.
 
+A reload or `replace all` with very many selections takes much more for a moment: up to about 160 MiB for a file of 7
+MiB with 100,000 of them when all of its lines change. A third to almost half of that is for keeping text from elsewhere
+out of what is selected.
+
 ## Comparing and marks
 
 `changes.rs` compares two texts by lines with the method of `version.rs`, which finds the fewest changes. When more than
@@ -172,11 +176,24 @@ or a formatter does, and a range starts or ends in that, `journey.rs` finds out 
 joined or edited beside new ones; what has too little in common for that is matched by letters and digits in any case,
 and the rest is paired in order. Words are compared only where a range needs it. A range whose text is gone is looked
 for on lines that went away in one place and came in another. Cursors go the same way when the whole text is replaced, a
-file is reloaded or lines are taken, tied to the character beside them. Words are compared without the blanks between
-them and in any case for these, and as many words that took the place of others are paired one by one, so that a cursor
-whose character is gone keeps its place in its word. The time for all of this is limited; past it lines are paired in
-order. In changes over 8 MiB, lines are matched without their blanks only. When many lines are in another order, the
-search between those that each text holds once has a limit for all of them together; past it they count as changed.
+file is reloaded or lines are taken, tied to the character beside them, and the ends of what is selected to its first
+and last one. Any line may have a blank or a break like that one, so for these the letters around them tell which it is.
+Words are compared without the blanks between them and in any case for these, and as many words that took the place of
+others are paired one by one, so that a cursor whose character is gone keeps its place in its word. The time for all of
+this is limited; past it lines are paired in order. In changes over 8 MiB, lines are matched without their blanks only.
+When many lines are in another order, the search between those that each text holds once has a limit for all of them
+together; past it they count as changed.
+
+The ends of a selection that went to different places would have everything between them selected. `held.rs` goes over
+what is between them and keeps the part that was selected. Text that the edit left alone is known by its place, but that
+does not hold for the words that lines have in common: of `import a` and `import b`, changed one for the other, it left
+`import` alone. So a line that text was put in is first looked up among those of the text before. When it is there once
+and is no longer in its place, it is that line, and the ends of a selection in it go with it. Only then do letters that
+are still in their place count, and else a word that each of the two texts has once. Nothing is looked up in changes
+over 8 MiB, and no line over 4,096 bytes, on either side.
+
+Many selections may have their ends on one long line or around the same lines. So where a long line ends and how far
+blank and new lines go is only looked for once, by `Runs` in `reader.rs`.
 
 ## Slow requests
 
@@ -249,6 +266,19 @@ where rows end.
   not found, and a cursor on it goes beside what is left.
 - When lines are split, joined or emptied and most of their words replaced, all in one edit, a cursor may end up beside
   another word near its place.
+- `take` compares lines with those in their place first. When a word at the end of a selection goes on to the next line
+  and the one behind it was blank, the selection may end before that word.
+- A line from outside that comes into a selection and is changed in the same edit counts as new text, and is selected
+  then, unless it has a word that the text had once and has once now, and no letters in common with the line it takes
+  the place of. So does one of signs only, and one that was there several times. A copy of a line that was there once
+  does not, but it does when it is changed as well, or starts or ends as the line it takes the place of.
+- A selected line is followed to its new place when only its blanks changed, and it was there once and is there once.
+  One that is changed in the same edit is only found by the words that stayed together, so the selection may become a
+  cursor. Selected lines that change their order among themselves keep only a part selected. So may one that a formatter
+  splits, when one of the new lines, such as `);` or `} else {`, is like a line that was there once elsewhere: that one
+  counts as not selected.
+- When a word on a changed line starts as one that comes in front of it does, `replace all` cannot tell which of the two
+  has the letters they share: in `one three` that becomes `one two three`, a selected `three` has `two` in it as well.
 - When `replace` puts text in at more than 500,000 places, those near each other count as one change, and marks between
   them are looked for by their text.
 - `tidy` on a large file that was just opened and `take` of many thousand lines in a document with many marks hold up

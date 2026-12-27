@@ -139,8 +139,9 @@ at once. Of a letter with marks that are typed by themselves, as in Thai, Hindi,
 alone. Forward, and in `move`, a character is always whole.
 
 `replace` is one undo step, and the selections stay on their text; a place inside a match is as far from the start of
-the new text, at most at its end. In the new text of a regular expression, `$1` to `$9` are its groups, `$0` is the
-match and `$$` a dollar.
+the new text, at most at its end. What a match of no text, as of `^` or `$`, puts in at either end of a selection is in
+the selection. In the new text of a regular expression, `$1` to `$9` are its groups, `$0` is the match and `$$` a
+dollar.
 
 `change places` puts the new text in place of the old one at every start given, as for renaming. The starts may come in
 any order, such as from `uses` and `scan`. Unless each of them holds the old text, byte for byte, and no two places
@@ -170,15 +171,27 @@ saves the content, runs the formatter and sends the result as `replace all`. Bot
 step, and leave the cursors on their text. New lines get the document's line break, or the one from `configure`, and a
 text that did not end in one still does not.
 
-Where `format`, `replace all`, `tidy`, `take` or `reload` change the text around a cursor or an end of a selection, it
-stays with the letter beside it, also when only the blanks there change, as when lines are indented anew or a block gets
-another one around it. When that letter is replaced too, a place before the replaced text stays before it, one at its
-end is at the end of the new text, and one inside is as far from the start as it was, at most at the end, unless the
-text behind it is as it was: `sel|ect` becomes `SEL|ECT`. A cursor right between an operator, a comma or an opening
-bracket and what follows stays in front of that when blanks come between them: `x=|1` becomes `x = |1`. After these
-operations, `replace` and `change places`, none is inside of a character joined of several, such as a letter and its
-accent, unless that goes on for more than 1,000 bytes. Undo puts the cursors back to where they were, and redo to where
-they went.
+Where `format`, `replace all`, `tidy`, `take` or `reload` change the text around a cursor, it stays with the letter
+beside it, also when only the blanks there change, as when lines are indented anew or a block gets another one around
+it. A selection stays with the characters in it, whichever of its ends is the head: its start with the one behind it and
+its end with the one before it, be that a letter, a blank or a line break. Text that comes beside a selection is not in
+it then, such as a line that comes right behind the selected ones.
+
+When that character is replaced too, a place before the replaced text stays before it, one at its end is at the end of
+the new text, and one inside is as far from the start as it was, at most at the end, unless the text behind it is as it
+was: `sel|ect` becomes `SEL|ECT`. A cursor right between an operator, a comma or an opening bracket and what follows
+stays in front of that when blanks come between them: `x=|1` becomes `x = |1`. After these operations, `replace` and
+`change places`, none is inside of a character joined of several, such as a letter and its accent, unless that goes on
+for more than 1,000 bytes. Undo puts the cursors back to where they were, and redo to where they went.
+
+When lines move, a selection does not take in lines that were there and not selected, as far as these are still the
+same. One selected line that is still there once, with nothing but its blanks changed, is followed to its new place,
+also among others that look like it. When what was selected is in several places then, the part at the start of the
+selection stays selected, up to the first text that was not. When nothing of it is there, it is the part at the end,
+else the first one that is left, and with nothing left the selection becomes a cursor. So of lines that change their
+order among themselves, some may not be selected any more. New text between two characters that were selected is
+selected, too. Selections do not come to overlap, and two that touch stay two while each has something. The limits in
+`architecture.md` tell what counts as new and which lines are not followed.
 
 `tidy` is for a host that cleans a text before it saves, as one undo step. With bit 0 it takes away the blanks and tabs
 at line ends, but not those of a string or a text such as that behind `<<EOF` that goes on to the next line. With bit 1

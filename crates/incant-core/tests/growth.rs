@@ -83,6 +83,54 @@ fn taking_lines() {
     grows("one long line", MB / 4, |n| (open(&"a ".repeat(n)), "b ".repeat(n)), take);
 }
 
+/// What lies between the ends of many selections, or a line that many are in, is not gone over for each.
+#[test]
+fn selections_whose_lines_move() {
+    const N: usize = 2000;
+    let reload = |(doc, new): &mut (Document, String)| {
+        doc.reload(new.as_bytes(), 0).unwrap();
+    };
+    let case = |old: String, new: String, own: Vec<(usize, usize)>| (selected(&old, own.into_iter()), new);
+    let numbered = |n: usize, line: &dyn Fn(usize) -> String| (0..n).map(line).collect::<String>();
+    let rest = "some\nother\nlines\n";
+    // Words of a line that moves, with many blanks in it now.
+    let words = |n: usize| {
+        let (first, more) = ("a ", "b ".repeat(n / 10));
+        let new = format!("{rest}{first}{}{more}\n", " ".repeat(n * 200));
+        case(format!("{first}{more}\n{rest}"), new, (0..n / 10).map(|i| (i * 2, i * 2 + 1)).collect())
+    };
+    grows("words of a line that moves", N, words, reload);
+    // Pairs of lines of seven bytes each. Copies of a line that had many blanks come in between.
+    let pair = |i: usize| (format!("a{i:05}\n"), format!("b{i:05}\n"));
+    let pairs = |n: usize| numbered(n, &|i| pair(i).0 + &pair(i).1);
+    let own = |n: usize| (0..n).map(|i| (i * 14, i * 14 + 14)).collect::<Vec<_>>();
+    let copies = |n: usize| {
+        let new = numbered(n, &|i| format!("{}o p\n{}", pair(i).0, pair(i).1));
+        case(format!("{}o{}p\n", pairs(n), " ".repeat(n * 200)), new, own(n))
+    };
+    grows("copies in between", N, copies, reload);
+    // Only the second line of each is left, behind other lines.
+    for (name, between) in
+        [("long blank lines", ""), ("blank lines", "\n"), ("new lines", "new\n"), ("blank and other lines", "\n \n\n")]
+    {
+        let behind = |n: usize| {
+            let long = format!("{}\n", " ".repeat(n * 10)).repeat(20);
+            let new = if between.is_empty() { long } else { between.repeat(n * 10) }
+                + rest
+                + &numbered(n, &|i| pair(n - 1 - i).1);
+            case(pairs(n) + rest, new, own(n))
+        };
+        grows(name, N, behind, reload);
+    }
+    // Blanks between words that go far apart.
+    let apart = |n: usize| {
+        let more = numbered(n / 5, &|i| format!(" w{i:04}"));
+        let own = (0..n / 5).map(|i| (i * 6 + 1, i * 6 + 2)).collect();
+        case(format!("a{more}\n{rest}"), format!("{rest}a{}{more}\n", " ".repeat(n * 200)), own)
+    };
+    grows("blanks between words", N, apart, reload);
+}
+
 fn colored(doc: Document) -> (Document, Highlighter) {
     let mut highlighter = Highlighter::new(for_file("a.js"), doc.text());
     while !highlighter.advance(doc.text(), usize::MAX) {}

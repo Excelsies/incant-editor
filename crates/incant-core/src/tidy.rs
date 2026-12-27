@@ -64,6 +64,6 @@ impl Document {
             packed.push(from, &tail, first.unwrap_or(new));
         }
         packed.finish();
-        self.change(packed, now_ms)
+        self.change(packed, false, now_ms)
     }
 }

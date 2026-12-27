@@ -1,6 +1,7 @@
 //! Reads text byte by byte where it is stored, so that a pass over a file needs no copy of it.
 
 use crate::text::Text;
+use std::collections::BTreeMap;
 
 pub(crate) struct Reader<'a> {
     pieces: Vec<&'a str>,
@@ -82,5 +83,43 @@ impl<'a> Reader<'a> {
             end += 1;
         }
         (self.len, None)
+    }
+}
+
+/// Where long runs start and how far they are known to go. Many places may ask for the end of the same one, such as a
+/// line of a megabyte, and it is only gone over once.
+#[derive(Default)]
+pub(crate) struct Runs {
+    // Shorter ones are gone over again each time.
+    least: usize,
+    known: BTreeMap<usize, usize>,
+}
+
+impl Runs {
+    pub(crate) fn of(least: usize) -> Self {
+        Self { least, known: BTreeMap::new() }
+    }
+
+    /// The first place from `at` on that does not go on, or `end`. It must be the same question each time.
+    pub(crate) fn end(&mut self, at: usize, end: usize, mut goes_on: impl FnMut(usize) -> bool) -> usize {
+        let known = self.known.range(..=at).next_back().map(|(&start, &to)| (start, to)).filter(|&(_, to)| to >= at);
+        let (start, from) = known.unwrap_or((at, at));
+        let mut to = from;
+        while to < end {
+            let next = self.known.range(to + 1..).next().map(|(&start, &to)| (start, to));
+            let stop = next.map_or(end, |(start, _)| start.min(end));
+            to = (to..stop).find(|&at| !goes_on(at)).unwrap_or(stop);
+            match next {
+                Some((start, known)) if start == to => to = known,
+                _ => break,
+            }
+        }
+        if to - from > self.least {
+            while let Some(&inside) = self.known.range(start + 1..to).next().map(|(start, _)| start) {
+                self.known.remove(&inside);
+            }
+            self.known.insert(start, to);
+        }
+        to.min(end)
     }
 }
