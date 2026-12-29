@@ -335,11 +335,12 @@ impl Document {
         self.place(selections.to_vec(), selections.len().saturating_sub(1));
     }
 
-    pub(crate) fn place(&mut self, selections: Vec<Selection>, primary: usize) {
-        let clamped =
-            selections.iter().map(|s| Selection { anchor: self.text.clamp(s.anchor), head: self.text.clamp(s.head) });
+    pub(crate) fn place(&mut self, mut selections: Vec<Selection>, primary: usize) {
+        // One side after the other: the text goes from place to place, and many selections may cover the same long word.
+        selections.iter_mut().for_each(|s| s.anchor = self.text.clamp(s.anchor));
+        selections.iter_mut().for_each(|s| s.head = self.text.clamp(s.head));
         let before = std::mem::take(&mut self.selections);
-        self.settle(clamped.collect(), primary);
+        self.settle(selections, primary);
         follow(&mut self.pairs, std::iter::empty(), &self.selections);
         if before != self.selections {
             self.group_open = false;

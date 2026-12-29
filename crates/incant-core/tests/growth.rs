@@ -36,6 +36,8 @@ fn the_next_occurrence() {
     let breaks = |n: usize| "x\ny".to_owned() + &"\r\n".repeat(n / 2);
     grows("breaks that are not whole", MB / 2, |n| selected(&breaks(n), [(1, 2)].into_iter()), ask);
     grows("cursors in one word", 10_000, |n| selected(&"a".repeat(100 * n), (0..n).map(|i| (i, i))), ask);
+    let same = |n: usize| (open(&"a".repeat(1000 * n)), vec![Selection { anchor: 0, head: 1000 * n }; n]);
+    grows("the same place many times", 10_000, same, |(doc, places)| doc.select(places));
     let words = |n: usize| ("a".repeat(40) + "\n") + &("a".repeat(n) + "\n");
     let whole = |n: usize| {
         let mut doc = open(&words(n));
