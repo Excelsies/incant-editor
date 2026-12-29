@@ -66,6 +66,10 @@ The changes of a session with a note between the lines, and a merge request side
 - **Comparing** two versions of a file down to the words, for inline and side-by-side views, and taking single changes
   back or over.
 - **Markdown** as formatted blocks that an application draws natively, without a web view.
+- **Files of any size and encoding:** up to 1 GiB, and besides UTF-8 also UTF-16, UTF-32 and 40 older encodings, such as
+  windows-1252, KOI8-R and Shift_JIS. The encoding is found by the text, can be changed, and is kept when saving.
+- **What a file is:** the engine tells pictures, PDFs, sounds, archives and more from text by their first bytes, so an
+  application can show each in its own way.
 - **Marks:** an application or its plugins can tie notes or findings to a range of text. They follow it through edits,
   moved lines and reloads.
 
@@ -86,10 +90,11 @@ the interpreter that a script names in its first line; anything else is plain te
 
 | | |
 |---|---|
-| The program | 1.5 MB, needs only the system's C runtime |
+| The program | 1.8 MB, needs only the system's C runtime |
 | Memory with a 1 MB source file open | about 4.5 MB, of which 2.5 MB is its own and the rest shared program code |
 | Memory with a 32 MB source file open | about 45 MB |
-| One keystroke in a 1 MB file | less than 0.3 ms |
+| Memory with a 1 GB log open | about its size, and 4 s to open |
+| One keystroke in a 1 MB file, or in that log | less than 0.3 ms |
 | At rest | no processor time at all |
 
 Measured on Linux with the memory settings from the [protocol](docs/protocol.md). An application starts the engine with

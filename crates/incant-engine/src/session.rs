@@ -11,12 +11,15 @@ use incant_core::changes::{Change, ChangeKind, changed_words, changes};
 use incant_core::complete::complete;
 use incant_core::config::{LineBreak, MAX_FILES, Style, TooMuch};
 use incant_core::document::{Document, LineEdit, LinesError, OpenError, Selection, StateId, Unit};
+use incant_core::encoding::{Encoder, Encoding, UTF_8};
+use incant_core::files::{Class, identify};
 use incant_core::folds::{FoldKind, folds};
 use incant_core::format::has_formatter;
 use incant_core::lines::LineAction;
 use incant_core::marks::Mark;
 use incant_core::motion::{Motion, Pick};
 use incant_core::navigation::{Outline, OutlineReader, Symbol, SymbolKind, name_at, uses};
+use incant_core::opening::Opening;
 use incant_core::replace::{ReplaceError, Search};
 use incant_core::search::Finding;
 use incant_core::syntax::{Highlighter, Kind, for_content, languages};
@@ -28,16 +31,25 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 /// Every operation there is.
-const OPERATIONS: [u8; 46] = [
+const OPERATIONS: [u8; 52] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32,
-    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53,
 ];
 const MAX_ROW: usize = 20_000;
 const MAX_ROWS: usize = 2_000;
 /// Places in one reply.
 const MAX_PLACES: usize = 10_000;
-/// The largest file that opens, and what one paste may add over all cursors.
+/// The largest file that opens in one request, and the largest that opens in parts.
 const MAX_FILE: usize = 256 * 1024 * 1024;
+const MAX_LARGE: usize = 1024 * 1024 * 1024;
+/// How many bytes of a text have one block of room below them, up to how many blocks, and the size of a block. A larger
+/// one would be memory of its own and leave no room.
+const PER_BLOCK: usize = 1024 * 1024;
+const MAX_BLOCKS: usize = 160;
+const BLOCK: usize = 100 * 1024;
+/// About as much of a file as one of the replies to `save in parts` holds.
+const PART: usize = if cfg!(test) { 5000 } else { 1024 * 1024 };
+/// What one paste may add over all cursors.
 const MAX_PASTE: usize = 64 * 1024 * 1024;
 /// The largest file whose declarations are read; that takes several times its size in memory.
 const MAX_OUTLINE: usize = 32 * 1024 * 1024;
@@ -48,8 +60,18 @@ const REPLACED: &str = "a later request took its place";
 const CLOSED: &str = "the document was closed";
 /// What a host may want to tell apart, numbered from 1; every other error is a 0.
 const REASONS: [&str; 4] = [BROKEN, CHANGED, REPLACED, CLOSED];
+/// The reason that comes with a place in the text.
+const LACKS: u8 = 5;
+/// The number of a save that is none, so that a rescued text never counts as saved.
+const NO_SAVE: usize = u32::MAX as usize;
 const NO_LINES: &str = "no such lines";
 const TOO_LARGE: &str = "the document would grow too large";
+const TOO_LARGE_FOR_THIS: &str = "the document is too large for this";
+const TOO_LARGE_FILE: &str = "the file is too large";
+/// How much of a file is looked at to tell what it is.
+const MAX_START: usize = 1024 * 1024;
+/// What a language may be told by when the name of the file says nothing.
+const MAX_FIRST_LINE: usize = 1024;
 const MAX_EXCERPT: usize = 400;
 /// Lines that are read one after another rather than looked for.
 const FAR: usize = 100;
@@ -62,6 +84,8 @@ const SEARCH_SLICE: usize = 300_000;
 
 struct Open {
     doc: Document,
+    // Bytes that its text may have, which a host that opened it at once can also save at once.
+    most: usize,
     highlighter: Highlighter,
     first: usize,
     count: usize,
@@ -132,14 +156,49 @@ impl Seek {
     }
 }
 
+/// Memory that is held while a text is read and then free, below the text. What is made after it goes there: the system
+/// gets the memory of a closed document back only up to the last thing that is still in use. Memory that nothing was
+/// written to costs next to nothing.
+type Below = Vec<Vec<u8>>;
+
+fn keep_below(length: usize) -> Below {
+    (0..(1 + length / PER_BLOCK).min(MAX_BLOCKS)).map(|_| Vec::with_capacity(BLOCK)).collect()
+}
+
+/// A file of which not all parts are there.
+struct Coming {
+    opening: Opening,
+    name: String,
+    // Bytes of the parts to come.
+    left: usize,
+    _below: Below,
+}
+
+/// A save whose parts are being sent.
+struct Saving {
+    request: usize,
+    document: usize,
+    save: usize,
+    encoder: Encoder,
+    // The piece of the text that the next part starts with.
+    next: usize,
+}
+
 pub struct Session {
     documents: HashMap<usize, Open>,
+    coming: HashMap<usize, Coming>,
+    saving: Option<Saving>,
     started: Instant,
 }
 
 impl Session {
     pub fn new() -> Self {
-        Self { documents: HashMap::new(), started: Instant::now() }
+        Self {
+            documents: HashMap::with_capacity(64),
+            coming: HashMap::with_capacity(64),
+            saving: None,
+            started: Instant::now(),
+        }
     }
 
     /// Answers one request, unless it needs more reading: then `read_on` gives the answer.
@@ -163,11 +222,57 @@ impl Session {
             && let Some(closed) = self.documents.remove(&number)
         {
             replies.extend(closed.jobs.iter().map(|job| error(job.request, CLOSED)));
+            replies.extend(closed.dropped.iter().map(|&(request, why)| error(request, why)));
         }
         if let Some(open) = self.documents.get_mut(&number) {
             replies.extend(open.dropped.drain(..).map(|(request, why)| error(request, why)));
         }
         Ok(replies)
+    }
+
+    /// The next part of a save. The host gets all of them before anything else, so the text stays as it is until then.
+    pub fn next_part(&mut self) -> Option<Frame> {
+        let mut saving = self.saving.take()?;
+        let open = self.documents.get_mut(&saving.document)?;
+        let mut bytes = Vec::with_capacity(PART + PART / 16);
+        let written = AssertUnwindSafe(|| open.doc.write(&saving.encoder, saving.next, PART, &mut bytes));
+        let next = match catch_unwind(written) {
+            Ok(Ok(next)) => next,
+            Ok(Err(_)) => return Some(error(saving.request, "the encoding lacks a character")),
+            Err(_) => {
+                open.fail();
+                return Some(error(saving.request, BROKEN));
+            }
+        };
+        let mut frame = Frame::new(saving.request, 19);
+        frame.number(saving.save);
+        frame.byte(u8::from(next.is_some()));
+        frame.bytes(&bytes);
+        if let Some(next) = next {
+            saving.next = next;
+            self.saving = Some(saving);
+        }
+        Some(frame)
+    }
+
+    /// Takes in a part of a file, and opens it once that was the last one.
+    fn take_part(&mut self, request: usize, number: usize, mut coming: Coming, part: &[u8]) -> Result<Frame, String> {
+        coming.left = coming.left.checked_sub(part.len()).ok_or("the parts are longer than the file")?;
+        coming.opening.push(part, coming.left == 0).map_err(not_text)?;
+        // Some texts take more bytes than their files.
+        if coming.opening.len() > MAX_LARGE {
+            return Err(TOO_LARGE_FILE.to_owned());
+        }
+        if coming.left > 0 {
+            self.coming.insert(number, coming);
+            return Ok(Frame::new(request, 5));
+        }
+        let doc = coming.opening.finish().map_err(not_text)?;
+        let (encoding, has_mark) = (doc.encoding(), doc.has_byte_order_mark());
+        let mut frame = self.start(request, 18, number, &coming.name, doc, MAX_LARGE);
+        frame.text(encoding.name());
+        frame.byte(u8::from(has_mark));
+        Ok(frame)
     }
 
     fn find(&self, number: usize) -> Result<&Document, String> {
@@ -197,7 +302,7 @@ impl Session {
             return Err(NO_LINES.to_owned());
         };
         // Before they are copied. Their breaks may become a byte shorter each.
-        if added.saturating_sub(new.len()) > removed.saturating_add(room(doc)) {
+        if added.saturating_sub(new.len()) > removed.saturating_add(self.documents[&number].room()) {
             return Err(TOO_LARGE.to_owned());
         }
         Ok((other.lines(new).unwrap_or_default(), old))
@@ -206,6 +311,9 @@ impl Session {
     /// What changed from another document to this one.
     fn compare(&self, request: usize, operation: u8, number: usize, fields: &mut Fields) -> Result<Frame, String> {
         let (new, old) = (self.find(number)?, self.find_other(fields.number()?)?);
+        if new.text().len().max(old.text().len()) > MAX_FILE {
+            return Err(TOO_LARGE_FOR_THIS.to_owned());
+        }
         let marked = (old.has_byte_order_mark(), new.has_byte_order_mark());
         let (new, old) = (new.text(), old.text());
         if operation == 34 {
@@ -274,13 +382,52 @@ impl Session {
     ) -> Result<Frame, String> {
         if operation == 1 {
             let (name, content) = (fields.text()?, fields.bytes()?);
-            return self.open(request, number, name, content);
+            self.has_free(number)?;
+            let below = keep_below(content.len());
+            let doc = read(content)?;
+            drop(below);
+            return Ok(self.start(request, 1, number, name, doc, MAX_FILE));
+        }
+        if operation == 49 {
+            let (name, encoding, length) = (fields.text()?, fields.text()?, fields.number()?);
+            let part = fields.bytes()?;
+            self.has_free(number)?;
+            let encoding = if encoding.is_empty() { None } else { Some(named(encoding)?) };
+            if length > MAX_LARGE {
+                return Err(TOO_LARGE_FILE.to_owned());
+            }
+            let coming = Coming {
+                opening: Opening::new(encoding),
+                name: name.to_owned(),
+                left: length,
+                _below: keep_below(length),
+            };
+            return self.take_part(request, number, coming, part);
+        }
+        if operation == 50 {
+            // A file whose part is refused is not opened any more.
+            let coming = self.coming.remove(&number).ok_or("no parts are due for this document")?;
+            let part = fields.bytes()?;
+            return self.take_part(request, number, coming, part);
+        }
+        if operation == 2 && self.coming.remove(&number).is_some() {
+            return Ok(Frame::new(request, 5));
         }
         if operation == 20 {
             return scan(request, fields.text()?, fields.text()?, fields.bytes()?);
         }
         if operation == 30 {
             return Ok(hello(request));
+        }
+        if operation == 48 {
+            let (start, is_whole) = (fields.bytes()?, fields.byte()? != 0);
+            let enough = start.len().min(MAX_START);
+            return Ok(identity(request, &start[..enough], is_whole && enough == start.len()));
+        }
+        if operation == 53 {
+            let mut frame = Frame::new(request, 22);
+            write_encodings(&mut frame, Encoding::all());
+            return Ok(frame);
         }
         if operation == 42 {
             return rewrite(request, fields);
@@ -290,8 +437,17 @@ impl Session {
         }
         let (taken, replaced) = if operation == 43 { self.taken(number, fields)? } else { Default::default() };
         let open = self.documents.get_mut(&number).ok_or("no such document")?;
-        if open.broken && !matches!(operation, 2 | 21) {
+        if open.broken && !matches!(operation, 2 | 21 | 51) {
             return Err(BROKEN.to_owned());
+        }
+        // These take all of the text at once, and would hold up everything else for long.
+        if open.doc.text().len() > MAX_FILE {
+            if matches!(operation, 22 | 23 | 26 | 36 | 44) {
+                return Err(TOO_LARGE_FOR_THIS.to_owned());
+            }
+            if matches!(operation, 17 | 19) && open.touched() > MAX_FILE {
+                return Err("too much is selected for this".to_owned());
+            }
         }
         match operation {
             2 => return Ok(Frame::new(request, 5)),
@@ -347,12 +503,16 @@ impl Session {
                 open.follow_edits(edits);
             }
             21 => {
-                // No save has this number, so a rescued text never counts as saved.
-                return Ok(content(request, u32::MAX as usize, &open.doc));
+                return content(request, NO_SAVE, &open.doc, UTF_8);
             }
             13 => {
+                let encoder = Encoder::new(open.doc.encoding());
+                if let Err(at) = open.doc.check(&encoder) {
+                    return Ok(lacks(request, &open.doc, open.doc.encoding(), at));
+                }
+                let frame = content(request, open.saves.len(), &open.doc, open.doc.encoding())?;
                 open.saves.push(open.doc.save_point());
-                return Ok(content(request, open.saves.len() - 1, &open.doc));
+                return Ok(frame);
             }
             14 => {
                 let state = *open.saves.get(fields.number()?).ok_or("no such save")?;
@@ -499,9 +659,14 @@ impl Session {
             36 => {
                 let content = fields.bytes()?;
                 if content.len() > MAX_FILE {
-                    return Err("the file is too large".to_owned());
+                    return Err(TOO_LARGE_FILE.to_owned());
                 }
-                let edits = open.doc.reload(content, now).map_err(not_text)?;
+                let file = open.doc.read_again(content).map_err(not_text)?;
+                // Some texts take more bytes than their files.
+                if file.text().len() > open.most {
+                    return Err(TOO_LARGE_FILE.to_owned());
+                }
+                let edits = open.doc.take_over(file, now);
                 open.follow_edits(edits);
             }
             37 => match fields.byte()? {
@@ -523,7 +688,7 @@ impl Session {
                 open.follow_edits(edits);
             }
             41 => {
-                let edits = PlaceChange::read(fields)?.make(&mut open.doc, now)?;
+                let edits = PlaceChange::read(fields)?.make(&mut open.doc, open.most, now)?;
                 open.follow_edits(edits);
             }
             43 => {
@@ -545,6 +710,38 @@ impl Session {
                 open.doc.configure(style);
                 return Ok(style_frame(request, style));
             }
+            51 => {
+                let is_rescue = match fields.byte()? {
+                    0 if open.broken => return Err(BROKEN.to_owned()),
+                    what @ (0 | 1) => what == 1,
+                    _ => return Err("no such way to save".to_owned()),
+                };
+                let encoder = Encoder::new(if is_rescue { UTF_8 } else { open.doc.encoding() });
+                let mut save = NO_SAVE;
+                if !is_rescue {
+                    if let Err(at) = open.doc.check(&encoder) {
+                        return Ok(lacks(request, &open.doc, open.doc.encoding(), at));
+                    }
+                    save = open.saves.len();
+                    open.saves.push(open.doc.save_point());
+                }
+                self.saving = Some(Saving { request, document: number, save, encoder, next: 0 });
+                return self.next_part().ok_or_else(|| BROKEN.to_owned());
+            }
+            52 => {
+                let (name, has_mark) = (fields.text()?, fields.byte()? != 0);
+                if !name.is_empty() {
+                    let encoding = named(name)?;
+                    if let Err(at) = open.doc.set_encoding(encoding, has_mark, now) {
+                        return Ok(lacks(request, &open.doc, encoding, at));
+                    }
+                }
+                let mut frame = Frame::new(request, 20);
+                frame.text(open.doc.encoding().name());
+                frame.byte(u8::from(open.doc.has_byte_order_mark()));
+                frame.byte(u8::from(open.doc.is_modified()));
+                return Ok(frame);
+            }
             46 => open.lay_out(fields)?,
             47 => open.look(fields)?,
             // Tests see what a failure does.
@@ -554,17 +751,23 @@ impl Session {
         Ok(open.rows(request, number))
     }
 
-    fn open(&mut self, request: usize, number: usize, name: &str, content: &[u8]) -> Result<Frame, String> {
-        if self.documents.contains_key(&number) {
+    fn has_free(&self, number: usize) -> Result<(), String> {
+        if self.documents.contains_key(&number) || self.coming.contains_key(&number) {
             return Err("this document number is in use".to_owned());
         }
-        let doc = read(content)?;
-        let highlighter = Highlighter::new(for_content(name, content), doc.text());
-        let mut frame = Frame::new(request, 1);
+        Ok(())
+    }
+
+    /// Adds a document. The reply of this kind says what it is.
+    fn start(&mut self, request: usize, kind: u8, number: usize, name: &str, doc: Document, most: usize) -> Frame {
+        let start = doc.text().slice(0..doc.text().clamp(MAX_FIRST_LINE));
+        let highlighter = Highlighter::new(for_content(name, start.as_bytes()), doc.text());
+        let mut frame = Frame::new(request, kind);
         frame.text(highlighter.language().name);
         frame.byte(u8::from(doc.line_break() == "\r\n"));
         let open = Open {
             doc,
+            most,
             highlighter,
             first: 0,
             count: 0,
@@ -576,13 +779,17 @@ impl Session {
             broken: false,
         };
         self.documents.insert(number, open);
-        Ok(frame)
+        frame
     }
 
     /// Reads on in one document: first to count a new layout, then where the rows on screen have guessed colors, then
     /// for the requests that wait. Colors go by all the text above them, so far down they take much longer than rows.
     /// Gives what can be sent now, and whether there is more to read.
     pub fn read_on(&mut self) -> (Vec<Frame>, bool) {
+        // A document that failed while it was saved still has the requests that waited for it.
+        if let Some(open) = self.documents.values_mut().find(|open| !open.dropped.is_empty()) {
+            return (open.dropped.drain(..).map(|(request, why)| error(request, why)).collect(), true);
+        }
         if let Some((&number, open)) = self.documents.iter_mut().find(|(_, o)| o.is_counting()) {
             let counted = catch_unwind(AssertUnwindSafe(|| open.count_part().then(|| open.rows(0, number))));
             let replies = counted.map(|rows| rows.into_iter().collect()).unwrap_or_else(|_| {
@@ -662,7 +869,7 @@ fn error(request: usize, message: &str) -> Frame {
 
 fn read(content: &[u8]) -> Result<Document, String> {
     if content.len() > MAX_FILE {
-        return Err("the file is too large".to_owned());
+        return Err(TOO_LARGE_FILE.to_owned());
     }
     Document::open(content).map_err(not_text)
 }
@@ -671,7 +878,26 @@ fn not_text(error: OpenError) -> String {
     match error {
         OpenError::NotUtf8(at) => format!("not UTF-8 text (byte {at})"),
         OpenError::Binary(at) => format!("not a text file (zero byte at {at})"),
+        OpenError::NotIn(encoding, at) => format!("not {} text (byte {at})", encoding.name()),
+        OpenError::NotExact(encoding) => format!("{} has other bytes for this text", encoding.name()),
+        OpenError::NotText => "not a text file".to_owned(),
     }
+}
+
+fn named(encoding: &str) -> Result<Encoding, String> {
+    Encoding::named(encoding).ok_or_else(|| "no such encoding".to_owned())
+}
+
+/// The error for a text with a character that the encoding does not have, and where that is.
+fn lacks(request: usize, doc: &Document, encoding: Encoding, at: usize) -> Frame {
+    let (line, start) = doc.text().line_at(at);
+    let c = doc.text().slice(at..doc.text().clamp(at + 4)).chars().next().unwrap_or_default();
+    let mut frame = Frame::new(request, 0);
+    let code = u32::from(c);
+    frame.text(&format!("{} has no character U+{code:04X} (line {}, byte {})", encoding.name(), line + 1, at - start));
+    frame.byte(LACKS);
+    frame.number(at);
+    frame
 }
 
 /// What this engine can do, so that a host can work with older and newer ones.
@@ -689,6 +915,34 @@ fn hello(request: usize) -> Frame {
         frame.byte(u8::from(has_formatter(language.name)) | u8::from(has_comments) << 1);
     }
     frame
+}
+
+/// What a file is by its first bytes.
+fn identity(request: usize, start: &[u8], is_whole: bool) -> Frame {
+    let found = identify(start, is_whole);
+    let mut frame = Frame::new(request, 21);
+    frame.byte(match found.class {
+        Class::Text => 0,
+        Class::Picture => 1,
+        Class::Pdf => 2,
+        Class::Sound => 3,
+        Class::Video => 4,
+        Class::Archive => 5,
+        Class::Font => 6,
+        Class::Office => 7,
+        Class::Binary => 8,
+    });
+    frame.text(found.media);
+    frame.number(found.size.0 as usize);
+    frame.number(found.size.1 as usize);
+    write_encodings(&mut frame, found.encodings.into_iter());
+    frame
+}
+
+fn write_encodings(frame: &mut Frame, encodings: impl Iterator<Item = Encoding>) {
+    let encodings: Vec<_> = encodings.collect();
+    frame.number(encodings.len());
+    encodings.iter().for_each(|encoding| frame.text(encoding.name()));
 }
 
 /// Writes what every reply with rows starts with.
@@ -755,40 +1009,71 @@ impl<'a> PlaceChange<'a> {
         Ok(Self { old, new, starts })
     }
 
-    fn make(self, doc: &mut Document, now: u64) -> Result<Vec<LineEdit>, String> {
+    fn make(self, doc: &mut Document, most: usize, now: u64) -> Result<Vec<LineEdit>, String> {
         if self.new.contains('\0') {
             return Err("text cannot hold a zero byte".to_owned());
         }
-        doc.change_places(self.old, self.new, self.starts, room(doc), now).map_err(refusal)
+        doc.change_places(self.old, self.new, self.starts, room(doc, most), now).map_err(refusal)
     }
 }
 
 /// The most one change may add to a document.
-fn room(doc: &Document) -> usize {
+fn room(doc: &Document, most: usize) -> usize {
     let mark = if doc.has_byte_order_mark() { '\u{FEFF}'.len_utf8() } else { 0 };
-    MAX_FILE.saturating_sub(doc.text().len() + mark).min(MAX_PASTE)
+    most.saturating_sub(doc.text().len() + mark).min(MAX_PASTE)
 }
 
 /// Changes places in a file that is not open, and gives all of it.
 fn rewrite(request: usize, fields: &mut Fields) -> Result<Frame, String> {
     let change = PlaceChange::read(fields)?;
     let mut doc = read(fields.bytes()?)?;
-    change.make(&mut doc, 0)?;
-    Ok(content(request, 0, &doc))
+    change.make(&mut doc, MAX_FILE, 0)?;
+    content(request, 0, &doc, UTF_8)
 }
 
-/// All of a document as its file holds it.
-fn content(request: usize, save: usize, doc: &Document) -> Frame {
+/// All of a document as its file holds it in an encoding that has all of its characters.
+fn content(request: usize, save: usize, doc: &Document, encoding: Encoding) -> Result<Frame, String> {
     let mut frame = Frame::new(request, 4);
     frame.number(save);
-    frame.pieces(doc.file_pieces().map(str::len).sum(), doc.file_pieces());
-    frame
+    let too_large = "the file has to be saved in parts";
+    if encoding == UTF_8 {
+        let length = doc.file_pieces().map(str::len).sum::<usize>();
+        if length > MAX_FILE + '\u{FEFF}'.len_utf8() {
+            return Err(too_large.to_owned());
+        }
+        frame.pieces(length, doc.file_pieces());
+        return Ok(frame);
+    }
+    let mut bytes = Vec::new();
+    let next = doc.write(&Encoder::new(encoding), 0, MAX_FILE, &mut bytes);
+    if next != Ok(None) || bytes.len() > MAX_FILE {
+        return Err(too_large.to_owned());
+    }
+    frame.bytes(&bytes);
+    Ok(frame)
 }
 
 impl Open {
+    /// The bytes that are selected, and those of the lines with a plain cursor.
+    fn touched(&self) -> usize {
+        let (text, mut last) = (self.doc.text(), None);
+        let sizes = self.doc.selections().iter().map(|selection| {
+            let line = selection.is_empty().then(|| text.line_of(selection.head));
+            match line {
+                None => selection.range().len(),
+                Some(_) if line == last => 0,
+                Some(own) => {
+                    last = line;
+                    text.line_end(own) - text.line_start(own)
+                }
+            }
+        });
+        sizes.sum()
+    }
+
     /// The most one change may add.
     fn room(&self) -> usize {
-        room(&self.doc)
+        room(&self.doc, self.most)
     }
 
     fn can_outline(&self) -> Result<(), String> {
@@ -1105,6 +1390,7 @@ fn refusal(error: ReplaceError) -> String {
         ReplaceError::Pattern(e) => format!("the pattern is wrong at byte {}: {}", e.at, e.message),
         ReplaceError::TooLong => "this pattern takes too long on this text".to_owned(),
         ReplaceError::TooLarge => "the new text would be too large".to_owned(),
+        ReplaceError::TooFar => "there is too much text between the matches to replace all at once".to_owned(),
         ReplaceError::NothingSelected => "nothing is selected".to_owned(),
         ReplaceError::NoText => "there is no text to change".to_owned(),
         ReplaceError::OtherText(at) => format!("the text at byte {at} is not the one to change"),

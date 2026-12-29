@@ -5,16 +5,19 @@ read stays the host's decision. It has no command line options. When its input c
 still due and ends.
 
 To keep memory low, a host starts the engine when the first document opens, ends it when the last one closes, and sets
-this in its environment, so that memory goes back to the system as soon as a request is done with it:
+this in its environment, so that large pieces of memory go back to the system as soon as a request is done with them:
 
     GLIBC_TUNABLES=glibc.malloc.mmap_threshold=131072:glibc.malloc.trim_threshold=131072:glibc.malloc.arena_max=1
+
+Texts are held in small pieces, which may stay with the engine after a document closes, for later ones, until it ends.
 
 A frame is its length, then that many bytes. Numbers are 32-bit little-endian unless marked `u8`. A string is its length
 in bytes, then UTF-8. A list is its count, then its items. Positions are byte offsets in the text after any byte order
 mark; lines count from 0.
 
 The [README](../README.md#how-it-fits-into-an-application) has a small host in Python, and
-[conformance/frames.txt](../conformance/frames.txt) spells out a conversation byte by byte.
+[conformance/frames.txt](../conformance/frames.txt) and [conformance/files.txt](../conformance/files.txt) spell out
+conversations byte by byte.
 
 ## Requests
 
@@ -68,13 +71,19 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 45 configure | list of: the file's path below the folder of that `.editorconfig`, its content as a string; the nearest first | style |
 | 46 lay out | layout number, width in cells (0 none, else 10 to 1,000), cells of a tab (1 to 16), position, rows above it, row count, list of first and last hidden line, list of lines, options `u8` (bit 0: carets at the ends of rows) | laid out rows, or rows |
 | 47 look | from `u8` (0 a row, 1 the row of a position, 2 the first row of a line), which one, rows above it, row count | laid out rows |
+| 48 identify | the first bytes of a file, whether these are all of it `u8` | identity |
+| 49 open in parts | file name, encoding or an empty string, length of the file in bytes, its first part | done, or opened in parts |
+| 50 part | the next part | done, or opened in parts |
+| 51 save in parts | what for `u8` (0 a save, 1 a rescue) | parts of a file |
+| 52 set encoding | encoding or an empty string, whether the file starts with a byte order mark `u8` | encoding |
+| 53 encodings | | encodings |
 
 ### Opening, viewing and saving
 
 `open` takes a document number that is not in use, and chooses the language by the file's name or extension. When those
 say nothing, the first line does, if it names an interpreter, as `#!/usr/bin/env python3`; `scan` goes by the same rule.
 The language stays as chosen until the document is closed: a host that wants another one, as after a rename, opens the
-text again. Only UTF-8 opens, and no text with a zero byte in it.
+text again. Only UTF-8 opens this way, and no text with a zero byte in it.
 
 `view` sets the lines that every later reply of rows holds, at most 2,000; before the first one, replies hold none.
 After `save`, the host writes the content and sends `saved`; edits made meanwhile stay unsaved.
@@ -85,6 +94,45 @@ one in code that has no colors, or those of a string, by the [limits](architectu
 nested too deep to be read, words in quotes are among them as well, so a host that renames shows the list before it
 changes anything. `find` gives the other places of the name. `outline` gives every declaration but parameters and
 imports.
+
+### Files of any kind, size and encoding
+
+`identify` needs no document and tells what a file is before it is opened, so that a host knows how to show it: as text
+in the editor, or as a picture, a PDF or something else with means of its own, as the engine draws none of these. The
+first 64 KiB are enough for that. The encoding of a text shows in its first letters beyond ASCII, so a host that asks
+for it gives more; no more than 1 MiB is looked at. A drawing in SVG is a text with a media type of its own.
+
+`open in parts` and `part` open a file of up to 1 GiB, one part after another, each at most 256 MiB; parts of 1 to 4 MiB
+let other requests in between. The file may be cut anywhere. The last part is the one that completes the length, and its
+reply says what was opened. Until then the number is taken, and `close` gives it up, as when the file turns out to be
+shorter. When a part is refused, so is the file, and its number is free again. An empty file has one empty part.
+
+With an encoding given, the file is read in it. Without one it is told by a byte order mark, by the zeros of UTF-16 and
+UTF-32, or, when the first 64 KiB from the first letter beyond ASCII on are not UTF-8, by how well they read. That is a
+guess, right for most texts of a sentence or more: a host shows the encoding, and to read the file in another one, such
+as those that `identify` lists, it closes the document and opens the file again. `encodings` lists all there are. Their
+names count in any case.
+
+A document stays in its encoding: `save` and `save in parts` write it, `reload` reads it, and `rescue` gives UTF-8
+always. Another program may have written the file anew in UTF-8, which UTF-16 and most of the older encodings can read
+as other characters without an error. So before a host reloads a document that is not in UTF-8, it asks `identify`, and
+opens the file again when that says another one of UTF-8, UTF-16 and UTF-32. A file whose bytes would not all be written
+back as they were does not open. When the text has a character that the encoding lacks, a save gets an error with reason
+5 and the place of the first one, and nothing is saved. `set encoding` then chooses another, for the text as it is; with
+an empty name it changes nothing and says what is set. This is an undo step, and so is a `reload` that changes the
+encoding, so a host that shows the encoding or the byte order mark asks again after `undo`, `redo` and `reload`. The
+byte order mark counts only in UTF-8, UTF-16 and UTF-32. A text near the limits may make a file in UTF-16 or UTF-32 that
+is too large to be opened again, so a host may refuse to save one over 1 GiB.
+
+The parts of a save come one right after another, with the number of the request and at most about 1 MiB in each, and no
+other request is taken before the last one, for up to about 10 seconds at 1 GiB. The host writes them to a new file, and
+puts it in place of the old one when the last part is there. An error in between ends the save. `saved` then works as
+after `save`.
+
+A document over 256 MiB, which only `open in parts` or edits after it make, gets an error for what needs all of the text
+at once: `rescue`, which has to go in parts, `reload`, `replace all`, `format`, `tidy`, `compare`, `changed words` and
+`folds`. So do `copy` and `lines` with more than 256 MiB selected, and `save` when the file is that large, which may be
+more or less than the text. After a change by another program, a host opens such a file again.
 
 ### Cursors and lines
 
@@ -137,9 +185,12 @@ A position inside a code point or a line break counts as the one before it. One 
 such as a letter and its accent, is taken as it is; from there, a step leads to the edge of that character. One past the
 end of the text counts as the end, but `follow`, `uses`, `bracket` and `complete` refuse it.
 
-A reply holds at most 10,000 places. A file over 256 MiB does not open, and no edit makes a document larger than that.
-One request adds at most 64 MiB, over all cursors, less what it takes away; what does not fit is refused, and so is text
-with a zero byte. `reload` takes any file that opens, and `undo` and `redo` bring back all there was. `follow` and `outline` refuse a file over 32 MiB.
+A reply holds at most 10,000 places. `open` takes a file of up to 256 MiB and `open in parts` one of up to 1 GiB, also
+counted as UTF-8, and no edit makes a document larger than what the way it was opened allows. One request adds at most
+64 MiB, over all cursors, less what it takes away; what does not fit is refused, and so is text with a zero byte.
+`replace` with very many matches is also refused when there is more than 512 MiB of text between them. `reload` takes
+files of the same size as `open`, and `undo` and `redo` bring back every text in the history whatever its size; the
+history takes 8 MiB, and besides that only its last step. `follow` and `outline` refuse a file over 32 MiB.
 
 ### Searching a project
 
@@ -159,9 +210,9 @@ the end of a line of Python or YAML indents as well; a closing bracket on a blan
 of its opening one. All of it is undone like other typing.
 
 Backward, `erase` of one character takes a letter with its accents, a kana with its voice mark and an emoji of any parts
-at once. Of a letter with marks that are typed by themselves, as in Thai, Hindi, Hebrew or Arabic, it takes the last mark
-alone. Forward, and in `move`, a character is always whole. By line, `erase` goes to the line's edge, or takes the line
-break when the cursor is there.
+at once. Of a letter with marks that are typed by themselves, as in Thai, Hindi, Hebrew or Arabic, it takes the last
+mark alone. Forward, and in `move`, a character is always whole. By line, `erase` goes to the line's edge, or takes the
+line break when the cursor is there.
 
 `replace` is one undo step, and the selections stay on their text; a place inside a match is as far from the start of
 the new text, at most at its end. What a match of no text, as of `^` or `$`, puts in at either end of a selection is in
@@ -348,9 +399,8 @@ hidden lines.
 **Motion.** `move` by lines goes by rows, passes over hidden lines and keeps the column in cells. The line edge is the
 row's edge first, then the line's. Forward, the edge of a row that goes on is before its last character, which is the
 blank after a word. In a layout with carets at the ends of rows, a row that ends inside a word has its edge behind the
-last character, and up and down get there too when they aim at or past it. `pick` of a line, `copy`, `lines` and `erase` go by lines, as without a layout.
-
-**Limit.** A text over 32 MiB is refused. When one grows past that, its layout ends and replies hold rows again.
+last character, and up and down get there too when they aim at or past it. `pick` of a line, `copy`, `lines` and `erase`
+go by lines, as without a layout.
 
 ### Regular expressions
 
@@ -368,7 +418,7 @@ guess are sent again once they are known, and a layout that takes long to count 
 
 | Kind | Fields |
 |---|---|
-| 0 error | message, reason `u8` (0: refused, 1: the engine failed on this document, 2: the text changed, 3: a later request took its place, 4: the document was closed) |
+| 0 error | message, reason `u8` (0: refused, 1: the engine failed on this document, 2: the text changed, 3: a later request took its place, 4: the document was closed, 5: the encoding lacks a character); with reason 5, its position |
 | 1 opened | language name, line break `u8` (0 LF, 1 CRLF) |
 | 2 rows | document, line count, modified `u8`, list of anchor and head, caret line, caret column, first line, list of rows |
 | 3 places | what `u8` (0 declarations, 1 uses, 2 outline, 3 matches), name, list of places |
@@ -386,6 +436,11 @@ guess are sent again once they are known, and a layout that takes long to count 
 | 15 names | start and end of the part of a name before the position, list of text and kind `u8` as in a row |
 | 16 style | indentation `u8` (0 not said, 1 tabs, 2 spaces), its size, tab width (each 0 not said), line break `u8` (0 not said, 1 LF, 2 CRLF, 3 CR), blanks at line ends `u8` (0 not said, 1 take away, 2 leave), line break at the end `u8` (0 not said, 1 yes, 2 no) |
 | 17 laid out rows | document, line count, modified `u8`, list of anchor and head, caret position, caret line, caret column, layout number, row count, caret row, list of rows, first row, list of laid out rows, list of marks, list of selections at the end of a row |
+| 18 opened in parts | language name, line break `u8` as in opened, encoding, byte order mark `u8` |
+| 19 part of a file | save number, whether more follow `u8`, the part |
+| 20 encoding | its name, byte order mark `u8`, modified `u8` |
+| 21 identity | what `u8` (0 text, 1 picture, 2 PDF, 3 sound, 4 video, 5 archive, 6 font, 7 office document, 8 anything else), media type, width and height of a picture in pixels (0 not known), list of the encodings a text is likely to be in, the likeliest first |
+| 22 encodings | list of names |
 
 When the engine failed on the other document that a request names, the message says so and the reason is 0, as 1 always
 means the document the request is for.
@@ -464,9 +519,9 @@ its settings allow that.
 
 ## Failure
 
-A request that cannot be done, or that ends before its last field, gets an error and changes nothing; bytes after the
-last field are ignored. A frame too short for its number, operation and document, or larger than 257 MiB, ends the
-engine with an exit status other than 0.
+A request that cannot be done, or that ends before its last field, gets an error and changes nothing, but that a file
+whose part is refused is not opened; bytes after the last field are ignored. A frame too short for its number, operation
+and document, or larger than 257 MiB, ends the engine with an exit status other than 0.
 
 To test what a host does when the engine fails on a document, start the engine with `INCANT_FAULT` set to anything:
 operation 255 then makes it fail on the document of the request.

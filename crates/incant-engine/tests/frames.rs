@@ -52,3 +52,8 @@ fn a_document_is_laid_out() {
 fn a_document_is_edited() {
     play("answers.txt");
 }
+
+#[test]
+fn a_file_comes_and_goes_in_parts() {
+    play("files.txt");
+}

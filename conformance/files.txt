@@ -1,0 +1,241 @@
+Frames of a host that asks what a file is, opens it in parts and saves it in parts, and of the engine that answers, in
+order, as described in docs/protocol.md. Each line holds the bytes of one field in hexadecimal and what they mean, from
+column 49 on. A host's tests read and write these, and the engine's own test sends the requests and expects each reply to
+the byte. The file is in windows-1252, where `ä` and `ü` are one byte each:
+
+    Käse
+    für 5 Euro
+
+Both lines end in CRLF.
+
+=== request: what a file is by its first bytes, which are all of it here
+20 00 00 00                                     bytes that follow
+01 00 00 00                                     number of the request
+30                                              operation: identify
+00 00 00 00                                     document
+12 00 00 00                                     first bytes, its length in bytes
+4b e4 73 65 0d 0a 66 fc 72 20 35 20 45 75 72 6f `Käse\r\nfür 5 Euro\r\n`
+0d 0a
+01                                              the whole file: yes
+
+=== reply: identified
+74 00 00 00                                     bytes that follow
+01 00 00 00                                     number of the request
+15                                              kind: identity
+00                                              what: text
+0a 00 00 00                                     media type, its length in bytes
+74 65 78 74 2f 70 6c 61 69 6e                   `text/plain`
+00 00 00 00                                     width
+00 00 00 00                                     height
+06 00 00 00                                     encodings that it may be in
+0c 00 00 00                                     encoding, its length in bytes
+77 69 6e 64 6f 77 73 2d 31 32 35 32             `windows-1252`
+06 00 00 00                                     encoding, its length in bytes
+49 42 4d 38 35 30                               `IBM850`
+06 00 00 00                                     encoding, its length in bytes
+49 42 4d 38 35 32                               `IBM852`
+0c 00 00 00                                     encoding, its length in bytes
+77 69 6e 64 6f 77 73 2d 31 32 35 36             `windows-1256`
+0c 00 00 00                                     encoding, its length in bytes
+77 69 6e 64 6f 77 73 2d 31 32 35 31             `windows-1251`
+0c 00 00 00                                     encoding, its length in bytes
+77 69 6e 64 6f 77 73 2d 31 32 35 33             `windows-1253`
+
+=== request: open that file in parts
+30 00 00 00                                     bytes that follow
+02 00 00 00                                     number of the request
+31                                              operation: open in parts
+01 00 00 00                                     document
+05 00 00 00                                     file name, its length in bytes
+61 2e 74 78 74                                  `a.txt`
+0c 00 00 00                                     encoding, its length in bytes
+77 69 6e 64 6f 77 73 2d 31 32 35 32             `windows-1252`
+12 00 00 00                                     the whole file, its length in bytes
+06 00 00 00                                     first part, its length in bytes
+4b e4 73 65 0d 0a                               `Käse\r\n`
+
+=== reply: done, as more is to come
+05 00 00 00                                     bytes that follow
+02 00 00 00                                     number of the request
+05                                              kind: done
+
+=== request: the next part
+13 00 00 00                                     bytes that follow
+03 00 00 00                                     number of the request
+32                                              operation: part
+01 00 00 00                                     document
+06 00 00 00                                     part, its length in bytes
+66 fc 72 20 35 20                               `für 5 `
+
+=== reply: done
+05 00 00 00                                     bytes that follow
+03 00 00 00                                     number of the request
+05                                              kind: done
+
+=== request: the last part
+13 00 00 00                                     bytes that follow
+04 00 00 00                                     number of the request
+32                                              operation: part
+01 00 00 00                                     document
+06 00 00 00                                     part, its length in bytes
+45 75 72 6f 0d 0a                               `Euro\r\n`
+
+=== reply: opened
+25 00 00 00                                     bytes that follow
+04 00 00 00                                     number of the request
+12                                              kind: opened in parts
+0a 00 00 00                                     language, its length in bytes
+50 6c 61 69 6e 20 54 65 78 74                   `Plain Text`
+01                                              line break: CRLF
+0c 00 00 00                                     encoding, its length in bytes
+77 69 6e 64 6f 77 73 2d 31 32 35 32             `windows-1252`
+00                                              byte order mark: no
+
+=== request: select the word `Euro`
+19 00 00 00                                     bytes that follow
+05 00 00 00                                     number of the request
+04                                              operation: select
+01 00 00 00                                     document
+01 00 00 00                                     selections
+0e 00 00 00                                     anchor
+12 00 00 00                                     head
+00 00 00 00                                     selections at the end of a row
+
+=== reply: rows; it holds none, as `view` asked for none
+2a 00 00 00                                     bytes that follow
+05 00 00 00                                     number of the request
+02                                              kind: rows
+01 00 00 00                                     document
+03 00 00 00                                     line count
+00                                              modified: no
+01 00 00 00                                     selections
+0e 00 00 00                                     anchor
+12 00 00 00                                     head
+01 00 00 00                                     caret, its line
+0b 00 00 00                                     caret, its column in bytes
+00 00 00 00                                     first line
+00 00 00 00                                     rows
+
+=== request: insert a sign that the encoding does not have
+10 00 00 00                                     bytes that follow
+06 00 00 00                                     number of the request
+05                                              operation: insert
+01 00 00 00                                     document
+03 00 00 00                                     text, its length in bytes
+e2 82 ba                                        `₺`
+
+=== reply: rows
+2a 00 00 00                                     bytes that follow
+06 00 00 00                                     number of the request
+02                                              kind: rows
+01 00 00 00                                     document
+03 00 00 00                                     line count
+01                                              modified: yes
+01 00 00 00                                     selections
+11 00 00 00                                     anchor
+11 00 00 00                                     head
+01 00 00 00                                     caret, its line
+0a 00 00 00                                     caret, its column in bytes
+00 00 00 00                                     first line
+00 00 00 00                                     rows
+
+=== request: save
+0a 00 00 00                                     bytes that follow
+07 00 00 00                                     number of the request
+33                                              operation: save in parts
+01 00 00 00                                     document
+00                                              how: a save
+
+=== reply: error, and nothing is saved
+43 00 00 00                                     bytes that follow
+07 00 00 00                                     number of the request
+00                                              kind: error
+35 00 00 00                                     message, its length in bytes
+77 69 6e 64 6f 77 73 2d 31 32 35 32 20 68 61 73 `windows-1252 has no character U+20BA (line 2, byte 7)`
+20 6e 6f 20 63 68 61 72 61 63 74 65 72 20 55 2b
+32 30 42 41 20 28 6c 69 6e 65 20 32 2c 20 62 79
+74 65 20 37 29
+05                                              reason: the encoding lacks a character
+0e 00 00 00                                     its position
+
+=== request: write it as UTF-8 with a byte order mark from now on
+13 00 00 00                                     bytes that follow
+08 00 00 00                                     number of the request
+34                                              operation: set encoding
+01 00 00 00                                     document
+05 00 00 00                                     encoding, its length in bytes
+55 54 46 2d 38                                  `UTF-8`
+01                                              byte order mark: yes
+
+=== reply: encoding
+10 00 00 00                                     bytes that follow
+08 00 00 00                                     number of the request
+14                                              kind: encoding
+05 00 00 00                                     encoding, its length in bytes
+55 54 46 2d 38                                  `UTF-8`
+01                                              byte order mark: yes
+01                                              modified: yes
+
+=== request: save again
+0a 00 00 00                                     bytes that follow
+09 00 00 00                                     number of the request
+33                                              operation: save in parts
+01 00 00 00                                     document
+00                                              how: a save
+
+=== reply: the file, which is small enough for one part
+24 00 00 00                                     bytes that follow
+09 00 00 00                                     number of the request
+13                                              kind: part of a file
+00 00 00 00                                     number of the save
+00                                              more parts follow: no
+16 00 00 00                                     part, its length in bytes
+ef bb bf 4b c3 a4 73 65 0d 0a 66 c3 bc 72 20 35 `a byte order mark, Käse\r\nfür 5 ₺\r\n`
+20 e2 82 ba 0d 0a
+
+=== request: it was written
+0d 00 00 00                                     bytes that follow
+0a 00 00 00                                     number of the request
+0e                                              operation: saved
+01 00 00 00                                     document
+00 00 00 00                                     number of the save
+
+=== reply: done
+05 00 00 00                                     bytes that follow
+0a 00 00 00                                     number of the request
+05                                              kind: done
+
+=== request: ask for the encoding, which changes nothing
+0e 00 00 00                                     bytes that follow
+0b 00 00 00                                     number of the request
+34                                              operation: set encoding
+01 00 00 00                                     document
+00 00 00 00                                     encoding, its length in bytes
+00                                              byte order mark, which counts for nothing here
+
+=== reply: encoding
+10 00 00 00                                     bytes that follow
+0b 00 00 00                                     number of the request
+14                                              kind: encoding
+05 00 00 00                                     encoding, its length in bytes
+55 54 46 2d 38                                  `UTF-8`
+01                                              byte order mark: yes
+00                                              modified: no
+
+=== request: a part when none is due
+0e 00 00 00                                     bytes that follow
+0c 00 00 00                                     number of the request
+32                                              operation: part
+01 00 00 00                                     document
+01 00 00 00                                     part, its length in bytes
+78                                              `x`
+
+=== reply: error
+2c 00 00 00                                     bytes that follow
+0c 00 00 00                                     number of the request
+00                                              kind: error
+22 00 00 00                                     message, its length in bytes
+6e 6f 20 70 61 72 74 73 20 61 72 65 20 64 75 65 `no parts are due for this document`
+20 66 6f 72 20 74 68 69 73 20 64 6f 63 75 6d 65
+6e 74
+00                                              reason: refused

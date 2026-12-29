@@ -1,0 +1,12 @@
+The characters of the encodings with several bytes for one, by Python's codecs; tools/encoding_samples.py writes this
+file. A line is an encoding, how many bytes, how many of all such rows of bytes are one character, and the FNV-1a sum of
+the characters' numbers, 4 bytes each with the lowest first and 0 for no character. The first byte goes from 0x80 on; of
+the others in rows of 3 and 4 only those count that may follow, 0xA1 on behind 0x8F, and digits and 0x81 on in turn.
+
+Shift_JIS 2 9604 A3AEB3B8
+EUC-JP 2 7399 2BDE0F5D
+GB18030 2 23940 A4A1D8B3
+Big5 2 13752 FB80A7DA
+EUC-KR 2 17048 D3CA5EAA
+EUC-JP 3 6067 49628AF6
+GB18030 4 1087996 B9F6F203

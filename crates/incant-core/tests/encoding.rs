@@ -1,0 +1,429 @@
+//! Reading and writing older encodings, held against what Python's codecs give.
+
+use incant_core::document::{Document, OpenError};
+use incant_core::encoding::{Decoder, Encoder, Encoding, by_content, likely};
+use incant_core::opening::Opening;
+
+/// The encoding, text and bytes of each case.
+fn cases() -> Vec<(&'static str, String, Vec<u8>)> {
+    let cases = include_str!("../../../conformance/encodings.txt").split("\n=== ").skip(1);
+    let cases = cases.map(|case| {
+        let mut lines = case.lines();
+        let (name, text, bytes) = (lines.next().unwrap(), lines.next().unwrap(), lines.next().unwrap());
+        let bytes = bytes.split(' ').map(|byte| u8::from_str_radix(byte, 16).unwrap()).collect();
+        (name, text.replace("\\r", "\r").replace("\\n", "\n"), bytes)
+    });
+    cases.collect()
+}
+
+fn read(encoding: Encoding, bytes: &[u8]) -> Result<(String, bool), usize> {
+    let (mut decoder, mut text) = (Decoder::new(encoding), String::new());
+    decoder.push(bytes, &mut text)?;
+    decoder.finish()?;
+    Ok((text, decoder.is_exact()))
+}
+
+fn write(encoding: Encoding, text: &str) -> Result<Vec<u8>, usize> {
+    let mut bytes = Vec::new();
+    Encoder::new(encoding).push(text, &mut bytes).map(|()| bytes)
+}
+
+#[test]
+fn older_texts_are_known_by_their_bytes() {
+    let mut wrong = Vec::new();
+    for (name, text, bytes) in cases() {
+        let encoding = Encoding::named(name).unwrap();
+        assert_eq!(read(encoding, &bytes), Ok((text.clone(), true)), "{name}");
+        assert_eq!(write(encoding, &text), Ok(bytes.clone()), "{name}");
+        // Another one may have been taken when it gives the same text.
+        let found = by_content(&bytes, true).map(|(found, _)| found);
+        if found.is_none_or(|found| read(found, &bytes) != Ok((text.clone(), true))) {
+            let all: Vec<_> = likely(&bytes, true).iter().map(|e| e.name()).collect();
+            wrong.push(format!("{name}, but {all:?}: {text}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn every_byte_of_the_small_encodings_is_its_character() {
+    let mut count = 0;
+    for page in include_str!("../../../conformance/codepages.txt").split("\n=== ").skip(1) {
+        let (name, numbers) = page.split_once('\n').unwrap();
+        let encoding = Encoding::named(name).unwrap();
+        let high =
+            numbers.split_whitespace().map(|number| u32::from_str_radix(number, 16).ok().and_then(char::from_u32));
+        let all: Vec<_> = (1..0x80).map(|byte| Some(char::from(byte))).chain(high).collect();
+        assert_eq!(all.len(), 0xFF);
+        for (byte, c) in (1..=0xFF).zip(all) {
+            let text = c.map(String::from);
+            assert_eq!(read(encoding, &[byte]).ok(), text.clone().map(|text| (text, true)), "{name}, {byte:#X}");
+            if let Some(text) = text {
+                assert_eq!(write(encoding, &text), Ok(vec![byte]), "{name}, {byte:#X}");
+            }
+        }
+        count += 1;
+    }
+    assert_eq!(
+        count,
+        Encoding::all().filter(|encoding| encoding.is_older()).count() - 5,
+        "all but the East Asian ones"
+    );
+}
+
+/// All the rows of 2 to 4 bytes that may be a character, as `conformance/pairs.txt` counts them.
+fn rows(name: &str, length: usize) -> Vec<Vec<u8>> {
+    let (digits, letters) = (0x30..0x3A, 0x81..0xFF);
+    match (name, length) {
+        (_, 2) => (0x80..=0xFF).flat_map(|a| (0..=0xFF).map(move |b| vec![a, b])).collect(),
+        (_, 3) => (0xA1..0xFF).flat_map(|b| (0xA1..0xFF).map(move |c| vec![0x8F, b, c])).collect(),
+        _ => {
+            let halves: Vec<_> = letters.flat_map(|a| digits.clone().map(move |b| [a, b])).collect();
+            halves.iter().flat_map(|one| halves.iter().map(move |two| [*one, *two].concat())).collect()
+        }
+    }
+}
+
+#[test]
+fn every_character_of_several_bytes_is_read_and_written() {
+    for line in include_str!("../../../conformance/pairs.txt").split_once("\n\n").unwrap().1.lines() {
+        let [name, length, count, sum] = line.split(' ').collect::<Vec<_>>()[..] else { panic!("{line}") };
+        let encoding = Encoding::named(name).unwrap();
+        let (fresh, encoder) = (Decoder::new(encoding), Encoder::new(encoding));
+        let (mut found, mut all, mut others) = (0, 0x811C_9DC5u32, 0);
+        for row in rows(name, length.parse().unwrap()) {
+            let (mut decoder, mut text) = (fresh.clone(), String::new());
+            let read = decoder.push(&row, &mut text).is_ok() && decoder.finish().is_ok();
+            let c = text.chars().next().filter(|c| read && text.len() == c.len_utf8());
+            (c.map_or(0, u32::from))
+                .to_le_bytes()
+                .iter()
+                .for_each(|&b| all = (all ^ u32::from(b)).wrapping_mul(0x0100_0193));
+            if c.is_none() {
+                continue;
+            }
+            found += 1;
+            let mut written = Vec::new();
+            encoder.push(&text, &mut written).unwrap();
+            assert_eq!(decoder.is_exact(), written == row, "{name}: {row:X?} is {text}, written as {written:X?}");
+            if written != row {
+                others += 1;
+                // It is the same character all the same, and noticed wherever the bytes are cut.
+                let (mut again, mut cut, mut same) = (fresh.clone(), fresh.clone(), String::new());
+                again.push(&written, &mut same).unwrap();
+                row.iter().for_each(|&byte| cut.push(&[byte], &mut String::new()).unwrap());
+                assert!(same == text && again.is_exact() && !cut.is_exact(), "{name}: {row:X?}");
+            }
+        }
+        assert_eq!((found.to_string().as_str(), format!("{all:08X}").as_str()), (count, sum), "{name}, {length} bytes");
+        assert!(others < 500, "{name}: {others}");
+    }
+}
+
+#[test]
+fn of_several_pairs_the_usual_one_is_written() {
+    let write = |name, text| write(Encoding::named(name).unwrap(), text);
+    // Those of IBM and not the copies that NEC has, and ordinary characters rather than numerals.
+    assert_eq!(write("Shift_JIS", "纊￢"), Ok(b"\xFA\x5C\x81\xCA".to_vec()));
+    assert_eq!(write("Big5", "十卅"), Ok(b"\xA4\x51\xA4\xCA".to_vec()));
+    // What Windows writes, which older tables of EUC-JP do not have.
+    assert_eq!(write("EUC-JP", "①㈱－∥"), Ok(b"\xAD\xA1\xAD\xEA\xA1\xDD\xA1\xC2".to_vec()));
+    let text = "これは日本語の文章です。①設定を開く。";
+    let bytes = write("EUC-JP", text).unwrap();
+    assert_eq!(likely(&bytes, true)[0].name(), "EUC-JP");
+}
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % limit.max(1) as u64) as usize
+    }
+}
+
+/// Opens bytes in parts of up to `most`.
+fn open(encoding: Option<&str>, bytes: &[u8], most: usize, random: &mut Random) -> Result<Document, OpenError> {
+    let mut opening = Opening::new(encoding.map(|name| Encoding::named(name).unwrap()));
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let (part, next) = rest.split_at((1 + random.below(most)).min(rest.len()));
+        opening.push(part, next.is_empty())?;
+        rest = next;
+    }
+    opening.finish()
+}
+
+/// The bytes that a save writes, a few at a time.
+fn saved(doc: &Document, most: usize) -> Result<Vec<u8>, usize> {
+    let encoder = Encoder::new(doc.encoding());
+    doc.check(&encoder)?;
+    let (mut all, mut next) = (Vec::new(), Some(0));
+    while let Some(piece) = next {
+        let mut out = Vec::new();
+        next = doc.write(&encoder, piece, most, &mut out)?;
+        // One piece of the text may go over it, with four bytes for each of its own.
+        assert!(out.len() < most + 4 * 8192, "{} bytes and not {most}", out.len());
+        all.extend(out);
+    }
+    Ok(all)
+}
+
+#[test]
+fn a_file_is_read_in_parts_and_written_as_it_was() {
+    let mut random = Random(5);
+    for encoding in Encoding::all() {
+        let name = encoding.name();
+        // Every character it has is in one text, between breaks of both kinds.
+        let encoder = Encoder::new(encoding);
+        let has = |c: &char| encoder.check(c.encode_utf8(&mut [0; 4])).is_ok();
+        let all: Vec<char> = ('\u{80}'..='\u{FFFF}').chain("👍🏽𠀀".chars()).filter(has).collect();
+        let mut text = String::new();
+        for c in &all {
+            text.push(*c);
+            if random.below(9) == 0 {
+                text.push_str(["a", "\n", "\r\n", "\r", " word\r\n"][random.below(5)]);
+            }
+        }
+        let mut bytes = encoding.mark().to_vec();
+        encoder.push(&text, &mut bytes).unwrap();
+        let plain = Document::open(text.as_bytes()).unwrap();
+        for most in [1, 7, 5000, 1 << 17] {
+            let bytes = if most < 5000 { &bytes[..bytes.len().min(3000) / 4 * 4] } else { &bytes[..] };
+            let doc = match open(Some(name), bytes, most, &mut random) {
+                Ok(doc) => doc,
+                // The end of a short one is within a character.
+                Err(OpenError::NotIn(own, at)) if most < 5000 && own == encoding && at + 4 > bytes.len() => continue,
+                Err(OpenError::NotUtf8(at)) if most < 5000 && name == "UTF-8" && at + 4 > bytes.len() => continue,
+                Err(e) => panic!("{name}: {e:?}"),
+            };
+            assert_eq!(saved(&doc, 1 + random.below(20_000)).as_deref(), Ok(bytes), "{name}");
+            if most >= 5000 {
+                assert!(doc.text().to_string() == text, "{name}");
+                assert_eq!(doc.line_break(), plain.line_break(), "{name}");
+                assert_eq!(doc.text().line_count(), plain.text().line_count(), "{name}");
+                assert_eq!(doc.has_byte_order_mark(), !encoding.mark().is_empty(), "{name}");
+            }
+        }
+        // Unicode's own forms say when the end is missing. The older ones may end in a character of one byte.
+        if name.starts_with("UTF") {
+            let whole = write(encoding, "é").unwrap();
+            let cut = open(Some(name), &whole[..whole.len() - 1], 9, &mut random).err();
+            let refused = if name == "UTF-8" { OpenError::NotUtf8(0) } else { OpenError::NotIn(encoding, 0) };
+            assert_eq!(cut, Some(refused), "{name} without its last byte");
+        }
+    }
+}
+
+#[test]
+fn an_encoding_is_found_where_the_first_letters_beyond_ascii_are() {
+    let mut random = Random(9);
+    let mut wrong = Vec::new();
+    for (name, text, bytes) in cases() {
+        let encoding = Encoding::named(name).unwrap();
+        // Behind as much ASCII as may come in one part, or nearly.
+        for before in [0, 3000, 5000, 70_000, 200_000] {
+            let ascii = "plain text\n".repeat(before / 11);
+            let mut file = write(encoding, &ascii).unwrap();
+            file.extend(&bytes);
+            let doc = open(None, &file, 80_000, &mut random).unwrap();
+            assert_eq!(saved(&doc, 4000), Ok(file), "{name} behind {before}");
+            if doc.text().to_string() != ascii + &text {
+                wrong.push((name, before, doc.encoding().name()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
+fn what_is_no_text_is_not_opened() {
+    let mut random = Random(1);
+    let mut fails = |encoding: Option<&str>, bytes: &[u8]| {
+        let wrong = open(encoding, bytes, 9000, &mut random).err();
+        // As when it comes at once.
+        assert_eq!(wrong, open(encoding, bytes, 1, &mut random).err());
+        wrong
+    };
+    let named = |name| Encoding::named(name).unwrap();
+    let far = "a".repeat(10_000);
+    let with = |bytes: &[u8]| [far.as_bytes(), bytes, far.as_bytes()].concat();
+    assert_eq!(fails(None, b"plain"), None);
+    assert_eq!(fails(None, b""), None);
+    assert_eq!(fails(None, &with(b"\0")), Some(OpenError::Binary(10_000)));
+    assert_eq!(fails(None, &with("é\0".as_bytes())), Some(OpenError::Binary(10_002)));
+    assert_eq!(fails(None, &with(b"\x01\x02\xFF\xFE")), Some(OpenError::NotText));
+    // What is UTF-8 for long and then is not may be anything, so a host has to say which.
+    let mixed = with(&["é".repeat(40_000).as_bytes(), b"\xFF"].concat());
+    assert_eq!(fails(None, &mixed), Some(OpenError::NotUtf8(90_000)));
+    assert_eq!(fails(Some("windows-1252"), &mixed), None);
+    assert_eq!(fails(Some("UTF-8"), b"\xEF\xBB\xBFa\xFF"), Some(OpenError::NotUtf8(4)));
+    assert_eq!(fails(Some("UTF-8"), b"a\xC3"), Some(OpenError::NotUtf8(1)));
+    assert_eq!(fails(Some("Shift_JIS"), b"ab\x82"), Some(OpenError::NotIn(named("Shift_JIS"), 2)));
+    assert_eq!(fails(Some("Shift_JIS"), &with(b"\x82\x20")), Some(OpenError::NotIn(named("Shift_JIS"), 10_000)));
+    assert_eq!(fails(Some("ISO-8859-7"), b"a\xFF"), Some(OpenError::NotIn(named("ISO-8859-7"), 1)));
+    assert_eq!(fails(Some("UTF-16LE"), b"a\0\0\0"), Some(OpenError::NotText));
+    // What comes first is told, wherever the file is cut.
+    let long = "a".repeat(70_000);
+    let behind = |bytes: &[u8]| [long.as_bytes(), bytes].concat();
+    assert_eq!(fails(Some("UTF-8"), &behind(b"\xFF\0")), Some(OpenError::NotUtf8(70_000)));
+    assert_eq!(fails(Some("UTF-8"), &behind(b"\0\xFF")), Some(OpenError::Binary(70_000)));
+    assert_eq!(fails(None, &behind("é\0".as_bytes())), Some(OpenError::Binary(70_002)));
+    let wide = |rest: &[u8]| [&b"a\0".repeat(70_000)[..], rest].concat();
+    assert_eq!(fails(Some("UTF-16LE"), &wide(b"\0\0\0\xDC")), Some(OpenError::NotText));
+    assert_eq!(fails(Some("UTF-16LE"), &wide(b"\0\xDC\0\0")), Some(OpenError::NotIn(named("UTF-16LE"), 140_000)));
+    // Two pairs of bytes for one character, of which a save would write the other.
+    assert_eq!(fails(Some("Shift_JIS"), b"\x81\xBE"), None);
+    assert_eq!(fails(Some("Shift_JIS"), b"\x87\x9C"), Some(OpenError::NotExact(named("Shift_JIS"))));
+    assert_eq!(fails(Some("Shift_JIS"), &behind(b"\x87\x9C")), Some(OpenError::NotExact(named("Shift_JIS"))));
+    // Texts of DOS end in a control character.
+    assert_eq!(fails(None, b"R\x81ckgabe f\x81r alle\r\n\x1A"), None);
+    assert_eq!(fails(None, b"R\x81ckgabe f\x81r alle\r\n\x1A\x1A\x1A"), None);
+    assert_eq!(fails(None, b"R\x81ckgabe\x7F f\x81r alle\r\n"), Some(OpenError::NotText));
+    assert_eq!(fails(None, b"R\x81ckgabe\x1A f\x81r alle\r\n"), Some(OpenError::NotText));
+}
+
+#[test]
+fn a_change_of_encoding_is_a_step() {
+    let mut doc = Document::open("naïve €\n".as_bytes()).unwrap();
+    let [latin, windows, utf8] = ["ISO-8859-1", "windows-1252", "UTF-8"].map(|name| Encoding::named(name).unwrap());
+    assert_eq!(doc.set_encoding(latin, false, 0), Err("naïve ".len()));
+    assert!(!doc.is_modified() && doc.encoding() == utf8);
+    doc.set_encoding(utf8, false, 0).unwrap();
+    assert!(!doc.is_modified(), "it is that already");
+    // Only Unicode has such a mark.
+    doc.set_encoding(windows, true, 0).unwrap();
+    assert!(doc.is_modified() && !doc.has_byte_order_mark());
+    assert_eq!(saved(&doc, 10).unwrap(), b"na\xEFve \x80\n");
+    // Copies in case of a crash are UTF-8 all the same.
+    assert_eq!(doc.file_pieces().collect::<String>(), "naïve €\n");
+    doc.insert("日", 0);
+    assert_eq!(saved(&doc, 10), Err(0));
+    doc.undo();
+    doc.undo();
+    assert!(!doc.is_modified() && doc.encoding() == utf8);
+    doc.redo();
+    assert_eq!(doc.encoding(), windows);
+    let state = doc.save_point();
+    doc.saved(state);
+    // The file is read as it was written.
+    doc.reload(b"\x80 na\xEFve\n", 0).unwrap();
+    assert_eq!((doc.text().to_string().as_str(), doc.encoding(), doc.is_modified()), ("€ naïve\n", windows, false));
+    doc.set_encoding(utf8, true, 0).unwrap();
+    assert_eq!(saved(&doc, 10).unwrap(), "\u{FEFF}€ naïve\n".as_bytes());
+}
+
+#[test]
+fn utf_16_without_a_mark_is_known() {
+    let known = |text: &str, big: bool| {
+        let bytes = text.encode_utf16().flat_map(|unit| if big { unit.to_be_bytes() } else { unit.to_le_bytes() });
+        by_content(&bytes.collect::<Vec<_>>(), true).map(|(encoding, _)| encoding.name())
+    };
+    // The Chinese one and the wide blank have a zero where other characters have none.
+    for text in ["第一章\n　春天来了, 他们走在路上。\n", "a", "Größe\r\n"] {
+        assert_eq!((known(text, false), known(text, true)), (Some("UTF-16LE"), Some("UTF-16BE")), "{text}");
+    }
+    let half = [&b"a\0".repeat(10)[..], &b"\0b".repeat(4), &b"\xE5\x65".repeat(6)].concat();
+    for bytes in [
+        &half[..],
+        b"a\0\0b",
+        b"a = 1\0",
+        b"\0a = 1",
+        b"ab\0cd",
+        b"\x01\0\x02\0",
+        b"a\0\0\0b\0",
+        b"a\0b\0c\0\0d\0e",
+        b"\0\0a\0b\0",
+    ] {
+        assert_eq!(by_content(bytes, true), None, "{}", bytes.escape_ascii());
+    }
+}
+
+#[test]
+fn a_place_counts_from_the_start_of_a_long_text() {
+    let mut doc = Document::open(("a".repeat(100_000) + "日").as_bytes()).unwrap();
+    let latin = Encoding::named("windows-1252").unwrap();
+    assert_eq!(doc.set_encoding(latin, false, 0), Err(100_000));
+    doc.erase_backward(incant_core::document::Unit::Character, 0);
+    // One piece at least is written each time, also behind a mark that is longer than what was asked for.
+    let wide = Document::open("\u{FEFF}a".as_bytes()).unwrap();
+    assert_eq!(saved(&wide, 1).unwrap(), "\u{FEFF}a".as_bytes());
+}
+
+#[test]
+fn a_file_is_read_again_in_the_encoding_of_the_document() {
+    // These bytes alone would rather be in another one.
+    let koi = open(Some("KOI8-R"), b"\xC1", 9, &mut Random(1)).unwrap();
+    assert_ne!(likely(b"\xC1\xC2", true)[0], koi.encoding());
+    let mut koi = koi;
+    koi.reload(b"\xC1\xC2", 0).unwrap();
+    assert_eq!((koi.text().to_string().as_str(), koi.encoding().name()), ("аб", "KOI8-R"));
+    // A mark goes with its own encoding only.
+    let wide = open(None, b"\xFF\xFEa\0", 9, &mut Random(1)).unwrap();
+    assert!(wide.has_byte_order_mark());
+    assert_eq!(wide.file_pieces().collect::<String>(), "a");
+}
+
+#[test]
+fn the_same_encoding_again_is_no_step() {
+    let mut doc = Document::open(b"a").unwrap();
+    doc.insert("x", 0);
+    // A byte order mark is none where the encoding has none.
+    let older = Encoding::named("KOI8-R").unwrap();
+    doc.set_encoding(older, false, 0).unwrap();
+    doc.set_encoding(older, true, 0).unwrap();
+    assert!(!doc.has_byte_order_mark());
+    doc.undo();
+    assert_eq!((doc.encoding().name(), doc.text().to_string().as_str()), ("UTF-8", "xa"));
+    doc.set_encoding(doc.encoding(), false, 0).unwrap();
+    doc.undo();
+    assert_eq!(doc.text().to_string(), "a");
+}
+
+/// One byte beyond ASCII may be anything, so what comes next is waited for.
+#[test]
+fn the_encoding_does_not_go_by_the_first_part_alone() {
+    // The first word is one letter, and that byte alone would rather be a French word.
+    let encoding = Encoding::named("windows-1251").unwrap();
+    let file = write(encoding, &"а также старый текст.\n".repeat(20)).unwrap();
+    assert_eq!(likely(&file[..2], true)[0].name(), "windows-1252");
+    for before in [0, 100_000] {
+        let file = [&b"plain\n".repeat(before / 6)[..], &file].concat();
+        for most in [2, 100, file.len()] {
+            let doc = open(None, &file, most, &mut Random(1)).unwrap();
+            assert_eq!(doc.encoding(), encoding, "parts of {most} behind {before} bytes");
+        }
+    }
+}
+
+#[test]
+fn a_line_break_counts_wherever_the_file_is_cut() {
+    for length in (1 << 16) - 3..(1 << 16) + 3 {
+        for start in ["", "é"] {
+            let file = start.to_owned() + &"x".repeat(length - start.len()) + "\r\n";
+            for most in [1 << 15, 1 << 20] {
+                let doc = open(None, file.as_bytes(), most, &mut Random(3)).unwrap();
+                assert_eq!(doc.line_break(), "\r\n", "{length} bytes in front, parts of {most}");
+            }
+        }
+    }
+}
+
+/// What tells one encoding from another may stand anywhere in a long text.
+#[test]
+fn a_long_text_is_known_by_few_words() {
+    let first = |bytes: &[u8]| likely(bytes, true).first().map(|encoding| encoding.name());
+    let plain = "a line of a program that is all ASCII;\n".repeat(1500);
+    let german = [plain.as_bytes(), b"// Der M\xFCller k\xE4me gern fr\xFCher\n"].concat();
+    assert_eq!(first(&german), Some("windows-1252"));
+    // Without a blank, a word is cut where enough is read, here inside of a character.
+    let japanese = [b"x".to_vec(), b"\x82\xB1\x82\xEA\x82\xCD".repeat(5000)].concat();
+    assert_eq!(first(&japanese), Some("Shift_JIS"));
+    // One byte far behind that is no text in an encoding rules it out.
+    let ruled_out = likely(&[&japanese[..], b" \xFF"].concat(), true);
+    assert!(!ruled_out.is_empty() && !ruled_out.contains(&Encoding::named("Shift_JIS").unwrap()));
+    let russian = b"\xFD\xF2\xEE \xF1\xF2\xE0\xF0\xFB\xE9 \xF2\xE5\xEA\xF1\xF2 ".repeat(2000);
+    assert_eq!(first(&russian), Some("windows-1251"));
+}

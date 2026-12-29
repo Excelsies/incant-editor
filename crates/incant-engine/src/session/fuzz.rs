@@ -74,7 +74,7 @@ const KEYS: &[&str] = &["(", ")", "[", "]", "{", "}", "\"", "'", "`", "\n", "a",
 const ASKED: &[u8] = &[
     3, 4, 4, 5, 5, 6, 7, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 22, 23, 24, 25, 26, 27, 27,
     27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 41, 41, 42,
-    43, 43, 39, 39, 40, 40, 44, 44, 45, 46, 46, 46, 47, 47,
+    43, 43, 39, 39, 40, 40, 44, 44, 45, 46, 46, 46, 47, 47, 48, 51, 51, 52, 52, 53,
 ];
 /// Those that change nothing. Some are sent before others are done, so that they wait or go by guessed colors.
 const READING: &[u8] = &[3, 3, 10, 10, 11, 11, 12, 12, 17, 18, 18, 18, 24, 25, 26, 32, 33, 34, 35, 39, 39, 47];
@@ -311,6 +311,8 @@ struct Round {
     /// Those that have no answer yet.
     waiting: Vec<usize>,
     clock: Clock,
+    /// What the parts of the last save held.
+    saved: Vec<u8>,
     /// The operations that were done while the document was laid out.
     laid_out: BTreeSet<u8>,
 }
@@ -353,6 +355,7 @@ impl Round {
             requests: 0,
             waiting,
             clock: Clock::start(),
+            saved: Vec::new(),
             laid_out: BTreeSet::new(),
         }
     }
@@ -368,6 +371,10 @@ impl Round {
     fn run(&mut self, sources: &Sources) -> Result<(), String> {
         let [first, second] = [0, 1].map(|i| self.edited[i].first.clone());
         for (document, content) in [(EDITED[0], &first), (EDITED[1], &second), (OLDER, &first), (FAILED, &first)] {
+            if document == EDITED[1] {
+                self.open_in_parts(document, content)?;
+                continue;
+            }
             let fields = [text(&self.name), text(content)].concat();
             if self.ask(1, document, &fields)?.kind != 1 {
                 return Err("the text does not open".to_owned());
@@ -419,7 +426,66 @@ impl Round {
         let shown = fields[..fields.len().min(2000)].escape_ascii();
         self.since.push(format!("{operation} on {document}, {} bytes: b\"{shown}\"", fields.len()));
         let frame = [&number(self.requests)[..], &[operation], &number(document), fields].concat();
-        Ok((self.requests, self.timed(|session| session.answer(&frame))??))
+        let mut frames = self.timed(|session| session.answer(&frame))??;
+        // The parts of a save come at once and become one answer.
+        let mut count = 0;
+        self.saved.clear();
+        while let Some(next) = if count == 0 && operation == 51 { frames.pop() } else { self.session.next_part() } {
+            let mut whole = Vec::new();
+            next.send(&mut whole).unwrap();
+            let part = whole.split_off(8);
+            let mut fields = Fields(&part);
+            if fields.byte()? != 19 {
+                frames.push(Frame::of(self.requests, &part));
+                break;
+            }
+            fields.number()?;
+            let more = fields.byte()? != 0;
+            self.saved.extend(fields.bytes()?);
+            count += 1;
+            if !more {
+                frames.push(Frame::of(self.requests, &part));
+                break;
+            }
+        }
+        if self.session.next_part().is_some() {
+            return Err("a part after the last one".to_owned());
+        }
+        Ok((self.requests, frames))
+    }
+
+    /// Opens a text as the file it would be in some encoding that has all of its characters, cut anywhere.
+    fn open_in_parts(&mut self, document: usize, content: &str) -> Result<(), String> {
+        let all: Vec<_> = Encoding::all().collect();
+        let encoding = Some(*self.random.of(&all)).filter(|&own| Encoder::new(own).check(content).is_ok());
+        let encoding = encoding.unwrap_or(UTF_8);
+        let mut file = if self.random.one_in(2) { encoding.mark().to_vec() } else { Vec::new() };
+        Encoder::new(encoding).push(content, &mut file).unwrap();
+        let mut rest = &file[..];
+        let mut is_first = true;
+        loop {
+            let most = if self.random.one_in(2) { 9 } else { rest.len() + 1 };
+            let (part, next) = rest.split_at(self.random.below(most.min(rest.len() + 1)));
+            let start = [text(&self.name), text(encoding.name()), number(file.len()).to_vec()].concat();
+            let fields =
+                [if is_first { start } else { Vec::new() }, number(part.len()).to_vec(), part.to_vec()].concat();
+            let reply = self.ask(if is_first { 49 } else { 50 }, document, &fields)?;
+            (rest, is_first) = (next, false);
+            match reply.kind {
+                18 if rest.is_empty() => break,
+                5 if !rest.is_empty() => {}
+                kind => return Err(format!("a part of a file in {} gets {kind}", encoding.name())),
+            }
+        }
+        self.ask(51, document, &[0])?;
+        if self.saved != file { Err(format!("a file in {} is saved otherwise", encoding.name())) } else { Ok(()) }
+    }
+
+    /// The bytes of the file as it is now, when its encoding has all of the text.
+    fn file(&self) -> Option<Vec<u8>> {
+        let (doc, encoder) = (self.document(), Encoder::new(self.document().encoding()));
+        let mut file = if doc.has_byte_order_mark() { doc.encoding().mark().to_vec() } else { Vec::new() };
+        encoder.push(&self.text(), &mut file).ok().map(|()| file)
     }
 
     /// Requests that only read, one after another. The engine gets to little of what they leave to do before the next.
@@ -506,12 +572,12 @@ impl Round {
         }
         // Typing goes on in the step before it, unless a save came between.
         let typing = matches!(operation, 5 | 7 | 27);
-        let apart = !typing || self.random.one_in(2);
-        if typing && apart {
-            self.ask(13, own, &[])?;
-        }
+        // One that lacks a character is no save.
+        let apart = !typing || self.random.one_in(2) && self.ask(13, own, &[])?.kind == 4;
         let state = |round: &Self| (round.text(), round.document().selections().to_vec());
         let (before, marks, view) = (state(self), self.document().marks().to_vec(), self.view());
+        let form = |round: &Self| (round.document().encoding(), round.document().has_byte_order_mark());
+        let old_form = form(self);
         let counted = self.session.documents[&own].is_counting();
         let reply = self.ask(operation, own, &fields)?;
         let after = state(self);
@@ -577,12 +643,39 @@ impl Round {
                 }
             }
             22 if reply.kind != 0 => self.check_format(&before.0, &after.0)?,
+            51 if !odd && !fields.is_empty() => {
+                let wanted = if fields[0] == 1 { Some(before.0.clone().into_bytes()) } else { self.file() };
+                if fields[0] == 1 && self.document().has_byte_order_mark() && self.document().encoding() == UTF_8 {
+                    self.saved.drain(..3);
+                }
+                if (reply.kind != 0) != wanted.is_some() || reply.kind != 0 && Some(&self.saved) != wanted.as_ref() {
+                    return Err(format!("a save gives {:?}", self.saved.escape_ascii()));
+                }
+            }
+            52 if reply.kind != 0 && !odd && fields.len() > 5 => {
+                let mut said = Fields(&reply.fields);
+                let (name, mark) = (said.text()?, said.byte()?);
+                let wanted = Fields(&fields).text()?;
+                if !name.eq_ignore_ascii_case(wanted) || mark > fields[fields.len() - 1] || before != after {
+                    return Err(format!("the encoding is {name} and not {wanted}"));
+                }
+                let file = self.file().ok_or("the text is not in its encoding")?;
+                if form(self) == old_form {
+                    return Ok(());
+                }
+                self.ask(8, own, &[])?;
+                if form(self) != old_form || state(self) != before {
+                    return Err("undo does not give the encoding back".to_owned());
+                }
+                self.ask(9, own, &[])?;
+                if state(self) != after || self.file() != Some(file) {
+                    return Err("redo does not change the encoding again".to_owned());
+                }
+            }
             36 if reply.kind != 0 => {
                 let file = Fields(&fields).bytes()?;
-                let rescued = self.ask(21, own, &[])?;
-                let mut held = Fields(&rescued.fields);
-                held.number()?;
-                if held.bytes()? != file || self.document().is_modified() {
+                self.ask(13, own, &[])?;
+                if self.file().as_deref() != Some(file) || self.document().is_modified() {
                     return Err("the document is not the file that was reloaded".to_owned());
                 }
             }
@@ -700,7 +793,25 @@ impl Round {
                 if random.one_in(5) {
                     new = with_blanks(&new, random.of::<&str>(&["", " ", "    ", "\t"]), random.one_in(3));
                 }
-                out = text(&new);
+                // Another program writes the file in the encoding it is in.
+                let doc = self.session.documents[&EDITED[self.own]].doc.encoding();
+                let mut file = if random.one_in(3) { doc.mark().to_vec() } else { Vec::new() };
+                if operation == 36 && Encoder::new(doc).push(&new, &mut file).is_ok() {
+                    out = [number(file.len()).to_vec(), file].concat();
+                } else {
+                    out = text(&new);
+                }
+            }
+            48 => {
+                let start = random.below(current.len() + 1);
+                let bytes: Vec<u8> =
+                    current.bytes().skip(start).take(5000).chain((0..random.below(9)).map(|i| i as u8 * 31)).collect();
+                out = [&number(bytes.len())[..], &bytes, &[random.below(2) as u8]].concat();
+            }
+            51 => out.push(random.below(2) as u8),
+            52 => {
+                let all: Vec<_> = Encoding::all().map(Encoding::name).chain([""]).collect();
+                out = [text(random.of::<&str>(&all)), vec![random.below(2) as u8]].concat();
             }
             27 => out = text(random.of::<&str>(KEYS)),
             31 => {
@@ -989,4 +1100,28 @@ fn random_requests_leave_every_document_in_order() {
         assert!(missing.is_empty(), "never done while a document is laid out: {missing:?}");
     }
     println!("{rounds} rounds, {requests} requests, {:.1} s", started.elapsed().as_secs_f64());
+}
+
+/// As when a part of a save fails, after which no request comes for the document.
+#[test]
+fn a_failure_answers_what_waits_for_the_document() {
+    let mut session = Session::new();
+    let mut ask = |request: usize, operation: u8, fields: &[u8]| {
+        session.answer(&[&number(request)[..], &[operation], &number(1), fields].concat()).unwrap()
+    };
+    ask(1, 1, &[text("a.rs"), text("fn a() {}")].concat());
+    assert!(ask(2, 12, &[]).is_empty(), "the outline is read later");
+    session.documents.get_mut(&1).unwrap().fail();
+    let of = |replies: Vec<Frame>| replies.iter().map(Frame::request).collect::<Vec<_>>();
+    let (replies, more) = session.read_on();
+    assert!(more, "another document may wait");
+    assert_eq!(of(replies), [2]);
+    assert!(session.read_on().0.is_empty());
+    // The same when it is closed first.
+    session.documents.remove(&1);
+    session.answer(&[&number(3)[..], &[1], &number(1), &text("a.rs"), &text("fn a() {}")].concat()).unwrap();
+    session.answer(&[&number(4)[..], &[12], &number(1)].concat()).unwrap();
+    session.documents.get_mut(&1).unwrap().fail();
+    let closed = session.answer(&[&number(5)[..], &[2], &number(1)].concat()).unwrap();
+    assert_eq!(of(closed), [5, 4]);
 }

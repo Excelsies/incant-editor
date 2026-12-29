@@ -16,8 +16,12 @@ without searching for each.
 
 ## Document
 
-`Document` is an open file. It refuses text that is not UTF-8 and files with zero bytes. A byte order mark and mixed
-line breaks are kept, so saving writes back every byte that was not edited; new lines get the break most lines use.
+`Document` is an open file. Its text is UTF-8, whatever the file is in, and has no zero bytes. The encoding, a byte
+order mark and mixed line breaks are kept, so saving writes back every byte that was not edited; new lines get the break
+most lines use. How the file is written is part of an undo step where that step changes it.
+
+`opening.rs` takes a file in parts, so only the document is held and not the file beside it. It waits for 64 KiB before
+it decides on an encoding, so how the file is cut makes no difference. `write` gives a file in parts in the same way.
 
 Every edit is a transaction over all cursors. Typing and erasing join the previous undo step until a pause of one
 second, a cursor move or a save, and are stored as one change per cursor. History takes at most 8 MiB, and always keeps
@@ -61,6 +65,23 @@ the file ends with an error.
 
 `brackets.rs` finds partners line by line, and colors only lines that hold the bracket. `folds.rs` reads the folds in
 one pass with the colors, without keeping either.
+
+## Encodings
+
+`encoding.rs` reads and writes UTF-8, UTF-16, UTF-32, 35 encodings of one byte for each character, and Shift_JIS,
+EUC-JP, GB18030, Big5 and EUC-KR. Their tables take about 230 KiB of the program. `tools/encoding_tables.py` makes them
+from the mappings that come with Python; EUC-JP has the characters that Windows and web browsers read in it.
+`tools/encoding_samples.py` makes the files in `conformance/` that hold them to it. Shift_JIS, EUC-JP and Big5 have
+several rows of bytes for a few characters; a file that holds one that would be written as another is refused, as saving
+it would change it.
+
+`guess.rs` finds the encoding of text that does not say it. Of those in which the bytes are text at all, it takes the
+one that reads best: letters that go together as those of one language, no capitals or signs inside of words, and in
+East Asian text the characters in daily use. It judges by 8 KiB of words that are not all ASCII. Texts of a few lines are
+mostly read in the right encoding. Single words, texts in capitals and the frames that DOS programs draw often are not,
+and the right one may then be missing among the six that a host is told of.
+
+`files.rs` knows other kinds of files by the bytes they start with, and reads the size of a picture from its header.
 
 ## Syntax
 
@@ -153,9 +174,11 @@ process, which reads one file at a time and never holds up typing.
 
 An open file takes its own size plus about 1 MiB for the program and 13 bytes per line. Nothing that can be computed
 again on request is kept: an outline is read anew each time, and takes four to five times the file while it is read. A
-layout takes 1 byte more per line, and as much again while the next one is counted. Opening takes twice the file for a
-moment, as the request holds it too. The blocks of a screen of Markdown take about 100 KiB while they are read, and
-those of a whole document two to seven times the file, the reply included.
+layout takes 1 byte more per line, and as much again while the next one is counted. A text in an older encoding is held
+as UTF-8, where most letters beyond ASCII take 2 or 3 bytes. Opening at once takes twice the file for a moment, as the
+request holds it too; opening and saving in parts takes a few MiB more than the document. The blocks of a screen of
+Markdown take about 100 KiB while they are read, and those of a whole document two to seven times the file, the reply
+included.
 
 A reload or `replace all` with very many selections takes much more for a moment: up to about 160 MiB for a file of 7
 MiB with 100,000 of them when all of its lines change. A third to almost half of that is for keeping text from elsewhere
@@ -168,7 +191,13 @@ match to its last twice in undo when matches are close to each other.
 Formatting needs no copy of the file. It takes 12 bytes and the blanks for each place that changes, which stay as the
 undo step: nothing for a formatted file, a third of its size to all of it when most lines change. `replace all` holds
 the request and 16 bytes per line while it compares, and keeps the blanks or lines that differ. As the last undo step is
-always kept, replacing a large file by an unrelated one keeps both until the next edit.
+always kept, replacing a large file by an unrelated one keeps both until the next edit. So does deleting or pasting over
+all of a large file: a paste of 256 MiB over 256 MiB takes up to 1.9 GiB for a moment.
+
+A plain text needs no state for its lines, so a log of 1 GB takes little more than its size. The memory of a closed
+document can go back to the system only up to the last thing behind it that is still in use, so room is kept free in
+front of a large text, a tenth of its size and up to 16 MiB. When other documents take more than that, the engine may
+keep its memory for later ones until it ends.
 
 ## Comparing and marks
 
@@ -230,9 +259,10 @@ answer does too.
 
 `conformance/` holds the expected colors, declarations, Markdown blocks and results of edits as text, apart from the
 tests that read them. The tests of `incant-engine` talk to the program named by `INCANT_ENGINE` when it is set. Together
-they are what another implementation of the engine has to pass. `frames.txt` holds whole frames, byte by byte with what
-each means, for the tests of hosts as well; `answers.txt` holds those of a host that lays nothing out. `layout.txt` shows
-where rows end.
+they are what another implementation of the engine has to pass. `frames.txt` and `files.txt` hold whole frames, byte by
+byte with what each means, for the tests of hosts as well; `answers.txt` holds those of a host that lays nothing out.
+`layout.txt` shows where rows end. `encodings.txt` holds texts and their bytes in many encodings, `codepages.txt`
+the characters of those with one byte for each, and `pairs.txt` sums of those of the others.
 
 ## Limits
 
@@ -286,10 +316,10 @@ where rows end.
 - Outline steps are short except on one very long line: its tokens are read at once, 15 to 30 ms for 1 MB.
 - Without a layout, up and down keep the column in characters, so a tab or a wide character counts as one, and rows are
   cut at 20,000 bytes, so the rest of a longer line is not shown. With one, only the colors end there.
-- A text over 32 MiB is not laid out. Rows end after blanks and beside wide characters, not after hyphens or slashes, and
-  not by the rules of Thai or other languages without blanks. The rows of a list's item hang by its blanks only.
-- Behind the last character of a row that breaks inside a word, the caret is shown at the start of the next row, unless
-  the host asks for carets at the ends of rows.
+- Rows end after blanks and beside wide characters, not after hyphens or slashes, and not by the rules of Thai or other
+  languages without blanks. The rows of a list's item hang by its blanks only.
+- Behind the last character of a row that breaks inside a word or beside a wide character, the caret is shown at the
+  start of the next row, unless the host asks for carets at the ends of rows.
 - A character's cells are those of Unicode. Those whose width it calls ambiguous take one, and a font may draw others
   wider or narrower; the host draws each in its cells.
 - An edit that touches most of a large laid out text counts it again in its own turn, about as long as a layout takes.

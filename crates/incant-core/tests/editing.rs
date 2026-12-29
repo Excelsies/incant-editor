@@ -259,6 +259,10 @@ fn edits_take_no_more_room_than_there_is() {
     };
     run("a name", "to to", &[(2, 2), (5, 5)], &name, 6, "total total");
     run("a name over text", "long names", &[(0, 10)], &name, 0, "total");
+    run("two cursors in one name", "tota", &[(2, 2), (4, 4)], &name, 6, "totaltotal");
+    let break_in = |doc: &mut Document, room: usize| doc.insert_within("\n", room, 0);
+    run("a line break of two bytes", "a\r\nb", &[(0, 0), (3, 3)], &break_in, 4, "\r\na\r\n\r\nb");
+    run("enter in a file with such breaks", " a\r\n", &[(2, 2)], &line_break, 3, " a\r\n \r\n");
     run("a line break at the end", "a", &[(0, 0)], &tidy, 1, "a\n");
     run("blanks taken away", "a  \n", &[(0, 0)], &tidy, 0, "a\n");
 }

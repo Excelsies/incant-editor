@@ -9,9 +9,6 @@ use incant_core::motion::Motion;
 use incant_core::text::Text;
 use incant_core::wrap::Wrap;
 
-/// The largest text that is laid out.
-const MAX_LAID_OUT: usize = 32 * 1024 * 1024;
-const TOO_LARGE_TO_LAY_OUT: &str = "the text is too large to lay out";
 /// Lines whose first row below a reply gives, and ranges of hidden lines.
 pub(super) const MAX_BELOW: usize = 1_000;
 pub(super) const MAX_HIDDEN: usize = 100_000;
@@ -101,9 +98,6 @@ impl Open {
             return Err("a hidden range ends before it starts".to_owned());
         }
         let text = self.doc.text();
-        if text.len() > MAX_LAID_OUT {
-            return Err(TOO_LARGE_TO_LAY_OUT.to_owned());
-        }
         let (line, start) = text.line_at(text.clamp(at));
         let laid_out = self.laid_out.get_or_insert_default();
         let last = laid_out.shown.as_ref().map(|shown| &shown.layout);
@@ -173,9 +167,6 @@ impl Open {
     /// Keeps the layouts those of the text after some edits.
     pub(super) fn lay_out_edits(&mut self, edits: &[LineEdit]) {
         let text = self.doc.text();
-        if text.len() > MAX_LAID_OUT {
-            self.laid_out = None;
-        }
         let Some(laid_out) = &mut self.laid_out else { return };
         if let Some(shown) = &mut laid_out.shown {
             shown.layout.edited(edits);
