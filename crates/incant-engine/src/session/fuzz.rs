@@ -502,7 +502,7 @@ impl Round {
             odd = true;
         } else if !fields.is_empty() && self.random.one_in(40) {
             fields.truncate(self.random.below(fields.len()));
-            ends_early = true;
+            ends_early = !Self::has_all_it_needs(operation, &fields);
         }
         // Typing goes on in the step before it, unless a save came between.
         let typing = matches!(operation, 5 | 7 | 27);
@@ -539,6 +539,7 @@ impl Round {
             }
         }
         match operation {
+            4 if reply.kind != 0 => self.check_sides(&fields)?,
             46 if reply.kind != 0 && Self::has_too_many(&fields) => return Err("a list was too long".to_owned()),
             39 if reply.kind != 0 => self.check_names(&before.0, &fields, &reply.fields)?,
             45 if reply.kind != 0 => {
@@ -598,6 +599,20 @@ impl Round {
         Ok(())
     }
 
+    /// Whether only what a host may leave out is cut off.
+    fn has_all_it_needs(operation: u8, fields: &[u8]) -> bool {
+        let count = |at: usize| Fields(fields.get(at..).unwrap_or_default()).number().unwrap_or_default();
+        match operation {
+            4 => fields.len() == 4 + 8 * count(0),
+            16 => fields.len() == 6,
+            46 => {
+                let below = 28 + 8 * count(24);
+                fields.len() == below + 4 + 4 * count(below)
+            }
+            _ => false,
+        }
+    }
+
     /// What a request of this kind takes, with places and numbers a little past the end now and then.
     fn fields(&mut self, operation: u8, sources: &Sources) -> Vec<u8> {
         if matches!(operation, 46 | 47) {
@@ -605,6 +620,7 @@ impl Round {
         }
         let current = self.text();
         let past = current.len() + 3;
+        let row_ends = if matches!(operation, 4 | 16) { self.row_ends() } else { Vec::new() };
         // One to compare with or to take lines from.
         let other = match self.random.below(20) {
             0 => self.random.below(6),
@@ -622,9 +638,21 @@ impl Round {
                 let count = 1 + random.below(4);
                 out.extend(number(count));
                 for _ in 0..count {
-                    let anchor = random.below(past);
-                    let head = if random.one_in(2) { anchor } else { random.below(past) };
+                    let mut place = || {
+                        if row_ends.is_empty() || random.one_in(2) { random.below(past) } else { *random.of(&row_ends) }
+                    };
+                    let (anchor, other) = (place(), place());
+                    let head = if random.one_in(2) { anchor } else { other };
                     out.extend([number(anchor), number(head)].concat());
+                }
+                // Those at the ends of rows, which a host may leave out.
+                if random.one_in(2) {
+                    let mut ends: Vec<_> = (0..count).filter(|_| random.one_in(2)).collect();
+                    if random.one_in(2) {
+                        ends.reverse();
+                    }
+                    out.extend(number(ends.len()));
+                    ends.into_iter().for_each(|i| out.extend(number(i)));
                 }
             }
             5 => out = text(&random.mixture(sources)),
@@ -637,8 +665,11 @@ impl Round {
                 out.push(random.below(2) as u8);
             }
             16 => {
-                out.extend(number(random.below(past)));
+                let place =
+                    if row_ends.is_empty() || random.one_in(2) { random.below(past) } else { *random.of(&row_ends) };
+                out.extend(number(place));
                 out.extend([*random.of(&[0, 1, 2, 4]), random.below(2) as u8]);
+                out.extend((0..random.below(2)).map(|_| 1));
             }
             18 | 28 => {
                 // The highest bit asks `find` only, and `replace` ignores it.
@@ -727,6 +758,28 @@ impl Round {
             _ => {}
         }
         out
+    }
+
+    /// Heads that `select` puts at one place are all at the end of a row or none is, as the caret says or else any.
+    fn check_sides(&self, fields: &[u8]) -> Result<(), String> {
+        let mut fields = Fields(fields);
+        let doc = self.document();
+        let mut heads = Vec::new();
+        for _ in 0..fields.number()? {
+            fields.number()?;
+            heads.push((doc.text().clamp(fields.number()?), false));
+        }
+        for _ in 0..if fields.is_empty() { 0 } else { fields.number()? } {
+            heads[fields.number()?].1 = true;
+        }
+        for (i, s) in doc.selections().iter().enumerate() {
+            let last = heads.last().filter(|(head, _)| *head == s.head);
+            let wanted = last.map_or_else(|| heads.contains(&(s.head, true)), |last| last.1);
+            if doc.is_at_row_end(i) != wanted {
+                return Err(format!("a head at {} is on the wrong side of it", s.head));
+            }
+        }
+        Ok(())
     }
 
     /// Tidying takes away blanks at line ends and line breaks at the end of the text, and leaves the rest.

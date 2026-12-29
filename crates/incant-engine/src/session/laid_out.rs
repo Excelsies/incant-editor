@@ -85,6 +85,7 @@ impl Open {
         let (at, above, count) = (fields.number()?, fields.number()?, fields.number()?);
         let hidden = read_list(fields, MAX_HIDDEN, |fields| Ok((fields.number()?, fields.number()?)))?;
         let below = read_list(fields, MAX_BELOW, |fields| fields.number())?;
+        let options = if fields.is_empty() { 0 } else { fields.byte()? };
         if number == 0 {
             return Err("a layout needs a number".to_owned());
         }
@@ -106,7 +107,8 @@ impl Open {
         let (line, start) = text.line_at(text.clamp(at));
         let laid_out = self.laid_out.get_or_insert_default();
         let last = laid_out.shown.as_ref().map(|shown| &shown.layout);
-        let layout = Layout::new(wrap, text.line_count(), &hidden, &below, last);
+        let mut layout = Layout::new(wrap, text.line_count(), &hidden, &below, last);
+        layout.set_row_ends(options & 1 != 0);
         let place = (line, text.clamp(at) - start);
         laid_out.coming = Some(Coming { number, layout, place, above, count: count.min(MAX_ROWS) });
         self.count_on(FIRST_COUNT.saturating_sub(self.doc.text().line_count() / LINES_IN_A_STEP));
@@ -213,15 +215,20 @@ impl Open {
         let caret = self.doc.caret();
         let (line, start) = text.line_at(caret);
         [caret, line, caret - start, shown.number, shown.layout.len()].into_iter().for_each(|n| frame.number(n));
-        frame.number(shown.layout.row_of(text, caret, Purpose::Caret));
+        frame.number(shown.layout.row_of_head(text, caret, self.doc.is_at_row_end(self.doc.primary())));
         let below = shown.layout.rows_below();
         frame.number(below.len());
         below.into_iter().for_each(|row| frame.number(row));
         let shows = shown.rows();
         frame.number(shows.start);
         frame.number(shows.len());
-        let wrap = shown.layout.wrap();
+        let (wrap, has_row_ends) = (shown.layout.wrap(), shown.layout.has_row_ends());
         let mut rows = shown.layout.rows_from(text, shows.start, Purpose::View);
+        // Where a head can be at the end of a row, that of the row above the first one with them.
+        let mut ends = Vec::new();
+        if !shows.is_empty() && rows.has_place_above() {
+            ends.push(rows.position());
+        }
         let (mut colored, mut tokens) = (None, Vec::new());
         let mut places = Vec::with_capacity(shows.len());
         self.guessed = false;
@@ -238,6 +245,9 @@ impl Open {
             }
             let body = rows.text();
             let end = column + body.len();
+            if rows.has_place_at_end() {
+                ends.push(rows.position() + body.len());
+            }
             // The end of a row that goes on is a place in the next one.
             places.push((rows.position(), rows.position() + body.len() - usize::from(rows.goes_on())));
             [line, rows.position(), rows.indent()].into_iter().for_each(|n| frame.number(n));
@@ -265,6 +275,13 @@ impl Open {
             places.get(next).is_some_and(|&(start, _)| start <= mark.end as usize)
         };
         write_marks(&mut frame, self.doc.marks().iter().filter(touches));
+        if has_row_ends {
+            let selections = self.doc.selections();
+            let is_shown = |&i: &usize| ends.binary_search(&selections[i].head).is_ok() && self.doc.is_at_row_end(i);
+            let at_ends: Vec<_> = (0..selections.len()).filter(is_shown).collect();
+            frame.number(at_ends.len());
+            at_ends.into_iter().for_each(|i| frame.number(i));
+        }
         Some(frame)
     }
 }

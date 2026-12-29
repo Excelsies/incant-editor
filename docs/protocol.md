@@ -25,7 +25,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 1 open | file name, content as a string | opened |
 | 2 close | | done |
 | 3 view | first line, line count | rows |
-| 4 select | list of anchor and head | rows |
+| 4 select | list of anchor and head, list of selections at the end of a row | rows |
 | 5 insert | text | rows |
 | 6 line break | | rows |
 | 7 erase | direction `u8` (0 backward, 1 forward), unit `u8` (0 character, 1 word, 2 line) | rows |
@@ -37,7 +37,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 13 save | | content |
 | 14 saved | save number | done |
 | 15 move | direction `u8` (0 backward or up, 1 forward or down), unit `u8` (0 character, 1 word, 2 line edge, 3 line, 4 document), count, extend `u8` | rows |
-| 16 pick | position, unit `u8` (0 cursor, 1 word, 2 line, 4 document), add `u8` | rows |
+| 16 pick | position, unit `u8` (0 cursor, 1 word, 2 line, 4 document), add `u8`, at the end of a row `u8` | rows |
 | 17 copy | | copied |
 | 18 find | text, options `u8` (bit 0: match case, bit 1: whole words, bit 2: regular expression, bit 3: say whether there are more) | places |
 | 19 lines | action `u8` (0 indent, 1 outdent, 2 toggle comment, 3 move up, 4 move down, 5 duplicate, 6 delete) | rows |
@@ -66,7 +66,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 43 take | the other document, first line and line count in it, first line and line count in this one | rows |
 | 44 tidy | options `u8` (bit 0: blanks at line ends, bit 1: one line break at the end of the text) | rows |
 | 45 configure | list of: the file's path below the folder of that `.editorconfig`, its content as a string; the nearest first | style |
-| 46 lay out | layout number, width in cells (0 none, else 10 to 1,000), cells of a tab (1 to 16), position, rows above it, row count, list of first and last hidden line, list of lines | laid out rows, or rows |
+| 46 lay out | layout number, width in cells (0 none, else 10 to 1,000), cells of a tab (1 to 16), position, rows above it, row count, list of first and last hidden line, list of lines, options `u8` (bit 0: carets at the ends of rows) | laid out rows, or rows |
 | 47 look | from `u8` (0 a row, 1 the row of a position, 2 the first row of a line), which one, rows above it, row count | laid out rows |
 
 ### Opening, viewing and saving
@@ -323,6 +323,22 @@ drawn over the character before it.
 **Caret.** A position where a row ends belongs to the row below. A place in hidden lines counts as in the last row above
 them.
 
+A row that goes on and does not end with a blank breaks inside a word or beside a wide character, and a caret may stand
+behind its last character. That is the same position as the start of the row below, so a host that can draw both sets
+bit 0 of the options of `lay out`. In that layout the last field of a reply lists the selections, by their number in the
+reply from 0, whose heads are at the end of a row and not at the start of the next one, when either row is among those
+of the reply. The caret row is then the row above as well. A host puts a head there, as for a click behind the last
+character, with the last field of `select`, which lists selections by their number in the request, or with that of
+`pick`, which is 1 for a plain cursor there. `move` puts heads there too. Whatever else sets the selections or edits the
+text, `undo` included, leaves them at the start of the next row. `pick` with `add` leaves the others as they are, except
+one at the same position: heads at one position are all at the end or all at the start. The caret decides when it is one
+of them, else they are at the end when any of them was put there. Where a row does not end like that, being at the end
+of one means nothing.
+
+The options and the last fields of `select` and `pick` may be left out. Without bit 0, replies end with the marks and
+every position belongs to one row only. An engine that does not know these fields ignores them, and its replies end
+with the marks.
+
 Only motion by rows passes over hidden lines. `move` by characters or words or to an end of the document, `go`,
 `occurrence`, `select`, `pick`, `undo` and whatever else places a cursor may lead into them. The engine leaves them
 hidden, as the folds are the host's: a host that finds the caret line in one of its folds has to open that fold and lay
@@ -331,7 +347,8 @@ hidden lines.
 
 **Motion.** `move` by lines goes by rows, passes over hidden lines and keeps the column in cells. The line edge is the
 row's edge first, then the line's. Forward, the edge of a row that goes on is before its last character, which is the
-blank after a word. `pick` of a line, `copy`, `lines` and `erase` go by lines, as without a layout.
+blank after a word. In a layout with carets at the ends of rows, a row that ends inside a word has its edge behind the
+last character, and up and down get there too when they aim at or past it. `pick` of a line, `copy`, `lines` and `erase` go by lines, as without a layout.
 
 **Limit.** A text over 32 MiB is refused. When one grows past that, its layout ends and replies hold rows again.
 
@@ -368,7 +385,7 @@ guess are sent again once they are known, and a layout that takes long to count 
 | 14 words | list of start and end in the older document, the same in the newer one |
 | 15 names | start and end of the part of a name before the position, list of text and kind `u8` as in a row |
 | 16 style | indentation `u8` (0 not said, 1 tabs, 2 spaces), its size, tab width (each 0 not said), line break `u8` (0 not said, 1 LF, 2 CRLF, 3 CR), blanks at line ends `u8` (0 not said, 1 take away, 2 leave), line break at the end `u8` (0 not said, 1 yes, 2 no) |
-| 17 laid out rows | document, line count, modified `u8`, list of anchor and head, caret position, caret line, caret column, layout number, row count, caret row, list of rows, first row, list of laid out rows, list of marks |
+| 17 laid out rows | document, line count, modified `u8`, list of anchor and head, caret position, caret line, caret column, layout number, row count, caret row, list of rows, first row, list of laid out rows, list of marks, list of selections at the end of a row |
 
 When the engine failed on the other document that a request names, the message says so and the reason is 0, as 1 always
 means the document the request is for.

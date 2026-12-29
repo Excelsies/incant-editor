@@ -79,6 +79,11 @@ impl Round {
         }
     }
 
+    /// Where rows end that go on.
+    pub(super) fn row_ends(&mut self) -> Vec<usize> {
+        self.rows().iter().filter(|row| row.goes_on).map(|row| row.start + row.text.len()).collect()
+    }
+
     /// With `colors` also that a reply holds what `read` gives, and where moves by rows go.
     pub(super) fn check_laid_out(&mut self, colors: bool) -> Result<(), String> {
         let rows = self.rows();
@@ -215,8 +220,16 @@ impl Round {
         }
         let caret = fields.number()?;
         (0..4).try_for_each(|_| fields.number().map(drop))?;
+        // Heads at the end of a row that goes on, which only those rows have a place for that end inside a word.
+        let has_row_ends = open.laid_out.as_ref().unwrap().shown.as_ref().unwrap().layout.has_row_ends();
+        let ends = |row: &Row| row.goes_on && !row.text.ends_with([' ', '\t']);
+        let is_at_end = |i: usize, head: usize| {
+            let has_place = || rows.iter().any(|row| ends(row) && row.start + row.text.len() == head);
+            has_row_ends && open.doc.is_at_row_end(i) && has_place()
+        };
         // The last row that starts at or before it, which is the one above when its line is hidden.
-        let (number, wanted) = (fields.number()?, rows.partition_point(|row| row.start <= caret) - 1);
+        let above = 1 + usize::from(is_at_end(open.doc.primary(), caret));
+        let (number, wanted) = (fields.number()?, rows.partition_point(|row| row.start <= caret) - above);
         if (caret, number) != (open.doc.caret(), wanted) {
             return Err(format!("the caret at {caret} is in row {number} and not {wanted}"));
         }
@@ -261,6 +274,14 @@ impl Round {
         let all = open.doc.marks().iter().map(|m| [m.layer, m.start, m.end, m.id].map(|n| n as usize));
         let wanted: Vec<_> = all.filter(|mark| rows.iter().any(|row| touches(mark, row))).collect();
         let marks = read_marks(&mut fields)?;
+        if has_row_ends {
+            let at_ends = (0..fields.number()?).map(|_| fields.number()).collect::<Result<Vec<_>, _>>()?;
+            let selections = open.doc.selections().iter().enumerate();
+            let wanted: Vec<_> = selections.filter(|(i, s)| is_at_end(*i, s.head)).map(|(i, _)| i).collect();
+            if at_ends != wanted {
+                return Err(format!("the selections {at_ends:?} are at the ends of rows, and not {wanted:?}"));
+            }
+        }
         if marks != wanted || !fields.0.is_empty() {
             return Err(format!("a reply holds the marks {marks:?} and not {wanted:?}"));
         }
@@ -340,6 +361,8 @@ impl Round {
         let count = if random.one_in(100) { MAX_BELOW + random.below(2) } else { random.below(4) };
         out.extend(number(count));
         (0..count).for_each(|_| out.extend(number(random.below(lines + 3))));
+        // Whether heads can be at the ends of rows, which a host may leave out.
+        out.extend((0..random.below(3)).take(1).map(|_| random.below(4) as u8));
         out
     }
 }

@@ -408,7 +408,7 @@ fn a_word_is_picked_whole_however_long_it_is() {
     let line = format!("one {}, two", "é".repeat(5000));
     let mut doc = Document::open(line.as_bytes()).unwrap();
     for (at, wanted) in [(5000, 4..10_004), (1, 0..3), (10_004, 10_004..10_005), (line.len(), 10_006..line.len())] {
-        doc.pick(at, Pick::Word, false);
+        doc.pick(at, Pick::Word, false, false);
         assert_eq!(doc.selections()[0].range(), wanted);
     }
 }
@@ -522,7 +522,7 @@ fn a_word_ends_with_the_marks_of_its_last_letter() {
             let steps = [doc.before(at, unit), doc.after(at, unit)];
             assert!(steps.iter().all(|step| stands.contains(step)), "{at}: {steps:?}");
         }
-        doc.pick(at, Pick::Word, false);
+        doc.pick(at, Pick::Word, false, false);
         let range = doc.selections()[0].range();
         assert!(stands.contains(&range.start) && stands.contains(&range.end), "{at}: {range:?}");
         doc.select(&[Selection::cursor(at)]);
@@ -533,7 +533,7 @@ fn a_word_ends_with_the_marks_of_its_last_letter() {
     }
     for &(start, end) in &words[..5] {
         assert_eq!((doc.before(end, Unit::Word), doc.after(start, Unit::Word)), (start, end + 1));
-        doc.pick(start, Pick::Word, false);
+        doc.pick(start, Pick::Word, false, false);
         assert_eq!(doc.selections()[0].range(), start..end);
     }
 }

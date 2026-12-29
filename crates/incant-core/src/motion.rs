@@ -30,6 +30,7 @@ pub enum Pick {
 #[derive(Default)]
 pub(crate) struct Goals {
     selections: Vec<Selection>,
+    row_ends: Vec<usize>,
     pub(crate) columns: Vec<usize>,
     // The layout the columns are cells of; characters of a line without one.
     wrap: Option<Wrap>,
@@ -37,15 +38,15 @@ pub(crate) struct Goals {
 
 impl Goals {
     /// None when there is not a column for each selection.
-    pub(crate) fn new(selections: &[Selection], columns: Vec<usize>, wrap: Option<Wrap>) -> Self {
-        if columns.len() != selections.len() {
+    pub(crate) fn new(doc: &Document, columns: Vec<usize>, wrap: Option<Wrap>) -> Self {
+        if columns.len() != doc.selections().len() {
             return Self::default();
         }
-        Self { selections: selections.to_vec(), columns, wrap }
+        Self { selections: doc.selections().to_vec(), row_ends: doc.row_ends().to_vec(), columns, wrap }
     }
 
-    pub(crate) fn are_for(&self, selections: &[Selection], wrap: Option<Wrap>) -> bool {
-        self.selections == selections && self.wrap == wrap
+    pub(crate) fn are_for(&self, doc: &Document, wrap: Option<Wrap>) -> bool {
+        self.selections == doc.selections() && self.row_ends == doc.row_ends() && self.wrap == wrap
     }
 }
 
@@ -70,7 +71,7 @@ impl Document {
     /// Moves every head by `count` units; the anchors follow unless `extend`.
     pub fn move_heads(&mut self, forward: bool, motion: Motion, count: usize, extend: bool) {
         let (mut columns, mut near) = (Vec::new(), Stretch::default());
-        let known = self.goals.are_for(self.selections(), None);
+        let known = self.goals.are_for(self, None);
         let mut moved = Vec::with_capacity(self.selections().len());
         let steps = count.min(MAX_STEPS).min((MAX_ALL_STEPS / self.selections().len()).max(1));
         for (i, s) in self.selections().iter().enumerate() {
@@ -108,7 +109,7 @@ impl Document {
             moved.push(Selection { anchor: if extend { s.anchor } else { head }, head });
         }
         self.place(moved, self.primary());
-        self.goals = Goals::new(self.selections(), columns, None);
+        self.goals = Goals::new(self, columns, None);
     }
 
     /// Leaves one cursor, before character `column` of `line`. What is past the end of the line or the text is its end.
@@ -143,8 +144,8 @@ impl Document {
         self.text().line_start(to) + byte_of(&self.text().line(to), column)
     }
 
-    /// Selects what is at `at`; with `add`, next to the selections there are.
-    pub fn pick(&mut self, at: usize, what: Pick, add: bool) {
+    /// Selects what is at `at`; with `add`, next to the selections there are. A cursor may be at the end of the row there.
+    pub fn pick(&mut self, at: usize, what: Pick, add: bool, is_at_row_end: bool) {
         let at = self.text().clamp(at);
         let line = self.text().line_of(at);
         let picked = match what {
@@ -158,9 +159,13 @@ impl Document {
             Pick::Document => Selection { anchor: 0, head: self.text().len() },
         };
         let mut all = if add { self.selections().to_vec() } else { Vec::new() };
+        let mut at_ends: Vec<_> = (0..all.len()).filter(|&i| self.is_at_row_end(i)).collect();
+        let last = all.len();
+        if is_at_row_end && what == Pick::Cursor {
+            at_ends.push(last);
+        }
         all.push(picked);
-        let last = all.len() - 1;
-        self.place(all, last);
+        self.place_at_row_ends(all, &at_ends, last);
     }
 
     /// Where the line after `line` starts, or the end of the text.

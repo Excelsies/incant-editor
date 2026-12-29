@@ -111,6 +111,8 @@ pub struct Layout {
     // What was looked for last for each purpose. The rows of a long line are many, and those near are asked for next.
     near: [Spot; 2],
     stale: Stale,
+    // Whether a head can be at the end of a row that goes on.
+    has_row_ends: bool,
 }
 
 /// What a place is looked for: rows on the screen are close to each other, and so are places of the caret.
@@ -170,6 +172,7 @@ impl Layout {
             below,
             near: Default::default(),
             stale: Stale::All,
+            has_row_ends: false,
         };
         if let Some(last) = last.filter(|last| last.wrap == wrap && last.is_done() && last.rows.len() == lines) {
             new.rows.clone_from(&last.rows);
@@ -687,8 +690,27 @@ impl Layout {
         if self.is_hidden(line) { row - 1 } else { row }
     }
 
+    /// Whether a head can be at the end of a row that goes on, where that is inside a word. Else it is always at the start
+    /// of the next one.
+    pub fn set_row_ends(&mut self, has_row_ends: bool) {
+        self.has_row_ends = has_row_ends;
+    }
+
+    pub fn has_row_ends(&self) -> bool {
+        self.has_row_ends
+    }
+
     /// The row that holds the position `at`; of a hidden one the last row above it.
     pub fn row_of(&mut self, text: &Text, at: usize, purpose: Purpose) -> usize {
+        self.find_row(text, at, false, purpose)
+    }
+
+    /// The same for the head of a selection, which may have been put at the end of a row.
+    pub fn row_of_head(&mut self, text: &Text, at: usize, is_at_row_end: bool) -> usize {
+        self.find_row(text, at, is_at_row_end, Purpose::Caret)
+    }
+
+    fn find_row(&mut self, text: &Text, at: usize, is_at_row_end: bool, purpose: Purpose) -> usize {
         let (line, start) = text.line_at(at);
         if self.is_hidden(line) {
             return self.row_of_line(line, purpose);
@@ -696,7 +718,7 @@ impl Layout {
         let row = self.above(line, self.nearest(|place| place.line.abs_diff(line)));
         let mut rows = Rows::at_line(self, text, Place { line, row });
         rows.start_near(|spot| spot.column <= at - start);
-        rows.go_to(line, at - start);
+        rows.go_to_head(line, at - start, is_at_row_end);
         let (number, spot) = (rows.number(), rows.spot());
         self.near[purpose as usize] = spot;
         number
@@ -1027,6 +1049,35 @@ impl<'a> Rows<'a> {
         while self.end < self.body.len() && column >= self.from + self.end {
             self.step();
         }
+    }
+
+    /// Goes to the row that holds a head at a byte of a line that is not hidden. One at the end of a row is in that row if
+    /// it has a place there.
+    pub(crate) fn go_to_head(&mut self, line: usize, column: usize, is_at_row_end: bool) {
+        // At the start of the row at hand, a look at the row above would read the line again for each such head.
+        let is_here = line == self.place.line && column == self.column() && !self.has_place_above();
+        if is_at_row_end && column > 0 && !is_here {
+            self.go_to(line, column - 1);
+            // It may also be anywhere in the row, when that ended elsewhere before.
+            if self.has_place_at_end() {
+                return;
+            }
+        }
+        self.go_to(line, column);
+    }
+
+    /// Whether a head can be behind the last character of the row at hand though the line goes on. Behind a blank there
+    /// is no need for that, as one is before it at the end of the word.
+    pub fn has_place_at_end(&self) -> bool {
+        self.layout.has_row_ends && self.goes_on() && !self.text().ends_with([' ', '\t'])
+    }
+
+    /// The same for the row above, whose end is the start of the one at hand.
+    pub fn has_place_above(&self) -> bool {
+        let at = self.position();
+        self.layout.has_row_ends
+            && self.column() > 0
+            && !self.text.slice(self.text.clamp(at - 1)..at).ends_with([' ', '\t'])
     }
 
     /// Goes to the last row above a line.

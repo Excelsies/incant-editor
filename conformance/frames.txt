@@ -534,3 +534,108 @@ e6 9c ac e8 aa 9e 20                            `本語 `
 74 68 65 20 64 6f 63 75 6d 65 6e 74 20 69 73 20 `the document is `
 6e 6f 74 20 6c 61 69 64 20 6f 75 74             `not laid out`
 00                                              reason: refused
+
+=== request: lay out in 10 cells, for a host that draws carets at the ends of rows
+2a 00 00 00                                     bytes that follow
+0a 00 00 00                                     number of the request
+2e                                              operation: lay out
+01 00 00 00                                     document
+07 00 00 00                                     layout number
+0a 00 00 00                                     width in cells
+04 00 00 00                                     cells of a tab
+21 00 00 00                                     position
+00 00 00 00                                     rows above it
+01 00 00 00                                     row count
+00 00 00 00                                     hidden ranges
+00 00 00 00                                     lines
+01                                              options: carets at the ends of rows
+
+=== reply: laid out rows; no caret is at the end of one
+75 00 00 00                                     bytes that follow
+0a 00 00 00                                     number of the request
+11                                              kind: laid out rows
+01 00 00 00                                     document
+04 00 00 00                                     line count
+01                                              modified: yes
+01 00 00 00                                     selections
+1d 00 00 00                                     anchor
+1d 00 00 00                                     head
+1d 00 00 00                                     caret, its position
+01 00 00 00                                     caret, its line
+04 00 00 00                                     caret, its column in bytes
+07 00 00 00                                     layout number
+09 00 00 00                                     row count
+03 00 00 00                                     caret, its row
+00 00 00 00                                     list of rows
+04 00 00 00                                     first row
+01 00 00 00                                     rows
+01 00 00 00                                     row 4: its line
+20 00 00 00                                     position
+04 00 00 00                                     indent in cells
+07 00 00 00                                     text, its length in bytes
+22 e6 97 a5 e6 9c ac                            `"日本`
+07                                              colors are known + goes on in the next row + goes on from the one before
+01 00 00 00                                     tokens
+00 00 00 00                                     start
+07 00 00 00                                     end
+01                                              kind: string
+03 00 00 00                                     characters
+01                                              bytes of `"`
+01                                              cells
+03                                              bytes of `日`
+02                                              cells
+03                                              bytes of `本`
+02                                              cells
+00 00 00 00                                     marks
+00 00 00 00                                     selections at the end of a row
+
+=== request: put the caret at the end of the row `"日本`
+1d 00 00 00                                     bytes that follow
+0b 00 00 00                                     number of the request
+04                                              operation: select
+01 00 00 00                                     document
+01 00 00 00                                     selections
+27 00 00 00                                     anchor
+27 00 00 00                                     head
+01 00 00 00                                     selections at the end of a row
+00 00 00 00                                     the first one
+
+=== reply: laid out rows; the caret is in that row and not in the next one
+79 00 00 00                                     bytes that follow
+0b 00 00 00                                     number of the request
+11                                              kind: laid out rows
+01 00 00 00                                     document
+04 00 00 00                                     line count
+01                                              modified: yes
+01 00 00 00                                     selections
+27 00 00 00                                     anchor
+27 00 00 00                                     head
+27 00 00 00                                     caret, its position
+01 00 00 00                                     caret, its line
+0e 00 00 00                                     caret, its column in bytes
+07 00 00 00                                     layout number
+09 00 00 00                                     row count
+04 00 00 00                                     caret, its row
+00 00 00 00                                     list of rows
+04 00 00 00                                     first row
+01 00 00 00                                     rows
+01 00 00 00                                     row 4: its line
+20 00 00 00                                     position
+04 00 00 00                                     indent in cells
+07 00 00 00                                     text, its length in bytes
+22 e6 97 a5 e6 9c ac                            `"日本`
+07                                              colors are known + goes on in the next row + goes on from the one before
+01 00 00 00                                     tokens
+00 00 00 00                                     start
+07 00 00 00                                     end
+01                                              kind: string
+03 00 00 00                                     characters
+01                                              bytes of `"`
+01                                              cells
+03                                              bytes of `日`
+02                                              cells
+03                                              bytes of `本`
+02                                              cells
+00 00 00 00                                     marks
+01 00 00 00                                     selections at the end of a row
+00 00 00 00                                     the first one

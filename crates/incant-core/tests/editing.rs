@@ -43,7 +43,7 @@ fn random_requests(seeds: std::ops::Range<u64>) {
                 }
                 3 => {
                     let at = random.below(doc.text().len() + 1);
-                    doc.pick(at, picks[random.below(4)], random.below(3) > 0);
+                    doc.pick(at, picks[random.below(4)], random.below(3) > 0, random.below(4) == 0);
                     Vec::new()
                 }
                 4 => doc.insert(["x", "\n", "é", "*/", ""][random.below(5)], step * 400),
