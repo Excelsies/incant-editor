@@ -240,6 +240,10 @@ pub struct Document {
     selections: Vec<Selection>,
     // The selection that moved last.
     primary: usize,
+    // Where heads are at the end of a row and not at the start of the next one, which is the same place in the text,
+    // ascending. A place and not a selection is at a side, so two that meet there never differ, and one that takes in
+    // others keeps it. Whatever sets the selections anew leaves none.
+    row_ends: Vec<usize>,
     pub(crate) goals: Goals,
     // The selections were words at plain cursors, and those added since, so more are looked for as whole words.
     pub(crate) whole_words: bool,
@@ -275,6 +279,7 @@ impl Document {
             line_break: if crlf * 2 > breaks { "\r\n" } else { "\n" },
             selections: vec![Selection::cursor(0)],
             primary: 0,
+            row_ends: Vec::new(),
             goals: Goals::default(),
             whole_words: false,
             style: Style::default(),
@@ -335,6 +340,35 @@ impl Document {
         self.place(selections.to_vec(), selections.len().saturating_sub(1));
     }
 
+    /// The same, with the heads of some, by their numbers, at the ends of rows. It holds until the selections are set
+    /// again, and counts only while a row ends there. Heads at one place are at the same side of it: the caret's says
+    /// which, and without it they are at the end when one of them is.
+    pub fn select_at_row_ends(&mut self, selections: &[Selection], at_ends: &[usize]) {
+        self.place_at_row_ends(selections.to_vec(), at_ends, selections.len().saturating_sub(1));
+    }
+
+    pub(crate) fn place_at_row_ends(&mut self, selections: Vec<Selection>, at_ends: &[usize], primary: usize) {
+        let head = |i: usize| self.text.clamp(selections[i].head);
+        let mut row_ends: Vec<_> = at_ends.iter().map(|&i| head(i)).collect();
+        if !at_ends.is_empty() && !at_ends.contains(&primary) {
+            let caret = head(primary);
+            row_ends.retain(|&at| at != caret);
+        }
+        row_ends.sort_unstable();
+        row_ends.dedup();
+        self.place(selections, primary);
+        self.row_ends = row_ends;
+    }
+
+    /// The places at the ends of rows that heads were put at, ascending. A selection may have taken in such a head.
+    pub(crate) fn row_ends(&self) -> &[usize] {
+        &self.row_ends
+    }
+
+    pub fn is_at_row_end(&self, selection: usize) -> bool {
+        self.row_ends.binary_search(&self.selections[selection].head).is_ok()
+    }
+
     pub(crate) fn place(&mut self, mut selections: Vec<Selection>, primary: usize) {
         // One side after the other: the text goes from place to place, and many selections may cover the same long word.
         selections.iter_mut().for_each(|s| s.anchor = self.text.clamp(s.anchor));
@@ -351,6 +385,7 @@ impl Document {
     fn settle(&mut self, selections: Vec<Selection>, primary: usize) {
         let head = selections.get(primary).map_or(0, |s| s.head);
         self.selections = normalized(selections);
+        self.row_ends.clear();
         self.whole_words = false;
         let holds = |s: &Selection| s.range().start <= head && head <= s.range().end;
         let same = self.selections.iter().position(|s| s.head == head);
@@ -364,6 +399,7 @@ impl Document {
     fn put_back(&mut self, cursors: &Cursors) {
         self.selections.clone_from(&cursors.selections);
         self.primary = cursors.primary;
+        self.row_ends.clear();
         self.whole_words = false;
     }
 

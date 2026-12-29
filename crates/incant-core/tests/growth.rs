@@ -3,8 +3,11 @@
 use incant_core::complete::complete;
 use incant_core::config::Style;
 use incant_core::document::{Document, Selection};
+use incant_core::layout::Layout;
 use incant_core::lines::LineAction;
+use incant_core::motion::Motion;
 use incant_core::syntax::{Highlighter, for_file};
+use incant_core::wrap::Wrap;
 
 #[path = "support/clock.rs"]
 mod clock;
@@ -211,6 +214,29 @@ fn editing_every_line() {
     grows("comment", 8 * MB, all, act(LineAction::Comment("//")));
     let cursors = |n: usize| selected(&lines(n), (0..n / 64).map(|i| (i * 64, i * 64)));
     grows("typing on every line", 4 * MB, cursors, |doc| drop(doc.insert("k", 0)));
+}
+
+#[test]
+fn moving_by_rows() {
+    // Two selections meet at the end of every other row of one line, one of them put there and one below it.
+    let laid_out = |n: usize, row: &str, has_row_ends: bool| {
+        let mut doc = open(&row.repeat(n / 10));
+        let mut layout = Layout::new(Wrap::new(10, 4).unwrap(), 1, &[], &[], None);
+        layout.set_row_ends(has_row_ends);
+        layout.advance(doc.text(), usize::MAX);
+        let meet = |at: usize| [(at - 6, at), (at + 3, at)].map(|(anchor, head)| Selection { anchor, head });
+        let selections: Vec<_> = (1..n / 20).flat_map(|i| meet(i * 20)).collect();
+        let at_ends: Vec<_> = (0..selections.len()).filter(|i| i % 2 == 1).collect();
+        doc.select_at_row_ends(&selections, &at_ends);
+        (doc, layout)
+    };
+    // Only in the first one is there a place at the end of a row.
+    for (row, has_row_ends) in [("abcdefghij", true), ("abcdefghi ", true), ("abcdefghij", false)] {
+        for (name, motion, extend) in [("to the edge", Motion::LineEdge, true), ("down", Motion::Line, false)] {
+            let ready = |n| laid_out(n, row, has_row_ends);
+            grows(name, 30_000, ready, |(doc, layout)| doc.move_by_rows(layout, true, motion, 1, extend));
+        }
+    }
 }
 
 #[test]

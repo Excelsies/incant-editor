@@ -30,6 +30,19 @@ fn lay_out(layout: usize, width: usize, count: usize) -> Vec<u8> {
     numbers(&[layout, width, 4, 0, 0, count, 0, 0])
 }
 
+/// The same for a host that draws a caret at the end of a row.
+fn lay_out_with_row_ends(layout: usize, width: usize, count: usize) -> Vec<u8> {
+    [lay_out(layout, width, count), vec![1]].concat()
+}
+
+/// The selections at the ends of rows, which a reply without marks ends with, when there are so many.
+fn row_ends(fields: &[u8], length: usize) -> Vec<usize> {
+    let numbers = fields[fields.len() - 4 * (length + 2)..].chunks(4);
+    let numbers: Vec<_> = numbers.map(|n| u32::from_le_bytes(n.try_into().unwrap()) as usize).collect();
+    assert_eq!(numbers[..2], [0, length], "no marks, and then the list");
+    numbers[2..].to_vec()
+}
+
 /// `look`, from what, which one, how many rows above and how many in all.
 fn look(from: u8, which: usize, above: usize, count: usize) -> Vec<u8> {
     [&[from][..], &numbers(&[which, above, count])].concat()
@@ -192,6 +205,93 @@ fn what_makes_no_sense_is_refused_and_changes_nothing() {
         assert_eq!((last.first, last.count), (2, 2), "from {from}");
     }
     assert_eq!(host.laid_out(1, &numbers(&[3, 1000, 1, u32::MAX as usize, 0, 9, 0, 0])).first, 9);
+}
+
+/// A click behind the last character of a row, and the end of a row by a key. The host hears of it as long as the row
+/// that it shows or the one below is in the reply.
+#[test]
+fn a_caret_is_at_the_end_of_a_row() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", &"x".repeat(35));
+    host.laid_out(1, &lay_out_with_row_ends(1, 10, 9));
+    let select = |ends: &[usize]| [numbers(&[2, 3, 3, 12, 20, ends.len()]), numbers(ends)].concat();
+    let ask = |host: &mut Host, operation: u8, fields: &[u8], length: usize| {
+        let (kind, reply) = host.ask(operation, 1, fields);
+        assert_eq!(kind, 17);
+        (shown(&reply).caret, row_ends(&reply, length))
+    };
+    assert_eq!(ask(&mut host, 4, &select(&[1]), 1), (1, vec![1]));
+    assert_eq!(ask(&mut host, 4, &select(&[]), 0), (2, vec![]));
+    // A host that says nothing of it gets the start of the row below.
+    assert_eq!(ask(&mut host, 4, &numbers(&[1, 20, 20]), 0), (2, vec![]));
+    let click = |is_at_end: u8| [&number(20)[..], &[0, 0, is_at_end]].concat();
+    assert_eq!(ask(&mut host, 16, &click(1), 1), (1, vec![0]));
+    assert_eq!(ask(&mut host, 16, &click(0), 0), (2, vec![]));
+    let end = [&[1, 2][..], &number(1), &[0]].concat();
+    assert_eq!(ask(&mut host, 15, &end, 1), (2, vec![0]));
+    // None of the rows shown is that row: it is said when the one below is there, as the caret is not in it.
+    for (row, listed) in [(1, true), (2, true), (3, false)] {
+        ask(&mut host, 16, &click(1), 1);
+        let (caret, list) = ask(&mut host, 47, &look(0, row, 0, 1), usize::from(listed));
+        assert_eq!((caret, list), (1, if listed { vec![0] } else { vec![] }), "row {row}");
+    }
+    // Behind a blank there is no such place, also when that row is not shown.
+    host.open(2, "b.txt", "one two three four");
+    host.laid_out(2, &lay_out_with_row_ends(1, 10, 9));
+    host.ask(4, 2, &numbers(&[1, 8, 8, 1, 0]));
+    let (kind, reply) = host.ask(47, 2, &look(0, 1, 0, 1));
+    assert_eq!((kind, shown(&reply).caret, row_ends(&reply, 0)), (17, 1, vec![]));
+    // Nor is there one at the start of a line.
+    host.open(3, "c.txt", "one\ntwo");
+    host.laid_out(3, &lay_out_with_row_ends(1, 10, 9));
+    host.ask(4, 3, &numbers(&[1, 4, 4, 1, 0]));
+    let (kind, reply) = host.ask(47, 3, &look(0, 1, 0, 1));
+    assert_eq!((kind, shown(&reply).caret, row_ends(&reply, 0)), (17, 1, vec![]));
+    // Wider rows end elsewhere, and there again when they are as they were.
+    host.laid_out(1, &lay_out_with_row_ends(2, 12, 9));
+    assert_eq!(ask(&mut host, 47, &look(0, 0, 0, 9), 0), (1, vec![]));
+    host.laid_out(1, &lay_out_with_row_ends(3, 10, 9));
+    assert_eq!(ask(&mut host, 47, &look(0, 0, 0, 9), 1), (1, vec![0]));
+    // A reply without rows has none of them, and the caret in its row all the same.
+    ask(&mut host, 16, &click(1), 1);
+    assert_eq!(ask(&mut host, 47, &look(0, 2, 0, 0), 0), (1, vec![]));
+    // Several cursors go on from where each of them is.
+    let from = |ends: &[usize]| [numbers(&[2, 10, 10, 20, 20, ends.len()]), numbers(ends)].concat();
+    host.ask(47, 1, &look(0, 0, 0, 9));
+    host.ask(4, 1, &from(&[1]));
+    assert_eq!(ask(&mut host, 15, &end, 1), (3, vec![0]), "to 20 and 35");
+    host.ask(4, 1, &from(&[0]));
+    assert_eq!(ask(&mut host, 15, &end, 1), (2, vec![0]), "to 35 and 30");
+    // A host that did not ask for it gets a reply that ends with the marks, and one place for each caret. Only bit 0 asks.
+    for options in [&[][..], &[0], &[2], &[0xFE]] {
+        host.laid_out(1, &[&lay_out(4, 10, 9), options].concat());
+        assert_eq!(ask(&mut host, 16, &click(1), 0), (2, vec![]), "{options:?}");
+    }
+    assert_eq!(host.error(4, 1, &select(&[2])), "no such selection");
+    assert_eq!(host.error(4, 1, &select(&[1])[..24]), "the request ends early");
+}
+
+#[test]
+fn the_ends_of_rows_go_with_the_layout_that_is_shown() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", &("x".repeat(35) + &"\ndéjà vu à l’été, où la forêt était verte et naïve".repeat(400_000)));
+    let at_end = [&number(20)[..], &[0, 0, 1]].concat();
+    // While another one is counted, replies are as those before it, in either direction. Rows end at 20 in all of them.
+    host.ask(46, 1, &lay_out(1, 10, 9));
+    host.next_but_colors();
+    let is = |reply: &[u8], layout: usize, asked: bool| {
+        let row = 20 / [20, 10][layout % 2] - usize::from(asked);
+        assert_eq!((shown(reply).layout, shown(reply).caret), (layout, row));
+        assert_eq!(row_ends(reply, usize::from(asked)), [0][..usize::from(asked)], "layout {layout}");
+    };
+    for (number, asks) in [(2, true), (3, false), (4, true)] {
+        let width = [20, 10][number % 2];
+        let fields = if asks { lay_out_with_row_ends(number, width, 9) } else { lay_out(number, width, 9) };
+        let (kind, first) = host.ask(46, 1, &fields);
+        assert_eq!((kind, shown(&first).layout), (17, number - 1), "the layout from before");
+        is(&host.ask(16, 1, &at_end).1, number - 1, !asks);
+        is(&host.next_but_colors().2, number, asks);
+    }
 }
 
 #[test]

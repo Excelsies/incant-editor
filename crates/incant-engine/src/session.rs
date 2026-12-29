@@ -305,7 +305,16 @@ impl Session {
                 for _ in 0..count {
                     selections.push(Selection { anchor: fields.number()?, head: fields.number()? });
                 }
-                open.doc.select(&selections);
+                let mut at_ends = Vec::new();
+                let count = if fields.is_empty() { 0 } else { fields.number()? };
+                for _ in 0..count {
+                    let number = fields.number()?;
+                    if number >= selections.len() {
+                        return Err("no such selection".to_owned());
+                    }
+                    at_ends.push(number);
+                }
+                open.doc.select_at_row_ends(&selections, &at_ends);
             }
             5 => {
                 let text = fields.text()?;
@@ -369,7 +378,8 @@ impl Session {
                     4 => Pick::Document,
                     _ => return Err("no such unit".to_owned()),
                 };
-                open.doc.pick(at, unit, add);
+                let is_at_row_end = !fields.is_empty() && fields.byte()? != 0;
+                open.doc.pick(at, unit, add, is_at_row_end);
             }
             17 => {
                 let (whole, text) = open.doc.copied();

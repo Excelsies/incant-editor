@@ -288,7 +288,8 @@ where rows end.
   cut at 20,000 bytes, so the rest of a longer line is not shown. With one, only the colors end there.
 - A text over 32 MiB is not laid out. Rows end after blanks and beside wide characters, not after hyphens or slashes, and
   not by the rules of Thai or other languages without blanks. The rows of a list's item hang by its blanks only.
-- The caret has no place at the right end of a row that goes on; it is shown at the start of the next.
+- Behind the last character of a row that breaks inside a word, the caret is shown at the start of the next row, unless
+  the host asks for carets at the ends of rows.
 - A character's cells are those of Unicode. Those whose width it calls ambiguous take one, and a font may draw others
   wider or narrower; the host draws each in its cells.
 - An edit that touches most of a large laid out text counts it again in its own turn, about as long as a layout takes.
