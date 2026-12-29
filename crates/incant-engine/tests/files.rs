@@ -1,0 +1,324 @@
+//! Files that come and go in parts, in any encoding, and what files are, asked of the real program.
+
+use std::io::{Read, Write};
+use std::process::{Child, Command, Stdio};
+
+struct Host(Child);
+
+/// The fields of a reply, read one after another.
+struct Fields<'a>(&'a [u8]);
+
+impl<'a> Fields<'a> {
+    fn byte(&mut self) -> u8 {
+        self.0.split_off_first().copied().unwrap()
+    }
+
+    fn number(&mut self) -> usize {
+        let (own, rest) = self.0.split_at(4);
+        self.0 = rest;
+        u32::from_le_bytes(own.try_into().unwrap()) as usize
+    }
+
+    fn bytes(&mut self) -> &'a [u8] {
+        let length = self.number();
+        let (own, rest) = self.0.split_at(length);
+        self.0 = rest;
+        own
+    }
+
+    fn text(&mut self) -> &'a str {
+        std::str::from_utf8(self.bytes()).unwrap()
+    }
+
+    fn texts(&mut self) -> Vec<&'a str> {
+        (0..self.number()).map(|_| self.text()).collect()
+    }
+}
+
+fn number(value: usize) -> [u8; 4] {
+    (value as u32).to_le_bytes()
+}
+
+fn bytes(value: &[u8]) -> Vec<u8> {
+    [&number(value.len())[..], value].concat()
+}
+
+fn text(value: &str) -> Vec<u8> {
+    bytes(value.as_bytes())
+}
+
+/// The first part of a file, of so many bytes in all.
+fn first(name: &str, encoding: &str, length: usize, part: &[u8]) -> Vec<u8> {
+    [text(name), text(encoding), number(length).to_vec(), bytes(part)].concat()
+}
+
+const DONE: u8 = 5;
+const NO_SAVE: usize = u32::MAX as usize;
+
+impl Host {
+    fn start() -> Self {
+        let own = env!("CARGO_BIN_EXE_incant-engine").to_owned();
+        let mut command = Command::new(std::env::var("INCANT_ENGINE").unwrap_or(own));
+        let faults = command.env("INCANT_FAULT", "1").stdin(Stdio::piped()).stdout(Stdio::piped());
+        Self(faults.stderr(Stdio::null()).spawn().unwrap())
+    }
+
+    fn send(&mut self, request: usize, operation: u8, document: usize, fields: &[u8]) {
+        let body = [&number(request)[..], &[operation], &number(document), fields].concat();
+        self.0.stdin.as_mut().unwrap().write_all(&bytes(&body)).unwrap();
+    }
+
+    fn receive(&mut self) -> (usize, u8, Vec<u8>) {
+        let mut length = [0; 4];
+        let output = self.0.stdout.as_mut().unwrap();
+        output.read_exact(&mut length).unwrap();
+        let mut body = vec![0; u32::from_le_bytes(length) as usize];
+        output.read_exact(&mut body).unwrap();
+        (Fields(&body).number(), body[4], body[5..].to_vec())
+    }
+
+    /// The kind of the reply and what follows it.
+    fn ask(&mut self, operation: u8, document: usize, fields: &[u8]) -> (u8, Vec<u8>) {
+        self.send(7, operation, document, fields);
+        loop {
+            let (request, kind, reply) = self.receive();
+            if request == 7 {
+                return (kind, reply);
+            }
+        }
+    }
+
+    /// The message, its reason, and what follows that.
+    fn error(&mut self, operation: u8, document: usize, fields: &[u8]) -> (String, u8, Vec<u8>) {
+        let (kind, reply) = self.ask(operation, document, fields);
+        assert_eq!(kind, 0, "operation {operation} is refused");
+        let mut fields = Fields(&reply);
+        (fields.text().to_owned(), fields.byte(), fields.0.to_vec())
+    }
+
+    /// Opens a file in parts of so many bytes, and gives its language, line break, encoding and byte order mark.
+    fn open(
+        &mut self,
+        document: usize,
+        name: &str,
+        encoding: &str,
+        file: &[u8],
+        size: usize,
+    ) -> (String, u8, String, u8) {
+        let mut parts = file.chunks(size);
+        let mut reply = self.ask(49, document, &first(name, encoding, file.len(), parts.next().unwrap_or_default()));
+        for part in parts {
+            assert_eq!(reply, (DONE, vec![]), "a part");
+            reply = self.ask(50, document, &bytes(part));
+        }
+        assert_eq!(reply.0, 18, "{}", reply.1.escape_ascii());
+        let mut fields = Fields(&reply.1);
+        let opened = (fields.text().to_owned(), fields.byte(), fields.text().to_owned(), fields.byte());
+        assert!(fields.0.is_empty());
+        opened
+    }
+
+    /// The save number and the bytes of the file, and in how many parts they came.
+    fn save(&mut self, document: usize, how: u8) -> (usize, Vec<u8>, usize) {
+        self.send(9, 51, document, &[how]);
+        // One that waits is answered behind the last part.
+        self.send(10, 30, 0, &[]);
+        let (mut file, mut count) = (Vec::new(), 0);
+        loop {
+            let (request, kind, reply) = self.receive();
+            if request == 0 {
+                continue;
+            }
+            assert_eq!((request, kind), (9, 19));
+            let mut fields = Fields(&reply);
+            let (save, more) = (fields.number(), fields.byte());
+            let part = fields.bytes();
+            assert!(part.len() < 1_200_000 && (more == 0 || part.len() >= 1 << 20), "a part of {}", part.len());
+            file.extend(part);
+            count += 1;
+            if more == 0 {
+                while self.receive().0 != 10 {}
+                return (save, file, count);
+            }
+        }
+    }
+
+    /// The encoding, whether there is a byte order mark, and whether the document is modified.
+    fn encoding(&mut self, document: usize, name: &str, has_mark: bool) -> (String, u8, u8) {
+        let (kind, reply) = self.ask(52, document, &[text(name), vec![u8::from(has_mark)]].concat());
+        assert_eq!(kind, 20, "{}", reply.escape_ascii());
+        let mut fields = Fields(&reply);
+        (fields.text().to_owned(), fields.byte(), fields.byte())
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+    }
+}
+
+fn utf_16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+#[test]
+fn a_file_comes_and_goes_in_parts() {
+    let mut host = Host::start();
+    let file = "#!/bin/sh\necho 'naïve €'\n".repeat(200_000).into_bytes();
+    assert_eq!(host.open(1, "a", "", &file, 1 << 20), ("Shell".into(), 0, "UTF-8".into(), 0));
+    let (save, saved, count) = host.save(1, 0);
+    assert!(saved == file && save == 0 && count == 6, "{save}, {count} parts");
+    // It is a document like any other.
+    assert_eq!(host.ask(5, 1, &text("x")).0, 2);
+    let (save, saved, _) = host.save(1, 0);
+    assert!(save == 1 && saved == [b"x", &file[..]].concat());
+    assert_eq!(host.encoding(1, "", false).2, 1, "modified");
+    host.ask(14, 1, &number(save));
+    assert_eq!(host.encoding(1, "", false).2, 0, "saved");
+    // The same as at once, and a rescue counts as no save.
+    let (kind, reply) = host.ask(13, 1, &[]);
+    assert!(kind == 4 && Fields(&reply[4..]).bytes() == saved);
+    let (save, rescued, _) = host.save(1, 1);
+    assert!(save == NO_SAVE && rescued == saved);
+    // Without text there is one part all the same.
+    assert_eq!(host.open(2, "b.rs", "", b"", 9), ("Rust".into(), 0, "UTF-8".into(), 0));
+    assert_eq!(host.save(2, 0), (0, vec![], 1));
+}
+
+#[test]
+fn a_document_the_engine_failed_on_is_rescued_in_parts() {
+    let mut host = Host::start();
+    let content = "word\r\n".repeat(300_000);
+    let file = [b"\xFF\xFE".to_vec(), utf_16(&content)].concat();
+    assert_eq!(host.open(1, "a.txt", "", &file, 1 << 20), ("Plain Text".into(), 1, "UTF-16LE".into(), 1));
+    let broken = "the engine failed on this document; it can only be rescued or closed";
+    assert_eq!(host.error(255, 1, &[]).0, broken);
+    assert_eq!(
+        (host.error(51, 1, &[0]).0, host.error(52, 1, &[text(""), vec![0]].concat()).0),
+        (broken.into(), broken.into())
+    );
+    // In UTF-8, whatever the file is in.
+    let (save, rescued, count) = host.save(1, 1);
+    assert!(save == NO_SAVE && rescued == content.as_bytes() && count == 2);
+    assert_eq!(host.ask(2, 1, &[]).0, DONE);
+}
+
+#[test]
+fn parts_that_make_no_file_open_none() {
+    let mut host = Host::start();
+    let refused = |(message, reason, rest): (String, u8, Vec<u8>)| {
+        assert_eq!((reason, rest), (0, vec![]), "{message}");
+        message
+    };
+    let none = "no parts are due for this document";
+    assert_eq!(refused(host.error(50, 1, &bytes(b"a"))), none);
+    assert_eq!(refused(host.error(49, 1, &first("a", "latin", 1, b"a"))), "no such encoding");
+    assert_eq!(refused(host.error(49, 1, &first("a", "", (1 << 30) + 1, b"a"))), "the file is too large");
+    assert_eq!(refused(host.error(49, 1, &first("a", "", 1, b"ab"))), "the parts are longer than the file");
+    assert_eq!(host.ask(49, 1, &first("a", "UTF-8", 3, b"a")), (DONE, vec![]));
+    // It is taken, and no document yet.
+    assert_eq!(refused(host.error(49, 1, &first("a", "", 1, b"a"))), "this document number is in use");
+    assert_eq!(refused(host.error(1, 1, &[text("a"), text("a")].concat())), "this document number is in use");
+    assert_eq!(refused(host.error(5, 1, &text("a"))), "no such document");
+    assert_eq!(refused(host.error(50, 1, &bytes(b"\xFFb"))), "not UTF-8 text (byte 1)");
+    // A part that is refused is the end of it, and so is `close`.
+    assert_eq!(refused(host.error(50, 1, &bytes(b"a"))), none);
+    host.ask(49, 1, &first("a", "", 3, b"a"));
+    assert_eq!(host.ask(2, 1, &[]), (DONE, vec![]));
+    assert_eq!(refused(host.error(50, 1, &bytes(b"ab"))), none);
+    host.ask(49, 1, &first("a", "", 1 << 30, b"a"));
+    assert_eq!(refused(host.error(50, 1, &[9, 0])), "the request ends early");
+    assert_eq!(refused(host.error(50, 1, &bytes(b"ab"))), none);
+    assert_eq!(refused(host.error(49, 1, &first("a", "Shift_JIS", 2, b"\x81\xFF"))), "not Shift_JIS text (byte 0)");
+    let other = "Shift_JIS has other bytes for this text";
+    assert_eq!(refused(host.error(49, 1, &first("a", "Shift_JIS", 2, b"\x87\x9C"))), other);
+    assert_eq!(refused(host.error(49, 1, &first("a", "", 3, b"a\0b"))), "not a text file (zero byte at 1)");
+    assert_eq!(refused(host.error(49, 1, &first("a", "", 3, b"\x01\xFFb"))), "not a text file");
+    // Frames cut anywhere are refused, and leave the number free.
+    let whole = first("a", "", 1, b"a");
+    for length in 0..whole.len() {
+        assert_eq!(refused(host.error(49, 1, &whole[..length])), "the request ends early");
+    }
+    host.open(1, "a", "", b"a", 1);
+    assert_eq!(refused(host.error(50, 1, &bytes(b"b"))), none);
+    assert_eq!(refused(host.error(51, 1, &[2])), "no such way to save");
+    assert_eq!(refused(host.error(51, 2, &[0])), "no such document");
+}
+
+#[test]
+fn a_file_is_written_in_its_encoding() {
+    let mut host = Host::start();
+    let file = b"Der M\xFCller k\xE4me gern fr\xFCher, aber die Stra\xDFe ist gesperrt.\r\n";
+    assert_eq!(host.open(1, "a.md", "", file, 10), ("Markdown".into(), 1, "windows-1252".into(), 0));
+    assert_eq!(host.save(1, 0).1, file);
+    let (_, content) = host.ask(13, 1, &[]);
+    assert_eq!(Fields(&content[4..]).bytes(), file, "at once");
+    let (_, content) = host.ask(21, 1, &[]);
+    assert!(Fields(&content[4..]).text().starts_with("Der Müller"), "a copy in UTF-8");
+    // A character that it lacks is told with its place, and nothing is saved.
+    host.ask(4, 1, &[number(1), number(5), number(5)].concat());
+    host.ask(5, 1, &text("日"));
+    let lacks = ("windows-1252 has no character U+65E5 (line 1, byte 5)".to_owned(), 5, number(5).to_vec());
+    assert_eq!(host.error(51, 1, &[0]), lacks);
+    assert_eq!(host.error(13, 1, &[]), lacks);
+    assert_eq!(host.encoding(1, "", false), ("windows-1252".into(), 0, 1));
+    // Another encoding may have it. Names count in any case, and undo takes the change back.
+    assert_eq!(host.encoding(1, "utf-16be", true), ("UTF-16BE".into(), 1, 1));
+    let saved = host.save(1, 0).1;
+    assert!(saved.starts_with(b"\xFE\xFF\0D\0e") && saved.len() == 2 + 2 * (file.len() + 1));
+    host.ask(8, 1, &[]);
+    host.ask(8, 1, &[]);
+    assert_eq!(host.encoding(1, "", false), ("windows-1252".into(), 0, 0));
+    assert_eq!(
+        host.error(52, 1, &[text("ISO-8859-5"), vec![0]].concat()).0,
+        "ISO-8859-5 has no character U+00FC (line 1, byte 5)"
+    );
+    assert_eq!(host.error(52, 1, &[text("Latin"), vec![0]].concat()).0, "no such encoding");
+    assert_eq!(host.encoding(1, "", false), ("windows-1252".into(), 0, 0));
+    // What another program wrote is read in the same encoding.
+    host.ask(36, 1, &bytes(b"Fr\xFCher\r\n"));
+    let (_, content) = host.ask(21, 1, &[]);
+    assert_eq!(Fields(&content[4..]).text(), "Früher\r\n");
+    assert_eq!(host.encoding(1, "", false).2, 0);
+}
+
+#[test]
+fn a_host_asks_what_a_file_is() {
+    let mut host = Host::start();
+    let mut ask = |start: &[u8]| {
+        let (kind, reply) = host.ask(48, 0, &[bytes(start), vec![1]].concat());
+        assert_eq!(kind, 21);
+        let mut fields = Fields(&reply);
+        let what = (fields.byte(), fields.text().to_owned(), fields.number(), fields.number());
+        let encodings = fields.texts().join(" ");
+        assert!(fields.0.is_empty());
+        (what.0, what.1, what.2, what.3, encodings)
+    };
+    assert_eq!(ask(b"GIF89a\x40\x01\xC8\0\0"), (1, "image/gif".into(), 320, 200, String::new()));
+    assert_eq!(ask(b"%PDF-1.7"), (2, "application/pdf".into(), 0, 0, String::new()));
+    assert_eq!(ask(b"\x01\x02\0\xFF"), (8, "application/octet-stream".into(), 0, 0, String::new()));
+    assert_eq!(ask(b"plain"), (0, "text/plain".into(), 0, 0, "UTF-8".into()));
+    let numbers: Vec<_> =
+        [&b"ID3\0"[..], b"\0\0\0\0ftypisom", b"\x1F\x8B", b"wOFF\0", b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1"]
+            .iter()
+            .map(|start| ask(start).0)
+            .collect();
+    assert_eq!(numbers, [3, 4, 5, 6, 7]);
+    // As much as tells it, and no more, so that a host need not wait.
+    let far = |length: usize| [&vec![b'a'; length][..], b"\xFC"].concat();
+    assert_ne!(ask(&far((1 << 20) - 1)).4, "UTF-8");
+    assert_eq!(ask(&far(1 << 20)).4, "UTF-8");
+    // Which may end inside of a character.
+    assert_eq!(ask(&["a", &"é".repeat(1 << 19)].concat().into_bytes()).4, "UTF-8");
+    let likely = ask(b"Der M\xFCller k\xE4me gern").4;
+    assert!(likely.starts_with("windows-1252 "), "{likely}");
+    // Every name in the list is one that a file opens in.
+    let (kind, reply) = host.ask(53, 0, &[]);
+    let all = Fields(&reply).texts();
+    assert!(kind == 22 && all.len() == 45 && all[0] == "UTF-8" && all.contains(&"IBM437"), "{all:?}");
+    for (i, name) in all.iter().enumerate() {
+        assert_eq!(host.open(i, "a", name, b"", 1).2, **name);
+    }
+}

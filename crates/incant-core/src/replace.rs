@@ -17,6 +17,8 @@ const NEAR: usize = 64;
 const MAX_EDITS: usize = 2_000;
 /// Bytes one replacement may put in.
 const MAX_ADDED: usize = 64 * 1024 * 1024;
+/// Bytes that edits which matches share may hold, those between the matches included.
+const MAX_SHARED: usize = if cfg!(test) { 4 * 1024 * 1024 } else { 512 * 1024 * 1024 };
 const EVERYTHING: Range<usize> = 0..usize::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +27,8 @@ pub enum ReplaceError {
     TooLong,
     /// The new text would be more than one step may put in.
     TooLarge,
+    /// Many matches with so much text between them that one step does not hold it.
+    TooFar,
     NothingSelected,
     /// There is no text to look for at the places given.
     NoText,
@@ -223,6 +227,8 @@ struct Exchange<'a> {
     // Used in place of those when there are many. Those near each other become one edit.
     edits: Edits,
     near: usize,
+    // The bytes in them.
+    shared: usize,
     places: Places,
 }
 
@@ -232,7 +238,7 @@ impl<'a> Exchange<'a> {
         let old = selections.iter().flat_map(|s| [(s.range().start, !s.is_empty()), (s.range().end, false)]);
         let places = Places { old: old.collect(), new: Vec::new(), grown: 0, gone: 0 };
         let packed = Packed::default();
-        Self { text: Reader::new(doc.text()), selections, packed, edits: Vec::new(), near: NEAR, places }
+        Self { text: Reader::new(doc.text()), selections, packed, edits: Vec::new(), near: NEAR, shared: 0, places }
     }
 
     /// Puts what `write` adds to a text in place of `range`, which must be behind the ones before it. `part` is text
@@ -254,6 +260,7 @@ impl<'a> Exchange<'a> {
         self.share_edits();
         match self.edits.last_mut() {
             Some((last, new)) if range.start - last.end <= self.near => {
+                self.shared += range.start - last.end;
                 match last.end.checked_sub(part.1) {
                     Some(from) => new.push_str(&part.0[from..range.start - part.1]),
                     None => self.text.copy(last.end, range.start, new),
@@ -262,8 +269,9 @@ impl<'a> Exchange<'a> {
             }
             _ => {
                 while self.edits.len() >= MAX_EDITS {
-                    self.near *= 4;
-                    self.edits = joined(&self.text, std::mem::take(&mut self.edits), self.near);
+                    if !self.share_more() {
+                        return false;
+                    }
                 }
                 self.edits.push((range.clone(), String::new()));
             }
@@ -272,26 +280,43 @@ impl<'a> Exchange<'a> {
         let before = new.len();
         write(new);
         let added = new.len() - before;
+        self.shared += added;
         self.places.pass(range, added);
-        self.places.grown <= MAX_ADDED
+        self.places.grown <= MAX_ADDED && self.shared <= MAX_SHARED
+    }
+
+    /// Lets edits share one that are further apart; says no when that would be more than one step may put in.
+    fn share_more(&mut self) -> bool {
+        self.near *= 4;
+        let between =
+            |two: &[(Range<usize>, String)]| Some(two[1].0.start - two[0].0.end).filter(|&bytes| bytes <= self.near);
+        self.shared += self.edits.windows(2).filter_map(between).sum::<usize>();
+        if self.shared > MAX_SHARED {
+            return false;
+        }
+        self.edits = joined(&self.text, std::mem::take(&mut self.edits), self.near);
+        self.shared = self.edits.iter().map(|(_, new)| new.len()).sum();
+        true
     }
 
     /// Goes on with edits in place of the changes so far.
     fn share_edits(&mut self) {
         let packed = std::mem::take(&mut self.packed);
         for (range, new) in packed.changes() {
+            if self.shared > MAX_SHARED {
+                break;
+            }
+            self.shared += new.len();
             match self.edits.last_mut() {
                 Some((last, all)) if range.start - last.end <= self.near => {
+                    self.shared += range.start - last.end;
                     self.text.copy(last.end, range.start, all);
                     all.push_str(new);
                     last.end = range.end;
                 }
                 _ => self.edits.push((range, new.to_owned())),
             }
-            while self.edits.len() > MAX_EDITS {
-                self.near *= 4;
-                self.edits = joined(&self.text, std::mem::take(&mut self.edits), self.near);
-            }
+            while self.edits.len() > MAX_EDITS && self.share_more() {}
         }
     }
 
@@ -299,6 +324,9 @@ impl<'a> Exchange<'a> {
     fn finish(mut self, room: usize) -> Result<Made, ReplaceError> {
         if self.places.grown > MAX_ADDED || self.places.grown > self.places.gone.saturating_add(room) {
             return Err(ReplaceError::TooLarge);
+        }
+        if self.shared > MAX_SHARED {
+            return Err(ReplaceError::TooFar);
         }
         self.places.pass(usize::MAX..usize::MAX, 0);
         // Undo keeps these.
@@ -419,5 +447,33 @@ impl Document {
         let lines = self.apply(edits, Kind::Other, now_ms);
         self.land_on_characters(after, primary, !lines.is_empty());
         lines
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn many_matches_far_from_each_other_are_too_much_for_one_step() {
+        let search = Search { pattern: "x", match_case: true, whole_words: false, regex: false };
+        // One place more than are kept one by one, in as many bytes as edits may hold and in more: those between the
+        // matches, or those of the new text.
+        let cases = [("x234567\n", "y", true), ("x23456789 123456\n", "y", false), ("x", "new text ", false)];
+        // What no edit goes over does not count.
+        for (line, new, fits, far) in
+            cases.map(|(line, new, fits)| (line, new, fits, if fits { MAX_SHARED + 1 } else { 0 }))
+        {
+            let text = "x".to_owned() + &"-".repeat(far) + &line.repeat(MAX_PLACES + 1);
+            let mut doc = Document::open(text.as_bytes()).unwrap();
+            let done = doc.replace_matches(search, new, false, usize::MAX, 0);
+            if fits {
+                assert!(done.is_ok());
+                assert_eq!(doc.text().to_string(), text.replace('x', new));
+            } else {
+                assert_eq!(done, Err(ReplaceError::TooFar));
+                assert_eq!((doc.text().to_string(), doc.is_modified()), (text, false));
+            }
+        }
     }
 }

@@ -115,6 +115,20 @@ impl Text {
         Self { chunks, sizes, len: text.len(), breaks, near: Cell::default() }
     }
 
+    /// Puts text behind the last line. Chunks are as large as in one that is made at once when it comes in large pieces.
+    pub(crate) fn append(&mut self, text: &str) {
+        if self.is_empty() {
+            (self.chunks, self.sizes) = (Vec::new(), Vec::new());
+        }
+        let known = self.sizes.len();
+        split(text, &mut self.chunks, &mut self.sizes);
+        self.len += text.len();
+        self.breaks += self.sizes[known..].iter().map(|size| size.breaks).sum::<usize>();
+        if self.chunks.is_empty() {
+            *self = Self::new("");
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.len
     }
@@ -136,6 +150,11 @@ impl Text {
     /// The pieces that, joined, are the text.
     pub fn chunks(&self) -> impl Iterator<Item = &str> {
         self.chunks.iter().map(String::as_str)
+    }
+
+    /// One of the pieces by its number.
+    pub(crate) fn chunk(&self, number: usize) -> Option<&str> {
+        self.chunks.get(number).map(String::as_str)
     }
 
     /// The first chunk whose end is not `before` what is looked for; the last one when all are.

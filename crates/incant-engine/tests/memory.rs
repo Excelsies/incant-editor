@@ -311,6 +311,135 @@ fn a_large_document_takes_edits_that_fit() {
     }
 }
 
+/// A file over 256 MiB comes and goes in parts, and is edited like others but for what takes all of it at once.
+#[test]
+fn a_file_may_be_larger_than_a_request() {
+    let mib = 1024 * 1024;
+    let part = [&vec![b'.'; mib - 1][..], b"\n"].concat();
+    let count = 300;
+    let mut engine = Engine::start();
+    let start = [string(b"a.txt"), string(b""), ((count * mib) as u32).to_le_bytes().to_vec(), string(&part)].concat();
+    assert_eq!(engine.ask(49, 1, &start)[4], 5);
+    for i in 1..count {
+        assert_eq!(engine.ask(50, 1, &string(&part))[4], if i + 1 < count { 5 } else { 18 });
+    }
+    let (open, peak) = (engine.memory("VmRSS"), engine.memory("VmHWM"));
+    assert!(peak < count * 1024 + 12 * 1024, "{open} KiB, {peak} at most for a file of {count} MiB");
+    let select = |anchor: usize, head: usize| {
+        [1, anchor, head].into_iter().flat_map(|n| (n as u32).to_le_bytes()).collect::<Vec<_>>()
+    };
+    let refused = |engine: &mut Engine, operation: u8, fields: &[u8], message: &str| {
+        let reply = engine.answer(operation, 1, fields);
+        assert_eq!((reply[4], String::from_utf8_lossy(&reply[9..reply.len() - 1])), (0, message.into()), "{operation}");
+    };
+    engine.open(2, "b.txt", b"b");
+    engine.ask(3, 1, &[0; 8]);
+    engine.ask(5, 1, &string(b"x"));
+    let document = "the document is too large for this";
+    refused(&mut engine, 23, &string(b"x"), document);
+    refused(&mut engine, 26, &[], document);
+    refused(&mut engine, 36, &string(b"x"), document);
+    refused(&mut engine, 22, &[], document);
+    refused(&mut engine, 44, &[1], document);
+    refused(&mut engine, 34, &[2, 0, 0, 0, 0], document);
+    assert_eq!(engine.answer(34, 2, &[1, 0, 0, 0, 0])[4], 0, "as the older one");
+    refused(&mut engine, 13, &[], "the file has to be saved in parts");
+    refused(&mut engine, 21, &[], "the file has to be saved in parts");
+    engine.ask(4, 1, &select(0, 257 * mib));
+    let selection = "too much is selected for this";
+    refused(&mut engine, 17, &[], selection);
+    refused(&mut engine, 19, &[1], selection);
+    engine.ask(4, 1, &select(0, mib));
+    assert_eq!(engine.ask(17, 1, &[]).len(), 5 + 1 + 4 + mib);
+    engine.ask(4, 1, &select(mib, mib));
+    assert_eq!(engine.ask(17, 1, &[]).len(), 5 + 1 + 4 + mib + 1, "a line, with the letter typed");
+    engine.ask(19, 1, &[1]);
+    // Of many cursors on one line it counts once.
+    let cursors = (0..300u32).flat_map(|at| [at; 2]);
+    let cursors: Vec<u8> = std::iter::once(300).chain(cursors).flat_map(u32::to_le_bytes).collect();
+    engine.ask(4, 1, &cursors);
+    engine.ask(17, 1, &[]);
+    let places = [string(b"."), string(b","), [1u32, 9].iter().flat_map(|n| n.to_le_bytes()).collect()].concat();
+    engine.ask(41, 1, &places);
+    let most = engine.memory("VmHWM");
+    assert!(most < peak + 8 * 1024, "{most} KiB at most, {peak} for opening");
+}
+
+#[test]
+fn a_line_that_is_too_large_is_not_copied() {
+    let part = vec![b'.'; 1024 * 1024];
+    let mut engine = Engine::start();
+    let count = 257;
+    let length = (count * part.len()) as u32;
+    let start = [string(b"a.txt"), string(b""), length.to_le_bytes().to_vec(), string(&part)].concat();
+    engine.ask(49, 1, &start);
+    (1..count).for_each(|_| drop(engine.ask(50, 1, &string(&part))));
+    for operation in [17, 19] {
+        let reply = engine.answer(operation, 1, &[5]);
+        assert_eq!(String::from_utf8_lossy(&reply[9..reply.len() - 1]), "too much is selected for this", "{operation}");
+    }
+}
+
+/// What the engine makes for itself behind a large text must not keep the memory of that text.
+#[test]
+fn a_closed_document_gives_its_memory_back() {
+    let part = b"some words in a line\n".repeat(50_000);
+    for (name, in_parts) in [("a.txt", true), ("a.rs", true), ("a.txt", false)] {
+        let mut engine = Engine::start();
+        let length = (40 * part.len()) as u32;
+        if in_parts {
+            let start = [string(name.as_bytes()), string(b""), length.to_le_bytes().to_vec(), string(&part)].concat();
+            engine.ask(49, 1, &start);
+            (1..40).for_each(|_| drop(engine.ask(50, 1, &string(&part))));
+            engine.ask(3, 1, &[0; 8]);
+        } else {
+            engine.open(1, name, &part.repeat(40));
+        }
+        (2..10).for_each(|document| engine.open(document, "b.rs", &b"fn main() {}\n".repeat(5000)));
+        engine.ask(2, 1, &[]);
+        engine.ask(30, 0, &[]);
+        let left = engine.memory("RssAnon");
+        assert!(left < 16 * 1024, "{left} KiB are left of {name}, which had {} KiB", length / 1024);
+    }
+}
+
+#[test]
+fn a_file_much_larger_than_its_text_is_saved_in_parts_only() {
+    let mut engine = Engine::start();
+    // Four bytes for each character: the last piece of the text goes over what fits, and then one before it.
+    engine.open(1, "a.txt", &vec![b'.'; 64 * 1024 * 1024 + 1000]);
+    engine.ask(52, 1, &[string(b"UTF-32LE"), vec![0]].concat());
+    for _ in 0..2 {
+        let reply = engine.answer(13, 1, &[]);
+        assert_eq!(String::from_utf8_lossy(&reply[9..reply.len() - 1]), "the file has to be saved in parts");
+        engine.ask(5, 1, &string(&[b'.'; 100_000]));
+    }
+}
+
+#[test]
+fn a_file_much_smaller_than_its_text_is_not_taken_over() {
+    let mut engine = Engine::start();
+    engine.open(1, "a.txt", b"x");
+    engine.ask(52, 1, &[string(b"windows-1252"), vec![0]].concat());
+    let reply = engine.answer(36, 1, &string(&vec![0x80; 86 * 1024 * 1024]));
+    assert_eq!(String::from_utf8_lossy(&reply[9..reply.len() - 1]), "the file is too large");
+    assert_eq!(engine.ask(21, 1, &[])[9..], string(b"x"));
+    // What is opened in parts may be larger.
+    engine.ask(49, 2, &[string(b"a.txt"), string(b"windows-1252"), 1u32.to_le_bytes().to_vec(), string(b"x")].concat());
+    engine.ask(36, 2, &string(&vec![0x80; 86 * 1024 * 1024]));
+}
+
+/// A text without colors has nothing to remember for each of its lines.
+#[test]
+fn lines_of_plain_text_take_nothing() {
+    let lines = 4_000_000;
+    let mut engine = Engine::start();
+    engine.open(1, "a.txt", "\n".repeat(lines).as_bytes());
+    engine.ask(3, 1, &[0; 8]);
+    let open = engine.memory("RssAnon");
+    assert!(open < 2 * lines / 1024 + 2048, "{open} KiB for {lines} lines");
+}
+
 /// A layout is a byte for each line, or one that is counted next to the one that is shown two.
 #[test]
 fn a_layout_takes_a_byte_for_each_line() {

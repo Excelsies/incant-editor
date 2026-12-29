@@ -1,0 +1,118 @@
+What older texts are likely to be in, and their bytes as Python's codecs write them; tools/encoding_samples.py writes
+this file. A case is the encoding, the text with its line breaks as \r and \n, and the bytes in hexadecimal.
+
+=== windows-1252
+Der Müller käme gern früher, aber die Straße ist gesperrt – „schön“ ist das nicht.
+44 65 72 20 4d fc 6c 6c 65 72 20 6b e4 6d 65 20 67 65 72 6e 20 66 72 fc 68 65 72 2c 20 61 62 65 72 20 64 69 65 20 53 74 72 61 df 65 20 69 73 74 20 67 65 73 70 65 72 72 74 20 96 20 84 73 63 68 f6 6e 93 20 69 73 74 20 64 61 73 20 6e 69 63 68 74 2e
+
+=== windows-1252
+L’élève a déjà reçu la réponse à sa question, et ça ira très bien où il est.
+4c 92 e9 6c e8 76 65 20 61 20 64 e9 6a e0 20 72 65 e7 75 20 6c 61 20 72 e9 70 6f 6e 73 65 20 e0 20 73 61 20 71 75 65 73 74 69 6f 6e 2c 20 65 74 20 e7 61 20 69 72 61 20 74 72 e8 73 20 62 69 65 6e 20 6f f9 20 69 6c 20 65 73 74 2e
+
+=== windows-1252
+El niño comió piñas en la montaña. ¿Dónde está el camión? ¡Mañana será otro día!
+45 6c 20 6e 69 f1 6f 20 63 6f 6d 69 f3 20 70 69 f1 61 73 20 65 6e 20 6c 61 20 6d 6f 6e 74 61 f1 61 2e 20 bf 44 f3 6e 64 65 20 65 73 74 e1 20 65 6c 20 63 61 6d 69 f3 6e 3f 20 a1 4d 61 f1 61 6e 61 20 73 65 72 e1 20 6f 74 72 6f 20 64 ed 61 21
+
+=== windows-1252
+# größe in µm\nbreite = 12  # über alles\n
+23 20 67 72 f6 df 65 20 69 6e 20 b5 6d 0a 62 72 65 69 74 65 20 3d 20 31 32 20 20 23 20 fc 62 65 72 20 61 6c 6c 65 73 0a
+
+=== windows-1252
+Smørrebrød på en ø, og så går vi hjem. Räksmörgås är gott.
+53 6d f8 72 72 65 62 72 f8 64 20 70 e5 20 65 6e 20 f8 2c 20 6f 67 20 73 e5 20 67 e5 72 20 76 69 20 68 6a 65 6d 2e 20 52 e4 6b 73 6d f6 72 67 e5 73 20 e4 72 20 67 6f 74 74 2e
+
+=== windows-1252
+© 2004 Example. All rights reserved. Price: 5 €
+a9 20 32 30 30 34 20 45 78 61 6d 70 6c 65 2e 20 41 6c 6c 20 72 69 67 68 74 73 20 72 65 73 65 72 76 65 64 2e 20 50 72 69 63 65 3a 20 35 20 80
+
+=== windows-1250
+Zażółć gęślą jaźń. Wszystkie ceny są podane w złotych, żeby było łatwiej.
+5a 61 bf f3 b3 e6 20 67 ea 9c 6c b9 20 6a 61 9f f1 2e 20 57 73 7a 79 73 74 6b 69 65 20 63 65 6e 79 20 73 b9 20 70 6f 64 61 6e 65 20 77 20 7a b3 6f 74 79 63 68 2c 20 bf 65 62 79 20 62 79 b3 6f 20 b3 61 74 77 69 65 6a 2e
+
+=== windows-1250
+Příliš žluťoučký kůň úpěl ďábelské ódy, když přišel večer.
+50 f8 ed 6c 69 9a 20 9e 6c 75 9d 6f 75 e8 6b fd 20 6b f9 f2 20 fa 70 ec 6c 20 ef e1 62 65 6c 73 6b e9 20 f3 64 79 2c 20 6b 64 79 9e 20 70 f8 69 9a 65 6c 20 76 65 e8 65 72 2e
+
+=== ISO-8859-2
+Książka leży na półce, a ściana jest biała. Proszę wziąć następną.
+4b 73 69 b1 bf 6b 61 20 6c 65 bf 79 20 6e 61 20 70 f3 b3 63 65 2c 20 61 20 b6 63 69 61 6e 61 20 6a 65 73 74 20 62 69 61 b3 61 2e 20 50 72 6f 73 7a ea 20 77 7a 69 b1 e6 20 6e 61 73 74 ea 70 6e b1 2e
+
+=== windows-1251
+Съешь ещё этих мягких французских булок, да выпей чаю. Привет, мир!
+d1 fa e5 f8 fc 20 e5 f9 b8 20 fd f2 e8 f5 20 ec ff e3 ea e8 f5 20 f4 f0 e0 ed f6 f3 e7 f1 ea e8 f5 20 e1 f3 eb ee ea 2c 20 e4 e0 20 e2 fb ef e5 e9 20 f7 e0 fe 2e 20 cf f0 e8 e2 e5 f2 2c 20 ec e8 f0 21
+
+=== windows-1251
+// Проверка длины строки\nint length = 0; // счётчик\n
+2f 2f 20 cf f0 ee e2 e5 f0 ea e0 20 e4 eb e8 ed fb 20 f1 f2 f0 ee ea e8 0a 69 6e 74 20 6c 65 6e 67 74 68 20 3d 20 30 3b 20 2f 2f 20 f1 f7 b8 f2 f7 e8 ea 0a
+
+=== KOI8-R
+Съешь ещё этих мягких французских булок, да выпей чаю. Привет, мир!
+f3 df c5 db d8 20 c5 dd a3 20 dc d4 c9 c8 20 cd d1 c7 cb c9 c8 20 c6 d2 c1 ce c3 d5 da d3 cb c9 c8 20 c2 d5 cc cf cb 2c 20 c4 c1 20 d7 d9 d0 c5 ca 20 de c1 c0 2e 20 f0 d2 c9 d7 c5 d4 2c 20 cd c9 d2 21
+
+=== IBM866
+Файл не найден. Повторите попытку или нажмите любую клавишу.
+94 a0 a9 ab 20 ad a5 20 ad a0 a9 a4 a5 ad 2e 20 8f ae a2 e2 ae e0 a8 e2 a5 20 af ae af eb e2 aa e3 20 a8 ab a8 20 ad a0 a6 ac a8 e2 a5 20 ab ee a1 e3 ee 20 aa ab a0 a2 a8 e8 e3 2e
+
+=== windows-1253
+Καλημέρα κόσμε, αυτό είναι ένα παλιό αρχείο κειμένου με ελληνικά.
+ca e1 eb e7 ec dd f1 e1 20 ea fc f3 ec e5 2c 20 e1 f5 f4 fc 20 e5 df ed e1 e9 20 dd ed e1 20 f0 e1 eb e9 fc 20 e1 f1 f7 e5 df ef 20 ea e5 e9 ec dd ed ef f5 20 ec e5 20 e5 eb eb e7 ed e9 ea dc 2e
+
+=== windows-1254
+Bu dosya eski bir Türkçe metindir; ışık, ağaç, şeker ve çiğdem.
+42 75 20 64 6f 73 79 61 20 65 73 6b 69 20 62 69 72 20 54 fc 72 6b e7 65 20 6d 65 74 69 6e 64 69 72 3b 20 fd fe fd 6b 2c 20 61 f0 61 e7 2c 20 fe 65 6b 65 72 20 76 65 20 e7 69 f0 64 65 6d 2e
+
+=== windows-1255
+שלום עולם, זהו קובץ ישן עם טקסט בעברית.
+f9 ec e5 ed 20 f2 e5 ec ed 2c 20 e6 e4 e5 20 f7 e5 e1 f5 20 e9 f9 ef 20 f2 ed 20 e8 f7 f1 e8 20 e1 f2 e1 f8 e9 fa 2e
+
+=== windows-1256
+مرحبا بالعالم، هذا ملف قديم فيه نص باللغة العربية.
+e3 d1 cd c8 c7 20 c8 c7 e1 da c7 e1 e3 a1 20 e5 d0 c7 20 e3 e1 dd 20 de cf ed e3 20 dd ed e5 20 e4 d5 20 c8 c7 e1 e1 db c9 20 c7 e1 da d1 c8 ed c9 2e
+
+=== windows-874
+สวัสดีชาวโลก นี่คือไฟล์ข้อความเก่าในภาษาไทย
+ca c7 d1 ca b4 d5 aa d2 c7 e2 c5 a1 20 b9 d5 e8 a4 d7 cd e4 bf c5 ec a2 e9 cd a4 c7 d2 c1 e0 a1 e8 d2 e3 b9 c0 d2 c9 d2 e4 b7 c2
+
+=== Shift_JIS
+これは古いテキストファイルです。日本語の文字が入っています。
+82 b1 82 ea 82 cd 8c c3 82 a2 83 65 83 4c 83 58 83 67 83 74 83 40 83 43 83 8b 82 c5 82 b7 81 42 93 fa 96 7b 8c ea 82 cc 95 b6 8e 9a 82 aa 93 fc 82 c1 82 c4 82 a2 82 dc 82 b7 81 42
+
+=== Shift_JIS
+// 設定ファイルを読み込む\nint value = 0;\n
+2f 2f 20 90 dd 92 e8 83 74 83 40 83 43 83 8b 82 f0 93 c7 82 dd 8d 9e 82 de 0a 69 6e 74 20 76 61 6c 75 65 20 3d 20 30 3b 0a
+
+=== EUC-JP
+これは古いテキストファイルです。日本語の文字が入っています。
+a4 b3 a4 ec a4 cf b8 c5 a4 a4 a5 c6 a5 ad a5 b9 a5 c8 a5 d5 a5 a1 a5 a4 a5 eb a4 c7 a4 b9 a1 a3 c6 fc cb dc b8 ec a4 ce ca b8 bb fa a4 ac c6 fe a4 c3 a4 c6 a4 a4 a4 de a4 b9 a1 a3
+
+=== GB18030
+这是一个旧的文本文件，里面有简体中文的内容。
+d5 e2 ca c7 d2 bb b8 f6 be c9 b5 c4 ce c4 b1 be ce c4 bc fe a3 ac c0 ef c3 e6 d3 d0 bc f2 cc e5 d6 d0 ce c4 b5 c4 c4 da c8 dd a1 a3
+
+=== GB18030
+// 读取配置文件\nint value = 0;\n
+2f 2f 20 b6 c1 c8 a1 c5 e4 d6 c3 ce c4 bc fe 0a 69 6e 74 20 76 61 6c 75 65 20 3d 20 30 3b 0a
+
+=== Big5
+這是一個舊的文字檔案，裡面有繁體中文的內容。
+b3 6f ac 4f a4 40 ad d3 c2 c2 aa ba a4 e5 a6 72 c0 c9 ae d7 a1 41 b8 cc ad b1 a6 b3 c1 63 c5 e9 a4 a4 a4 e5 aa ba a4 ba ae 65 a1 43
+
+=== EUC-KR
+이것은 오래된 텍스트 파일입니다. 한국어 글자가 들어 있습니다.
+c0 cc b0 cd c0 ba 20 bf c0 b7 a1 b5 c8 20 c5 d8 bd ba c6 ae 20 c6 c4 c0 cf c0 d4 b4 cf b4 d9 2e 20 c7 d1 b1 b9 be ee 20 b1 db c0 da b0 a1 20 b5 e9 be ee 20 c0 d6 bd c0 b4 cf b4 d9 2e
+
+=== UTF-16LE
+A plain text, größer and with 日本語.\r\n
+41 00 20 00 70 00 6c 00 61 00 69 00 6e 00 20 00 74 00 65 00 78 00 74 00 2c 00 20 00 67 00 72 00 f6 00 df 00 65 00 72 00 20 00 61 00 6e 00 64 00 20 00 77 00 69 00 74 00 68 00 20 00 e5 65 2c 67 9e 8a 2e 00 0d 00 0a 00
+
+=== UTF-16BE
+A plain text, größer and with 日本語.\r\n
+00 41 00 20 00 70 00 6c 00 61 00 69 00 6e 00 20 00 74 00 65 00 78 00 74 00 2c 00 20 00 67 00 72 00 f6 00 df 00 65 00 72 00 20 00 61 00 6e 00 64 00 20 00 77 00 69 00 74 00 68 00 20 65 e5 67 2c 8a 9e 00 2e 00 0d 00 0a
+
+=== UTF-32LE
+A plain text, größer and with 👍.\r\n
+41 00 00 00 20 00 00 00 70 00 00 00 6c 00 00 00 61 00 00 00 69 00 00 00 6e 00 00 00 20 00 00 00 74 00 00 00 65 00 00 00 78 00 00 00 74 00 00 00 2c 00 00 00 20 00 00 00 67 00 00 00 72 00 00 00 f6 00 00 00 df 00 00 00 65 00 00 00 72 00 00 00 20 00 00 00 61 00 00 00 6e 00 00 00 64 00 00 00 20 00 00 00 77 00 00 00 69 00 00 00 74 00 00 00 68 00 00 00 20 00 00 00 4d f4 01 00 2e 00 00 00 0d 00 00 00 0a 00 00 00
+
+=== UTF-32BE
+A plain text, größer and with 👍.\r\n
+00 00 00 41 00 00 00 20 00 00 00 70 00 00 00 6c 00 00 00 61 00 00 00 69 00 00 00 6e 00 00 00 20 00 00 00 74 00 00 00 65 00 00 00 78 00 00 00 74 00 00 00 2c 00 00 00 20 00 00 00 67 00 00 00 72 00 00 00 f6 00 00 00 df 00 00 00 65 00 00 00 72 00 00 00 20 00 00 00 61 00 00 00 6e 00 00 00 64 00 00 00 20 00 00 00 77 00 00 00 69 00 00 00 74 00 00 00 68 00 00 00 20 00 01 f4 4d 00 00 00 2e 00 00 00 0d 00 00 00 0a

@@ -398,8 +398,8 @@ fn nothing_is_left_of_a_layout_that_ended() {
             if matches!(operation, 46 | 47) || !ends && operation == 15 && matches!(fields[0..2], [_, 2 | 3]) {
                 continue;
             }
-            // What names are goes by the colors that are known, and so by the rows that were on the screen.
-            if operation == 39 {
+            // How far colors are known goes by the rows that were on the screen, and so do the rows and the names told.
+            if ends || operation == 39 {
                 for round in [&mut *laid_out, &mut *plain] {
                     let open = round.session.documents.get_mut(&EDITED[0]).unwrap();
                     open.highlighter.advance(open.doc.text(), usize::MAX);

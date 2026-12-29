@@ -76,6 +76,9 @@ fn serve() -> io::Result<()> {
                 for reply in replies {
                     reply.send(&mut output)?;
                 }
+                while let Some(part) = session.next_part() {
+                    part.send(&mut output)?;
+                }
                 busy = true;
             }
             None => busy = read_on(&mut session, &mut output)?,

@@ -3,10 +3,12 @@
 use crate::changes::bytes_of;
 use crate::cluster;
 use crate::config::{LineBreak, Style};
+use crate::encoding::{Encoder, Encoding, UTF_8};
 use crate::journey::{self, Ends, Journey};
 use crate::lines::Place;
 use crate::marks::{Mark, Moved};
 use crate::motion::Goals;
+use crate::opening::Opening;
 use crate::packed::Packed;
 use crate::reader::Reader;
 use crate::text::Text;
@@ -99,6 +101,12 @@ pub enum OpenError {
     NotUtf8(usize),
     /// The first zero byte, which text files do not hold.
     Binary(usize),
+    /// The first byte that is no text in this encoding.
+    NotIn(Encoding, usize),
+    /// It would not be saved with the bytes it has, as this encoding has several for some characters.
+    NotExact(Encoding),
+    /// It is in no encoding that a text is likely to be in.
+    NotText,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,14 +237,22 @@ struct Step {
     bytes: usize,
     state_before: StateId,
     state_after: StateId,
-    // The byte order mark and the line break before and after it, when it took over what the file holds.
-    file: Option<[(bool, &'static str); 2]>,
+    // How the file is written before and after it, when it changes that.
+    file: Option<[Form; 2]>,
+}
+
+/// How a file writes its text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Form {
+    encoding: Encoding,
+    has_mark: bool,
+    // What most lines end with.
+    line_break: &'static str,
 }
 
 pub struct Document {
     text: Text,
-    bom: bool,
-    line_break: &'static str,
+    form: Form,
     selections: Vec<Selection>,
     // The selection that moved last.
     primary: usize,
@@ -268,15 +284,17 @@ impl Document {
         if let Some(at) = bytes.iter().position(|&b| b == 0) {
             return Err(OpenError::Binary(at));
         }
-        let body = text.strip_prefix(BOM);
-        let bom = body.is_some();
-        let body = body.unwrap_or(text);
-        let breaks = body.bytes().filter(|&b| b == b'\n').count();
+        let body = text.strip_prefix(BOM).unwrap_or(text);
         let crlf = body.matches("\r\n").count();
-        Ok(Self {
-            text: Text::new(body),
-            bom,
-            line_break: if crlf * 2 > breaks { "\r\n" } else { "\n" },
+        Ok(Self::of(Text::new(body), UTF_8, body.len() < text.len(), crlf))
+    }
+
+    /// The document of a text that so many lines of end with `\r\n`.
+    pub(crate) fn of(text: Text, encoding: Encoding, has_mark: bool, crlf: usize) -> Self {
+        let line_break = if crlf * 2 > text.line_count() - 1 { "\r\n" } else { "\n" };
+        Self {
+            text,
+            form: Form { encoding, has_mark, line_break },
             selections: vec![Selection::cursor(0)],
             primary: 0,
             row_ends: Vec::new(),
@@ -292,16 +310,81 @@ impl Document {
             state: StateId(0),
             next_state: 1,
             saved: StateId(0),
-        })
+        }
     }
 
     pub fn text(&self) -> &Text {
         &self.text
     }
 
-    /// The pieces to write to the file, in order.
+    /// The pieces of the text as a file in UTF-8 holds it, in order. A mark is among them when the file has one there.
     pub fn file_pieces(&self) -> impl Iterator<Item = &str> {
-        self.bom.then_some(BOM).into_iter().chain(self.text.chunks())
+        (self.form.has_mark && self.form.encoding == UTF_8).then_some(BOM).into_iter().chain(self.text.chunks())
+    }
+
+    /// Whether the file can be written in its encoding; else where the first character is that it lacks.
+    pub fn check(&self, encoder: &Encoder) -> Result<(), usize> {
+        let mut start = 0;
+        for chunk in self.text.chunks() {
+            encoder.check(chunk).map_err(|at| start + at)?;
+            start += chunk.len();
+        }
+        Ok(())
+    }
+
+    /// Puts the bytes of the file, or of its text in another encoding, from a piece on behind `out`, until there are
+    /// `most` or a few more. Says which piece is next, when there is one. The error is a place in that piece that holds
+    /// a character the encoding lacks, which [`Self::check`] finds before anything is written.
+    pub fn write(
+        &self,
+        encoder: &Encoder,
+        mut piece: usize,
+        most: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<Option<usize>, usize> {
+        if piece == 0 && self.form.has_mark && self.form.encoding == encoder.encoding() {
+            out.extend_from_slice(encoder.encoding().mark());
+        }
+        while let Some(chunk) = self.text.chunk(piece) {
+            encoder.push(chunk, out)?;
+            piece += 1;
+            if out.len() >= most {
+                break;
+            }
+        }
+        Ok(self.text.chunk(piece).map(|_| piece))
+    }
+
+    pub fn encoding(&self) -> Encoding {
+        self.form.encoding
+    }
+
+    /// Writes the file in another encoding from now on, with or without a byte order mark, as one undo step. The error is
+    /// where the first character is that the encoding lacks.
+    pub fn set_encoding(&mut self, encoding: Encoding, has_mark: bool, now_ms: u64) -> Result<(), usize> {
+        self.check(&Encoder::new(encoding))?;
+        let has_mark = has_mark && !encoding.mark().is_empty();
+        let form = Form { encoding, has_mark, ..self.form };
+        if form != self.form {
+            self.change_form(form, now_ms);
+        }
+        Ok(())
+    }
+
+    /// A step that changes how the file is written, and not the text.
+    fn change_form(&mut self, form: Form, now_ms: u64) {
+        let (changes, packed) = Default::default();
+        let (before, after) = (self.cursors(), self.cursors());
+        self.record(Transaction { changes, packed, exact: false, before, after }, Kind::Other, now_ms);
+        self.note_form(form);
+    }
+
+    /// Says that the last step changes how the file is written.
+    fn note_form(&mut self, form: Form) {
+        if let Some(step) = self.undo.back_mut() {
+            step.file = Some([self.form, form]);
+        }
+        self.form = form;
     }
 
     /// The line break most lines use, which new lines get.
@@ -310,7 +393,7 @@ impl Document {
             Some(LineBreak::Lf) => "\n",
             Some(LineBreak::CrLf) => "\r\n",
             // A `\r` alone does not end a line here, so it cannot be put in as one that does.
-            Some(LineBreak::Cr) | None => self.line_break,
+            Some(LineBreak::Cr) | None => self.form.line_break,
         }
     }
 
@@ -479,26 +562,34 @@ impl Document {
     /// Takes over what the file holds now, byte for byte, as one undo step, and counts as saved. Only what differs
     /// changes, so marks and selections stay on their text.
     pub fn reload(&mut self, bytes: &[u8], now_ms: u64) -> Result<Vec<LineEdit>, OpenError> {
-        let file = Self::open(bytes)?;
+        Ok(self.take_over(self.read_again(bytes)?, now_ms))
+    }
+
+    /// The same with the file read by [`Self::read_again`].
+    pub fn take_over(&mut self, file: Self, now_ms: u64) -> Vec<LineEdit> {
         let mut changes = self.changes_to(&mut Reader::new(&file.text), true);
         let mut lines = Vec::new();
-        // A mark alone is a step, too: with that taken back, each step before it finds the file it was made in.
-        if !changes.is_empty() || self.bom != file.bom {
-            if changes.is_empty() {
-                let (changes, packed) = Default::default();
-                let (before, after) = (self.cursors(), self.cursors());
-                self.record(Transaction { changes, packed, exact: false, before, after }, Kind::Other, now_ms);
-            } else {
-                changes.finish();
-                lines = self.change(changes, true, now_ms);
-            }
-            if let Some(step) = self.undo.back_mut() {
-                step.file = Some([(self.bom, self.line_break), (file.bom, file.line_break)]);
-            }
+        // A mark or a line break alone is a step, too: with that taken back, each step before it finds the file it was
+        // made in.
+        if !changes.is_empty() {
+            changes.finish();
+            lines = self.change(changes, true, now_ms);
+            self.note_form(file.form);
+        } else if self.form != file.form {
+            self.change_form(file.form, now_ms);
         }
-        (self.bom, self.line_break) = (file.bom, file.line_break);
         self.saved = self.save_point();
-        Ok(lines)
+        lines
+    }
+
+    /// The file as a document of its own, in the encoding of this one.
+    pub fn read_again(&self, bytes: &[u8]) -> Result<Self, OpenError> {
+        if self.form.encoding == UTF_8 {
+            return Self::open(bytes);
+        }
+        let mut opening = Opening::new(Some(self.form.encoding));
+        opening.push(bytes, true)?;
+        opening.finish()
     }
 
     /// Puts other text in place of whole lines, as one undo step. At least one must change. The selections go where most
@@ -561,7 +652,7 @@ impl Document {
 
     /// Whether the file starts with a byte order mark, which is not part of the text.
     pub fn has_byte_order_mark(&self) -> bool {
-        self.bom
+        self.form.has_mark
     }
 
     fn erase(&mut self, kind: Kind, now_ms: u64, mut reach: impl FnMut(&Self, usize) -> Range<usize>) -> Vec<LineEdit> {
@@ -862,7 +953,7 @@ impl Document {
         }
         self.state = step.state_before;
         if let Some([before, _]) = step.file {
-            (self.bom, self.line_break) = before;
+            self.form = before;
         }
         self.history_bytes -= step.bytes;
         self.group_open = false;
@@ -881,7 +972,7 @@ impl Document {
         }
         self.state = step.state_after;
         if let Some([_, after]) = step.file {
-            (self.bom, self.line_break) = after;
+            self.form = after;
         }
         self.history_bytes += step.bytes;
         self.group_open = false;

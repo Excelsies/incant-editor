@@ -55,11 +55,15 @@ pub struct Highlighter {
     // Lines in here, past the ones the last edits replaced, still hold the state they had before those edits.
     // Once a line read again starts as it did, all of them are right.
     old: std::ops::Range<usize>,
+    // Every line starts alike in a language without colors, so nothing is kept for one.
+    is_plain: bool,
 }
 
 impl Highlighter {
     pub fn new(language: &'static Language, text: &Text) -> Self {
-        Self { lexer: Lexer::new(language), states: vec![State::default(); text.line_count()], known: 1, old: 0..0 }
+        let is_plain = std::ptr::eq(language, for_file(""));
+        let states = if is_plain { Vec::new() } else { vec![State::default(); text.line_count()] };
+        Self { lexer: Lexer::new(language), states, known: 1, old: 0..0, is_plain }
     }
 
     pub fn language(&self) -> &'static Language {
@@ -68,6 +72,9 @@ impl Highlighter {
 
     /// Follows the edits of a change, in the order it returned them, with the text already changed.
     pub fn edited(&mut self, edits: &[LineEdit]) {
+        if self.is_plain {
+            return;
+        }
         // Edits come from the last line to the first, once for each undone or repeated change. Those that lie apart
         // hold in the list as it is before all of them.
         for run in edits.chunk_by(|below, above| above.first + above.removed <= below.first) {
@@ -110,6 +117,9 @@ impl Highlighter {
 
     /// Reads up to `lines` more lines of ordinary length, or fewer long ones; true when every line is known.
     pub fn advance(&mut self, text: &Text, lines: usize) -> bool {
+        if self.is_plain {
+            return true;
+        }
         let count = self.states.len();
         debug_assert_eq!(count, text.line_count());
         if self.known >= count {
@@ -141,23 +151,23 @@ impl Highlighter {
 
     /// Whether the start of `line` is known. Tokens of other lines are a guess until [`Self::advance`] reaches them.
     pub fn is_known(&self, line: usize) -> bool {
-        line < self.known
+        self.is_plain || line < self.known
     }
 
     /// How `line` starts; a guess for lines that are not known.
     pub fn start(&self, line: usize) -> State {
-        self.states[line]
+        if self.is_plain { State::default() } else { self.states[line] }
     }
 
     /// The language `line` starts in, which may be that of code inside a document, and what that leaves open there.
     /// Nothing when the engine does not know the language or how to write a line of it here.
     pub(crate) fn code_at(&self, line: usize) -> Option<(&'static Language, State)> {
-        self.lexer.code_at(self.states[line])
+        self.lexer.code_at(self.start(line))
     }
 
     /// Whether code inside the document that `line`, whose text is `text`, starts in ends on it.
     pub(crate) fn ends_code(&self, line: usize, text: &str) -> bool {
-        self.lexer.ends_code(text, self.states[line])
+        self.lexer.ends_code(text, self.start(line))
     }
 
     /// Puts the tokens of a line that starts as `state` in `out` and returns how the next line starts.
@@ -167,6 +177,6 @@ impl Highlighter {
 
     /// Puts the tokens of `line`, whose text is `text`, in `out`.
     pub fn tokens(&self, line: usize, text: &str, out: &mut Vec<Token>) {
-        self.lexer.line(text, self.states[line], out);
+        self.lexer.line(text, self.start(line), out);
     }
 }

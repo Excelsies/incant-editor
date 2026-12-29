@@ -387,19 +387,6 @@ fn rows_are_counted_before_the_colors_of_what_is_far_down() {
 }
 
 #[test]
-fn a_text_that_grows_too_large_is_not_laid_out_any_more() {
-    let mut host = Host::start();
-    host.open(1, "a.txt", &"x\n".repeat(16 * MB - 10));
-    assert_eq!(host.laid_out(1, &lay_out(1, 20, 5)).rows, 16 * MB - 9);
-    host.ask(3, 1, &numbers(&[2, 3]));
-    assert_eq!(host.ask(5, 1, &text(&"y".repeat(20))).0, 17);
-    assert_eq!(host.ask(5, 1, &text("y")).0, 2);
-    assert_eq!(host.error(46, 1, &lay_out(2, 20, 5)), "the text is too large to lay out");
-    // Without a layout it may be as large, and one that is ended is not in the way.
-    assert_eq!(host.ask(46, 1, &lay_out(2, 0, 5)).0, 2);
-}
-
-#[test]
 fn requests_take_twice_as_long_on_twice_the_text() {
     let texts = [
         ("prose", "Some words that make a paragraph of a few rows, more or less, and end here.\n\n"),

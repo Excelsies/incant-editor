@@ -70,6 +70,15 @@ impl Frame {
         frame
     }
 
+    /// One with a kind and fields that were read.
+    #[cfg(test)]
+    pub fn of(request: usize, rest: &[u8]) -> Self {
+        let mut frame = Self(vec![0; 4]);
+        frame.number(request);
+        frame.0.extend_from_slice(rest);
+        frame
+    }
+
     #[cfg(test)]
     pub fn request(&self) -> usize {
         u32::from_le_bytes([self.0[4], self.0[5], self.0[6], self.0[7]]) as usize
@@ -84,8 +93,12 @@ impl Frame {
     }
 
     pub fn text(&mut self, value: &str) {
+        self.bytes(value.as_bytes());
+    }
+
+    pub fn bytes(&mut self, value: &[u8]) {
         self.number(value.len());
-        self.0.extend_from_slice(value.as_bytes());
+        self.0.extend_from_slice(value);
     }
 
     pub fn pieces<'a>(&mut self, length: usize, pieces: impl Iterator<Item = &'a str>) {

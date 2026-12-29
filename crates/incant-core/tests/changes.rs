@@ -717,6 +717,60 @@ fn a_reload_that_only_changes_the_byte_order_mark_is_a_step() {
     }
 }
 
+/// The same for the line break that new lines get, which a file has from most of its lines.
+#[test]
+fn a_reload_that_changes_the_line_break_is_undone_with_it() {
+    let state = |doc: &Document| (doc.line_break(), doc.text().to_string());
+    let mut doc = Document::open(b"a\r\nb\r\nc\n").unwrap();
+    doc.reload(b"a\r\nb\nc\n", 0).unwrap();
+    assert_eq!(doc.line_break(), "\n");
+    doc.undo();
+    assert_eq!(state(&doc), ("\r\n", "a\r\nb\r\nc\n".to_owned()));
+    doc.redo();
+    assert_eq!(state(&doc), ("\n", "a\r\nb\nc\n".to_owned()));
+    // Also when the text is the same: an edit leaves the break as it is, and reading the file anew does not.
+    let mut doc = Document::open(b"a\r\nb\r\nc\n").unwrap();
+    doc.select(&[Selection { anchor: 0, head: 6 }]);
+    doc.insert("", 0);
+    assert_eq!(state(&doc), ("\r\n", "c\n".to_owned()));
+    assert_eq!(doc.reload(b"c\n", 0).unwrap(), []);
+    assert_eq!(state(&doc), ("\n", "c\n".to_owned()));
+    doc.undo();
+    assert_eq!(state(&doc), ("\r\n", "c\n".to_owned()));
+    doc.redo();
+    assert_eq!(state(&doc), ("\n", "c\n".to_owned()));
+}
+
+#[test]
+fn a_step_that_changes_no_text_keeps_the_cursors() {
+    let mut doc = Document::open(b"one two three").unwrap();
+    let own = [Selection { anchor: 9, head: 8 }, Selection { anchor: 0, head: 3 }];
+    let state = |doc: &Document| (doc.selections().to_vec(), doc.primary());
+    doc.select(&own);
+    let before = state(&doc);
+    assert_eq!(before, (vec![own[1], own[0]], 0));
+    doc.reload("\u{FEFF}one two three".as_bytes(), 0).unwrap();
+    assert_eq!(state(&doc), before);
+    doc.select(&[]);
+    doc.undo();
+    assert_eq!(state(&doc), before);
+    doc.select(&[]);
+    doc.redo();
+    assert_eq!(state(&doc), before);
+}
+
+#[test]
+fn a_reload_ends_the_step_of_the_typing_at_hand() {
+    for file in ["\u{FEFF}a", "a"] {
+        let mut doc = Document::open(b"").unwrap();
+        doc.insert("a", 0);
+        doc.reload(file.as_bytes(), 1).unwrap();
+        doc.insert("b", 2);
+        doc.undo();
+        assert_eq!(doc.text().to_string(), "a", "{file:?}");
+    }
+}
+
 #[test]
 fn many_marks_do_not_make_undo_slow() {
     let lines: Vec<String> = (0..60_000).map(|i| format!("line {i} of the text here\n")).collect();
