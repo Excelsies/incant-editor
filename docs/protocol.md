@@ -34,9 +34,9 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 7 erase | direction `u8` (0 backward, 1 forward), unit `u8` (0 character, 1 word, 2 line) | rows |
 | 8 undo | | rows |
 | 9 redo | | rows |
-| 10 follow | position | places |
-| 11 uses | position | places |
-| 12 outline | | places |
+| 10 follow | position, first place or nothing | places |
+| 11 uses | position, first place or nothing | places |
+| 12 outline | first place or nothing | places |
 | 13 save | | content |
 | 14 saved | save number | done |
 | 15 move | direction `u8` (0 backward or up, 1 forward or down), unit `u8` (0 character, 1 word, 2 line edge, 3 line, 4 document), count, extend `u8` | rows |
@@ -44,7 +44,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 17 copy | | copied |
 | 18 find | text, options `u8` (bit 0: match case, bit 1: whole words, bit 2: regular expression, bit 3: say whether there are more) | places |
 | 19 lines | action `u8` (0 indent, 1 outdent, 2 toggle comment, 3 move up, 4 move down, 5 duplicate, 6 delete) | rows |
-| 20 scan | name, file name, content as a string | places |
+| 20 scan | name, file name, content as a string, first place or nothing | places |
 | 21 rescue | | content |
 | 22 format | | rows |
 | 23 replace all | text | rows |
@@ -185,18 +185,27 @@ A position inside a code point or a line break counts as the one before it. One 
 such as a letter and its accent, is taken as it is; from there, a step leads to the edge of that character. One past the
 end of the text counts as the end, but `follow`, `uses`, `bracket` and `complete` refuse it.
 
-A reply holds at most 10,000 places. `open` takes a file of up to 256 MiB and `open in parts` one of up to 1 GiB, also
-counted as UTF-8, and no edit makes a document larger than what the way it was opened allows. One request adds at most
-64 MiB, over all cursors, less what it takes away; what does not fit is refused, and so is text with a zero byte.
-`replace` with very many matches is also refused when there is more than 512 MiB of text between them. `reload` takes
-files of the same size as `open`, and `undo` and `redo` bring back every text in the history whatever its size; the
-history takes 8 MiB, and besides that only its last step. `follow` and `outline` refuse a file over 32 MiB.
+A reply holds at most 10,000 places, in order. `follow`, `uses`, `outline` and `scan` may end with the first place that
+a host wants: then the reply holds only places that start there or behind it, and says whether there are more. A host
+that has to have all of them, as for renaming, sends 0, and while there are more asks again from one past the start of
+the last place, before anything else changes the document.
+
+`open` takes a file of up to 256 MiB and `open in parts` one of up to 1 GiB, also counted as UTF-8, and no edit makes a
+document larger than what the way it was opened allows. One request adds at most 64 MiB, over all cursors, less what it
+takes away; what does not fit is refused, and so is text with a zero byte. `replace` with very many matches is also
+refused when there is more than 512 MiB of text between them. `reload` takes files of the same size as `open`, and
+`undo` and `redo` bring back every text in the history whatever its size; the history takes 8 MiB, and besides that only
+its last step. `follow` and `outline` refuse a file over 32 MiB.
 
 ### Searching a project
 
 `scan` finds the uses of a name in a file that is not open; its document number means nothing. A use that declares the
-name has the kind of what it declares. To find all uses in a project, a host starts a second engine, so that typing does
-not wait, and sends it the files whose bytes hold the name, a few at a time. The host ends that engine to cancel.
+name has the kind of what it declares. A file that is not UTF-8 is read as `open in parts` reads it, and its places are
+those of its text in UTF-8. One that is no text gets an error, unless it has no zero byte and does not hold the bytes of
+a name in ASCII: then it has no uses, as every file has none of an empty name. To find all uses in a project, a host
+starts a second engine, so that typing does not wait, and sends it the files, a few at a time. The host ends that engine
+to cancel. It may leave out a file that does not hold the bytes of the name when that file is UTF-8, or when the name is
+ASCII and the file has no zero byte. In others, such as one in UTF-16, the name has other bytes.
 
 ### Typing and changing text
 
@@ -225,7 +234,8 @@ share text, the request gets an error and nothing changes. An empty old text is 
 selections and marks stay on their text, as a mark around the old text is around the new one. A cursor inside of it goes
 as with `replace`. `rewrite` does the same to a file that is not open and answers with all of it, with save number 0;
 its document number means nothing. Every byte beside the places stays, and starts count from behind a byte order mark,
-as those of `scan` do. New line breaks are those most lines of the file have.
+as those of `scan` do. New line breaks are those most lines of the file have. It takes UTF-8 only; a file in another
+encoding is opened in parts, changed with `change places` and saved.
 
 `complete` answers with the part of a name before the position and with the names of the document that start with it,
 nearest first and 50 at most, each with what it is at its nearest place. The name at the position itself does not count,
@@ -446,9 +456,10 @@ When the engine failed on the other document that a request names, the message s
 means the document the request is for.
 
 The caret is the head of the selection that moved last; its line and its column in bytes let a host scroll to it when it
-is outside the rows. When bit 3 of the options of `find` is set, a `u8` follows the places: 1 when there are more
-matches, else 0. An engine that does not know the bit sends no such byte. `copied` holds the selected texts joined by
-line breaks, or the whole lines of plain cursors when nothing is selected.
+is outside the rows. When bit 3 of the options of `find` is set, or another request names the first place, a `u8`
+follows the places: 1 when there are more behind them, else 0. An engine that knows no such option sends no such byte,
+and then 10,000 places may not be all. `copied` holds the selected texts joined by line breaks, or the whole lines of
+plain cursors when nothing is selected.
 
 A fold is its first line, its last line and a kind `u8` (0 block, 1 comment, 2 imports, 3 section). To fold it, a host
 hides the lines after the first through the last. A closing bracket or tag stays in view below. Folds ascend, no two

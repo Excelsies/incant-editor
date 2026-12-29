@@ -18,7 +18,7 @@ use incant_core::format::has_formatter;
 use incant_core::lines::LineAction;
 use incant_core::marks::Mark;
 use incant_core::motion::{Motion, Pick};
-use incant_core::navigation::{Outline, OutlineReader, Symbol, SymbolKind, name_at, uses};
+use incant_core::navigation::{self, Outline, OutlineReader, Symbol, SymbolKind, name_at, uses};
 use incant_core::opening::Opening;
 use incant_core::replace::{ReplaceError, Search};
 use incant_core::search::Finding;
@@ -108,10 +108,13 @@ struct Job {
     reader: Option<OutlineReader>,
 }
 
+/// Where the places of a reply start, when the host says it. Such a reply says whether there are more behind them.
+type From = Option<usize>;
+
 enum Want {
-    Outline,
-    Follow(usize),
-    Uses(usize),
+    Outline(From),
+    Follow(usize, From),
+    Uses(usize, From),
     Find(Box<Seek>),
 }
 
@@ -143,15 +146,11 @@ impl Seek {
 
     fn answer(self, request: usize, text: &Text) -> Frame {
         let found = self.finding.finish();
-        let more = found.len() > MAX_PLACES;
         let mut frame = Frame::new(request, 3);
         frame.byte(3);
         frame.text(&self.pattern);
         let places = found.into_iter().map(|r| (r.start, r.end, text.line_of(r.start), 0, 254));
-        write_places(&mut frame, text, places.collect());
-        if self.tells_more {
-            frame.byte(u8::from(more));
-        }
+        write_places(&mut frame, text, places.collect(), self.tells_more.then_some(0));
         frame
     }
 }
@@ -363,9 +362,9 @@ impl Session {
         if matches!(operation, 10..=12) {
             let open = self.documents.get_mut(&number).ok_or("no such document")?;
             let want = match operation {
-                10 => Want::Follow(fields.number()?),
-                11 => Want::Uses(fields.number()?),
-                _ => Want::Outline,
+                10 => Want::Follow(fields.number()?, from(fields)?),
+                11 => Want::Uses(fields.number()?, from(fields)?),
+                _ => Want::Outline(from(fields)?),
             };
             return open.begin(request, want).map(|()| None);
         }
@@ -414,7 +413,7 @@ impl Session {
             return Ok(Frame::new(request, 5));
         }
         if operation == 20 {
-            return scan(request, fields.text()?, fields.text()?, fields.bytes()?);
+            return scan(request, fields.text()?, fields.text()?, fields.bytes()?, from(fields)?);
         }
         if operation == 30 {
             return Ok(hello(request));
@@ -966,30 +965,68 @@ fn write_marks<'a>(frame: &mut Frame, marks: impl Iterator<Item = &'a Mark>) {
     }
 }
 
+/// The last field of a request for places, which hosts may leave out.
+fn from(fields: &mut Fields) -> Result<From, String> {
+    if fields.is_empty() { Ok(None) } else { fields.number().map(Some) }
+}
+
 /// The uses of `name` in a file that is not open. A use that declares the name has the kind of what it declares.
-fn scan(request: usize, name: &str, file: &str, content: &[u8]) -> Result<Frame, String> {
+fn scan(request: usize, name: &str, file: &str, content: &[u8], from: From) -> Result<Frame, String> {
     let mut frame = Frame::new(request, 3);
     frame.byte(1);
     frame.text(name);
-    let doc = read(content)?;
-    let text = doc.text();
-    // Most files of a project do not hold the name, and coloring costs far more than looking.
-    if name.is_empty() || !std::str::from_utf8(content).is_ok_and(|all| all.contains(name)) {
-        frame.number(0);
-        return Ok(frame);
+    if content.len() > MAX_FILE {
+        return Err(TOO_LARGE_FILE.to_owned());
     }
-    let mut highlighter = Highlighter::new(for_content(file, content), text);
-    highlighter.advance(text, usize::MAX);
-    let found = uses(text, &highlighter, name);
-    let outline = if found.is_empty() { None } else { Some(Outline::read(text, &highlighter)) };
-    let symbols = outline.as_ref().map_or(&[][..], Outline::symbols);
-    let kind = |start: usize| {
-        let declared = symbols.binary_search_by_key(&start, |s| s.start);
-        declared.map_or(255, |i| symbol_number(symbols[i].kind))
+    let older;
+    let text = match std::str::from_utf8(content) {
+        Ok(text) if !content.contains(&0) => text.strip_prefix('\u{FEFF}').unwrap_or(text),
+        _ if name.is_empty() || (is_ascii_text(content, name) && !holds(content, name.as_bytes())) => "",
+        _ => {
+            older = decoded(content)?;
+            &older[..]
+        }
     };
-    let places = found.into_iter().map(|u| (u.start, u.end, u.line, 0, kind(u.start)));
-    write_places(&mut frame, text, places.collect());
+    let language = for_content(file, text.as_bytes());
+    // One more than fits shows that there are more.
+    let mut found = navigation::scan(text, language, name, from.unwrap_or(0), MAX_PLACES + 1);
+    let more = found.len() > MAX_PLACES;
+    found.truncate(MAX_PLACES);
+    frame.number(found.len());
+    for place in found {
+        [place.start, place.end, place.line, 0].into_iter().for_each(|n| frame.number(n));
+        frame.byte(place.declares.map_or(255, symbol_number));
+        let line = &text[place.around];
+        frame.text(&line[..floor_char_boundary(line, MAX_EXCERPT)]);
+    }
+    if from.is_some() {
+        frame.byte(u8::from(more));
+    }
     Ok(frame)
+}
+
+/// Whether the bytes of a name of ASCII characters are its own wherever a file holds it: in all encodings that have no
+/// zeros. Finding out which one a file is in takes far longer than looking for them.
+fn is_ascii_text(content: &[u8], name: &str) -> bool {
+    name.is_ascii() && !content.contains(&0)
+}
+
+fn holds(content: &[u8], name: &[u8]) -> bool {
+    content.windows(name.len()).any(|bytes| bytes == name)
+}
+
+/// The text of a file that is not in UTF-8, as it opens in parts.
+fn decoded(content: &[u8]) -> Result<String, String> {
+    let mut opening = Opening::new(None);
+    let mut left = content.len();
+    for part in content.chunks(PART) {
+        left -= part.len();
+        opening.push(part, left == 0).map_err(not_text)?;
+        if opening.len() > MAX_FILE {
+            return Err(TOO_LARGE_FILE.to_owned());
+        }
+    }
+    Ok(opening.finish().map_err(not_text)?.text().to_string())
 }
 
 /// Texts to put in place of another one, at places given by their starts.
@@ -1197,7 +1234,7 @@ impl Open {
         if self.broken {
             return Err(BROKEN.to_owned());
         }
-        if !matches!(want, Want::Uses(_)) {
+        if !matches!(want, Want::Uses(..)) {
             self.can_outline()?;
         }
         self.replace_job(&want);
@@ -1248,7 +1285,7 @@ impl Open {
             return None;
         }
         let job = self.jobs.first_mut()?;
-        if !matches!(job.want, Want::Uses(_)) {
+        if !matches!(job.want, Want::Uses(..)) {
             let reader = job.reader.get_or_insert_with(|| OutlineReader::new(text, &self.highlighter));
             if !reader.advance(text, &self.highlighter, SLICE) {
                 return None;
@@ -1258,15 +1295,15 @@ impl Open {
         // It is not kept: it takes more memory than the text.
         let outline = job.reader.map(OutlineReader::finish);
         let reply = match job.want {
-            Want::Outline => Ok(self.whole_outline(job.request, outline.as_ref())),
-            Want::Follow(at) | Want::Uses(at) => self.places(job.request, at, outline.as_ref()),
+            Want::Outline(from) => Ok(self.whole_outline(job.request, from, outline.as_ref())),
+            Want::Follow(at, from) | Want::Uses(at, from) => self.places(job.request, at, from, outline.as_ref()),
             // Answered above.
             Want::Find(_) => return None,
         };
         Some(reply.unwrap_or_else(|message| error(job.request, &message)))
     }
 
-    fn places(&self, request: usize, at: usize, outline: Option<&Outline>) -> Result<Frame, String> {
+    fn places(&self, request: usize, at: usize, from: From, outline: Option<&Outline>) -> Result<Frame, String> {
         let text = self.doc.text();
         if at > text.len() {
             return Err("no such position".to_owned());
@@ -1281,14 +1318,14 @@ impl Open {
         if !found.is_empty() && !itself {
             frame.byte(0);
             frame.text(&text.slice(name));
-            self.write_places(&mut frame, found.iter().map(symbol_place).collect());
+            self.write_places(&mut frame, found.iter().map(symbol_place).collect(), from);
             return Ok(frame);
         }
         let name = text.slice(name);
         let found = uses(text, &self.highlighter, &name);
         frame.byte(1);
         frame.text(&name);
-        self.write_places(&mut frame, found.into_iter().map(|u| (u.start, u.end, u.line, 0, 255)).collect());
+        self.write_places(&mut frame, found.into_iter().map(|u| (u.start, u.end, u.line, 0, 255)).collect(), from);
         Ok(frame)
     }
 
@@ -1346,23 +1383,25 @@ impl Open {
         Ok(frame)
     }
 
-    fn whole_outline(&self, request: usize, outline: Option<&Outline>) -> Frame {
+    fn whole_outline(&self, request: usize, from: From, outline: Option<&Outline>) -> Frame {
         let mut frame = Frame::new(request, 3);
         frame.byte(2);
         frame.text("");
         let symbols = outline.map_or(&[][..], Outline::symbols);
         let shown = |kind| !matches!(kind, SymbolKind::Parameter | SymbolKind::Import);
-        self.write_places(&mut frame, symbols.iter().filter(|s| shown(s.kind)).map(symbol_place).collect());
+        self.write_places(&mut frame, symbols.iter().filter(|s| shown(s.kind)).map(symbol_place).collect(), from);
         frame
     }
 
-    fn write_places(&self, frame: &mut Frame, places: Vec<Place>) {
-        write_places(frame, self.doc.text(), places);
+    fn write_places(&self, frame: &mut Frame, places: Vec<Place>, from: From) {
+        write_places(frame, self.doc.text(), places, from);
     }
 }
 
 /// Writes places in the order of their lines, each with the start of its line.
-fn write_places(frame: &mut Frame, text: &Text, mut places: Vec<Place>) {
+fn write_places(frame: &mut Frame, text: &Text, mut places: Vec<Place>, from: From) {
+    places.retain(|place| place.0 >= from.unwrap_or(0));
+    let more = places.len() > MAX_PLACES;
     places.truncate(MAX_PLACES);
     frame.number(places.len());
     let (mut lines, mut next, mut line) = (text.lines_from(0), 0, String::new());
@@ -1378,6 +1417,9 @@ fn write_places(frame: &mut Frame, text: &Text, mut places: Vec<Place>) {
         [start, end, number, depth].into_iter().for_each(|n| frame.number(n));
         frame.byte(kind);
         frame.text(&line[..floor_char_boundary(&line, MAX_EXCERPT)]);
+    }
+    if from.is_some() {
+        frame.byte(u8::from(more));
     }
 }
 

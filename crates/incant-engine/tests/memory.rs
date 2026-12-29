@@ -429,6 +429,29 @@ fn a_file_much_smaller_than_its_text_is_not_taken_over() {
     engine.ask(36, 2, &string(&vec![0x80; 86 * 1024 * 1024]));
 }
 
+#[test]
+fn a_file_that_is_too_large_is_not_searched() {
+    let mut engine = Engine::start();
+    let mut refused = |content: &[u8]| {
+        let reply = engine.answer(20, 1, &[string("é".as_bytes()), string(b"a.txt"), string(content)].concat());
+        assert_eq!(String::from_utf8_lossy(&reply[9..reply.len() - 1]), "the file is too large");
+    };
+    refused(&vec![b'a'; 256 * 1024 * 1024 + 1]);
+    // In UTF-16, two bytes for a character that takes three in UTF-8.
+    refused(&[b"\xFF\xFE", &b"\xE5\x65".repeat(86 * 1024 * 1024)[..]].concat());
+}
+
+/// A name that is only in comments needs no words of the text.
+#[test]
+fn searching_takes_little_more_than_the_file() {
+    let content = "a(b,c);\n".repeat(4 << 20) + "/* foo */\n";
+    let mut engine = Engine::start();
+    let reply = engine.ask(20, 1, &[string(b"foo"), string(b"a.ts"), string(content.as_bytes())].concat());
+    assert_eq!(reply[reply.len() - 4..], [0; 4]);
+    let peak = engine.memory("VmHWM");
+    assert!(peak < 32 * 1024 + 48 * 1024, "{peak} KiB for 32 MiB");
+}
+
 /// A text without colors has nothing to remember for each of its lines.
 #[test]
 fn lines_of_plain_text_take_nothing() {

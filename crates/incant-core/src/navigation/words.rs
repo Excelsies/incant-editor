@@ -1,7 +1,7 @@
 //! The words of a file as the outline reads them: names, keywords and marks, with each bracket joined to its partner.
 
 use super::is_name;
-use crate::syntax::{Highlighter, Kind, Token};
+use crate::syntax::{Highlighter, Kind, Language, Token};
 use crate::text::{Text, floor_char_boundary};
 
 /// A token of the file; comments, strings and numbers are left out. There are millions of them in a large file, so it
@@ -54,6 +54,19 @@ impl Words {
         Self { all: String::with_capacity(text.len()), ..Self::default() }
     }
 
+    /// For a text whose lines [`Self::take_line`] is given.
+    pub(super) fn over(text: &str) -> Self {
+        Self { all: String::with_capacity(text.len()), ..Self::default() }
+    }
+
+    /// Reads the next line, given with its line break and its softened tokens.
+    pub(super) fn take_line(&mut self, line: &str, tokens: &[Token]) {
+        self.start = self.all.len();
+        self.all.push_str(line);
+        (self.first, self.in_string) = (true, false);
+        tokens.iter().for_each(|&t| self.add(t));
+    }
+
     /// Reads about `amount` lines more; true at the end of the text. The tokens of a line are read as a whole.
     pub(super) fn read(&mut self, text: &Text, highlighter: &Highlighter, amount: usize) -> bool {
         let mut lines = text.lines_from(self.next_line);
@@ -92,7 +105,7 @@ impl Words {
     fn add(&mut self, t: Token) {
         // A name in a string, as in `"$name"`, never declares.
         let skipped = std::mem::replace(&mut self.in_string, false);
-        let bytes = &self.line.as_bytes()[t.start as usize..t.end as usize];
+        let bytes = &self.all.as_bytes()[self.start + t.start as usize..self.start + t.end as usize];
         let tag = t.kind == Kind::Directive && (bytes.starts_with(b"<?") || bytes == b"?>");
         self.literal |= matches!(t.kind, Kind::String | Kind::Number);
         if skipped || tag || matches!(t.kind, Kind::Comment | Kind::String | Kind::Escape | Kind::Number) {
@@ -255,7 +268,11 @@ impl Words {
 /// The tokens of a line, with the kind of a name where they stand for one.
 pub(crate) fn tokens_of(highlighter: &Highlighter, number: usize, line: &str, tokens: &mut Vec<Token>) {
     highlighter.tokens(number, line, tokens);
-    (0..tokens.len()).for_each(|at| soften(highlighter.language().name, line, tokens, at));
+    soften_all(highlighter.language(), line, tokens);
+}
+
+pub(super) fn soften_all(language: &Language, line: &str, tokens: &mut [Token]) {
+    (0..tokens.len()).for_each(|at| soften(language.name, line, tokens, at));
 }
 
 /// Gives the token at `at` the kind of a name when it is a keyword that stands for one here.

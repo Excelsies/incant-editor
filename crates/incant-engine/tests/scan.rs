@@ -63,14 +63,163 @@ fn a_script_is_read_in_the_language_of_its_first_line() {
     assert_eq!(places(&scan("total", &[("bin/run", script)])[0]), [(1, 2)]);
 }
 
+/// A byte order mark is not a part of the line, of which only so much is looked at.
+#[test]
+fn a_mark_does_not_change_the_language() {
+    let script = |mark: &str, length: usize| {
+        let line = format!("#!{}/python3\n", "/".repeat(length - 10));
+        format!("{mark}{line}def foo(): pass\n# foo\nfoo()\n").into_bytes()
+    };
+    for (mark, length) in [("", 255), ("\u{FEFF}", 254), ("\u{FEFF}", 255), ("\u{FEFF}\u{FEFF}", 251)] {
+        let found = scan("foo", &[("run", &script(mark, length))]);
+        assert_eq!(places(&found[0]), [(1, 2), (3, 255)], "{length} bytes behind {mark:?}");
+    }
+}
+
 #[test]
 fn a_file_that_is_not_text_is_an_error_and_the_next_is_read() {
-    let replies = scan("a", &[("a.py", b"a\xFF"), ("b.py", b"a\0"), ("c.py", b"a = 1")]);
-    assert_eq!((replies[0][0], replies[1][0]), (0, 0));
-    assert_eq!(places(&replies[2]), [(0, 3)]);
+    // UTF-8 and older text in one, a zero, and a byte that no text has.
+    let files: [&[u8]; 4] = [b"a = 10\0", "é a\0".as_bytes(), b"a \x01\xFF", b"a = 1"];
+    let replies = scan("a", &files.map(|content| ("a.py", content)));
+    assert_eq!([0, 1, 2].map(|i| replies[i][0]), [0, 0, 0]);
+    assert_eq!(places(&replies[3]), [(0, 3)]);
+}
+
+#[test]
+fn a_file_without_the_name_does_not_have_to_be_text() {
+    let replies = scan("total", &[("a.py", b"tota \x01\xFF l"), ("b.py", b"total \x01\xFF")]);
+    assert_eq!(places(&replies[0]), []);
+    assert_eq!(replies[1][0], 0);
+}
+
+/// Start, end and text of the first place.
+fn first(reply: &[u8]) -> (u32, u32, String) {
+    let number = |at: usize| u32::from_le_bytes(reply[at..at + 4].try_into().unwrap());
+    let at = 10 + number(2) as usize;
+    let line = &reply[at + 21..at + 21 + number(at + 17) as usize];
+    (number(at), number(at + 4), String::from_utf8(line.to_vec()).unwrap())
+}
+
+#[test]
+fn older_texts_are_searched_as_they_open() {
+    let latin = b"# Stra\xDFe und Gr\xF6\xDFe f\xFCr alle\r\ntotal = 1 # \xFC\r\n";
+    let wide = |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let script = wide("\u{FEFF}#!/usr/bin/env python3\ntotal = 1 # total\n");
+    let files = [("a.py", &latin[..]), ("run", &script), ("b.py", "\u{FEFF}total = 1".as_bytes())];
+    let replies = scan("total", &files);
+    replies.iter().for_each(|reply| assert_eq!(places(reply).len(), 1));
+    // Places are those of the text in UTF-8, without a byte order mark.
+    let start = "# Straße und Größe für alle\r\n".len() as u32;
+    assert_eq!(first(&replies[0]), (start, start + 5, "total = 1 # ü".to_owned()));
+    assert_eq!(first(&replies[1]), (23, 28, "total = 1 # total".to_owned()));
+    assert_eq!(first(&replies[2]), (0, 5, "total = 1".to_owned()));
+    // A name that is not ASCII has other bytes in each encoding.
+    let names = b"gr\xF6\xDFe = 1 # Stra\xDFe und Gr\xF6\xDFe f\xFCr alle\n";
+    assert_eq!(places(&scan("größe", &[("a.py", names)])[0]), [(0, 3)]);
+}
+
+/// The start and kind of each place in a reply, and what follows them.
+type Reply = (Vec<(u32, u8)>, Vec<u8>);
+
+/// Sends requests with a document open and gives the reply to each, none for an error.
+fn ask(file: &str, content: &str, requests: &[(u8, Vec<u8>)]) -> Vec<Option<Reply>> {
+    let own = env!("CARGO_BIN_EXE_incant-engine").to_owned();
+    let mut command = Command::new(std::env::var("INCANT_ENGINE").unwrap_or(own));
+    let mut engine = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut input = engine.stdin.take().unwrap();
+    let frame = |request: usize, operation: u8, fields: &[u8]| {
+        string(&[&(request as u32).to_le_bytes()[..], &[operation], &1u32.to_le_bytes(), fields].concat())
+    };
+    let mut frames = frame(1000, 1, &[string(file.as_bytes()), string(content.as_bytes())].concat());
+    requests.iter().enumerate().for_each(|(i, (operation, fields))| frames.extend(frame(i, *operation, fields)));
+    // Large replies have to be read while requests are still written.
+    let writing = std::thread::spawn(move || input.write_all(&frames).unwrap());
+    let mut output = Vec::new();
+    engine.stdout.take().unwrap().read_to_end(&mut output).unwrap();
+    writing.join().unwrap();
+    assert!(engine.wait().unwrap().success());
+    let (mut rest, mut found) = (&output[..], vec![None; requests.len()]);
+    while !rest.is_empty() {
+        let number = |at: usize| u32::from_le_bytes(rest[at..at + 4].try_into().unwrap()) as usize;
+        let (length, request) = (number(0), number(4));
+        if let Some(found) = found.get_mut(request) {
+            *found = (rest[8] == 3).then(|| {
+                let mut at = 14 + number(10);
+                let count = number(at);
+                at += 4;
+                let mut places = Vec::new();
+                for _ in 0..count {
+                    places.push((number(at) as u32, rest[at + 16]));
+                    at += 21 + number(at + 17);
+                }
+                (places, rest[at..4 + length].to_vec())
+            });
+        }
+        rest = &rest[4 + length..];
+    }
+    found
+}
+
+/// More than one reply holds: a host asks again from behind the last place.
+#[test]
+fn very_many_places_come_in_several_replies() {
+    let number = |n: u32| n.to_le_bytes().to_vec();
+    for (count, last) in [(9_999u32, 0), (10_000, 0), (10_001, 1), (25_000, 1)] {
+        // Each line declares the name, so that all operations give the same places.
+        let text = "let abc;\n".repeat(count as usize);
+        let file = [string(b"abc"), string(b"a.ts"), string(text.as_bytes())].concat();
+        // The position is in a name that is declared there, for which `follow` gives the uses.
+        for (operation, fields) in [(20, file), (10, number(4)), (11, number(4)), (12, Vec::new())] {
+            let from = |from: u32| (operation, [&fields[..], &number(from)].concat());
+            let requests = [(operation, fields.clone()), from(0), from(4), from(5), from(90_000)];
+            // One after another, as a later one takes the place of one that waits.
+            let replies = requests.map(|request| ask("a.ts", &text, &[request]).remove(0).unwrap()).into_iter();
+            let start = |(places, more): Reply| (places.iter().map(|place| place.0).collect::<Vec<_>>(), more);
+            let replies: Vec<_> = replies.map(start).collect();
+            let all: Vec<u32> = (0..count).map(|i| i * 9 + 4).collect();
+            let first = &all[..count.min(10_000) as usize];
+            let of = |at: usize| (&replies[at].0[..], &replies[at].1[..]);
+            assert_eq!(of(0), (first, &[][..]), "operation {operation}: a host that does not ask is told nothing new");
+            assert_eq!(of(1), (first, &[last][..]), "operation {operation}, {count} places");
+            assert_eq!(of(2), of(1), "operation {operation}: the first place is one from its start on");
+            let next = &all[1..count.min(10_001) as usize];
+            assert_eq!(
+                of(3),
+                (next, &[u8::from(count > 10_001)][..]),
+                "operation {operation}, {count} from the second"
+            );
+            let rest = &all[all.len().min(10_000)..count.min(20_000) as usize];
+            assert_eq!(of(4), (rest, &[u8::from(count > 20_000)][..]), "operation {operation}, {count} from the next");
+        }
+    }
+}
+
+#[test]
+fn declarations_that_are_followed_start_where_a_host_says() {
+    let follow =
+        |from: u32| ask("a.ts", "let abc;\nabc;\n", &[(10, [9u32, from].map(u32::to_le_bytes).concat())]).remove(0);
+    assert_eq!(follow(0), Some((vec![(4, 3)], vec![0])));
+    assert_eq!(follow(5), Some((vec![], vec![0])));
+}
+
+#[test]
+fn a_later_reply_knows_what_is_declared() {
+    let text = "abc();\n".repeat(10_000) + "let abc;\nabc();\n";
+    let fields = |from: &[u8]| [&string(b"abc"), &string(b"a.ts"), &string(text.as_bytes()), from].concat();
+    let replies = ask("a.ts", "", &[(20, fields(&70_000u32.to_le_bytes())), (20, fields(&[0, 0]))]);
+    assert_eq!(replies, [Some((vec![(70_004, 3), (70_009, 255)], vec![0])), None], "and a cut place is refused");
+}
+
+#[test]
+fn a_long_line_is_told_by_its_start() {
+    let line = "x".repeat(399) + "é total\r\n";
+    let replies = scan("total", &[("a.py", line.as_bytes()), ("b.py", b"total\r")]);
+    assert_eq!(first(&replies[0]), (402, 407, "x".repeat(399)));
+    assert_eq!(first(&replies[1]).2, "total\r");
 }
 
 #[test]
 fn an_empty_name_is_used_nowhere() {
-    assert_eq!(places(&scan("", &[("a.py", b"a = 1")])[0]), []);
+    let replies = scan("", &[("a.py", b"a = 1"), ("a.py", b"\xFF = 1"), ("a.py", b"\x01\0\x02\xFF")]);
+    replies.iter().for_each(|reply| assert_eq!(places(reply), []));
 }

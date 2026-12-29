@@ -283,6 +283,7 @@ fn with_blanks(text: &str, blanks: &str, everywhere: bool) -> String {
 }
 
 /// The answer to a request.
+#[derive(PartialEq)]
 struct Reply {
     kind: u8,
     fields: Vec<u8>,
@@ -607,6 +608,11 @@ impl Round {
         match operation {
             4 if reply.kind != 0 => self.check_sides(&fields)?,
             46 if reply.kind != 0 && Self::has_too_many(&fields) => return Err("a list was too long".to_owned()),
+            10..=12 if reply.kind != 0 && !odd && !ends_early => self.check_places(operation, &fields, &reply)?,
+            20 if !odd && !ends_early => {
+                self.check_places(operation, &fields, &reply)?;
+                self.check_scan(&fields, &reply)?;
+            }
             39 if reply.kind != 0 => self.check_names(&before.0, &fields, &reply.fields)?,
             45 if reply.kind != 0 => {
                 let same = before.0 == after.0 && before.1 == after.1;
@@ -692,12 +698,61 @@ impl Round {
         Ok(())
     }
 
+    /// A file has the same places in another encoding.
+    fn check_scan(&mut self, fields: &[u8], reply: &Reply) -> Result<(), String> {
+        let mut given = Fields(fields);
+        let (name, file, content) = (given.text()?, given.text()?, given.text()?);
+        let wide: Vec<u8> = "\u{FEFF}"
+            .encode_utf16()
+            .chain(content.strip_prefix('\u{FEFF}').unwrap_or(content).encode_utf16())
+            .flat_map(u16::to_be_bytes)
+            .collect();
+        let fields = [&text(name)[..], &text(file), &number(wide.len()), &wide, given.0].concat();
+        let other = self.ask(20, EDITED[self.own], &fields)?;
+        if other == *reply { Ok(()) } else { Err(format!("in UTF-16 it is {:?}", other.fields.escape_ascii())) }
+    }
+
+    /// The places from one on are those of all of them that start there or behind it.
+    fn check_places(&mut self, operation: u8, fields: &[u8], reply: &Reply) -> Result<(), String> {
+        let needed = fields.len().checked_sub(4).filter(|&length| Self::has_all_it_needs(operation, &fields[..length]));
+        let Some(needed) = needed else { return Ok(()) };
+        let from = Fields(&fields[needed..]).number()?;
+        let whole = self.ask(operation, EDITED[self.own], &fields[..needed])?;
+        let read = |fields: &[u8], from: usize| -> Result<_, String> {
+            let mut fields = Fields(fields);
+            let (what, name, count) = (fields.byte()?, fields.text()?.to_owned(), fields.number()?);
+            let mut places = Vec::new();
+            for _ in 0..count {
+                let place = (fields.number()?, fields.number()?, fields.number()?, fields.number()?, fields.byte()?);
+                let line = fields.text()?.to_owned();
+                places.extend((place.0 >= from).then_some((place, line)));
+            }
+            Ok(((what, name, places), fields.0.to_vec()))
+        };
+        let (all, none) = read(&whole.fields, from)?;
+        let (some, more) = read(&reply.fields, 0)?;
+        // All of them may be more than the whole reply holds.
+        let is_cut = read(&whole.fields, 0)?.0.2.len() == MAX_PLACES;
+        let same = if is_cut { some.2.starts_with(&all.2) } else { some.2 == all.2 && more == [0] };
+        if !same || (some.0, &some.1) != (all.0, &all.1) || !none.is_empty() || more.len() != 1 {
+            let counts = (some.2.len(), all.2.len());
+            return Err(format!("{counts:?} places from {from} on, then {more:?}; without the field {none:?} follows"));
+        }
+        Ok(())
+    }
+
     /// Whether only what a host may leave out is cut off.
     fn has_all_it_needs(operation: u8, fields: &[u8]) -> bool {
         let count = |at: usize| Fields(fields.get(at..).unwrap_or_default()).number().unwrap_or_default();
         match operation {
             4 => fields.len() == 4 + 8 * count(0),
+            10 | 11 => fields.len() == 4,
+            12 => fields.is_empty(),
             16 => fields.len() == 6,
+            20 => {
+                let below = 8 + count(0) + count(4 + count(0));
+                fields.len() == below + 4 + count(below)
+            }
             46 => {
                 let below = 28 + 8 * count(24);
                 fields.len() == below + 4 + 4 * count(below)
@@ -750,7 +805,15 @@ impl Round {
             }
             5 => out = text(&random.mixture(sources)),
             7 => out = vec![random.below(2) as u8, random.below(3) as u8],
-            10 | 11 | 25 => out.extend(number(random.below(past))),
+            25 => out.extend(number(random.below(past))),
+            10..=12 => {
+                if operation != 12 {
+                    out.extend(number(random.below(past)));
+                }
+                if random.one_in(2) {
+                    out.extend(number(random.below(past)));
+                }
+            }
             14 | 32 => out.extend(number(random.below(3))),
             15 => {
                 out = vec![random.below(2) as u8, random.below(5) as u8];
@@ -775,7 +838,13 @@ impl Round {
                 }
             }
             19 => out.push(random.below(8) as u8),
-            20 => out = [text("foo"), text(&self.name), text(&current)].concat(),
+            20 => {
+                let names = ["foo", "foo", "a", "x", "é", "e\u{301}", "$a", "日本", "return", "-", ""];
+                out = [text(random.of::<&str>(&names)), text(&self.name), text(&current)].concat();
+                if random.one_in(2) {
+                    out.extend(number(random.below(past)));
+                }
+            }
             23 | 36 => {
                 let mut new = current;
                 for _ in 0..random.below(4) {

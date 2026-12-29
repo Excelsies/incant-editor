@@ -90,15 +90,28 @@ the interpreter that a script names in its first line; anything else is plain te
 
 | | |
 |---|---|
-| The program | 1.8 MB, needs only the system's C runtime |
+| The program | 1.9 MB, needs only the system's C runtime |
 | Memory with a 1 MB source file open | about 4.5 MB, of which 2.5 MB is its own and the rest shared program code |
 | Memory with a 32 MB source file open | about 45 MB |
-| Memory with a 1 GB log open | about its size, and 4 s to open |
+| Memory with a 1 GB log open | about its size, and 5 s to open |
 | One keystroke in a 1 MB file, or in that log | less than 0.3 ms |
 | At rest | no processor time at all |
 
 Measured on Linux with the memory settings from the [protocol](docs/protocol.md). An application starts the engine with
 the first file and ends it with the last one, so it costs nothing while no file is open.
+
+A name is found in a whole project without an index, and its declarations are told from its other uses. These are the
+times for a project of 28,000 files with 171 MiB of code, mostly Java and Kotlin, when an application sends all of them:
+
+| A name that is | One engine | Four engines |
+|---|---|---|
+| in no file | 0.3 s | 0.15 s |
+| in 900 files, at 11,000 places | 0.6 s | 0.2 s |
+| in 5,200 files, at 19,000 places | 1.5 s | 0.5 s |
+| in 13,000 files, at 123,000 places | 2.3 s | 0.9 s |
+
+Each engine takes at most 6 MB for it. Half of the single files that have the name take 0.2 ms or less, and 99 of 100
+less than 2 ms. The files were in memory already, and the processor was a Core i7-10850H at about 3 GHz.
 
 ## How it fits into an application
 

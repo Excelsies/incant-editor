@@ -2,7 +2,8 @@
 
 use super::languages::{Dialect, Grammar, Interpolation, Language, fenced};
 use super::literals::{END, POD, is_text};
-use super::{Kind, Token};
+use super::{Kind, LONG_LINE, Token};
+use crate::text::floor_char_boundary;
 use std::sync::OnceLock;
 
 const DEPTH: usize = 6;
@@ -267,6 +268,18 @@ impl Lexer {
     /// Only how the next line starts.
     pub fn skim(&self, line: &str, state: State) -> State {
         self.read_document(line, state, &mut Sink::new(None))
+    }
+
+    /// How the next line starts, by the start of a line that is very long; its tokens go into `out`.
+    pub(crate) fn follow(&self, line: &str, state: State, out: Option<&mut Vec<Token>>) -> State {
+        let start = &line[..floor_char_boundary(line, LONG_LINE)];
+        match out {
+            None => self.skim(start, state),
+            Some(out) => {
+                let next = self.line(line, state, out);
+                if start.len() < line.len() { self.skim(start, state) } else { next }
+            }
+        }
     }
 
     pub(super) fn word(&self, text: &str) -> Option<Kind> {
