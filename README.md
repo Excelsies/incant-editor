@@ -6,9 +6,9 @@ Incant is an engine, not a window: one small program that holds the text and doe
 the editor with its own native interface, in its own colors and fonts. The engine is written in Rust without a single
 third-party crate.
 
-It is used in [Luciole](https://github.com/Excelsies/luciole/tree/feat/incant-editor), a native Wayland file manager,
-for editing files and for showing what changed in them, and in OmniMux, an Electron application for running coding
-agents side by side, for editing files and for reviewing changes and merge requests.
+It is used in [Luciole](https://github.com/Excelsies/luciole), a native Wayland file manager, for editing files and for
+showing what changed in them, and in OmniMux, an Electron application for running coding agents side by side, for
+editing files and for reviewing changes and merge requests.
 
 ## Screenshots
 
@@ -72,14 +72,24 @@ The changes of a session with a note between the lines, and a merge request side
 What it does not do is listed under [Limits](docs/architecture.md#limits). It reads names, not types: it is not a
 language server.
 
+### Languages
+
+- **Colors and declarations:** C, C++, C#, Dart, Elixir, Fish, GLSL, Go, Groovy, Java, JavaScript, Kotlin, Lua, Perl,
+  PHP, PowerShell, Protobuf, Python, R, Ruby, Rust, Shell, Sigil, SQL, Swift, TypeScript and Zig.
+- **Colors:** CMake, CSS, Diff, Dockerfile, Haskell, HTML (also Vue and Svelte), INI, JSON, JSON Lines, Makefile,
+  Markdown, Meson, Nix, SCSS (also Less), Terraform, TOML, XML and YAML.
+
+The uses of a name are found in both kinds, as far as a format has names. The engine goes by the name of the file, or by
+the interpreter that a script names in its first line; anything else is plain text.
+
 ## Light on resources
 
 | | |
 |---|---|
-| The program | 1.4 MB, needs only the system's C runtime |
+| The program | 1.5 MB, needs only the system's C runtime |
 | Memory with a 1 MB source file open | about 4.5 MB, of which 2.5 MB is its own and the rest shared program code |
 | Memory with a 32 MB source file open | about 45 MB |
-| One keystroke in a 1 MB file | about 0.3 ms |
+| One keystroke in a 1 MB file | less than 0.3 ms |
 | At rest | no processor time at all |
 
 Measured on Linux with the memory settings from the [protocol](docs/protocol.md). An application starts the engine with
@@ -130,7 +140,7 @@ print(ask(5, 13, 1)[8:].decode())                            # save: the text af
 
 ## Building
 
-With Rust (built and tested with 1.93):
+The engine is built and tested on Linux, macOS and Windows. With Rust 1.93 or newer:
 
 ```sh
 cargo build --release
@@ -146,27 +156,42 @@ The program is then `target/release/incant-engine`.
 
 ### Trying it in Luciole
 
-Build the [`feat/incant-editor`](https://github.com/Excelsies/luciole/tree/feat/incant-editor) branch of Luciole and
-start it with `INCANT_ENGINE` set to the full path of the program. The Show Changes button then appears for text files
-in a git repository. The editor is off until Settings, Views, Workbench, Incant Editor is switched on; Luciole's own
-editor is used otherwise.
+[Luciole](https://github.com/Excelsies/luciole) builds the engine and installs it with itself when it finds cargo; its
+[building guide](https://github.com/Excelsies/luciole/blob/main/docs/user/building.md) has the steps. To use a build of
+your own instead, start Luciole with `INCANT_ENGINE` set to the full path of the program. The Show Changes button
+appears for text files in a git repository. The editor is off until Settings, Views, Workbench, Incant Editor is
+switched on; Luciole's own editor is used otherwise.
 
 ## Development
 
 ```sh
 tools/cargo.sh test --workspace
+tools/cargo.sh fmt --check
 tools/cargo.sh clippy --workspace --all-targets -- -D warnings
 ```
 
+GitHub runs the same for every pull request, with a newer formatter and linter than those of the container: the version
+is in `.github/workflows/ci.yml`.
+
 `conformance/` holds the expected results as plain text, so another implementation of the engine can be held to the same
-ones. To read every source file under a folder and time the engine on it:
+ones. With `INCANT_ENGINE` set to the full path of a program, the engine's tests talk to that one:
+
+```sh
+INCANT_ENGINE=/path/to/engine cargo test -p incant-engine
+```
+
+To read every source file under a folder and time the engine on it:
 
 ```sh
 INCANT_CORPUS=/path/to/code tools/cargo.sh run --release --example corpus /corpus
 ```
 
+The other programs in `crates/incant-core/examples` measure or check one part each, and say at their top how to run
+them.
+
 The tests also send the engine random requests on random texts for a few seconds, always the same ones. To look
-further, start elsewhere and give it more time:
+further, start elsewhere and give it more time. This needs Rust on the machine, as `tools/cargo.sh` hands only
+`INCANT_CORPUS` on:
 
 ```sh
 INCANT_FUZZ_SEED=42 INCANT_FUZZ_SECONDS=600 cargo test -p incant-engine random_requests -- --nocapture

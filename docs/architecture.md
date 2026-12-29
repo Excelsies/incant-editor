@@ -125,9 +125,9 @@ them equal is better, and brackets and blank lines alone do not part a change. W
 stored. `journey.rs` finds the cursors again. `packed.rs` holds the changes of both in one undo step, 12 bytes each
 besides their text, and makes those near each other in one edit.
 
-Formatting takes 6 to 40 ms for 1 MB, and about 1 s at most for 32 MB. Replacing the whole text and reloading take 15 to
-20 ms for 1 MB when one line changed and 60 to 110 ms when most did, up to 0.5 s with 20,000 cursors, and 0.3 to 1.8 s
-for 20 MB.
+Formatting takes 6 to 40 ms for 1 MB and 0.6 to 1.2 s for 32 MB, and about three times as long for a style sheet that is
+all short rules on one line. Replacing the whole text and reloading take 15 to 20 ms for 1 MB when one line changed and
+60 to 110 ms when most did, up to 0.5 s with 20,000 cursors, and 0.3 to 1.8 s for 20 MB.
 
 ## Navigation
 
@@ -151,7 +151,7 @@ process, which reads one file at a time and never holds up typing.
 ## Memory
 
 An open file takes its own size plus about 1 MiB for the program and 13 bytes per line. Nothing that can be computed
-again on request is kept: an outline is read anew each time, and takes about five times the file while it is read. A
+again on request is kept: an outline is read anew each time, and takes four to five times the file while it is read. A
 layout takes 1 byte more per line, and as much again while the next one is counted. Opening takes twice the file for a
 moment, as the request holds it too. The blocks of a screen of Markdown take about 100 KiB while they are read, and
 those of a whole document two to seven times the file, the reply included.
@@ -159,6 +159,15 @@ those of a whole document two to seven times the file, the reply included.
 A reload or `replace all` with very many selections takes much more for a moment: up to about 160 MiB for a file of 7
 MiB with 100,000 of them when all of its lines change. A third to almost half of that is for keeping text from elsewhere
 out of what is selected.
+
+Compiled patterns, matches and folds are not kept either. A regular expression takes a few KiB while it runs and about 1
+MiB at its limits, plus a copy of the file when it matches line breaks. A replacement keeps the text from its first
+match to its last twice in undo when matches are close to each other.
+
+Formatting needs no copy of the file. It takes 12 bytes and the blanks for each place that changes, which stay as the
+undo step: nothing for a formatted file, a third of its size to all of it when most lines change. `replace all` holds
+the request and 16 bytes per line while it compares, and keeps the blanks or lines that differ. As the last undo step is
+always kept, replacing a large file by an unrelated one keeps both until the next edit.
 
 ## Comparing and marks
 
@@ -216,15 +225,6 @@ Marks and brackets are matched on stacks, and what was looked for in vain is not
 the text. Link targets are given once and referred to by number, and the empty cells of a table are left out, so the
 answer does too.
 
-Compiled patterns, matches and folds are not kept either. A regular expression takes a few KiB while it runs and about 1
-MiB at its limits, plus a copy of the file when it matches line breaks. A replacement keeps the text from its first
-match to its last twice in undo when matches are close to each other.
-
-Formatting needs no copy of the file. It takes 12 bytes and the blanks for each place that changes, which stay as the
-undo step: nothing for a formatted file, a third of its size to all of it when most lines change. `replace all` holds
-the request and 16 bytes per line while it compares, and keeps the blanks or lines that differ. As the last undo step is
-always kept, replacing a large file by an unrelated one keeps both until the next edit.
-
 ## Conformance
 
 `conformance/` holds the expected colors, declarations, Markdown blocks and results of edits as text, apart from the
@@ -238,7 +238,6 @@ where rows end.
 - What a line opens after its first 100,000 bytes, such as a comment, is not seen by the lines below it.
 - A link, emphasis or tag in Markdown is colored when it ends within 1,000 bytes, a regular expression within 2,000.
   Brackets in a link count up to 32 deep, and a tag with a `<` in it is no tag.
-
 - Navigation goes by names, not types: members of the same name in different classes are all offered.
 - `.h` files are read as C++, so C names such as `new` and `class` are keywords in them. Raw names (`r#type` in Rust,
   names in backticks in Kotlin) and `#private` members in JavaScript are not declared: the lexer splits them.
@@ -283,7 +282,7 @@ where rows end.
   them are looked for by their text.
 - `tidy` on a large file that was just opened and `take` of many thousand lines in a document with many marks hold up
   other requests in proportion to their size.
-- Outline steps are short except on one very long line: its tokens are read at once, about 15 ms for 1 MB.
+- Outline steps are short except on one very long line: its tokens are read at once, 15 to 30 ms for 1 MB.
 - Without a layout, up and down keep the column in characters, so a tab or a wide character counts as one, and rows are
   cut at 20,000 bytes, so the rest of a longer line is not shown. With one, only the colors end there.
 - A text over 32 MiB is not laid out. Rows end after blanks and beside wide characters, not after hyphens or slashes, and
@@ -314,7 +313,7 @@ where rows end.
   strings, and neither is the character `?\"`, so the quotes in them open one.
 - JSX text is read as code.
 - Haskell and Terraform have no outline: a function has no word before its name in one, and names are strings in the
-  other.
+  other. Markup, style sheets, build files and formats for data have none either.
 - A text up to a word, as `<<EOF` opens one, is known by 13 bits of the word's hash, so one in 8,000 other words alone
   on a line ends it early. Code in it, as `$(...)`, ends with its line, but not in Terraform. A text whose end is
   missing goes on to the end of the file.
