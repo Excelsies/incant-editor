@@ -20,7 +20,7 @@ use incant_core::navigation::{Outline, OutlineReader, Symbol, SymbolKind, name_a
 use incant_core::replace::{ReplaceError, Search};
 use incant_core::search::Finding;
 use incant_core::syntax::{Highlighter, Kind, for_content, languages};
-use incant_core::text::Text;
+use incant_core::text::{Text, floor_char_boundary};
 use laid_out::LaidOut;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -312,14 +312,11 @@ impl Session {
                 if text.contains('\0') {
                     return Err("text cannot hold a zero byte".to_owned());
                 }
-                let added = open.doc.with_line_breaks(text).len().saturating_mul(open.doc.selections().len());
-                open.has_room(added)?;
-                let edits = open.doc.insert(text, now);
+                let edits = open.doc.insert_within(text, open.room(), now).ok_or(TOO_LARGE)?;
                 open.follow_edits(edits);
             }
             6 => {
-                open.has_room(0)?;
-                let edits = open.doc.insert_line_break(now);
+                let edits = open.doc.insert_line_break(open.room(), now).ok_or(TOO_LARGE)?;
                 open.follow_edits(edits);
             }
             7 => {
@@ -386,7 +383,6 @@ impl Session {
                     0 => LineAction::Indent,
                     1 => LineAction::Outdent,
                     2 => {
-                        open.has_room(0)?;
                         open.read_touched();
                         let edits = open.doc.toggle_comments(&open.highlighter, open.room(), now)?;
                         open.follow_edits(edits);
@@ -398,8 +394,7 @@ impl Session {
                     6 => LineAction::Delete,
                     _ => return Err("no such action".to_owned()),
                 };
-                open.has_room(if action == LineAction::Duplicate { open.doc.text().len() } else { 0 })?;
-                let edits = open.doc.edit_touched_lines(action, now);
+                let edits = open.doc.edit_touched_lines(action, open.room(), now).ok_or(TOO_LARGE)?;
                 open.follow_edits(edits);
             }
             22 => {
@@ -441,10 +436,8 @@ impl Session {
                 if text.contains('\0') {
                     return Err("text cannot hold a zero byte".to_owned());
                 }
-                let added = open.doc.with_line_breaks(text).len().saturating_mul(open.doc.selections().len());
-                open.has_room(added)?;
                 open.read_to(open.doc.caret());
-                let edits = open.doc.type_text(text, &open.highlighter, now);
+                let edits = open.doc.type_text(text, &open.highlighter, open.room(), now).ok_or(TOO_LARGE)?;
                 open.follow_edits(edits);
             }
             28 => {
@@ -457,7 +450,6 @@ impl Session {
                 if with.contains('\0') {
                     return Err("text cannot hold a zero byte".to_owned());
                 }
-                open.has_room(0)?;
                 let edits = open
                     .doc
                     .replace_matches(search(pattern, options), with, inside, open.room(), now)
@@ -516,10 +508,8 @@ impl Session {
                 if text.contains('\0') {
                     return Err("text cannot hold a zero byte".to_owned());
                 }
-                let added = open.doc.with_line_breaks(text).len().saturating_mul(open.doc.selections().len());
-                open.has_room(added)?;
                 open.read_to(open.doc.caret());
-                let edits = open.doc.put_name(text, &open.highlighter, now);
+                let edits = open.doc.put_name(text, &open.highlighter, open.room(), now).ok_or(TOO_LARGE)?;
                 open.follow_edits(edits);
             }
             41 => {
@@ -536,8 +526,8 @@ impl Session {
             }
             44 => {
                 let options = fields.byte()?;
-                open.has_room(open.doc.line_break().len())?;
-                let edits = open.doc.tidy(options & 1 != 0, options & 2 != 0, &mut open.highlighter, now);
+                let (blanks, end, room) = (options & 1 != 0, options & 2 != 0, open.room());
+                let edits = open.doc.tidy(blanks, end, &mut open.highlighter, room, now).ok_or(TOO_LARGE)?;
                 open.follow_edits(edits);
             }
             45 => {
@@ -680,8 +670,10 @@ fn hello(request: usize) -> Frame {
     frame.text(env!("CARGO_PKG_VERSION"));
     frame.number(OPERATIONS.len());
     OPERATIONS.iter().for_each(|&operation| frame.byte(operation));
-    frame.number(languages().len());
-    for language in languages() {
+    // PHP with its tags and without is one to a host.
+    let languages: Vec<_> = languages().iter().filter(|language| !language.tagged).collect();
+    frame.number(languages.len());
+    for language in languages {
         let has_comments = !language.line_comments.is_empty() || language.block_comment.is_some();
         frame.text(language.name);
         frame.byte(u8::from(has_formatter(language.name)) | u8::from(has_comments) << 1);
@@ -763,7 +755,8 @@ impl<'a> PlaceChange<'a> {
 
 /// The most one change may add to a document.
 fn room(doc: &Document) -> usize {
-    MAX_FILE.saturating_sub(doc.text().len()).min(MAX_PASTE)
+    let mark = if doc.has_byte_order_mark() { '\u{FEFF}'.len_utf8() } else { 0 };
+    MAX_FILE.saturating_sub(doc.text().len() + mark).min(MAX_PASTE)
 }
 
 /// Changes places in a file that is not open, and gives all of it.
@@ -783,14 +776,6 @@ fn content(request: usize, save: usize, doc: &Document) -> Frame {
 }
 
 impl Open {
-    /// Whether `added` more bytes keep the document within its limits.
-    fn has_room(&self, added: usize) -> Result<(), String> {
-        if added > MAX_PASTE || self.doc.text().len() + added > MAX_FILE {
-            return Err(TOO_LARGE.to_owned());
-        }
-        Ok(())
-    }
-
     /// The most one change may add.
     fn room(&self) -> usize {
         room(&self.doc)
@@ -874,7 +859,7 @@ impl Open {
             lines.next_start(&mut line, MAX_ROW);
             let cut = line.len() > MAX_ROW;
             if cut {
-                line.truncate(line.floor_char_boundary(MAX_ROW));
+                line.truncate(floor_char_boundary(&line, MAX_ROW));
             }
             let known = self.highlighter.is_known(at);
             guessed |= !known;
@@ -1097,7 +1082,7 @@ fn write_places(frame: &mut Frame, text: &Text, mut places: Vec<Place>) {
         }
         [start, end, number, depth].into_iter().for_each(|n| frame.number(n));
         frame.byte(kind);
-        frame.text(&line[..line.floor_char_boundary(MAX_EXCERPT)]);
+        frame.text(&line[..floor_char_boundary(&line, MAX_EXCERPT)]);
     }
 }
 

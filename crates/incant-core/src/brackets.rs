@@ -1,7 +1,7 @@
 //! Brackets and their partners. Those in comments and strings do not count.
 
 use crate::syntax::{Highlighter, Kind, Token};
-use crate::text::Text;
+use crate::text::{Text, floor_char_boundary};
 
 /// Bytes read in one direction before the search gives up, so that it can run at every move of the caret. A line
 /// without the brackets in question costs an eighth of its bytes, for it is not colored.
@@ -177,7 +177,7 @@ fn closer_after(text: &Text, highlighter: &Highlighter, at: usize, open: u8, rea
         // Of a long line only its start is read, and no line after it.
         let cut = body.len() > *reach;
         if cut {
-            body.truncate(body.floor_char_boundary(*reach));
+            body.truncate(floor_char_boundary(&body, *reach));
         }
         line += 1;
         let known = highlighter.is_known(line);

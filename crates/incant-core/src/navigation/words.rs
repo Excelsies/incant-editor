@@ -2,7 +2,7 @@
 
 use super::is_name;
 use crate::syntax::{Highlighter, Kind, Token};
-use crate::text::Text;
+use crate::text::{Text, floor_char_boundary};
 
 /// A token of the file; comments, strings and numbers are left out. There are millions of them in a large file, so it
 /// is small: a file is under 4 GiB, as its size on the wire is.
@@ -248,7 +248,7 @@ impl Words {
     }
 
     pub(super) fn boundary(&self, at: usize) -> usize {
-        self.all.floor_char_boundary(at)
+        floor_char_boundary(&self.all, at)
     }
 }
 

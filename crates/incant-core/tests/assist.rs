@@ -257,7 +257,7 @@ fn undo_takes_back_every_keystroke_and_replacement() {
                     doc.replace_matches(search, random.pick(&["", "a", "$1b", "x\ny"]), inside, usize::MAX, now)
                         .unwrap()
                 }
-                _ => doc.type_text(random.pick(&keys), &highlighter, now),
+                _ => doc.type_text(random.pick(&keys), &highlighter, usize::MAX, now).unwrap(),
             };
             follow(&mut highlighter, &doc, edits);
             for s in doc.selections() {
@@ -282,7 +282,7 @@ fn code_typed_with_its_closing_marks_comes_out_as_typed() {
     let mut doc = Document::open(b"").unwrap();
     let mut highlighter = Highlighter::new(for_file("a.js"), doc.text());
     for (i, c) in code.char_indices() {
-        let edits = doc.type_text(&code[i..i + c.len_utf8()], &highlighter, i as u64);
+        let edits = doc.type_text(&code[i..i + c.len_utf8()], &highlighter, usize::MAX, i as u64).unwrap();
         follow(&mut highlighter, &doc, edits);
     }
     assert_eq!(written(&doc), code);
@@ -299,7 +299,7 @@ fn partners_are_bounded() {
         highlighter.advance(doc.text(), usize::MAX);
         doc.select(&(1..=source.len() / step).map(|i| Selection::cursor(i * step - 1)).collect::<Vec<_>>());
         for key in keys {
-            let edits = doc.type_text(key, &highlighter, 0);
+            let edits = doc.type_text(key, &highlighter, usize::MAX, 0).unwrap();
             follow(&mut highlighter, &doc, edits);
         }
         written(&doc).matches(')').count()
@@ -315,9 +315,9 @@ fn partners_are_bounded() {
 fn typing_over_a_partner_after_a_pause_starts_a_new_step() {
     let mut doc = Document::open(b"").unwrap();
     let highlighter = Highlighter::new(for_file("a.js"), doc.text());
-    doc.type_text("(", &highlighter, 0);
-    doc.type_text(")", &highlighter, 5000);
-    doc.type_text("a", &highlighter, 5001);
+    doc.type_text("(", &highlighter, usize::MAX, 0).unwrap();
+    doc.type_text(")", &highlighter, usize::MAX, 5000).unwrap();
+    doc.type_text("a", &highlighter, usize::MAX, 5001).unwrap();
     doc.undo();
     assert_eq!(written(&doc), "()");
 }

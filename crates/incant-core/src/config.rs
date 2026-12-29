@@ -1,5 +1,6 @@
 //! Reads `.editorconfig` files, by the specification at spec.editorconfig.org.
 
+use crate::text::MAX_CHAR;
 use std::collections::HashMap;
 
 /// Bytes of a file's path, and of the name of a section; a longer name matches nothing.
@@ -59,7 +60,7 @@ impl Style {
         for (path, content) in files {
             // Nothing is copied before its size is known.
             left = left.checked_sub(content.len()).ok_or(TooMuch)?;
-            if path.len() > MAX_NAME * char::MAX_LEN_UTF8 {
+            if path.len() > MAX_NAME * MAX_CHAR {
                 return Err(TooMuch);
             }
             let path: Vec<char> = path.chars().collect();

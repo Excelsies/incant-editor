@@ -3,6 +3,7 @@
 use incant_core::complete::complete;
 use incant_core::config::Style;
 use incant_core::document::{Document, Selection};
+use incant_core::lines::LineAction;
 use incant_core::syntax::{Highlighter, for_file};
 
 #[path = "support/clock.rs"]
@@ -35,6 +36,8 @@ fn the_next_occurrence() {
     let breaks = |n: usize| "x\ny".to_owned() + &"\r\n".repeat(n / 2);
     grows("breaks that are not whole", MB / 2, |n| selected(&breaks(n), [(1, 2)].into_iter()), ask);
     grows("cursors in one word", 10_000, |n| selected(&"a".repeat(100 * n), (0..n).map(|i| (i, i))), ask);
+    let same = |n: usize| (open(&"a".repeat(1000 * n)), vec![Selection { anchor: 0, head: 1000 * n }; n]);
+    grows("the same place many times", 10_000, same, |(doc, places)| doc.select(places));
     let words = |n: usize| ("a".repeat(40) + "\n") + &("a".repeat(n) + "\n");
     let whole = |n: usize| {
         let mut doc = open(&words(n));
@@ -153,7 +156,8 @@ fn completing() {
     };
     grows("a long part and empty lines", 500, long, behind);
     grows("a part too long and empty lines", 10_000, long, behind);
-    let put = |(doc, highlighter): &mut (Document, Highlighter)| drop(doc.put_name("total", highlighter, 0));
+    let put =
+        |(doc, highlighter): &mut (Document, Highlighter)| drop(doc.put_name("total", highlighter, usize::MAX, 0));
     let cursors = |text: &str, n: usize| colored(selected(text, (0..n).map(|i| (i * 3 + 2, i * 3 + 2))));
     grows("a name at cursors in short lines", 5_000, |n| cursors(&"ab\n".repeat(n), n), put);
     grows("a name at cursors in one long line", 5_000, |n| cursors(&"ab ".repeat(n), n), put);
@@ -176,7 +180,7 @@ fn tidying() {
         let highlighter = Highlighter::new(for_file("a.js"), doc.text());
         (doc, highlighter)
     };
-    let ask = |(doc, highlighter): &mut (Document, Highlighter)| drop(doc.tidy(true, true, highlighter, 0));
+    let ask = |(doc, highlighter): &mut (Document, Highlighter)| drop(doc.tidy(true, true, highlighter, usize::MAX, 0));
     grows("blanks at line ends", MB / 4, |n| new("a \n".repeat(n / 3)), ask);
     grows("blank lines", MB / 4, |n| new(" \n".repeat(n / 2)), ask);
     grows("blank lines above code", MB / 4, |n| new(" \n".repeat(n / 2) + "a"), ask);
@@ -188,6 +192,25 @@ fn tidying() {
         (doc, highlighter)
     };
     grows("a cursor on every line", 10_000, marks, ask);
+}
+
+/// Every line is an edit, so finding the place of one must not take longer in a large text.
+#[test]
+fn editing_every_line() {
+    let lines = |n: usize| "x".repeat(63) + "\n" + &("x".repeat(63) + "\n").repeat(n / 64);
+    let all = |n: usize| selected(&lines(n), [(0, n)].into_iter());
+    let act = |action| move |doc: &mut Document| drop(doc.edit_touched_lines(action, usize::MAX, 0).unwrap());
+    grows("indent", 8 * MB, all, act(LineAction::Indent));
+    let indented = |n: usize| {
+        let mut doc = all(n);
+        act(LineAction::Indent)(&mut doc);
+        doc
+    };
+    grows("outdent", 8 * MB, indented, act(LineAction::Outdent));
+    grows("undo", 8 * MB, indented, |doc| drop(doc.undo()));
+    grows("comment", 8 * MB, all, act(LineAction::Comment("//")));
+    let cursors = |n: usize| selected(&lines(n), (0..n / 64).map(|i| (i * 64, i * 64)));
+    grows("typing on every line", 4 * MB, cursors, |doc| drop(doc.insert("k", 0)));
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //! a row ends is read again when it is asked for. Edits are followed by counting the lines they touch.
 
 use crate::document::LineEdit;
-use crate::text::{Lines, Text};
+use crate::text::{Lines, Text, floor_char_boundary};
 use crate::wrap::{AHEAD, Count, Wrap};
 use std::borrow::Cow;
 use std::ops::Range;
@@ -1064,7 +1064,7 @@ impl<'a> Rows<'a> {
     /// The line's text up to `most` bytes.
     pub fn line_up_to(&self, most: usize) -> Cow<'_, str> {
         if self.layout.parts(self.place.line).is_empty() {
-            return Cow::from(&self.body[..self.body.floor_char_boundary(most)]);
+            return Cow::from(&self.body[..floor_char_boundary(&self.body, most)]);
         }
         Cow::from(self.text.slice(self.start..self.text.clamp(self.start + most)))
     }

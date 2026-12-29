@@ -1,7 +1,7 @@
 //! Edits of whole lines. Each acts on every line a selection touches, and the selections stay on their text.
 
 use crate::config::Style;
-use crate::document::{Document, LineEdit, Selection};
+use crate::document::{Document, LineEdit, Selection, outgrow};
 use std::ops::Range;
 
 /// Lines read to find out how a file is indented.
@@ -40,7 +40,8 @@ fn lines_before(runs: &[(usize, usize)]) -> Vec<usize> {
 }
 
 impl Document {
-    pub fn edit_touched_lines(&mut self, action: LineAction, now_ms: u64) -> Vec<LineEdit> {
+    /// Nothing when the text would grow by more than `room`.
+    pub fn edit_touched_lines(&mut self, action: LineAction, room: usize, now_ms: u64) -> Option<Vec<LineEdit>> {
         match action {
             LineAction::Indent if self.selections().iter().all(|s| s.is_empty()) => {
                 let unit = self.indent_unit();
@@ -51,29 +52,29 @@ impl Document {
                         if unit.starts_with('\t') { unit.clone() } else { " ".repeat(unit.len() - wide % unit.len()) };
                     (s.range(), text)
                 });
-                let edits = edits.collect();
-                self.replace(edits, now_ms)
+                let edits: Vec<_> = edits.collect();
+                (!outgrow(&edits, room)).then(|| self.replace(edits, now_ms))
             }
             LineAction::Indent => {
                 let unit = self.indent_unit();
-                self.edit_starts(now_ms, |line| (!line.is_empty()).then(|| (0..0, unit.clone())))
+                self.edit_starts(room, now_ms, |line| (!line.is_empty()).then(|| (0..0, unit.clone())))
             }
             LineAction::Outdent => {
                 let unit = self.indent_unit();
                 let tabs = blanks(unit.trim_end_matches(' ')).max(1);
                 let wide = self.style.indent.unwrap_or(unit.len());
-                self.edit_starts(now_ms, |line| {
+                self.edit_starts(room, now_ms, |line| {
                     let run = |most, blank| line.bytes().take(most).take_while(|&b| b == blank).count();
                     let width =
                         if line.starts_with(&unit) { unit.len() } else { run(tabs, b'\t').max(run(wide, b' ')) };
                     (width > 0).then(|| (0..width, String::new()))
                 })
             }
-            LineAction::Comment(mark) => self.toggle_comment(mark, now_ms),
-            LineAction::MoveUp => self.move_lines(false, now_ms),
-            LineAction::MoveDown => self.move_lines(true, now_ms),
-            LineAction::Duplicate => self.duplicate_lines(now_ms),
-            LineAction::Delete => self.delete_lines(now_ms),
+            LineAction::Comment(mark) => self.toggle_comment(mark, room, now_ms),
+            LineAction::MoveUp => Some(self.move_lines(false, now_ms)),
+            LineAction::MoveDown => Some(self.move_lines(true, now_ms)),
+            LineAction::Duplicate => self.duplicate_lines(room, now_ms),
+            LineAction::Delete => Some(self.delete_lines(now_ms)),
         }
     }
 
@@ -148,12 +149,24 @@ impl Document {
     }
 
     /// Makes one edit before the text of each touched line, given as a range of its bytes.
-    fn edit_starts(&mut self, now_ms: u64, edit: impl Fn(&str) -> Option<LocalEdit>) -> Vec<LineEdit> {
-        self.edit_touched(now_ms, |line| [edit(line), None])
+    fn edit_starts(
+        &mut self,
+        room: usize,
+        now_ms: u64,
+        edit: impl Fn(&str) -> Option<LocalEdit>,
+    ) -> Option<Vec<LineEdit>> {
+        self.edit_touched(room, now_ms, |line| [edit(line), None])
     }
 
-    /// Makes one edit before and one behind the text of each touched line, given as ranges of its bytes.
-    pub(crate) fn edit_touched(&mut self, now_ms: u64, edit: impl Fn(&str) -> [Option<LocalEdit>; 2]) -> Vec<LineEdit> {
+    /// Makes one edit before and one behind the text of each touched line, given as ranges of its bytes. Nothing when the
+    /// text would grow by more than `room`.
+    pub(crate) fn edit_touched(
+        &mut self,
+        room: usize,
+        now_ms: u64,
+        edit: impl Fn(&str) -> [Option<LocalEdit>; 2],
+    ) -> Option<Vec<LineEdit>> {
+        let (mut inserted, mut removed) = (0usize, room);
         let mut edits = Vec::new();
         let mut local: Vec<(usize, bool, Range<usize>, usize)> = Vec::new();
         let mut text = String::new();
@@ -164,9 +177,15 @@ impl Document {
                 lines.next_into(&mut text);
                 for (behind, edit) in [false, true].into_iter().zip(edit(&text)) {
                     if let Some((range, text)) = edit {
+                        inserted += text.len();
+                        removed = removed.saturating_add(range.len());
                         local.push((line, behind, range.clone(), text.len()));
                         edits.push((start + range.start..start + range.end, text));
                     }
+                }
+                // Not at the end, as there may be many millions of lines.
+                if inserted > removed {
+                    return None;
                 }
             }
         }
@@ -184,10 +203,10 @@ impl Document {
             // A selection from the line's start keeps the whole line.
             (line, if column == 0 { 0 } else { moved })
         });
-        self.edit_lines(edits, after, now_ms)
+        Some(self.edit_lines(edits, after, now_ms))
     }
 
-    fn toggle_comment(&mut self, mark: &'static str, now_ms: u64) -> Vec<LineEdit> {
+    fn toggle_comment(&mut self, mark: &'static str, room: usize, now_ms: u64) -> Option<Vec<LineEdit>> {
         let (mut indent, mut all) = (usize::MAX, true);
         let mut text = String::new();
         for (first, last) in self.touched() {
@@ -202,9 +221,9 @@ impl Document {
             }
         }
         if indent == usize::MAX {
-            return Vec::new();
+            return Some(Vec::new());
         }
-        self.edit_starts(now_ms, |line| {
+        self.edit_starts(room, now_ms, |line| {
             let width = blanks(line);
             if width == line.len() {
                 None
@@ -252,18 +271,26 @@ impl Document {
         self.edit_lines(edits, after, now_ms)
     }
 
-    fn duplicate_lines(&mut self, now_ms: u64) -> Vec<LineEdit> {
+    fn duplicate_lines(&mut self, room: usize, now_ms: u64) -> Option<Vec<LineEdit>> {
         let runs = self.touched();
+        let ends = |last: usize| last + 1 == self.text().line_count();
+        let size = |&(first, last): &(usize, usize)| {
+            let own = if ends(last) { self.line_break().len() } else { 0 };
+            self.line_after(last) - self.text().line_start(first) + own
+        };
+        // Before any of it is copied.
+        if runs.iter().map(size).sum::<usize>() > room {
+            return None;
+        }
         let lines_in = lines_before(&runs);
         let mut edits = Vec::new();
         for &(first, last) in &runs {
             let (start, end) = (self.text().line_start(first), self.line_after(last));
             let text = self.text().slice(start..end);
-            let ends = last + 1 == self.text().line_count();
-            edits.push((end..end, if ends { format!("{}{text}", self.line_break()) } else { text }));
+            edits.push((end..end, if ends(last) { format!("{}{text}", self.line_break()) } else { text }));
         }
         let after = self.places(|(line, column)| (line + lines_in[runs.partition_point(|r| r.0 <= line)], column));
-        self.edit_lines(edits, after, now_ms)
+        Some(self.edit_lines(edits, after, now_ms))
     }
 
     fn delete_lines(&mut self, now_ms: u64) -> Vec<LineEdit> {

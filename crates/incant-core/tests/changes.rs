@@ -374,7 +374,7 @@ fn marks_move_with_their_lines() {
             doc.select(&[Selection { anchor: start, head: start }]);
             let action = if down { LineAction::MoveDown } else { LineAction::MoveUp };
             for _ in 0..2 {
-                doc.edit_touched_lines(action, 0);
+                doc.edit_touched_lines(action, usize::MAX, 0).unwrap();
                 assert_eq!(by_id(&doc), unchanged(&["one", "two();", "    three();", "}"]), "{down}");
             }
             doc.undo();
@@ -428,8 +428,11 @@ fn a_file_that_changed_is_taken_over_as_it_is() {
             assert!(!doc.is_modified());
         }
         // Undo leads back, and then there is something to save.
-        while !doc.undo().is_empty() && doc.text().to_string() != typed {
-            assert!(doc.is_modified());
+        for _ in [&new, &other] {
+            if doc.text().to_string() != typed {
+                doc.undo();
+                assert!(doc.is_modified());
+            }
         }
         assert_eq!(doc.text().to_string(), typed);
     }
@@ -605,7 +608,7 @@ fn marks_with_their_line_break_move_with_the_line() {
         doc.set_marks(1, &[mark(0, 3, 0), mark(3, 6, 1), mark(6, 9, 2)]);
         let place = line * 3;
         doc.select(&[Selection { anchor: place, head: place }]);
-        doc.edit_touched_lines(action, 0);
+        doc.edit_touched_lines(action, usize::MAX, 0).unwrap();
         assert_eq!(by_id(&doc), unchanged(&["aa\n", "bb\n", "cc\n"]));
         doc.undo();
         assert_eq!(by_id(&doc), unchanged(&["aa\n", "bb\n", "cc\n"]));
@@ -672,7 +675,7 @@ fn undoing_a_reload_brings_its_line_break_and_byte_order_mark_back() {
     doc.reload("\u{FEFF}aa\nbb\n".as_bytes(), 0).unwrap();
     let typed = |doc: &mut Document| {
         doc.select(&[Selection { anchor: 2, head: 2 }]);
-        doc.insert_line_break(0);
+        doc.insert_line_break(usize::MAX, 0).unwrap();
         let file = doc.file_pieces().collect::<String>();
         doc.undo();
         file
@@ -684,6 +687,34 @@ fn undoing_a_reload_brings_its_line_break_and_byte_order_mark_back() {
     assert_eq!(doc.file_pieces().collect::<String>(), "\u{FEFF}aa\nbb\n");
     doc.undo();
     assert_eq!(typed(&mut doc), "aa\r\n\r\nbb\r\n");
+}
+
+/// A step goes back to the file it was made in, so that no text comes together with a mark it never had.
+#[test]
+fn a_reload_that_only_changes_the_byte_order_mark_is_a_step() {
+    let file = |doc: &Document| doc.file_pieces().collect::<String>();
+    for (old, new) in [("", "\u{FEFF}"), ("\u{FEFF}", "")] {
+        let mut doc = Document::open(format!("{old}abc").as_bytes()).unwrap();
+        doc.insert("x", 0);
+        assert_eq!(doc.reload(format!("{new}xabc").as_bytes(), 0).unwrap(), []);
+        assert!(!doc.is_modified());
+        doc.undo();
+        assert_eq!((file(&doc), doc.is_modified()), (format!("{old}xabc"), true));
+        doc.undo();
+        assert_eq!(file(&doc), format!("{old}abc"));
+        doc.redo();
+        doc.redo();
+        assert_eq!((file(&doc), doc.is_modified()), (format!("{new}xabc"), false));
+        // The same file again is none.
+        doc.reload(format!("{new}xabc").as_bytes(), 0).unwrap();
+        doc.undo();
+        assert_eq!(file(&doc), format!("{old}xabc"));
+        // What was undone is not done again in another file.
+        doc.undo();
+        doc.reload(format!("{new}abc").as_bytes(), 0).unwrap();
+        assert!(doc.redo().is_empty());
+        assert_eq!(file(&doc), format!("{new}abc"));
+    }
 }
 
 #[test]

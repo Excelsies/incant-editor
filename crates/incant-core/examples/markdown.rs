@@ -3,6 +3,8 @@
 
 use incant_core::document::Document;
 use incant_core::markdown::{Content, Markdown};
+use incant_core::text::floor_char_boundary;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -72,7 +74,7 @@ fn main() {
             sample.push_str("\n\n");
         }
     }
-    sample.truncate(sample.floor_char_boundary(1_000_000));
+    sample.truncate(floor_char_boundary(&sample, 1_000_000));
     let doc = Document::open(sample.as_bytes()).expect("it is text");
     let count = doc.text().line_count();
     for (name, lines) in [("60 lines in the middle", count / 2..count / 2 + 60), ("all of it", 0..count)] {
@@ -88,7 +90,7 @@ fn main() {
             continue;
         };
         let start = Instant::now();
-        let read = std::panic::catch_unwind(|| read(&doc, 0..usize::MAX));
+        let read = std::panic::catch_unwind(AssertUnwindSafe(|| read(&doc, 0..usize::MAX)));
         let took = start.elapsed().as_secs_f64();
         let Ok(Some(read)) = read else {
             failed += 1;

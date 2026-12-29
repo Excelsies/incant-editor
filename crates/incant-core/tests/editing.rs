@@ -1,4 +1,4 @@
-use incant_core::document::{Document, Selection, Unit};
+use incant_core::document::{Document, LineEdit, Selection, Unit};
 use incant_core::lines::LineAction;
 use incant_core::motion::{Motion, Pick};
 use incant_core::syntax::{Highlighter, for_file};
@@ -49,7 +49,7 @@ fn random_requests(seeds: std::ops::Range<u64>) {
                 4 => doc.insert(["x", "\n", "é", "*/", ""][random.below(5)], step * 400),
                 5 => doc.erase_backward(Unit::Character, step * 400),
                 _ if doc.text().len() > 4000 => doc.undo(),
-                _ => doc.edit_touched_lines(actions[random.below(7)], step * 400),
+                _ => doc.edit_touched_lines(actions[random.below(7)], usize::MAX, step * 400).unwrap(),
             };
             colors.edited(&edits);
             colors.advance(doc.text(), usize::MAX);
@@ -100,7 +100,7 @@ fn random_requests_c() {
 fn a_line_edit_that_changes_nothing_is_not_a_step() {
     let mut doc = Document::open(b"a\nb").unwrap();
     doc.select(&[Selection { anchor: 0, head: 3 }]);
-    assert!(doc.edit_touched_lines(LineAction::Outdent, 0).is_empty());
+    assert!(doc.edit_touched_lines(LineAction::Outdent, 0, 0).unwrap().is_empty());
     assert!(!doc.is_modified());
     assert_eq!(doc.selections(), [Selection { anchor: 0, head: 3 }]);
 }
@@ -108,8 +108,8 @@ fn a_line_edit_that_changes_nothing_is_not_a_step() {
 #[test]
 fn undo_after_two_line_edits_goes_back_one_at_a_time() {
     let mut doc = Document::open(b"a\nb\nc").unwrap();
-    doc.edit_touched_lines(LineAction::MoveDown, 0);
-    doc.edit_touched_lines(LineAction::MoveDown, 10);
+    doc.edit_touched_lines(LineAction::MoveDown, 0, 0).unwrap();
+    doc.edit_touched_lines(LineAction::MoveDown, 0, 10).unwrap();
     doc.undo();
     assert_eq!(doc.text().slice(0..5), "b\na\nc");
 }
@@ -188,6 +188,79 @@ fn comments_take_no_more_room_than_there_is() {
     assert!(!doc.is_modified());
     assert_eq!(doc.toggle_comments(&colors, 12, 0).unwrap().len(), 4);
     assert_eq!(doc.text().slice(0..doc.text().len()), "/* a */\n\n/* b */");
+    // Code in a page has line comments of its own.
+    let page = "<script>\na\nb\n</script>\n";
+    let mut doc = Document::open(page.as_bytes()).unwrap();
+    let mut colors = Highlighter::new(for_file("a.html"), doc.text());
+    while !colors.advance(doc.text(), 100) {}
+    doc.select(&[Selection { anchor: 9, head: 12 }]);
+    assert_eq!(doc.toggle_comments(&colors, 5, 0), Err("the document would grow too large".to_owned()));
+    assert!(!doc.is_modified());
+    assert_eq!(doc.toggle_comments(&colors, 6, 0).unwrap().len(), 2);
+    assert_eq!(doc.text().to_string(), page.replace("a\nb", "// a\n// b"));
+}
+
+/// What adds text says so when there is no room for it, and with one byte more it does as it is asked.
+#[test]
+fn edits_take_no_more_room_than_there_is() {
+    let lines = |action: LineAction| move |doc: &mut Document, room: usize| doc.edit_touched_lines(action, room, 0);
+    let key = |doc: &mut Document, key: &str, room: usize| {
+        let mut colors = Highlighter::new(for_file("a.js"), doc.text());
+        while !colors.advance(doc.text(), 100) {}
+        doc.type_text(key, &colors, room, 0)
+    };
+    let tidy = |doc: &mut Document, room: usize| {
+        let mut colors = Highlighter::new(for_file("a.js"), doc.text());
+        doc.tidy(true, true, &mut colors, room, 0)
+    };
+    let line_break = |doc: &mut Document, room: usize| doc.insert_line_break(room, 0);
+    let (indent, duplicate) = (lines(LineAction::Indent), lines(LineAction::Duplicate));
+    let (outdent, comment) = (lines(LineAction::Outdent), lines(LineAction::Comment("//")));
+    type Edit<'a> = &'a dyn Fn(&mut Document, usize) -> Option<Vec<LineEdit>>;
+    let run = |name: &str, text: &str, own: &[(usize, usize)], edit: Edit, room: usize, new: &str| {
+        let ready = || {
+            let mut doc = Document::open(text.as_bytes()).unwrap();
+            doc.select(&own.iter().map(|&(anchor, head)| Selection { anchor, head }).collect::<Vec<_>>());
+            doc
+        };
+        if room > 0 {
+            let mut doc = ready();
+            assert_eq!(edit(&mut doc, room - 1), None, "{name}");
+            assert_eq!((doc.text().to_string().as_str(), doc.is_modified()), (text, false), "{name}");
+        }
+        let mut doc = ready();
+        assert!(edit(&mut doc, room).is_some(), "{name}");
+        assert_eq!(doc.text().to_string(), new, "{name}");
+    };
+    run("indent", "a\n\nb", &[(0, 4)], &indent, 8, "    a\n\n    b");
+    run("indent at cursors", "a\nb", &[(1, 1), (2, 2)], &indent, 7, "a   \n    b");
+    run("outdent", "    a", &[(0, 5)], &outdent, 0, "a");
+    run("comment", "a\nb", &[(0, 3)], &comment, 6, "// a\n// b");
+    run("comments gone", "// a", &[(0, 0)], &comment, 0, "a");
+    run("duplicate", "a\nlong line\n", &[(0, 0)], &duplicate, 2, "a\na\nlong line\n");
+    run("duplicate the last line", "a\r\nb", &[(3, 3)], &duplicate, 3, "a\r\nb\r\nb");
+    run("line break", "  a", &[(3, 3)], &line_break, 3, "  a\n  ");
+    run("line break over text", "abc", &[(0, 3)], &line_break, 0, "\n");
+    run("enter in brackets", "{}", &[(1, 1)], &|doc, room| key(doc, "\n", room), 6, "{\n    \n}");
+    run("a bracket and its partner", "", &[(0, 0)], &|doc, room| key(doc, "(", room), 2, "()");
+    run("quotes around", "ab", &[(0, 2)], &|doc, room| key(doc, "\"", room), 2, "\"ab\"");
+    run("a partner stepped over", "()", &[(1, 1)], &|doc, room| key(doc, ")", room), 1, "())");
+    let over = |doc: &mut Document, room: usize| {
+        key(doc, "(", 2).unwrap();
+        key(doc, ")", room)
+    };
+    run("a partner that typing added", "", &[(0, 0)], &over, 0, "()");
+    run("letters", "ab", &[(0, 0), (2, 2)], &|doc, room| doc.insert_within("xy", room, 0), 4, "xyabxy");
+    run("a letter over text", "abc", &[(0, 2)], &|doc, room| key(doc, "x", room), 0, "xc");
+    run("a letter", "", &[(0, 0)], &|doc, room| key(doc, "x", room), 1, "x");
+    let name = |doc: &mut Document, room: usize| {
+        let colors = Highlighter::new(for_file("a.js"), doc.text());
+        doc.put_name("total", &colors, room, 0)
+    };
+    run("a name", "to to", &[(2, 2), (5, 5)], &name, 6, "total total");
+    run("a name over text", "long names", &[(0, 10)], &name, 0, "total");
+    run("a line break at the end", "a", &[(0, 0)], &tidy, 1, "a\n");
+    run("blanks taken away", "a  \n", &[(0, 0)], &tidy, 0, "a\n");
 }
 
 /// Adding places one after another selects what looking at every place in turn does.
@@ -259,7 +332,7 @@ fn a_line_with_a_wide_character_far_in_can_be_broken() {
         let line = format!("  {}\u{feff}x", "a".repeat(before));
         let mut doc = Document::open(line.as_bytes()).unwrap();
         doc.select(&[Selection::cursor(line.len())]);
-        doc.insert_line_break(0);
+        doc.insert_line_break(usize::MAX, 0).unwrap();
         assert_eq!(doc.text().to_string(), format!("{line}\n  "));
     }
 }

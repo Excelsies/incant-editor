@@ -25,8 +25,16 @@ fn is_in_string(text: &Text, highlighter: &mut Highlighter, line: usize, body: &
 
 impl Document {
     /// Takes away the `blanks` at line ends and leaves one line break at the `end` of the text, as one undo step. What
-    /// is in a string stays. The colors are read as far as that depends on them.
-    pub fn tidy(&mut self, blanks: bool, end: bool, highlighter: &mut Highlighter, now_ms: u64) -> Vec<LineEdit> {
+    /// is in a string stays. The colors are read as far as that depends on them. Nothing when the text would grow by more
+    /// than `room`.
+    pub fn tidy(
+        &mut self,
+        blanks: bool,
+        end: bool,
+        highlighter: &mut Highlighter,
+        room: usize,
+        now_ms: u64,
+    ) -> Option<Vec<LineEdit>> {
         let text = self.text();
         let mut packed = Packed::default();
         // The last line with more than blanks and where that ends, and what is taken away before that.
@@ -64,6 +72,6 @@ impl Document {
             packed.push(from, &tail, first.unwrap_or(new));
         }
         packed.finish();
-        self.change(packed, false, now_ms)
+        (!packed.outgrows(room)).then(|| self.change(packed, false, now_ms))
     }
 }

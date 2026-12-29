@@ -54,8 +54,9 @@ impl Document {
     /// would break the code. `colors` must be known up to the last touched line, unless the language has line comments.
     pub fn toggle_comments(&mut self, colors: &Highlighter, room: usize, now_ms: u64) -> Result<Vec<LineEdit>, String> {
         let language = colors.language();
+        let large = || TOO_LARGE.to_owned();
         if let Some(mark) = language.line_comments.first() {
-            return Ok(self.edit_touched_lines(LineAction::Comment(mark), now_ms));
+            return self.edit_touched_lines(LineAction::Comment(mark), room, now_ms).ok_or_else(large);
         }
         if language.block_comment.is_none() {
             return Err(NONE.to_owned());
@@ -63,7 +64,7 @@ impl Document {
         let Some(place) = self.place_of_comments(colors)? else { return Ok(Vec::new()) };
         match (place.language.line_comments.first(), place.language.block_comment, place.refused) {
             (Some(_), _, Some(why)) => Err(why.to_owned()),
-            (Some(mark), _, None) => Ok(self.edit_touched_lines(LineAction::Comment(mark), now_ms)),
+            (Some(mark), _, None) => self.edit_touched_lines(LineAction::Comment(mark), room, now_ms).ok_or_else(large),
             (None, Some(comment), _) => self.toggle_wrapped(&place, comment, room, now_ms),
             (None, None, _) => Err(UNKNOWN.to_owned()),
         }
@@ -121,6 +122,7 @@ impl Document {
         room: usize,
         now_ms: u64,
     ) -> Result<Vec<LineEdit>, String> {
+        let large = || TOO_LARGE.to_owned();
         let is_xml = place.language.grammar == Grammar::Markup && !place.language.embeds;
         let (mut indent, mut bare, mut refused) = (usize::MAX, 0usize, place.refused);
         for (first, last) in self.touched() {
@@ -140,17 +142,15 @@ impl Document {
             }
         }
         if bare == 0 {
-            return Ok(self.edit_touched(now_ms, |line| {
+            let edits = self.edit_touched(room, now_ms, |line| {
                 marks_of(line, comment).map_or([None, None], |marks| marks.map(|range| Some((range, String::new()))))
-            }));
+            });
+            return edits.ok_or_else(large);
         }
         if let Some(why) = refused {
             return Err(why.to_owned());
         }
-        if bare.saturating_mul(comment.open.len() + comment.close.len() + 2) > room {
-            return Err(TOO_LARGE.to_owned());
-        }
-        Ok(self.edit_touched(now_ms, |line| match text_of(line) {
+        let edits = self.edit_touched(room, now_ms, |line| match text_of(line) {
             // A line that is a comment already stays one: these do not nest.
             Some(range) if marks_of(line, comment).is_none() => [
                 Some((indent..indent, format!("{} ", comment.open))),
@@ -158,6 +158,7 @@ impl Document {
                 Some((range.end..range.end, format!(" {}", comment.close))),
             ],
             _ => [None, None],
-        }))
+        });
+        edits.ok_or_else(large)
     }
 }

@@ -1,4 +1,5 @@
 use incant_core::cells;
+use incant_core::text::floor_char_boundary;
 use incant_core::wrap::{AHEAD, MAX_ROW, Wrap};
 
 struct Random(u64);
@@ -155,7 +156,7 @@ fn a_row_is_limited_in_bytes_and_ends_the_same_with_the_text_cut_behind_it() {
         while at < line.len() {
             let end = wrap.end(&line, at, 0);
             assert!(end > at && end - at <= MAX_ROW, "{piece:?} at {at}");
-            let near = &line[..line.floor_char_boundary((at + AHEAD).min(line.len()))];
+            let near = &line[..floor_char_boundary(&line, (at + AHEAD).min(line.len()))];
             assert_eq!(wrap.end(near, at, 0), end);
             at = end;
         }

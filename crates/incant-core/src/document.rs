@@ -335,11 +335,12 @@ impl Document {
         self.place(selections.to_vec(), selections.len().saturating_sub(1));
     }
 
-    pub(crate) fn place(&mut self, selections: Vec<Selection>, primary: usize) {
-        let clamped =
-            selections.iter().map(|s| Selection { anchor: self.text.clamp(s.anchor), head: self.text.clamp(s.head) });
+    pub(crate) fn place(&mut self, mut selections: Vec<Selection>, primary: usize) {
+        // One side after the other: the text goes from place to place, and many selections may cover the same long word.
+        selections.iter_mut().for_each(|s| s.anchor = self.text.clamp(s.anchor));
+        selections.iter_mut().for_each(|s| s.head = self.text.clamp(s.head));
         let before = std::mem::take(&mut self.selections);
-        self.settle(clamped.collect(), primary);
+        self.settle(selections, primary);
         follow(&mut self.pairs, std::iter::empty(), &self.selections);
         if before != self.selections {
             self.group_open = false;
@@ -382,15 +383,25 @@ impl Document {
 
     /// Types or pastes `text` at every cursor, over any selected text. Line breaks become the document's own.
     pub fn insert(&mut self, text: &str, now_ms: u64) -> Vec<LineEdit> {
+        self.insert_within(text, usize::MAX, now_ms).unwrap_or_default()
+    }
+
+    /// The same, but nothing when the text would grow by more than `room`.
+    pub fn insert_within(&mut self, text: &str, room: usize, now_ms: u64) -> Option<Vec<LineEdit>> {
         let text = self.with_line_breaks(text);
+        // Before there is a copy for each cursor.
+        if outgrows(self.selections.iter().map(|s| (s.range().len(), text.len())), room) {
+            return None;
+        }
         let one = !text.is_empty() && !text.contains('\n') && cluster::next(&text, 0) == text.len();
         let typing = one && self.selections.iter().all(|s| s.is_empty());
         let edits = self.selections.iter().map(|s| (s.range(), text.clone())).collect();
-        self.apply(edits, if typing { Kind::Typing } else { Kind::Other }, now_ms)
+        Some(self.apply(edits, if typing { Kind::Typing } else { Kind::Other }, now_ms))
     }
 
-    /// Breaks the line at every cursor and repeats the blanks the line starts with.
-    pub fn insert_line_break(&mut self, now_ms: u64) -> Vec<LineEdit> {
+    /// Breaks the line at every cursor and repeats the blanks the line starts with. Nothing when the text would grow by
+    /// more than `room`.
+    pub fn insert_line_break(&mut self, room: usize, now_ms: u64) -> Option<Vec<LineEdit>> {
         let edits = self.selections.iter().map(|s| {
             let range = s.range();
             let line = self.text.line_of(range.start);
@@ -399,8 +410,8 @@ impl Document {
             let blanks = text.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count();
             (range, format!("{}{}", self.line_break(), &text[..blanks]))
         });
-        let edits = edits.collect();
-        self.apply(edits, Kind::Other, now_ms)
+        let edits: Vec<_> = edits.collect();
+        (!outgrow(&edits, room)).then(|| self.apply(edits, Kind::Other, now_ms))
     }
 
     /// Erases what is selected, or one unit before each plain cursor. A mark goes with the partner typing gave it.
@@ -435,9 +446,16 @@ impl Document {
         let file = Self::open(bytes)?;
         let mut changes = self.changes_to(&mut Reader::new(&file.text), true);
         let mut lines = Vec::new();
-        if !changes.is_empty() {
-            changes.finish();
-            lines = self.change(changes, true, now_ms);
+        // A mark alone is a step, too: with that taken back, each step before it finds the file it was made in.
+        if !changes.is_empty() || self.bom != file.bom {
+            if changes.is_empty() {
+                let (changes, packed) = Default::default();
+                let (before, after) = (self.cursors(), self.cursors());
+                self.record(Transaction { changes, packed, exact: false, before, after }, Kind::Other, now_ms);
+            } else {
+                changes.finish();
+                lines = self.change(changes, true, now_ms);
+            }
             if let Some(step) = self.undo.back_mut() {
                 step.file = Some([(self.bom, self.line_break), (file.bom, file.line_break)]);
             }
@@ -835,6 +853,18 @@ impl Document {
         self.undo.push_back(step);
         lines
     }
+}
+
+/// Whether edits make a text longer by more than `room`. Each is given as the bytes it removes and those it puts in.
+pub(crate) fn outgrows(edits: impl Iterator<Item = (usize, usize)>, room: usize) -> bool {
+    let sum = |all: (usize, usize), edit: (usize, usize)| (all.0.saturating_add(edit.0), all.1.saturating_add(edit.1));
+    let (removed, inserted) = edits.fold((room, 0), sum);
+    inserted > removed
+}
+
+/// The same for edits that are there already.
+pub(crate) fn outgrow(edits: &[(Range<usize>, String)], room: usize) -> bool {
+    outgrows(edits.iter().map(|(range, new)| (range.len(), new.len())), room)
 }
 
 /// Applies a transaction, or takes it back, from its last change to its first so that offsets stay right.

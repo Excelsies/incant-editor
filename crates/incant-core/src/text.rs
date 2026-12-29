@@ -1,5 +1,6 @@
 //! UTF-8 text in chunks of a few KiB, so an edit costs the same in a small file and a large one.
 
+use std::cell::Cell;
 use std::ops::Range;
 
 /// The most bytes a chunk holds.
@@ -15,6 +16,17 @@ struct Size {
     breaks: usize,
 }
 
+/// The most bytes a character takes.
+pub(crate) const MAX_CHAR: usize = 4;
+
+/// A chunk, and the bytes and line breaks before it.
+#[derive(Clone, Copy, Default)]
+struct Spot {
+    chunk: usize,
+    bytes: usize,
+    breaks: usize,
+}
+
 /// Text addressed by byte offset. Lines end at `\n`; a `\r` before it is stored and is not part of the line's text.
 #[derive(Clone)]
 pub struct Text {
@@ -23,6 +35,9 @@ pub struct Text {
     sizes: Vec<Size>,
     len: usize,
     breaks: usize,
+    // Where the text was last looked at. Many places gone through in order are near each other, so that finding the
+    // next one takes no longer in a large text.
+    near: Cell<Spot>,
 }
 
 fn count_breaks(text: &str) -> usize {
@@ -58,6 +73,19 @@ fn next_break(bytes: &[u8]) -> Option<usize> {
     rest.iter().position(|&b| b == b'\n').map(|at| blocks.len() * 16 + at)
 }
 
+/// The nearest character boundary of `text` at or before `at`; its end when that is past it.
+pub fn floor_char_boundary(text: &str, at: usize) -> usize {
+    if at >= text.len() {
+        return text.len();
+    }
+    (at.saturating_sub(MAX_CHAR - 1)..=at).rev().find(|&at| text.is_char_boundary(at)).unwrap_or(0)
+}
+
+/// The nearest character boundary of `text` at or behind `at`; its end when that is past it.
+pub(crate) fn ceil_char_boundary(text: &str, at: usize) -> usize {
+    (at..text.len()).find(|&at| text.is_char_boundary(at)).unwrap_or(text.len())
+}
+
 fn split(text: &str, chunks: &mut Vec<String>, sizes: &mut Vec<Size>) {
     let mut rest = text;
     while !rest.is_empty() {
@@ -84,7 +112,7 @@ impl Text {
             sizes.push(Size { bytes: 0, breaks: 0 });
         }
         let breaks = sizes.iter().map(|s| s.breaks).sum();
-        Self { chunks, sizes, len: text.len(), breaks }
+        Self { chunks, sizes, len: text.len(), breaks, near: Cell::default() }
     }
 
     pub fn len(&self) -> usize {
@@ -110,17 +138,40 @@ impl Text {
         self.chunks.iter().map(String::as_str)
     }
 
+    /// The first chunk whose end is not `before` what is looked for; the last one when all are.
+    fn find(&self, before: impl Fn(Spot) -> bool) -> Spot {
+        let mut at = self.near.get();
+        while at.chunk > 0 && !before(at) {
+            let size = self.sizes[at.chunk - 1];
+            at = Spot { chunk: at.chunk - 1, bytes: at.bytes - size.bytes, breaks: at.breaks - size.breaks };
+        }
+        while at.chunk + 1 < self.sizes.len() {
+            let size = self.sizes[at.chunk];
+            let next = Spot { chunk: at.chunk + 1, bytes: at.bytes + size.bytes, breaks: at.breaks + size.breaks };
+            if !before(next) {
+                break;
+            }
+            at = next;
+        }
+        self.near.set(at);
+        at
+    }
+
+    /// The chunk holding `offset`; between two chunks, the first.
+    fn spot(&self, offset: usize) -> Spot {
+        assert!(offset <= self.len, "offset {offset} is past the end {}", self.len);
+        self.find(|end| end.bytes < offset)
+    }
+
     /// The chunk holding `offset` and the offset in it; between two chunks, the end of the first.
     fn locate(&self, offset: usize) -> (usize, usize) {
-        assert!(offset <= self.len, "offset {offset} is past the end {}", self.len);
-        let mut rest = offset;
-        for (i, size) in self.sizes.iter().enumerate() {
-            if rest <= size.bytes {
-                return (i, rest);
-            }
-            rest -= size.bytes;
-        }
-        unreachable!("chunk sizes add up to the length")
+        let spot = self.spot(offset);
+        (spot.chunk, offset - spot.bytes)
+    }
+
+    /// The line breaks in the first `to` bytes of a chunk.
+    fn breaks_to(&self, chunk: usize, to: usize) -> usize {
+        self.chunks[chunk].as_bytes()[..to].iter().filter(|&&b| b == b'\n').count()
     }
 
     pub fn is_char_boundary(&self, offset: usize) -> bool {
@@ -166,8 +217,12 @@ impl Text {
     /// Replaces `range`, whose ends are character boundaries, with `with`.
     pub fn replace(&mut self, range: Range<usize>, with: &str) {
         assert!(range.start <= range.end, "range runs backward");
-        let (first, from) = self.locate(range.start);
+        let start = self.spot(range.start);
+        let (first, from) = (start.chunk, range.start - start.bytes);
         let (mut last, to) = self.locate(range.end);
+        // Nothing changes before the first chunk, and there is one in its place afterwards: a chunk that is not the
+        // text's first keeps what it has before the range, which is never nothing.
+        self.near.set(start);
         let inserted = count_breaks(with);
         self.len = self.len - range.len() + with.len();
         if first == last && self.sizes[first].bytes - range.len() + with.len() <= MAX_CHUNK {
@@ -211,32 +266,24 @@ impl Text {
         if line == 0 {
             return (0, 0, 0);
         }
-        let (mut rest, mut before) = (line, 0);
-        for (i, size) in self.sizes.iter().enumerate() {
-            if rest <= size.breaks {
-                return (i, after_break(&self.chunks[i], rest).unwrap_or(size.bytes), before);
-            }
-            rest -= size.breaks;
-            before += size.bytes;
-        }
-        let last = self.chunks.len() - 1;
-        (last, self.sizes[last].bytes, before - self.sizes[last].bytes)
+        let spot = self.find(|end| end.breaks < line);
+        let local = after_break(&self.chunks[spot.chunk], line - spot.breaks).unwrap_or(self.sizes[spot.chunk].bytes);
+        (spot.chunk, local, spot.bytes)
     }
 
     pub fn line_of(&self, offset: usize) -> usize {
-        let (chunk, local) = self.locate(offset);
-        let before: usize = self.sizes[..chunk].iter().map(|s| s.breaks).sum();
+        let spot = self.spot(offset);
         // By bytes, so that an offset inside a character has a line too.
-        before + self.chunks[chunk].as_bytes()[..local].iter().filter(|&&b| b == b'\n').count()
+        spot.breaks + self.breaks_to(spot.chunk, offset - spot.bytes)
     }
 
     /// The line of `offset` and where that starts.
     pub fn line_at(&self, offset: usize) -> (usize, usize) {
-        let (chunk, local) = self.locate(offset);
+        let spot = self.spot(offset);
+        let (chunk, local) = (spot.chunk, offset - spot.bytes);
         let last_break =
             |chunk: usize, to: usize| self.chunks[chunk].as_bytes()[..to].iter().rposition(|&b| b == b'\n');
-        let before: usize = self.sizes[..chunk].iter().map(|s| s.breaks).sum();
-        let line = before + self.chunks[chunk].as_bytes()[..local].iter().filter(|&&b| b == b'\n').count();
+        let line = spot.breaks + self.breaks_to(chunk, local);
         let mut start = offset - local;
         if let Some(at) = last_break(chunk, local) {
             return (line, start + at + 1);
@@ -384,5 +431,21 @@ impl<'a> Lines<'a> {
             self.chunk += 1;
             self.local = 0;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boundaries_are_the_nearest_ones() {
+        let text = "aé日👩‍💻\n👩";
+        for at in 0..text.len() + 3 {
+            let edges = || text.char_indices().map(|(edge, _)| edge).chain([text.len()]);
+            assert_eq!(floor_char_boundary(text, at), edges().filter(|&edge| edge <= at).max().unwrap(), "{at}");
+            assert_eq!(ceil_char_boundary(text, at), edges().find(|&edge| edge >= at).unwrap_or(text.len()), "{at}");
+        }
+        assert_eq!((floor_char_boundary("", 1), ceil_char_boundary("", 1)), (0, 0));
     }
 }

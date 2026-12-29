@@ -144,7 +144,7 @@ fn edit(random: &mut Random, doc: &mut Document) -> Vec<LineEdit> {
         doc.select(&cursors);
     }
     match random.below(10) {
-        0 => doc.insert_line_break(0),
+        0 => doc.insert_line_break(usize::MAX, 0).unwrap(),
         1 | 2 => doc.erase_backward(units[random.below(3)], 0),
         3 => doc.erase_forward(units[random.below(3)], 0),
         4 => doc.undo(),
@@ -420,7 +420,8 @@ fn laying_out_again_gives_what_the_text_does() {
                 let at = random.below(doc.text().len());
                 doc.select(&[Selection::cursor(at)]);
                 let breaks = random.below(3) == 0;
-                let edits = if breaks { doc.insert_line_break(0) } else { doc.insert("xyz「", 0) };
+                let edits =
+                    if breaks { doc.insert_line_break(usize::MAX, 0).unwrap() } else { doc.insert("xyz「", 0) };
                 layout.edited(&edits);
                 // Few breaks stay, as they would soon leave no long line.
                 if if breaks { random.below(20) > 0 } else { random.below(4) == 0 } {

@@ -51,6 +51,9 @@ jobs:
           # The one in tools/build.Dockerfile, which is older and builds what hosts ship.
           - os: ubuntu-latest
             rust: 1.93.1
+          # The oldest one that builds it, by `rust-version` in Cargo.toml.
+          - os: ubuntu-latest
+            rust: 1.88.0
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
