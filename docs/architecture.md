@@ -10,7 +10,8 @@ paint, and the engine can be replaced by any program that speaks the protocol.
 ## Text
 
 `Text` keeps UTF-8 in chunks of at most 8 KiB with the byte and line-break count of each. An edit rewrites one chunk in
-place, or the chunks it touches when they outgrow the limit. Positions are byte offsets. `Lines` reads lines in order
+place, or the chunks it touches when they outgrow the limit. Positions are byte offsets, and the search for one starts
+where the last one was found, so many edits in order take no longer each in a large text. `Lines` reads lines in order
 without searching for each.
 
 ## Document

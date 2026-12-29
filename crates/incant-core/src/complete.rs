@@ -1,9 +1,9 @@
 //! Names of the document that start like the one at the cursor, and putting one of them there.
 
-use crate::document::{Document, Kind as Step, LineEdit, is_word};
+use crate::document::{Document, Kind as Step, LineEdit, is_word, outgrows};
 use crate::navigation::{is_name, tokens_of};
 use crate::syntax::{Highlighter, Kind, Token};
-use crate::text::Text;
+use crate::text::{MAX_CHAR, Text, ceil_char_boundary, floor_char_boundary};
 use crate::typing::is_in_words;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -89,7 +89,7 @@ impl Line {
         if self.number != Some(number) {
             (self.number, self.start) = (Some(number), text.line_start(number));
             text.lines_from(number).next_start(&mut self.text, MAX_LINE);
-            self.text.truncate(self.text.floor_char_boundary(MAX_LINE));
+            self.text.truncate(floor_char_boundary(&self.text, MAX_LINE));
             tokens_of(highlighter, number, &self.text, &mut self.tokens);
         }
     }
@@ -104,13 +104,13 @@ impl Line {
     fn name_before(&self, text: &Text, at: usize) -> Option<usize> {
         let local = at - self.start;
         // One character more than a name has.
-        let reach = MAX_NAME + char::MAX_LEN_UTF8;
+        let reach = MAX_NAME + MAX_CHAR;
         if local <= self.text.len() {
             let next = self.tokens.partition_point(|t| (t.end as usize) < local);
             // A keyword may be the start of a name.
             let named = |t: &&Token| (t.start as usize) < local && (is_name(t.kind) || t.kind == Kind::Keyword);
             if let Some(token) = self.tokens.get(next).filter(named) {
-                let start = self.text.ceil_char_boundary(local.saturating_sub(reach)).max(token.start as usize);
+                let start = ceil_char_boundary(&self.text, local.saturating_sub(reach)).max(token.start as usize);
                 let name = &self.text[start..local];
                 let from = name.char_indices().rfind(|&(_, c)| ends_name(c)).map_or(0, |(at, c)| at + c.len_utf8());
                 let is_number = from > 0 && name[from..].starts_with(char::is_numeric);
@@ -311,11 +311,11 @@ pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion
                 continue;
             }
             let line = own[start..].strip_suffix('\r').unwrap_or(&own[start..]);
-            search.read(above, &line[..line.floor_char_boundary(MAX_LINE)], first + start);
+            search.read(above, &line[..floor_char_boundary(line, MAX_LINE)], first + start);
         } else {
             let start = lines.offset();
             lines.next_start(&mut body, MAX_LINE);
-            search.read(below, &body[..body.floor_char_boundary(MAX_LINE)], start);
+            search.read(below, &body[..floor_char_boundary(&body, MAX_LINE)], start);
             below += 1;
         }
     }
@@ -326,18 +326,30 @@ pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion
 }
 
 impl Document {
-    /// Puts `name` in place of the part of a name before every cursor, and of what is selected.
-    pub fn put_name(&mut self, name: &str, highlighter: &Highlighter, now_ms: u64) -> Vec<LineEdit> {
+    /// Puts `name` in place of the part of a name before every cursor, and of what is selected. Nothing when the text
+    /// would grow by more than `room`.
+    pub fn put_name(
+        &mut self,
+        name: &str,
+        highlighter: &Highlighter,
+        room: usize,
+        now_ms: u64,
+    ) -> Option<Vec<LineEdit>> {
         let name = self.with_line_breaks(name);
         let mut line = Line::default();
-        let mut edits: Vec<(Range<usize>, String)> = Vec::with_capacity(self.selections().len());
+        let mut ranges: Vec<Range<usize>> = Vec::with_capacity(self.selections().len());
         for range in self.selections().iter().map(|s| s.range()) {
             line.go_to(self.text(), highlighter, range.start);
             let start = line.part(self.text(), range.start).unwrap_or(range.start);
             // Two cursors may be in one name.
-            let done = edits.last().map_or(0, |(last, _)| last.end);
-            edits.push((start.max(done)..range.end, name.clone()));
+            let done = ranges.last().map_or(0, |last| last.end);
+            ranges.push(start.max(done)..range.end);
         }
-        self.apply(edits, Step::Other, now_ms)
+        // Before there is a copy for each cursor.
+        if outgrows(ranges.iter().map(|range| (range.len(), name.len())), room) {
+            return None;
+        }
+        let edits = ranges.into_iter().map(|range| (range, name.clone())).collect();
+        Some(self.apply(edits, Step::Other, now_ms))
     }
 }

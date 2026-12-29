@@ -137,10 +137,9 @@ A position inside a code point or a line break counts as the one before it. One 
 such as a letter and its accent, is taken as it is; from there, a step leads to the edge of that character. One past the
 end of the text counts as the end, but `follow`, `uses`, `bracket` and `complete` refuse it.
 
-A reply holds at most 10,000 places. A file over 256 MiB does not open. Typed, pasted and duplicated text adds at most
-64 MiB at once, over all cursors, and so do `replace`, `format`, `replace all`, `put name`, `take`, `change places` and
-`rewrite`; what does not fit is refused, and so is text with a zero byte. `lines` duplicates nothing in a document over
-64 MiB. `follow` and `outline` refuse a file over 32 MiB.
+A reply holds at most 10,000 places. A file over 256 MiB does not open, and no edit makes a document larger than that.
+One request adds at most 64 MiB, over all cursors, less what it takes away; what does not fit is refused, and so is text
+with a zero byte. `reload` takes any file that opens, and `undo` and `redo` bring back all there was. `follow` and `outline` refuse a file over 32 MiB.
 
 ### Searching a project
 

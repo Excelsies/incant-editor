@@ -3,7 +3,7 @@
 
 use crate::document::LineEdit;
 use crate::marks::Moved;
-use crate::text::Text;
+use crate::text::{Text, ceil_char_boundary, floor_char_boundary};
 use std::ops::Range;
 
 /// Text that one edit replaces at most, unless a single change is larger.
@@ -43,10 +43,10 @@ impl Packed {
     /// Adds the change of `removed`, at `at`, into `inserted`, without what both start and end with.
     pub(crate) fn push(&mut self, mut at: usize, mut removed: &str, mut inserted: &str) {
         let same = removed.bytes().zip(inserted.bytes()).take_while(|(a, b)| a == b).count();
-        let same = removed.floor_char_boundary(same);
+        let same = floor_char_boundary(removed, same);
         (at, removed, inserted) = (at + same, &removed[same..], &inserted[same..]);
         let same = removed.bytes().rev().zip(inserted.bytes().rev()).take_while(|(a, b)| a == b).count();
-        let end = removed.ceil_char_boundary(removed.len() - same);
+        let end = ceil_char_boundary(removed, removed.len() - same);
         inserted = &inserted[..inserted.len() - (removed.len() - end)];
         removed = &removed[..end];
         if removed.is_empty() && inserted.is_empty() {

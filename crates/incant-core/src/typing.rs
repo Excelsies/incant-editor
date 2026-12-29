@@ -1,7 +1,7 @@
 //! What one keystroke does: partners for brackets and quotes, and the indentation of new lines.
 
 use crate::brackets::{Partner, REACH, opener_before, opens, partner_of};
-use crate::document::{Document, Kind as Step, LineEdit, Selection, is_word};
+use crate::document::{Document, Kind as Step, LineEdit, Selection, is_word, outgrow};
 use crate::marks::Moved;
 use crate::syntax::{Grammar, Highlighter, Kind, Token};
 use crate::text::Text;
@@ -204,14 +204,21 @@ pub(crate) fn follow(pairs: &mut Vec<(usize, usize)>, changes: impl Iterator<Ite
 impl Document {
     /// Does what one key does at every cursor. `text` is what the key stands for, a line break for Enter. A bracket
     /// or quote gets its partner where that helps, goes around selected text, and steps over a partner that typing
-    /// added. `highlighter` must know the text as it is before the edit.
-    pub fn type_text(&mut self, text: &str, highlighter: &Highlighter, now_ms: u64) -> Vec<LineEdit> {
+    /// added. `highlighter` must know the text as it is before the edit. Nothing when the text would grow by more than
+    /// `room`.
+    pub fn type_text(
+        &mut self,
+        text: &str,
+        highlighter: &Highlighter,
+        room: usize,
+        now_ms: u64,
+    ) -> Option<Vec<LineEdit>> {
         let enter = matches!(text, "\n" | "\r\n" | "\r");
         let key = if text.len() == 1 { text.as_bytes()[0] } else { 0 };
         let quote = matches!(key, b'"' | b'\'' | b'`');
         let bracket = matches!(key, b'(' | b')' | b'[' | b']' | b'{' | b'}');
         if !enter && !quote && !bracket {
-            return self.insert(text, now_ms);
+            return self.insert_within(text, room, now_ms);
         }
         let opening = bracket && opens(key);
         let unit = if enter { self.indent_unit() } else { String::new() };
@@ -279,6 +286,9 @@ impl Document {
             pairs.extend((0..partners).map(|i| (head - 1, head + i)));
             after.push(Selection::cursor(head));
         }
+        if outgrow(&edits.list, room) {
+            return None;
+        }
         let typing = !enter && selections.iter().all(|s| s.is_empty());
         let primary = self.primary();
         let lines = self.apply(edits.list, if typing { Step::Typing } else { Step::Other }, now_ms);
@@ -291,7 +301,7 @@ impl Document {
                 self.pairs.insert(self.pairs.partition_point(|p| *p < pair), pair);
             }
         }
-        lines
+        Some(lines)
     }
 
     /// Breaks the line, and gives where the cursor goes. `room` is where the next cursor is.

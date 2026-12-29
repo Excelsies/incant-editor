@@ -11,7 +11,7 @@ pub use lexer::{Lexer, State};
 pub use scripts::for_content;
 
 use crate::document::LineEdit;
-use crate::text::Text;
+use crate::text::{Text, floor_char_boundary};
 
 /// Bytes of a line that decide how the next line starts. What a longer line opens after them is not seen, so that a
 /// keystroke in a file on one line does not read all of it.
@@ -120,7 +120,7 @@ impl Highlighter {
         let mut read = 0;
         while read < lines {
             reader.next_start(&mut line, LONG_LINE);
-            line.truncate(line.floor_char_boundary(LONG_LINE));
+            line.truncate(floor_char_boundary(&line, LONG_LINE));
             read += 1 + line.len() / ORDINARY_LINE;
             let next = self.lexer.skim(&line, self.states[self.known - 1]);
             let same = self.old.contains(&self.known) && self.states[self.known] == next;

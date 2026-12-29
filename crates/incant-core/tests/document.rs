@@ -115,7 +115,7 @@ fn undo_returns_every_state_and_redo_repeats_it() {
                 doc.select(&cursors);
             }
             match random.below(6) {
-                0 => doc.insert_line_break(now),
+                0 => doc.insert_line_break(usize::MAX, now).unwrap(),
                 1 => doc.erase_backward([Unit::Character, Unit::Word, Unit::Line][random.below(3)], now),
                 2 => doc.erase_forward([Unit::Character, Unit::Word, Unit::Line][random.below(3)], now),
                 3 => doc.insert("pasted\ntext", now),
@@ -195,10 +195,10 @@ fn several_cursors_edit_together() {
 fn a_new_line_keeps_the_indent_up_to_the_cursor() {
     let mut doc = Document::open(b"    ab").unwrap();
     doc.select(&[Selection::cursor(6)]);
-    doc.insert_line_break(0);
+    doc.insert_line_break(usize::MAX, 0).unwrap();
     assert_eq!(written(&doc), "    ab\n    ");
     doc.select(&[Selection::cursor(2)]);
-    doc.insert_line_break(0);
+    doc.insert_line_break(usize::MAX, 0).unwrap();
     assert_eq!(written(&doc), "  \n    ab\n    ");
 }
 

@@ -133,7 +133,8 @@ fn keystrokes(bytes: &[u8], file: &str) {
     let (mut times, mut line, mut tokens) = (Vec::new(), String::new(), Vec::new());
     for i in 0..2000 {
         let start = Instant::now();
-        let edits = if i % 40 == 39 { doc.insert_line_break(i * 50) } else { doc.insert("k", i * 50) };
+        let edits =
+            if i % 40 == 39 { doc.insert_line_break(usize::MAX, i * 50).unwrap() } else { doc.insert("k", i * 50) };
         highlighter.edited(&edits);
         highlighter.advance(doc.text(), 200);
         let mut lines = doc.text().lines_from(middle.saturating_sub(30));

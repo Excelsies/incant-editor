@@ -140,7 +140,7 @@ print(ask(5, 13, 1)[8:].decode())                            # save: the text af
 
 ## Building
 
-The engine is built and tested on Linux, macOS and Windows. With Rust 1.93 or newer:
+The engine is built and tested on Linux, macOS and Windows. With Rust 1.88 or newer:
 
 ```sh
 cargo build --release

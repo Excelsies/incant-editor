@@ -105,13 +105,13 @@ impl Random {
     }
 
     fn place(&mut self, text: &str) -> usize {
-        text.floor_char_boundary(self.below(text.len() + 1))
+        floor_char_boundary(text, self.below(text.len() + 1))
     }
 
     /// Part of a text, of at most `most` bytes.
     fn part<'a>(&mut self, text: &'a str, most: usize) -> &'a str {
         let start = self.place(text);
-        &text[start..text.floor_char_boundary(start + self.below(most))]
+        &text[start..floor_char_boundary(text, start + self.below(most))]
     }
 
     /// A few pieces of code or marks, one after another.
@@ -657,7 +657,7 @@ impl Round {
                 for _ in 0..random.below(4) {
                     let start = random.place(&new);
                     if random.one_in(2) {
-                        let end = new.floor_char_boundary(start + random.below(80));
+                        let end = floor_char_boundary(&new, start + random.below(80));
                         new.replace_range(start..end, "");
                     } else {
                         new.insert_str(start, &random.mixture(sources));
@@ -899,7 +899,7 @@ impl Round {
         let mut report = format!("{failure}\n\nINCANT_FUZZ_SEED={seed} repeats this.\nfile: {}\n", self.name);
         for (document, edited) in EDITED.iter().zip(&self.edited) {
             let (text, selections) = &edited.good;
-            let start = &text[..text.floor_char_boundary(4000)];
+            let start = &text[..floor_char_boundary(text, 4000)];
             report += &format!("text {document} before, of {} bytes: {start:?}\n", text.len());
             report += &format!("selections {document} before: {selections:?}\n");
         }

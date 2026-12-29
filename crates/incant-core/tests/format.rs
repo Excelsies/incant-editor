@@ -426,10 +426,10 @@ fn a_text_grows_by_no_more_than_its_room() {
 fn replacing_all_forgets_the_partners_of_typing() {
     let mut doc = Document::open(b"\n").unwrap();
     let colors = Highlighter::new(for_file("a.json"), doc.text());
-    doc.type_text("[", &colors, 0);
+    doc.type_text("[", &colors, usize::MAX, 0).unwrap();
     assert_eq!(written(&doc), "[]\n");
     doc.replace_all("[]\n\n", usize::MAX, 0).unwrap();
     let colors = Highlighter::new(for_file("a.json"), doc.text());
-    doc.type_text("]", &colors, 0);
+    doc.type_text("]", &colors, usize::MAX, 0).unwrap();
     assert_eq!(written(&doc), "[]]\n\n");
 }

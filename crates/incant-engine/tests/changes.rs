@@ -251,6 +251,9 @@ fn a_host_can_ask_what_the_engine_does() {
     let operations: Vec<u8> = (0..reply.number()).map(|_| reply.byte()).collect();
     let languages: Vec<(String, u8)> = (0..reply.number()).map(|_| (reply.text(), reply.byte())).collect();
     reply.end();
+    let names: std::collections::BTreeSet<_> = languages.iter().map(|language| &language.0).collect();
+    assert_eq!(names.len(), languages.len(), "each once: {languages:?}");
+    assert!(names.contains(&"PHP".to_owned()));
     // Bit 0 is a formatter, bit 1 a comment to toggle; what is said holds.
     let extensions = [
         ("Rust", "rs", 2),

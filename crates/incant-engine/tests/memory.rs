@@ -260,6 +260,57 @@ fn a_document_at_its_largest_does_not_grow() {
     refused(44, &[2], "");
 }
 
+/// What an edit adds counts, not the size of the document, and with it the file can still be opened again.
+#[test]
+fn a_large_document_takes_edits_that_fit() {
+    let mib = 1024 * 1024;
+    let said = |reply: Vec<u8>| {
+        if reply[4] == 0 { String::from_utf8_lossy(&reply[9..reply.len() - 1]).into_owned() } else { "".into() }
+    };
+    let too_large = "the document would grow too large";
+    // As few lines as there can be, so that this takes little.
+    let content = |size: usize, start: &[u8]| {
+        let mut content = vec![b'.'; size];
+        content[..start.len()].copy_from_slice(start);
+        content
+    };
+    let select = |anchor: u32, head: u32| [1, anchor, head].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+    let mut engine = Engine::start();
+    engine.open(1, "a.txt", &content(65 * mib, b"a line\n"));
+    assert_eq!(said(engine.answer(19, 1, &[5])), "", "a short line of a large document");
+    engine.ask(4, 1, &select(20, 20));
+    assert_eq!(said(engine.answer(19, 1, &[5])), too_large, "a line of 65 MiB");
+    engine.ask(2, 1, &[]);
+    // The mark at the start is not in the text, but in the file.
+    for (mark, start) in [(0, &b"  {}\n"[..]), (3, b"\xEF\xBB\xBF  {}\n")] {
+        engine.open(1, "a.js", &content(256 * mib - 1, start));
+        engine.ask(4, 1, &select(2, 2));
+        assert_eq!(said(engine.answer(6, 1, &[])), too_large, "a line break behind blanks");
+        engine.ask(4, 1, &select(0, 0));
+        let mut refused = |operation: u8, fields: &[u8], what: &str| {
+            assert_eq!(said(engine.answer(operation, 1, fields)), too_large, "{what}, {mark}");
+        };
+        refused(19, &[0], "indent");
+        refused(19, &[2], "comment");
+        refused(19, &[5], "duplicate");
+        refused(27, &string(b"("), "a bracket and its partner");
+        refused(5, &string(b"ab"), "two letters");
+        engine.ask(4, 1, &select(3, 3));
+        assert_eq!(said(engine.answer(27, 1, &string(b"\n"))), too_large, "enter in brackets");
+        engine.ask(5, 1, &string(b"a"));
+        assert_eq!(said(engine.answer(5, 1, &string(b"a"))), too_large, "nothing is left, {mark}");
+        // What goes away makes room.
+        engine.ask(4, 1, &select(2, 4));
+        for operation in [5, 27, 40] {
+            assert_eq!(said(engine.answer(operation, 1, &string(b"xy"))), "", "operation {operation}, {mark}");
+            engine.ask(8, 1, &[]);
+        }
+        let saved = engine.ask(13, 1, &[]);
+        assert_eq!(saved.len(), 5 + 4 + 4 + 256 * mib);
+        engine.ask(2, 1, &[]);
+    }
+}
+
 /// A layout is a byte for each line, or one that is counted next to the one that is shown two.
 #[test]
 fn a_layout_takes_a_byte_for_each_line() {

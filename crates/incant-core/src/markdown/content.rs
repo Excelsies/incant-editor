@@ -3,6 +3,7 @@
 use super::inline::Inline;
 use super::{Align, CodeLine, Content, Span, Targets};
 use crate::syntax::{Grammar, Language, Lexer, State, fenced, for_fence, for_file, languages};
+use crate::text::floor_char_boundary;
 use std::ops::Range;
 
 /// Bytes of a line of code that are colored. Some lexers look ahead on a line, so a line has to end for them.
@@ -57,7 +58,7 @@ pub(super) fn read_code(source: &str, lexers: &mut Vec<Lexer>, out: &mut Content
     for line in source.split_terminator('\n') {
         let first = out.tokens.len();
         if let Some(lexer) = lexer {
-            state = lexers[lexer].line(&line[..line.floor_char_boundary(MAX_COLORED)], state, &mut tokens);
+            state = lexers[lexer].line(&line[..floor_char_boundary(line, MAX_COLORED)], state, &mut tokens);
             out.tokens.extend_from_slice(&tokens);
         }
         let text = out.add_text(line);

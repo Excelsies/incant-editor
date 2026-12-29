@@ -2,7 +2,7 @@
 
 use crate::document::is_word;
 use crate::regex::{Matcher, Outcome, Pattern, PatternError, TooLong};
-use crate::text::Text;
+use crate::text::{Text, floor_char_boundary};
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::rc::Rc;
@@ -235,8 +235,8 @@ impl Finding {
             What::Literal(literal) => {
                 // Far enough past the window for a match that starts in it and the character after that.
                 let reach = literal.lowered.len() * 4 + 4;
-                let next = part.floor_char_boundary(self.at.saturating_add(WINDOW.max(reach)));
-                let seen = &part[..part.floor_char_boundary(next + reach)];
+                let next = floor_char_boundary(part, self.at.saturating_add(WINDOW.max(reach)));
+                let seen = &part[..floor_char_boundary(part, next + reach)];
                 let found = literal.next(seen, self.at).filter(|found| found.start < next || next == part.len());
                 let end = found.as_ref().map_or(next, |found| found.end);
                 *left = left.saturating_sub(end - self.at + 1);

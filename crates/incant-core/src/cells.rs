@@ -5,6 +5,7 @@
 //! `examples/cells.rs` compares every character with those files.
 
 use crate::cluster;
+use crate::text::floor_char_boundary;
 
 /// Bytes of one character at most. A longer one, which only a run of marks can be, counts as several.
 pub const MAX_BYTES: usize = 255;
@@ -35,7 +36,7 @@ pub fn next(line: &str, at: usize) -> (usize, usize) {
             return (at + bytes, cells);
         }
     }
-    let near = &line[..line.floor_char_boundary(at + MAX_BYTES)];
+    let near = &line[..floor_char_boundary(line, at + MAX_BYTES)];
     let end = cluster::next(near, at);
     (end, of_all(&line[at..end]))
 }
