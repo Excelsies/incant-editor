@@ -167,8 +167,13 @@ those of the class around it after `this` or `self`. Imports count only when not
 members in languages that reach them through a dot only. `uses` finds a name in code, not in comments and strings,
 except for code inside strings such as `"$name"`.
 
-`scan` in the engine reads one file that is not open for the uses of a name. A project is searched by a second engine
-process, which reads one file at a time and never holds up typing.
+`scan` finds the uses of a name in a file that is not open. Most files of a project do not hold the name, so the text is
+searched for it before anything else is done; for a name in ASCII and a file without zero bytes, even before it is known
+what encoding a file that is not UTF-8 is in. The rest is one pass: the tokens of each line say how the next one starts,
+are looked through for the name, and become the words that the declarations are read from. Those take several times the
+memory of the text, so after 1 MiB without a use they are not kept, and are read again if one comes after all. A
+project is searched by a second engine process, which reads one file at a
+time and never holds up typing.
 
 ## Memory
 

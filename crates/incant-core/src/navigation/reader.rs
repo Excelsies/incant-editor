@@ -108,9 +108,23 @@ impl OutlineReader {
     /// Every line must be known to the highlighter.
     pub fn new(text: &Text, highlighter: &Highlighter) -> Self {
         let language = highlighter.language();
+        let words = if language.shape == Shape::None { Words::default() } else { Words::new(text) };
+        Self::with(language, words, Step::Words, text.len())
+    }
+
+    /// What a text declares, by all of its words, in the order it appears. No symbol knows its line.
+    pub(super) fn declared(language: &'static Language, words: Words) -> Vec<Symbol> {
+        let end = words.text_len();
+        let mut reader = Self::with(language, words, Step::Declarations, end);
+        if reader.step == Step::Declarations {
+            reader.declarations(usize::MAX);
+        }
+        reader.symbols
+    }
+
+    fn with(language: &'static Language, words: Words, step: Step, end: usize) -> Self {
         let is = |names: &[&str]| names.contains(&language.name);
-        let file = Scope { start: 0, end: text.len() as u32, parent: 0, kind: ScopeKind::File, indent: 0 };
-        let none = language.shape == Shape::None;
+        let file = Scope { start: 0, end: end as u32, parent: 0, kind: ScopeKind::File, indent: 0 };
         Self {
             language,
             script: is(&["JavaScript", "TypeScript"]),
@@ -128,9 +142,9 @@ impl OutlineReader {
             zig: is(&["Zig"]),
             c_like: is(&["C", "C++", "GLSL"]),
             indented: language.shape == Shape::Indented,
-            step: if none { Step::Done } else { Step::Words },
+            step: if language.shape == Shape::None { Step::Done } else { step },
             at: 0,
-            words: if none { Words::default() } else { Words::new(text) },
+            words,
             symbols: Vec::new(),
             sorted: true,
             scopes: vec![file],

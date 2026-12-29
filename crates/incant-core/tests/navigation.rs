@@ -1,5 +1,5 @@
 use incant_core::document::Document;
-use incant_core::navigation::{Outline, OutlineReader, Symbol, SymbolKind, name_at, uses};
+use incant_core::navigation::{Found, Outline, OutlineReader, Symbol, SymbolKind, name_at, scan, uses};
 use incant_core::syntax::{Highlighter, for_file};
 use std::collections::HashMap;
 
@@ -34,6 +34,63 @@ fn unmark(marked: &str) -> (String, HashMap<u32, usize>, Vec<Reference>) {
     }
     source.push_str(rest);
     (source, declared, referring)
+}
+
+/// What `scan` is to find: the uses in a document, its lines and what its outline says of each.
+fn found_when_open(file: &str, source: &str, name: &str) -> Vec<Found> {
+    let (doc, highlighter) = open(file, source);
+    let (text, outline) = (doc.text(), Outline::read(doc.text(), &highlighter));
+    let kinds: HashMap<_, _> = outline.symbols().iter().map(|s| (s.start, s.kind)).collect();
+    let around = |line: usize| text.line_start(line)..text.line_start(line) + text.line(line).len();
+    let found = uses(text, &highlighter, name).into_iter();
+    found
+        .map(|u| Found {
+            start: u.start,
+            end: u.end,
+            line: u.line,
+            around: around(u.line),
+            declares: kinds.get(&u.start).copied(),
+        })
+        .collect()
+}
+
+#[test]
+fn a_file_that_is_not_open_has_the_same_uses() {
+    let data = include_str!("../../../conformance/navigation.txt");
+    let (mut names, mut declared) = (0, 0);
+    for case in data.split("\n=== ").skip(1) {
+        let (head, marked) = case.split_once('\n').unwrap();
+        let (file, source) = (head.split(' ').next().unwrap(), unmark(marked).0);
+        let cut: String = source.chars().take(source.chars().count() * 2 / 3).collect();
+        let long = format!("{}{}", "x".repeat(99_990), source.replace('\n', " "));
+        let more = [source.replace('\n', "\r\n"), cut, source.replacen('\n', "\r", 2) + "\r", long];
+        let mut words: Vec<&str> = source.split(|c: char| !(c.is_alphanumeric() || "_$@-".contains(c))).collect();
+        words.sort_unstable();
+        words.dedup();
+        for (i, text) in std::iter::once(&source).chain(&more).enumerate() {
+            // The long line is read again for every name.
+            for name in words.iter().step_by(if i == 4 { 16 } else { 1 }) {
+                let found = scan(text, for_file(file), name, 0, usize::MAX);
+                let expected = if name.is_empty() { Vec::new() } else { found_when_open(file, text, name) };
+                assert_eq!(found, expected, "{name:?} in {head}, form {i}");
+                let first = scan(text, for_file(file), name, 0, 1);
+                assert_eq!(first[..], expected[..expected.len().min(1)], "the first {name:?} in {head}, form {i}");
+                names += usize::from(!found.is_empty());
+                declared += found.iter().filter(|f| f.declares.is_some()).count();
+            }
+        }
+    }
+    assert!(names > 2000 && declared > 1000, "{names} names, {declared} declarations");
+}
+
+#[test]
+fn what_opens_far_into_a_line_is_not_seen_in_a_file_that_is_not_open_either() {
+    for blanks in [99_990, 100_010] {
+        let source = " ".repeat(blanks) + "/* a\nint a;\n";
+        let found = scan(&source, for_file("a.java"), "a", 0, usize::MAX);
+        assert_eq!(found, found_when_open("a.java", &source, "a"));
+        assert_eq!(found.len(), usize::from(blanks > 100_000));
+    }
 }
 
 #[test]
@@ -179,5 +236,67 @@ fn time_grows_with_the_input_and_not_with_its_square() {
     for (file, piece) in pieces {
         let read = |(doc, highlighter): &mut (Document, Highlighter)| drop(Outline::read(doc.text(), highlighter));
         clock::grows(&format!("{file}: {piece:?}"), 16_000, |n| open(file, &piece.repeat(n)), read);
+        let look = |source: &mut String| drop(scan(source, for_file(file), "a", 0, usize::MAX));
+        clock::grows(&format!("{file}: a in {piece:?}"), 16_000, |n| piece.repeat(n), look);
+    }
+}
+
+/// Where nothing is declared, a line without the name only says how the next one starts.
+#[test]
+fn a_comment_goes_on_over_lines_without_the_name() {
+    let source = "/* a\n b\n foo */\nfoo { }\n";
+    let found = scan(source, for_file("a.css"), "foo", 0, usize::MAX);
+    assert_eq!(found, found_when_open("a.css", source, "foo"));
+    assert_eq!(found.iter().map(|found| found.line).collect::<Vec<_>>(), [3]);
+    for blanks in [99_990, 100_010] {
+        let source = " ".repeat(blanks) + "/* a\nfoo { }\n";
+        let found = scan(&source, for_file("a.css"), "foo", 0, usize::MAX);
+        assert_eq!(found, found_when_open("a.css", &source, "foo"));
+        assert_eq!(found.len(), usize::from(blanks > 100_000));
+    }
+}
+
+/// What is behind a long text without uses is read a second time, and as it is behind a short one.
+#[test]
+fn all_languages_are_read_the_same_far_into_a_text() {
+    let blanks = (" ".repeat(1000) + "\n").repeat(1100);
+    let data = include_str!("../../../conformance/navigation.txt");
+    let mut declared = 0;
+    for case in data.split("\n=== ").skip(1) {
+        let (head, marked) = case.split_once('\n').unwrap();
+        let file = head.split(' ').next().unwrap();
+        let source = blanks.clone() + &unmark(marked).0;
+        let mut names: Vec<&str> = source[blanks.len()..].split(|c: char| !c.is_alphanumeric()).collect();
+        names.sort_unstable();
+        names.dedup();
+        for name in names.into_iter().filter(|name| !name.is_empty()).step_by(4) {
+            let found = scan(&source, for_file(file), name, 0, usize::MAX);
+            assert_eq!(found, found_when_open(file, &source, name), "{name:?} in {head}");
+            declared += found.iter().filter(|found| found.declares.is_some()).count();
+        }
+    }
+    assert!(declared > 100, "{declared}");
+}
+
+/// The words before the first use are not kept for ever, and a use far in is declared all the same.
+#[test]
+fn a_use_far_into_a_text_is_known() {
+    let line = "/* foo */ let other = 1;\n";
+    for count in [(1 << 20) / line.len() - 1, (1 << 20) / line.len() + 1, 100_000] {
+        let source = "class Bar {\n".to_owned() + &line.repeat(count) + "foo() {}\n}\nfoo;";
+        let found = scan(&source, for_file("a.ts"), "foo", 0, usize::MAX);
+        assert!(found == found_when_open("a.ts", &source, "foo") && found.len() == 2, "{count} lines in front");
+        assert_eq!(found[0].declares, Some(SymbolKind::Function));
+    }
+}
+
+/// Parameters are found when the name they belong to is, behind functions in their default values.
+#[test]
+fn many_parameters_behind_a_function_are_in_order() {
+    let more: String = (0..100).map(|i| format!(", p{i}")).collect();
+    let source = format!("function foo(a = (b) => b{more}) {{ return p99; }}\n");
+    for name in ["foo", "b", "p0", "p99"] {
+        let found = scan(&source, for_file("a.js"), name, 0, usize::MAX);
+        assert_eq!(found, found_when_open("a.js", &source, name));
     }
 }

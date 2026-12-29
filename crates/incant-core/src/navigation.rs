@@ -2,9 +2,11 @@
 //! the same name in different classes are all found.
 
 mod reader;
+mod scan;
 mod words;
 
 pub use reader::OutlineReader;
+pub use scan::{Found, scan};
 
 use crate::syntax::{Highlighter, Kind, Language};
 use crate::text::Text;
