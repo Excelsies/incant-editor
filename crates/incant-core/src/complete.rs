@@ -74,6 +74,11 @@ fn names_in(token: &str) -> impl Iterator<Item = Range<usize>> {
     })
 }
 
+/// Whether a name is a text in quotes that no code could hold, as in `def "adds two"()` of Groovy.
+fn is_sentence(line: &str, name: &Range<usize>) -> bool {
+    line[..name.start].ends_with(['"', '\'']) && line[name.clone()].contains(|c| !is_in_name(c) && c != '-')
+}
+
 /// What may take the place of the part of a name before a position.
 pub struct Completion {
     pub part: Range<usize>,
@@ -120,7 +125,10 @@ impl Line {
         if local <= self.text.len() {
             let next = self.tokens.partition_point(|t| (t.end as usize) < local);
             // A keyword may be the start of a name.
-            let named = |t: &&Token| (t.start as usize) < local && (is_name(t.kind) || t.kind == Kind::Keyword);
+            let named = |t: &&Token| {
+                let is_named = is_name(t.kind) || t.kind == Kind::Keyword;
+                (t.start as usize) < local && is_named && !is_sentence(&self.text, &(t.start as usize..t.end as usize))
+            };
             if let Some(token) = self.tokens.get(next).filter(named) {
                 let start = ceil_char_boundary(&self.text, local.saturating_sub(reach)).max(token.start as usize);
                 let name = &self.text[start..local];
@@ -312,7 +320,9 @@ impl Search<'_> {
             if self.words {
                 self.take_words(line, end..range.start, start, Kind::Name, &tokens[next..i]);
             }
-            if let Some(range) = name_in(language, line, token) {
+            let name = name_in(language, line, token);
+            let is_sentence = name.as_ref().is_some_and(|name| is_sentence(line, name));
+            if let Some(range) = name.filter(|_| !is_sentence) {
                 for name in names_in(&line[range.clone()]) {
                     self.take(line, range.start + name.start..range.start + name.end, start, token.kind);
                 }
@@ -320,8 +330,9 @@ impl Search<'_> {
                 if self.part.starts_with('$') && line[..range.start].ends_with('$') {
                     self.take(line, range.start - 1..range.end, start, token.kind);
                 }
-            } else if self.words && matches!(token.kind, Kind::Comment | Kind::String) {
-                self.take_words(line, range.clone(), start, token.kind, &[]);
+            } else if self.words && (is_sentence || matches!(token.kind, Kind::Comment | Kind::String)) {
+                let kind = if is_sentence { Kind::String } else { token.kind };
+                self.take_words(line, range.clone(), start, kind, &[]);
             }
             (end, next) = (range.end, i + 1);
         }

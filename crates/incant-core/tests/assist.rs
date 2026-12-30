@@ -1038,6 +1038,8 @@ fn a_completion_fits_what_stands_before_it() {
         ("a.java", "@Entry class A {}\n", "", "Entry", "\n"),
         ("a.java", "class Entry {}\n", "@", "Entry", " class A {}\n"),
         ("a.py", "@a.cached\n", "@", "cached", "\n"),
+        ("a.groovy", "def \"adds two\"() {}\n", "// ", "adds", "\n"),
+        ("a.groovy", "def total = 1\n", "def \"adds ", "total", "\"() {}\n"),
         ("a.kt", "annotation class Entry\n", "@get:", "Entry", " val x = 1\n"),
         ("a.md", "```ts\n@Entry class A {}\n", "", "Entry", "\n```\n"),
     ];
@@ -1063,6 +1065,8 @@ fn a_completion_fits_what_stands_before_it() {
         ("a.php", php, "self::$", "", "$store"),
         ("a.php", php, "self::", "$total; } }", "$store"),
         ("a.ex", "x = :size\n", "<<a::si", "", ":size"),
+        ("a.groovy", "def \"adds two\"() {}\n", "ad", "", "adds two"),
+        ("a.groovy", "def \"adds two\"() {}\n", "ad", "", "adds"),
         ("a.java", "@Entry class A {}\n", "@", "", "@Entry"),
         ("a.java", "@interface A {}\n", "@", "", "interface"),
     ];

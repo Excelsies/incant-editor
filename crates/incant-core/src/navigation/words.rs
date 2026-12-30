@@ -348,6 +348,7 @@ fn soften(language: &str, line: &str, tokens: &mut [Token], at: usize) {
     let name = match tokens[at].kind {
         Kind::Keyword => (Neighbors { line, tokens, at }).show_a_name(language),
         Kind::String if language == "Terraform" => return soften_label(line, tokens, at),
+        Kind::String if language == "Groovy" => return soften_method(line, tokens, at),
         // `@limit` names a value, `@doc` does not.
         Kind::Annotation if language == "Elixir" => {
             let name = &line[tokens[at].start as usize + 1..tokens[at].end as usize];
@@ -414,6 +415,30 @@ fn soften_label(line: &str, tokens: &mut [Token], at: usize) {
     if is_block && label.is_some_and(is_word) {
         let t = &mut tokens[at];
         (t.start, t.end, t.kind) = (t.start + 1, t.end - 1, Kind::Name);
+    }
+}
+
+/// Makes a name of the text in quotes that a method in Groovy is called by: `def "adds two"() {`. With code in it, as in
+/// `"adds ${n}"`, it is none.
+fn soften_method(line: &str, tokens: &mut [Token], at: usize) {
+    let text = |t: &Token| &line[t.start as usize..t.end as usize];
+    let Some(before) = at.checked_sub(1).map(|before| tokens[before]) else { return };
+    let leads = matches!(text(&before), "def" | ">" | "]") || matches!(before.kind, Kind::Type | Kind::Constant);
+    if !leads {
+        return;
+    }
+    // A mark behind a backslash is a token of its own.
+    let goes_on = |pair: &[Token]| pair[0].end == pair[1].start && matches!(pair[1].kind, Kind::String | Kind::Escape);
+    let last = at + tokens[at..].windows(2).take_while(|pair| goes_on(pair)).count();
+    let (start, end) = (tokens[at].start as usize, tokens[last].end as usize);
+    let written = &line[start..end];
+    let quote = &written[..1];
+    let name = written[1..].strip_suffix(quote).filter(|name| !name.is_empty() && !name.starts_with(quote));
+    let is_called = tokens.get(last + 1).is_some_and(|t| text(t) == "(");
+    if name.is_some() && is_called && matches!(quote, "\"" | "'") && tokens[last].kind == Kind::String {
+        let (start, end) = (start as u32 + 1, end as u32 - 1);
+        tokens[at] = Token { start, end, kind: Kind::Name };
+        tokens[at + 1..=last].fill(Token { start: end, end, kind: Kind::String });
     }
 }
 

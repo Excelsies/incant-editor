@@ -176,7 +176,8 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
     let ps = "function Get-A { }\nget-a; $b = 'Get-A' # GET-A\nGET-A $B";
     let ex = "defmodule A do\n  @doc \"a\"\n  @a 1\n  def b(a), do: a + @a\nend\n";
     let java = "@interface Old {}\n@Old class A { @b.Old @Oldest int old; } // @Old\n";
-    let cases: [(&str, &str, &str, &[usize]); 18] = [
+    let cases: [(&str, &str, &str, &[usize]); 19] = [
+        ("a.groovy", "class A { def \"b c\"() { 'b c'; b c } }", "b c", &[15]),
         ("a.java", java, "Old", &[11, 19, 36]),
         ("a.java", java, "@Old", &[]),
         ("a.java", java, "interface", &[]),
@@ -279,6 +280,11 @@ fn an_outline_shows_kinds_and_depths() {
             "a.cpp",
             cpp,
             "Import chrono\nType F\nType A\n Member x\nFunction f\n Variable y\nFunction g\nModule n\n Variable z\n",
+        ),
+        (
+            "a.groovy",
+            "def \"a b\"() {}\ndef \"c ${d}\"() {}\ndef \"\"() {}\ndef 'e\\'f'() {}\nvoid \"g\"() {}\ndef h = \"i\"\ndef \"\"\"j\"\"\"() {}\n",
+            "Function a b\nFunction e\\'f\nFunction g\nVariable h\n",
         ),
         ("a.ts", js, "Variable o\n Member a\n  Member b\n Function c\n  Variable e\nVariable w\nVariable p\n"),
     ];

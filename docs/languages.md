@@ -46,6 +46,12 @@ described in the [architecture](architecture.md#syntax).
   counts as a declaration too.
 - `<<n, rest::binary>> = x` declares nothing, unlike the same pattern in parameters and arms, and behind `<-`.
 
+## Groovy
+
+- A method named in quotes, as in `def "adds two"() {`, is found by the text between them where it is declared, not
+  where it is called by a string, and `complete` does not offer it when it has blanks. One with code in its name, as in
+  `"adds ${n}"`, is not declared.
+
 ## Haskell
 
 - Only the start of a line declares: signatures, equations and types. Operators, functions in backticks, constructors,
