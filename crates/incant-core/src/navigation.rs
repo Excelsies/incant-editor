@@ -250,13 +250,13 @@ pub fn name_at(text: &Text, highlighter: &Highlighter, at: usize) -> Option<Rang
     names.next_back().or_else(marked).map(|t| start + t.start as usize..start + t.end as usize)
 }
 
-/// Whether two words are the same name: PowerShell ignores case.
+/// Whether two words are the same name: Batch and PowerShell ignore case.
 fn is_same(language: &Language, one: &str, other: &str) -> bool {
     one == other || (names_ignore_case(language) && one.eq_ignore_ascii_case(other))
 }
 
 pub fn names_ignore_case(language: &Language) -> bool {
-    language.name == "PowerShell"
+    matches!(language.name, "Batch" | "PowerShell")
 }
 
 /// The same of any line of a document. In Markdown code may be of every language.

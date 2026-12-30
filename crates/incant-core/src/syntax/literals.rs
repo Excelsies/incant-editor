@@ -107,7 +107,7 @@ impl Lexer {
     pub(super) fn literal(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
         let byte = line[at];
         match self.language.dialect {
-            Dialect::None | Dialect::Nix | Dialect::Sql => None,
+            Dialect::None | Dialect::Batch | Dialect::Nix | Dialect::Sql => None,
             Dialect::Haskell => self.haskell(line, at, state, sink),
             // `is empty` between two of them is one name.
             Dialect::Kotlin | Dialect::Swift if byte == b'`' => {

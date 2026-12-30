@@ -216,6 +216,28 @@ fn reading_code_between_dollars() {
 }
 
 #[test]
+fn reading_a_line_of_batch() {
+    for (what, piece) in [
+        ("percent signs", "%"),
+        ("variables without an end", "%a:"),
+        ("letters that change a variable", "%%~nx"),
+        ("exclamation marks", "!a"),
+        ("quotes", "\""),
+        ("carets", "^"),
+        ("conditions", "if not a==b "),
+        ("names that are set", "set a & "),
+        ("calculations", "set /a (a+=1 & "),
+        ("blocks", "(set a "),
+        ("lists", "for %%i in ("),
+        ("marks", ".\\"),
+    ] {
+        let ready = |n: usize| (Highlighter::new(for_file("a.bat"), open("").text()), piece.repeat(n));
+        let ask = |(highlighter, line): &mut (Highlighter, String)| highlighter.tokens(0, line, &mut Vec::new());
+        grows(what, 20_000, ready, ask);
+    }
+}
+
+#[test]
 fn tidying() {
     let new = |text: String| {
         let doc = open(&text);

@@ -49,7 +49,7 @@ The changes of a session with a note between the lines, and a merge request side
 
 ## What it does
 
-- **Colors** for 45 languages and file formats, from C, C++, Rust, Go, Java and TypeScript to Markdown, YAML and SQL.
+- **Colors** for 46 languages and file formats, from C, C++, Rust, Go, Java and TypeScript to Markdown, YAML and SQL.
 - **Finding code:** where a name is declared, all its uses in a file or a project, and an outline of a file.
 - **Editing** with several cursors, also one after another at the places that hold the same text: undo and redo,
   partners for brackets and quotes, indentation, moving, copying and commenting lines, and folding.
@@ -79,7 +79,7 @@ What it does not do is listed under [Limits](docs/architecture.md#limits) and, f
 
 ### Languages
 
-- **Colors and declarations:** C, C++, C#, CSS, Dart, Elixir, Fish, GLSL, Go, Groovy, Haskell, Java, JavaScript,
+- **Colors and declarations:** Batch, C, C++, C#, CSS, Dart, Elixir, Fish, GLSL, Go, Groovy, Haskell, Java, JavaScript,
   Kotlin, Lua, Perl, PHP, PowerShell, Protobuf, Python, R, Ruby, Rust, SCSS (also Less), Shell, Sigil, SQL, Swift,
   Terraform, TypeScript and Zig.
 - **Colors:** CMake, Diff, Dockerfile, HTML (also Vue and Svelte), INI, JSON, JSON Lines, Makefile, Markdown, Meson,

@@ -402,6 +402,16 @@ a = | + |;
   go(
     |a, b)
 
+=== a.bat a line break behind the bracket of a block
+: type (
+: type ⏎
+: type echo %%i
+for %%i in (a) do |
+---
+for %%i in (a) do (
+    echo %%i|
+)
+
 === a.js a line break elsewhere keeps the indentation
 : type ⏎
   a;|
@@ -747,6 +757,21 @@ $$;
 ---
 0-6 block
 2-4 block
+
+=== a.bat blocks fold, and brackets in what is given do not
+: folds
+if a==b (
+  echo (: %%i (
+  for %%i in (
+    c d
+  ) do (
+    echo e
+  )
+) else echo (
+---
+0-6 block
+2-3 block
+4-5 block
 
 === a.js one import is no group
 : folds

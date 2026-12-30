@@ -51,6 +51,7 @@ impl Interpolation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialect {
     None,
+    Batch,
     Elixir,
     Docker,
     Haskell,
@@ -73,7 +74,7 @@ impl Dialect {
     /// The first bytes of what is its own.
     pub(super) fn opens(self) -> &'static [u8] {
         match self {
-            Self::None | Self::Nix | Self::Sql => b"",
+            Self::None | Self::Batch | Self::Nix | Self::Sql => b"",
             Self::Elixir => b":?~",
             Self::Haskell => b"-'{[#",
             Self::Perl => b"$@%&*<=/",
@@ -119,6 +120,8 @@ pub enum Shape {
     Blocks,
     /// `size x = 1` and `size :: Int` at the start of a line.
     Equations,
+    /// `:size` at the start of a line, and `set size=1`.
+    Labels,
 }
 
 /// How the lines of a language are read.
@@ -810,6 +813,23 @@ static LANGUAGES: &[Language] = &[
         ignores_case: true,
         ..HASH
     },
+    Language {
+        name: "Batch",
+        dialect: Dialect::Batch,
+        shape: Shape::Labels,
+        extensions: "bat cmd",
+        // Between brackets, `::` is no comment.
+        line_comments: &["rem", "::"],
+        quotes: &[Quote { escape: None, ..quote("\"") }],
+        keywords: "assoc break call cd chdir cls cmdextversion color copy date defined del dir do echo else endlocal \
+            equ erase errorlevel exist exit for ftype geq goto gtr if in leq lss md mkdir mklink move neq not path \
+            pause popd prompt pushd rd rem ren rename rmdir set setlocal shift start time title type ver verify vol",
+        constants: "con disabledelayedexpansion disableextensions enabledelayedexpansion enableextensions eof nul off \
+            on prn",
+        name_marks: "-",
+        ignores_case: true,
+        ..BASE
+    },
     // The names of its blocks are strings, so there is no outline.
     Language {
         name: "Terraform",
@@ -991,6 +1011,7 @@ pub fn for_fence(word: &str) -> Option<usize> {
         "c++" => "cpp",
         "csharp" => "cs",
         "pwsh" => "ps1",
+        "dos" => "bat",
         word => word,
     };
     fenced().position(|l| l.name.eq_ignore_ascii_case(known) || l.extensions.split_whitespace().any(|e| e == known))

@@ -599,6 +599,7 @@ impl OutlineReader {
             Shape::Rules => return self.rule(at),
             Shape::Blocks => return self.block(at),
             Shape::Equations => return self.equation(at),
+            Shape::Labels => return self.label(at),
             _ => {}
         }
         match self.words.kind(at) {
@@ -647,6 +648,19 @@ impl OutlineReader {
     fn is_open_enum(&self) -> bool {
         let brace = self.top().body as usize;
         self.c_like && brace > 1 && (self.is(brace - 1, "enum") || self.is(brace - 2, "enum"))
+    }
+
+    /// `:name`, `set name=`, `set /a name+=1` and `for %%i in`, all of which are known in the whole file.
+    fn label(&mut self, at: usize) {
+        let first = at > 0 && self.words.is_first(at - 1) && self.mark(at - 1) == b':';
+        let sets = || self.words.kind(at + 1) == Some(Kind::Operator) && self.words.text(at + 1).ends_with('=');
+        match self.words.kind(at) {
+            Some(Kind::Function) if first => self.add(at, SymbolKind::Function, 0),
+            Some(Kind::Name) if sets() || self.words.text(at + 1).eq_ignore_ascii_case("in") => {
+                self.add(at, SymbolKind::Variable, 0);
+            }
+            _ => {}
+        }
     }
 
     fn keyword_word(&mut self, at: usize) {

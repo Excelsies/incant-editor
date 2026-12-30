@@ -2831,3 +2831,242 @@ Name a
 Number 10
 Number 5
 Name b-1
+
+=== a.bat a word is what its place in a command makes it
+@echo off & rem it's "a if
+IF NOT exist rem\a (echo if set 5 nul) else goto set
+remove rem.exe set
+dir if /b 5 >nul 2>&1 && cd.. || cd\a
+echo on it & echo on
+rem.exe "a" & c:\%d%\e.exe 5 & f.exe
+if g==h (set i) else set j=k
+---
+Keyword echo
+Constant off
+Comment rem it's "a if
+Keyword IF
+Keyword NOT
+Keyword exist
+Keyword echo
+Keyword else
+Keyword goto
+Function set
+Function remove
+Keyword dir
+Number 5
+Constant nul
+Number 2
+Number 1
+Keyword cd
+Keyword cd
+Keyword echo
+Keyword echo
+Constant on
+Keyword rem
+String "a"
+Name d
+Number 5
+Function f.exe
+Keyword if
+Keyword set
+Keyword else
+Keyword set
+Name j
+
+=== a.bat variables, percent signs and what is set
+echo %a% "%b:x=y% %1" !c! %~dp0 %* %%d%% 100%% %%~nxe %%f\g %~f1 %%~dps.txt
+echo 5% of 6% Hi! %a b% %h
+set "a=b" & set c = d%e% & set f
+set %1_x=y & set "g%h%i=j"
+set /p j="k" & set /p l=<m
+---
+Keyword echo
+Name a
+String "
+Name b
+Escape :x=y
+String  
+Constant %1
+String "
+Name c
+Constant %~dp0
+Constant %*
+Name d
+Escape %%
+Escape %%
+Name e
+Name f
+Constant %~f1
+Name s
+Keyword echo
+Keyword set
+String "
+Name a
+String b"
+Keyword set
+Name c
+Name e
+Keyword set
+Keyword set
+Constant %1
+Keyword set
+String "
+Name h
+String j"
+Keyword set
+Name j
+String "k"
+Keyword set
+Name l
+
+=== a.bat calculations and conditions
+set /a a+=1, b=(c-0x1F)*%d% %% e, "f=g<<2" & echo h
+set /a i = !j! + k) else 1
+if /i not "%a%"=="b c" if %d%==(e) if (%1)==() if defined f if ERRORLEVEL 1 echo g==h
+if h lss 5 (set i=j) else if defined %k% call :l m
+---
+Keyword set
+Name a
+Number 1
+Name b
+Name c
+Number 0x1F
+Name d
+Name e
+String "
+Name f
+Name g
+Number 2
+String "
+Keyword echo
+Keyword set
+Name i
+Name j
+Name k
+Number 1
+Keyword if
+Keyword not
+String "
+Name a
+String "
+String "b c"
+Keyword if
+Name d
+Keyword if
+Constant %1
+Keyword if
+Keyword defined
+Name f
+Keyword if
+Keyword ERRORLEVEL
+Number 1
+Keyword echo
+Keyword if
+Keyword lss
+Number 5
+Keyword set
+Name i
+Keyword else
+Keyword if
+Keyword defined
+Name k
+Keyword call
+Function l
+
+=== a.bat labels
+:: a
+  :b c : d
+:
+:%e%
+echo :f & goto :g
+goto:eof
+goto h%i%
+goto j-k.l
+call :m "n" %o% & call set p=q & call r.bat s
+---
+Comment :: a
+Function b
+Comment  c : d
+Comment :
+Comment :%e%
+Keyword echo
+Keyword goto
+Function g
+Keyword goto
+Constant :eof
+Keyword goto
+Name i
+Keyword goto
+Function j-k.l
+Keyword call
+Function m
+String "n"
+Name o
+Keyword call
+Keyword set
+Name p
+Keyword call
+Function r.bat
+
+=== a.bat blocks, lists and lines that go on
+for /f "tokens=*" %%a in ('b ^| c "d)"') do echo in do %%a) & e
+for %%f in (g
+ 5 do) do (
+ echo a^)b (c) d
+ echo e ^
+ set f) else (
+) set g=h
+echo i ) set j=k
+echo a^
+b ^& c ^" d
+if a==b ^
+( echo c )
+---
+Keyword for
+String "tokens=*"
+Name a
+Keyword in
+Escape ^|
+String "d)"
+Keyword do
+Keyword echo
+Name a
+Function e
+Keyword for
+Name f
+Keyword in
+Number 5
+Keyword do
+Keyword echo
+Escape ^)
+Function d
+Keyword echo
+Escape ^
+Keyword set
+Name g
+Keyword echo
+Keyword echo
+Escape ^
+Escape ^&
+Escape ^"
+Keyword if
+Escape ^
+
+=== a.md a fence of Batch, whose blocks end with it
+```cmd
+if a==b (
+ echo c ^
+```
+d
+```bat
+echo d
+---
+Directive ```
+Annotation cmd
+Keyword if
+Keyword echo
+Escape ^
+Directive ```
+Directive ```
+Annotation bat
+Keyword echo

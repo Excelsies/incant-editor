@@ -1,5 +1,6 @@
 //! One lexer for every language described by a table.
 
+use super::batch::BATCH;
 use super::languages::{Dialect, Grammar, Interpolation, Language, fenced};
 use super::literals::{END, NAMED_FIRST, POD, after_character, is_text, is_word};
 use super::spans::Spans;
@@ -38,7 +39,7 @@ const MAX_PLACEHOLDER: usize = 200;
 impl State {
     /// Something from an earlier line goes on: a comment, a string, a tag or a code block.
     pub fn is_open(&self) -> bool {
-        self.top().is_some_and(|(tag, _)| tag != TAGGED && !dollars::is_code(tag))
+        self.top().is_some_and(|(tag, _)| !leads_code(tag))
     }
 
     pub fn in_comment(&self) -> bool {
@@ -184,6 +185,11 @@ impl State {
     pub(super) fn set(&mut self, value: u8) {
         self.frames[self.len as usize - 1].1 = value;
     }
+}
+
+/// Whether what follows a frame with this tag is read as code of its language, and nothing has to end it.
+fn leads_code(tag: u8) -> bool {
+    matches!(tag, TAGGED | BATCH) || dollars::is_code(tag)
 }
 
 /// The quote and the value of the string that a frame of both holds, and whether its code ends with a round bracket.
@@ -411,7 +417,7 @@ impl Lexer {
         while at < line.len() {
             at = match state.top() {
                 None if self.language.tagged => in_markup(line, at, state, sink),
-                Some((tag, value)) if tag != TAGGED && state.code().is_none() && !dollars::is_code(tag) => {
+                Some((tag, value)) if state.code().is_none() && !leads_code(tag) => {
                     self.in_open(line, at, tag, value, state, sink)
                 }
                 _ => self.in_code(text, at, state, sink),
@@ -735,6 +741,9 @@ impl Lexer {
         let line = text.as_bytes();
         let byte = line[at];
         let class = self.classes[byte as usize];
+        if self.language.dialect == Dialect::Batch {
+            return self.batch(line, at, state, sink);
+        }
         if class == Class::Blank {
             return at + 1;
         }
@@ -917,7 +926,7 @@ impl Lexer {
     }
 
     pub(super) fn number(&self, line: &[u8], at: usize, sink: &mut Sink) -> usize {
-        let calculates = matches!(self.language.dialect, Dialect::PowerShell | Dialect::Terraform);
+        let calculates = matches!(self.language.dialect, Dialect::Batch | Dialect::PowerShell | Dialect::Terraform);
         let mut end = at + 1;
         while end < line.len() {
             let (byte, next) = (line[end], self.class(line, end + 1));
@@ -1132,6 +1141,7 @@ mod tests {
                 joined(tag).is_some(),
                 dollars::is_code(tag),
                 tag == spans::SPAN,
+                tag == BATCH,
                 tag >= literals::LOWEST,
             ];
             assert!(kinds.iter().filter(|&&is| is).count() <= 1, "{tag}: {kinds:?}");

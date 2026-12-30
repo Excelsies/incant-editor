@@ -1,6 +1,6 @@
 use incant_core::document::{Document, LineEdit, Selection, Unit};
 use incant_core::syntax::{
-    Grammar, Highlighter, JUDGED, Kind, Lexer, State, Token, fenced, for_content, for_fence, for_file, languages,
+    Grammar, Highlighter, JUDGED, Kind, Lexer, Shape, State, Token, fenced, for_content, for_fence, for_file, languages,
 };
 use incant_core::text::Text;
 
@@ -142,6 +142,8 @@ fn file_names_choose_the_language() {
         ("a.jspx", "XML"),
         ("a.jsp", "HTML"),
         ("a.tag", "HTML"),
+        ("a.BAT", "Batch"),
+        ("a.cmd", "Batch"),
     ] {
         assert_eq!(for_file(file).name, language, "{file}");
     }
@@ -152,6 +154,7 @@ fn code_blocks_go_by_names_and_extensions() {
     let of = |word: &str| for_fence(word).and_then(|at| fenced().nth(at)).map(|l| l.name);
     for (words, language) in [
         ("ps1 pwsh powershell PowerShell", "PowerShell"),
+        ("bat batch cmd dos", "Batch"),
         ("tf hcl terraform", "Terraform"),
         ("proto protobuf", "Protobuf"),
         ("hs haskell", "Haskell"),
@@ -425,13 +428,25 @@ fn every_language_covers_any_text() {
         "language ",
         "delimiter $$",
         "delimiter ;",
+        "%",
+        "%%~n",
+        "%a:",
+        "!",
+        "^",
+        "&",
+        "set /a ",
+        "set \"",
+        "if ",
+        "for ",
+        "goto ",
     ];
     let mut random = Random(77);
     for language in languages() {
         // Running text has no token.
         let document = matches!(language.grammar, Grammar::Markup | Grammar::Markdown | Grammar::Diff)
             || language.tagged
-            || language.elements;
+            || language.elements
+            || language.shape == Shape::Labels;
         let lexer = Lexer::new(language);
         let (mut state, mut tokens) = (State::default(), Vec::<Token>::new());
         for _ in 0..4000 {
@@ -634,6 +649,11 @@ fn colors_of_documents_after_edits_equal_colors_from_scratch() {
     edits_in("a.md", &["```sql\n", "```\n", "> ", "$$", "$a$", " as ", "do ", "/*", "'", "\n", "\n", "--"], 40);
     edits_in("a.pl", &["<<A;", "\n", "\n", "A\n", "=pod\n", "=cut\n", "q{", "}", "s{", "\"", "$x ", "# "], 20);
     edits_in("a.ps1", &["@\"\n", "\"@\n", "$(", ")", "\"", "\n", "\n", "<#", "#>", "'", "$x "], 20);
+    let batch = [
+        "(", ")", "^\n", "^", "\n", "\n", "for ", "in ", "do ", "\"", "%a%", "%%i", "& ", "if ", "set a=", ":b\n",
+        "echo ",
+    ];
+    edits_in("a.bat", &batch, 40);
     edits_in("a.yaml", &["a: |\n", "  ", "\n", "\n", "b: ", "- ", "\"", "'", "x"], 20);
 }
 

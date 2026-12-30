@@ -189,6 +189,24 @@ x|
 ---
 # x|
 
+=== a.bat comments of Batch are a word that works between brackets: lines 2
+if a==b (
+  ^rem ote.exe
+  remote.exe|
+)
+---
+if a==b (
+  rem ^rem ote.exe
+  rem remote.exe|
+)
+
+=== a.bat they are taken out in any case: lines 2
+  ^REM a
+rem|
+---
+  ^a
+|
+
 === a.css lines without a mark of their own are wrapped at their least indent: lines 2
   ^a {
 

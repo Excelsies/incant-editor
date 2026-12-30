@@ -250,6 +250,10 @@ fn names_in_any_case_are_found_in_what_is_no_utf_8_too() {
     let replies = scan("GET-SIZE", &[("a.ps1", script), ("a.psm1", b"get-size"), ("a.sh", script)]);
     let found: Vec<_> = replies.iter().map(|reply| places(reply)).collect();
     assert_eq!(found, [vec![(0, 2), (1, 255)], vec![(0, 255)], vec![]]);
+    let batch = b":Size \xE9\r\ncall :SIZE & goto size";
+    let replies = scan("size", &[("a.bat", batch), ("a.CMD", b":SIZE")]);
+    let found: Vec<_> = replies.iter().map(|reply| places(reply)).collect();
+    assert_eq!(found, [vec![(0, 2), (1, 255), (1, 255)], vec![(0, 2)]]);
     // What a file holds may say its language, or that of a part of it.
     let run = [b"#!/usr/bin/pwsh\n", &script[..]].concat();
     let page = [b"```ps1\n", &script[..], b"\n```\nget-size\n```sh\nget-size\n```"].concat();

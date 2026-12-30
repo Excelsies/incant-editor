@@ -123,6 +123,16 @@ end $$;
 do $$ declare ⟦15⟧c int; $$; vacuum ⟦?⟧full_of; analyze ⟦?1⟧orders; ⟦?⟧vacuum ⟦?1⟧orders;
 declare ⟦?⟧cur cursor for select 1; ⟦?⟧close ⟦?⟧cur;
 
+=== a.bat labels and variables, in any case
+set ⟦1⟧Total=0 & set /a ⟦2⟧n=%⟦?1⟧TOTAL% + ⟦?1⟧total, ⟦8⟧m*=⟦?2⟧n
+set "⟦3⟧my.dir=%~dp0" & set /p ⟦4⟧answer=!⟦?1⟧total:0=n!
+for %%⟦5⟧i in (a b) do if defined ⟦?1⟧total (call :⟦?6⟧SUB %%~nx⟦?5⟧i) else goto ⟦?7⟧end
+:⟦6⟧sub total
+echo total "%⟦?3⟧my.dir%" & goto :⟦?7⟧End
+:⟦7⟧end
+goto :eof
+if %⟦?⟧errorlevel% equ 0 copy set in & ⟦?⟧tool.exe
+
 === a.sh functions and variables
 ⟦1⟧root=/tmp
 ⟦2⟧build() { local ⟦3⟧out=$⟦?1⟧root; echo "$out"; }

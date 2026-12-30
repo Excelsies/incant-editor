@@ -23,6 +23,18 @@ described in the [architecture](architecture.md#syntax).
 - Markup, build files, Nix and formats for data have no outline.
 - A regular expression is colored when it ends within 2,000 bytes.
 
+## Batch
+
+- What a command is given is running text: only variables, strings, numbers and signs have a color in it. A program that
+  is started has the color of a label.
+- `set` and `for %%i in` declare names for the whole file, at each place where they stand. The further variables of
+  `for /f`, such as `%%j`, are not declared. `!name!` is a variable also without `enabledelayedexpansion`.
+- Names are the same in any case, also those of `for`, which are not in fact.
+- `toggle comment` puts `rem ` in front, as `::` is no comment between brackets, and takes only that away. Where a line
+  ends in `^`, the next one needs a `rem` of its own.
+- In `%name%` a name with a blank is not read. Brackets count as they do for the program that runs the file: in a block,
+  the `)` of `echo (a)` ends it. Blocks are counted up to 31 deep.
+
 ## C and C++
 
 - A `.h` file is C when it holds code and nothing in its first 64 KiB is C++ alone, such as a `namespace`, a class,

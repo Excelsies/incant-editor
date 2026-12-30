@@ -229,8 +229,8 @@ those of its text in UTF-8. One that is no text gets an error, unless it has no 
 a name in ASCII: then it has no uses, as every file has none of an empty name. To find all uses in a project, a host
 starts a second engine, so that typing does not wait, and sends it the files, a few at a time. The host ends that engine
 to cancel. It may leave out a file that does not hold the bytes of the name when that file is UTF-8, or when the name is
-ASCII and the file has no zero byte. In others, such as one in UTF-16, the name has other bytes. In a file of
-PowerShell, or a code block of it in Markdown, ASCII letters count in any case: `scan` for `Get-Size` finds `get-size`
+ASCII and the file has no zero byte. In others, such as one in UTF-16, the name has other bytes. In a file of Batch and
+PowerShell, or a code block of them in Markdown, ASCII letters count in any case: `scan` for `Get-Size` finds `get-size`
 too. A host that cannot tell the language compares so in every file, and sends a few more.
 
 ### Typing and changing text
@@ -258,14 +258,14 @@ where none is called so. One new text may ask for nine different groups.
 
 `change places` puts the new text in place of the old one at every start given, as for renaming. The starts may come in
 any order, such as from `uses` and `scan`. Unless each of them holds the old text, byte for byte, and no two places
-share text, the request gets an error and nothing changes. In PowerShell, whose names ignore case, also in a code block
-of Markdown, ASCII letters may have another one than in the old text. An empty old text is refused. It is one undo step,
-and the selections and marks stay on their text, as a mark around the old text is around the new one. A cursor inside of
-it goes as with `replace`. `rewrite` does the same to a file that is not open and answers with all of it, with save
-number 0; its document number means nothing, and without a file name case matters in every file. Every byte beside the
-places stays, and starts count from behind a byte order mark, as those of `scan` do. New line breaks are those most
-lines of the file have. It takes UTF-8 only; a file in another encoding is opened in parts, changed with `change places`
-and saved.
+share text, the request gets an error and nothing changes. In Batch and PowerShell, whose names ignore case, also in a
+code block of Markdown, ASCII letters may have another one than in the old text. An empty old text is refused. It is one
+undo step, and the selections and marks stay on their text, as a mark around the old text is around the new one. A
+cursor inside of it goes as with `replace`. `rewrite` does the same to a file that is not open and answers with all of
+it, with save number 0; its document number means nothing, and without a file name case matters in every file. Every
+byte beside the places stays, and starts count from behind a byte order mark, as those of `scan` do. New line breaks are
+those most lines of the file have. It takes UTF-8 only; a file in another encoding is opened in parts, changed with
+`change places` and saved.
 
 A mark that belongs to a name, as in `#size` of JavaScript, `@limit` of Elixir, `r#type` of Rust or in backticks, is in
 the places of `follow`, `uses` and `scan`, so it is part of the old text, and a host puts it in the new one. In PHP,
