@@ -1642,3 +1642,62 @@ let a = total|, total|;
 |
 ---
 t|
+
+=== a.py a line break after a colon with a comment behind it
+: type ⏎
+  if a:  # b|
+  c = "#:|
+---
+  if a:  # b
+    |
+  c = "#:
+  |
+
+=== a.py a line break after what leaves a block goes a step back
+: type ⏎
+def a():
+    if b:
+        return f(b)|
+    pass  # c|
+raise|
+        break;|
+---
+def a():
+    if b:
+        return f(b)
+    |
+    pass  # c
+|
+raise
+|
+        break;
+    |
+
+=== a.py a line break within such a statement keeps the indentation
+: type ⏎
+    return f(a,|
+    return a + \|
+    return """a|
+    b
+    """
+    returned|
+    raise |a
+    if b: return|
+				return|
+---
+    return f(a,
+    |
+    return a + \
+    |
+    return """a
+    |
+    b
+    """
+    returned
+    |
+    raise 
+    |a
+    if b: return
+    |
+				return
+				|

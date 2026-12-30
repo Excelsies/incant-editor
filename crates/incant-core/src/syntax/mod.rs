@@ -1,15 +1,18 @@
 //! Coloring: what each stretch of a line is, kept up to date as the text changes.
 
 mod documents;
+mod elements;
+mod headers;
 mod languages;
 mod lexer;
 mod literals;
 mod scripts;
 mod spans;
 
+pub use headers::JUDGED;
 pub use languages::{Comment as BlockComment, Grammar, Language, Shape, all as languages, fenced, for_fence, for_file};
 pub use lexer::{Lexer, State};
-pub use scripts::for_content;
+pub use scripts::{for_content, is_header};
 pub(crate) use spans::is_columns;
 
 use crate::document::LineEdit;

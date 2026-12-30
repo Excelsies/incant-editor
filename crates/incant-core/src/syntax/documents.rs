@@ -48,7 +48,7 @@ fn find(line: &[u8], from: usize, mark: &[u8]) -> Option<usize> {
 }
 
 /// `&amp;` or `&#160;` at `at`: where it ends.
-fn entity(line: &[u8], at: usize) -> Option<usize> {
+pub(super) fn entity(line: &[u8], at: usize) -> Option<usize> {
     let name = line[at + 1..].iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'#').count();
     (name > 0 && line.get(at + 1 + name) == Some(&b';')).then_some(at + name + 2)
 }

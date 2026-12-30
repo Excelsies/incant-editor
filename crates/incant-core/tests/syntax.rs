@@ -1,6 +1,6 @@
 use incant_core::document::{Document, LineEdit, Selection, Unit};
 use incant_core::syntax::{
-    Grammar, Highlighter, Kind, Lexer, State, Token, fenced, for_content, for_fence, for_file, languages,
+    Grammar, Highlighter, JUDGED, Kind, Lexer, State, Token, fenced, for_content, for_fence, for_file, languages,
 };
 use incant_core::text::Text;
 
@@ -58,6 +58,7 @@ fn file_names_choose_the_language() {
         ("a/meson.build", "Meson"),
         ("src/main.sg", "Sigil"),
         ("x.tsx", "TypeScript"),
+        ("x.ts", "TypeScript"),
         ("noextension", "Plain Text"),
         ("CMakeLists.txt", "CMake"),
         ("notes.txt", "Plain Text"),
@@ -90,6 +91,7 @@ fn code_blocks_go_by_names_and_extensions() {
         ("r R", "R"),
         ("dart", "Dart"),
         ("zig", "Zig"),
+        ("ts tsx typescript", "TypeScript"),
         ("console zsh sh", "Shell"),
     ] {
         words.split(' ').for_each(|word| assert_eq!(of(word), Some(language), "{word}"));
@@ -97,6 +99,61 @@ fn code_blocks_go_by_names_and_extensions() {
     assert_eq!(of("unknown"), None);
     // A line's state holds the place of one in a byte, and the last value stands for none.
     assert!(fenced().count() < 255);
+}
+
+#[test]
+fn a_header_is_c_or_cpp_by_what_is_in_it() {
+    let c = [
+        "int a(void);",
+        "// class A {};\n/* namespace b { */\nint c;\nconst char *d = \"std::e\";",
+        "#ifdef __cplusplus\nextern \"C\" {\n#endif\nint a(void);\n#ifdef __cplusplus\n}\n#endif",
+        "struct a *class, *new; int class UNUSED; int private : 3; int delete(int this, int operator);",
+        "struct a {\n  int template;\n  unsigned\n  private : 2;\n};",
+        "#include <stdio.h>\n#include \"a\"\n#define A(b) class b {}\nint c;",
+        "[[gnu::packed]] struct a { int b : 3; }; int c = d ? e : f;",
+        "enum a { b }; struct c d = { .e = 1 }; void f(struct g h[static 2]);",
+        "int a = namespace; f(namespace {});",
+        "int a[] = { [0] = delete, [1] = delete };\nint b = delete + 1;",
+        "#include <sys/types>\nint a;",
+    ];
+    let cpp = [
+        "",
+        "// only words",
+        "#pragma once\n#define A 1",
+        "# include <vector>\nint a;",
+        "int a;\nclass B;",
+        "int a;\nnamespace b {\n}",
+        "namespace\n{ int a; }\nnamespace { }",
+        "template <typename T> struct A {};",
+        "struct A { int b;\npublic:\n  int c; };",
+        "using a = int;",
+        "using namespace a;",
+        "struct A {\n  virtual void b(); };",
+        "struct A {\n  explicit A(int); };",
+        "struct A : B {};",
+        "enum class A { B };",
+        "std::string a();",
+        "int a = static_cast<int>(b);",
+        "struct A { A() = default; };",
+        "void a() noexcept;",
+        "int a(void);\n#ifdef __cplusplus\nclass B {};\n#endif",
+    ];
+    let of = |name: &str, content: &str| for_content(name, content.as_bytes()).name;
+    c.iter().for_each(|text| assert_eq!(of("a/b.h", text), "C", "{text}"));
+    cpp.iter().for_each(|text| assert_eq!(of("a/b.h", text), "C++", "{text}"));
+    // Other names say it.
+    assert_eq!([of("a.H", c[0]), of("a.hpp", c[0]), of("a.c", cpp[3])], ["C++", "C++", "C"]);
+}
+
+#[test]
+fn a_header_is_judged_by_its_start() {
+    let line = "int a_name_of_some_length(void);\n";
+    let after = |lines: usize| format!("{}class A {{}};\n", line.repeat(lines));
+    let of = |text: &str| for_content("a.h", text.as_bytes()).name;
+    let fits = JUDGED / line.len();
+    assert_eq!([of(&after(fits - 1)), of(&after(fits + 1))], ["C++", "C"]);
+    // A character cut in two is no harm.
+    assert_eq!(of(&format!("int a; //{}\u{2028}", " ".repeat(JUDGED - 10))), "C");
 }
 
 #[test]
@@ -252,12 +309,25 @@ fn every_language_covers_any_text() {
         "-}",
         "{-#",
         ".",
+        "<a>",
+        "<A.b ",
+        "/>",
+        "</a>",
+        "=> <",
+        "r#a",
+        "format!(",
+        "{a",
+        ":>b$}",
+        "\\(",
+        "`a`",
+        "#\"",
     ];
     let mut random = Random(77);
     for language in languages() {
         // Running text has no token.
-        let document =
-            matches!(language.grammar, Grammar::Markup | Grammar::Markdown | Grammar::Diff) || language.tagged;
+        let document = matches!(language.grammar, Grammar::Markup | Grammar::Markdown | Grammar::Diff)
+            || language.tagged
+            || language.elements;
         let lexer = Lexer::new(language);
         let (mut state, mut tokens) = (State::default(), Vec::<Token>::new());
         for _ in 0..4000 {
@@ -281,6 +351,101 @@ fn every_language_covers_any_text() {
 #[test]
 fn colors_after_edits_equal_colors_from_scratch() {
     edits_in("a.ts", &["/*", "*/", "`", "${", "}", "\"", "\n", "\n", "a ", "x\ny\n", "// c\n", "'", "\r\n"], 60);
+}
+
+#[test]
+fn a_string_of_swift_has_63_signs_at_most() {
+    for signs in [63, 64] {
+        let string = format!("{}\"a \" b\"{0}", "#".repeat(63));
+        let found = read("a.swift", &format!("{}{string} + c", "#".repeat(signs - 63)));
+        assert!(found.ends_with(&[format!("String {string}"), "Name c".to_owned()]), "{signs}: {found:?}");
+    }
+}
+
+#[test]
+fn elements_leave_room_for_a_string_in_their_code() {
+    for depth in 1..8 {
+        let open = "(<a>isn't {";
+        let source = format!("{}`it}}s`{} + b;", open.repeat(depth), "}</a>)".repeat(depth));
+        let found = read("a.jsx", &source);
+        assert!(found.contains(&"String `it}s`".to_owned()), "{depth}: {found:?}");
+        let names = found.iter().filter(|token| *token == "Name a").count();
+        assert!(names == 2 * depth && found.ends_with(&["Name b".to_owned()]), "{depth}: {found:?}");
+    }
+}
+
+#[test]
+fn a_string_with_code_is_read_in_the_deepest_element() {
+    for (depth, braces) in (1..12).flat_map(|depth| (0..6).map(move |braces| (depth, braces))) {
+        // Where the element has no room, its text is code, but the strings in it are read.
+        let fits = depth <= if braces > 3 { 4 } else { 7 };
+        let text = if fits { "isn't" } else { "" };
+        let open = format!("(<i><a>{{{}", "{".repeat(braces)).repeat(depth - 1);
+        let close = format!("{}}}</a></i>)", "}".repeat(braces)).repeat(depth - 1);
+        for line in [" ", "\n"] {
+            let inner = format!("<a b={{`c ${{d['e']}} f`}}>{text}</a>{line}");
+            let found = read("a.jsx", &format!("{open}{inner}{close}{line}+ g"));
+            let context = format!("{depth} with {braces}: {found:?}");
+            let string = ["String `c ", "Name d", "String 'e'", "String  f`"].map(str::to_owned);
+            assert!(found.windows(4).any(|part| part == string), "{context}");
+            assert!(found.ends_with(&["Name g".to_owned()]) && !found.contains(&"Name isn".to_owned()), "{context}");
+        }
+    }
+}
+
+#[test]
+fn elements_have_less_room_in_the_code_of_documents() {
+    let deepest = |file: &str, start: &str, inside: usize| {
+        let reads = |depth: &usize| {
+            let open = format!("(<a>{}{{", "<p>".repeat(inside)).repeat(depth - 1);
+            let close = format!("}}{}</a>)", "</p>".repeat(inside)).repeat(depth - 1);
+            let found = read(file, &format!("{start}{open}<a>isn't {{`b${{c}}`}}</a>{close} + d"));
+            found.windows(2).any(|part| part == ["String `b", "Name c"]) && found.last().unwrap() == "Name d"
+        };
+        (1..12).take_while(reads).count()
+    };
+    for (file, start, plain) in [("a.jsx", "", 7), ("a.html", "<script>", 5), ("a.md", "```jsx\n", 3)] {
+        // With more than eight open elements, each depth takes a place of its own.
+        let found = [0, 7, 8].map(|inside| deepest(file, start, inside));
+        assert_eq!(found, [plain, plain, plain / 2 + 1], "{file}");
+    }
+}
+
+#[test]
+fn an_element_before_a_bracket_has_an_end_tag_near() {
+    for (blanks, is_element) in [(900, true), (1100, false)] {
+        let found = read("a.tsx", &format!("a = <B>(it's{}</B>; c", " ".repeat(blanks)));
+        assert_eq!(found.ends_with(&["Name c".to_owned()]), is_element, "{found:?}");
+    }
+}
+
+#[test]
+fn a_string_without_an_end_leaves_the_elements_around_it_open() {
+    for depth in 1..8 {
+        let (open, close) = ("(<a>{".repeat(depth), "}isn't</a>)".repeat(depth));
+        let found = read("a.jsx", &format!("{open}\"b\n{close} + c"));
+        assert!(found.ends_with(&["Name c".to_owned()]), "{depth}: {found:?}");
+    }
+}
+
+#[test]
+fn braces_in_an_element_are_counted_as_far_as_they_fit() {
+    for depth in [3, 4, 15, 16, 60, 300] {
+        let source = format!("(<a>{{{}'it}}s'{}}}</a>)\nlet b = \"it's\";", "{".repeat(depth), "}".repeat(depth));
+        let found = read("a.jsx", &source);
+        let after = ["Keyword let", "Name b", "String \"it's\""];
+        assert!(found.contains(&"String 'it}s'".to_owned()) && found.ends_with(&after.map(str::to_owned)), "{found:?}");
+    }
+}
+
+#[test]
+fn colors_of_elements_after_edits_equal_colors_from_scratch() {
+    let pieces = [
+        "(<a>", "</a>", "<b c", "/>", ">", "{", "}", "\"", "'", "\n", "\n", "(<A>\n", "</A>\n", "`${", "/*", "*/",
+        "it ",
+    ];
+    edits_in("a.tsx", &pieces, 60);
+    edits_in("a.jsx", &pieces, 20);
 }
 
 #[test]
@@ -460,6 +625,17 @@ fn a_long_line_of_opening_marks_is_read_once() {
         ("a.md", "*a `"),
         ("a.md", "``` "),
         ("a.js", "/["),
+        ("a.rs", "format!("),
+        ("a.kt", "a`"),
+        ("a.swift", "\"\\("),
+        ("a.swift", "#\""),
+        ("a.swift", "#"),
+        ("a.fish", "\"$("),
+        ("a.js", "=<a>("),
+        ("a.js", "<a"),
+        ("a.js", "=<a<"),
+        ("a.js", "=<a b={"),
+        ("a.js", "<a>{<b "),
         ("a.css", "#fff "),
         ("a.css", "a:b"),
         ("a.html", "<a &"),
@@ -569,6 +745,21 @@ fn patterns_without_an_end_do_not_take_long() {
     for file in ["a.js", "a.rb"] {
         let ready = || Highlighter::new(for_file(file), &text);
         clock::within(file, 400, ready, |highlighter| assert!(highlighter.advance(&text, usize::MAX)));
+    }
+}
+
+#[test]
+fn braces_in_a_long_string_do_not_take_long() {
+    let rust = ["{", "{a:b", "{:a", "{a"].map(|piece| ("a.rs", "print!(\"", piece));
+    for (file, start, piece) in rust.into_iter().chain([("a.php", "<?php \"", "{$a"), ("a.php", "<?php \"", "{$a->b")])
+    {
+        let ready = |n: usize| {
+            let text = Text::new(&format!("{start}{}", piece.repeat(n / piece.len())));
+            (Highlighter::new(for_file(file), &text), text)
+        };
+        clock::grows(piece, 45_000, ready, |(highlighter, text)| {
+            highlighter.tokens(0, &text.line(0), &mut Vec::new());
+        });
     }
 }
 

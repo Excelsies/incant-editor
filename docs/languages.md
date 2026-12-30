@@ -8,6 +8,10 @@ described in the [architecture](architecture.md#syntax).
 - A text up to a word, as `<<EOF` opens one, is known by 13 bits of the word's hash, so one in 8,000 other words alone
   on a line ends it early. Code in it, as `$(...)`, ends with its line, but not in Terraform. A text whose end is
   missing goes on to the end of the file.
+- A mark that is part of a name belongs to it wherever it is used: `#size` in JavaScript, `@limit` in Elixir, `r#type`
+  in Rust, `-Path` in PowerShell, `.card` in CSS and names in backticks. `follow` and `uses` find it on both sides of
+  the mark, `complete` and `put name` count a mark that is typed as the start of the name, and a new name for it has to
+  hold the mark. `occurrence` goes by words and leaves the mark out.
 - Code in strings is read in five strings around each other, in four in the script of a page and in three in a code
   block of Markdown. Kinds that have more to remember, such as raw strings and texts up to a word, are read in two, and
   in one in a code block of Markdown. From where deeper code starts, every word of the line counts as a name, also in
@@ -16,31 +20,31 @@ described in the [architecture](architecture.md#syntax).
 - On one line, regular expressions in slashes are looked for until 32,000 bytes were searched in vain. Behind that, a
   slash divides.
 - Names declared by macros are not declared.
-- Markup, style sheets, build files and formats for data have no outline.
+- Markup, build files, Nix and formats for data have no outline.
 - A regular expression is colored when it ends within 2,000 bytes.
 
 ## C and C++
 
-- `.h` files are read as C++, so C names such as `new` and `class` are keywords in them.
+- A `.h` file is C when it holds code and nothing in its first 64 KiB is C++ alone, such as a `namespace`, a class,
+  `std::string` or `#include <vector>`, also behind `#ifdef __cplusplus`. A C++ header that shows none of this is read
+  as C, also when it includes one from a folder, as in `#include <a/vector>`.
 - In C and C++, `a * b;` alone on a line reads as a pointer named `b`, as only the types could tell.
 
-## Dart
+## CSS, SCSS and Less
 
-- Closures in braces declare no parameters.
+- A rule is declared by its whole selector, so `.a` finds `.a {` and `.a, .b {`, but not `.a:hover {`. Custom
+  properties and variables declare nothing.
 
 ## Elixir
 
-- Names bound by `case`, `with`, `for` and `receive` are not declared, nor are module attributes. `#{}` in a sigil is
-  code only in those with a small letter, and brackets inside a sigil end it as they do in Elixir.
-
-## Fish, Rust and Swift
-
-- Names in strings as `\(name)` in Swift, `"$name"` in Fish and `{name}` in Rust have the color of the string, and
-  `uses` does not see them.
+- What a clause, `with` or `for` binds is known up to the end of the function around it. `#{}` in a sigil is code only
+  in those with a small letter, and brackets inside a sigil end it as they do in Elixir.
+- `@limit -1` sets an attribute, and `@limit - 1` uses it.
 
 ## Haskell
 
-- There is no outline: a function has no word before its name.
+- Only the start of a line declares: signatures, equations and types. Operators, functions in backticks, constructors,
+  methods, parameters and what stands behind `where` or `let` are not declared.
 - `[name|` opens a quotation unless a `]` without a bar follows on its line. Template Haskell's quotes are marks.
 
 ## HTML
@@ -48,11 +52,19 @@ described in the [architecture](architecture.md#syntax).
 - HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text.
 - In the code blocks of Markdown and the scripts of HTML, quotes get partners by the rules of the document around them.
 
-## JavaScript, Kotlin and Rust
+## JavaScript and TypeScript
 
-- Raw names (`r#type` in Rust, names in backticks in Kotlin) and `#private` members in JavaScript are not declared: the
-  lexer splits them.
-- JSX text is read as code.
+- Elements (JSX) are read in `.js`, `.jsx`, `.mjs`, `.cjs` and `.tsx` files, but not in other TypeScript, where
+  `<A>b` turns a value into another type. `<A>(b)` is an element when an end tag follows within 1,000 bytes on its line.
+- Elements in the code of others are read seven deep, five in the script of a page and three in a code block of
+  Markdown. They share the room with strings that have code in them, of which one, with a string in its code, always
+  fits. Around each of them eight elements and three braces may be open; with more, only about half as many are read.
+  Deeper ones are read as code: an apostrophe in their text opens a string.
+- `//` toggles comments in the text of an element too, where it is no comment.
+
+## Kotlin
+
+- A name in backticks is found where it stands in them, not where it is written without. So it is in Swift and R.
 
 ## Markdown
 
@@ -78,45 +90,51 @@ described in the [architecture](architecture.md#syntax).
   An indented `<pre>` or script ends with a blank line. A line that starts with `#` makes a section also between HTML
   tags. Folds do not follow brackets.
 
-## Nix
-
-- `''$` and `'''` are read as quotes.
-
 ## Perl
 
 - A slash after a name divides, also after a function without brackets that is not known to take a pattern. Code in
-  strings and texts, `@{[ ... ]}`, and names in patterns and `qq` have no colors. Formats are read as code. A second
-  part of `s{...}` on a line of its own is read as code. Brackets in a string count up to seven deep.
+  strings and texts, `@{[ ... ]}`, and `@name` in them have no colors, and neither has `$name` in a pattern without `m`,
+  as in `/$name/`. Formats are read as code. A second part of `s{...}` on a line of its own is read as code. Brackets in
+  a string count up to seven deep.
 
 ## PHP
 
-- `uses` of a PHP property finds `$name` or `->name`, not both.
+- A property is found as `name`, where it is declared and behind `->` and `::`, and so are a method and a function of
+  that name. One that is a parameter of the constructor too is found from `$name` there, but `uses` of the one leaves
+  out the other.
+- In strings and texts, `$a->b` is read, and in braces a chain such as `{$a[$i]->b->c}` up to 200 bytes long. Words in
+  the square brackets have the color of the string.
 
 ## PowerShell
 
-- Names are looked for with their letters as written, though the language ignores case. `10-5` is one number.
+- Names are the same in any case. What stands behind a dot ends before a dash, so `$a.Count-1` calculates.
 
 ## Python
 
 - Names in a comprehension belong to the function around it.
-- A line break after `return` or `pass` does not go a step back, and a comment behind a colon hides it.
 
 ## R
 
-- `assign`, `setClass` and functions written as `\(x)` declare nothing.
+- `assign` and `setClass` declare nothing.
 
 ## Ruby
 
-- `list <<item` opens a text, `list /2/` a pattern and `list %w[a]` words, as they do behind the name of a method, also
-  when `list` is a variable. A pattern in slashes that goes over several lines is read as code behind a word such as
-  `when`, and so is what follows `__END__`. `%|it's|` and `%!it's!` without a letter are not read as strings, and
-  neither is the character `?\"`, so the quotes in them open one.
+- `list <<Item` opens a text, `list /2/` a pattern and `list %w[a]` words, as they do behind the name of a method, also
+  when `list` is a variable. `<<item` in small letters opens one only behind `puts` and the like, and where a value is
+  due. A pattern in slashes that goes over several lines is read as code behind a name. `%|it's|` and `%!it's!` without
+  a letter are not read as strings, so the quotes in them open one.
 
 ## Shells
 
-- `$'...'` ignores escaped quotes, and a `<<` opens a text in a calculation that goes over several lines or started more
-  than 200 bytes before it.
-- `read name` declares nothing.
+- A `<<` opens a text in a calculation that goes over several lines or started more than 200 bytes before it.
+- `read` declares the names behind its options, also behind `IFS=,`. `set` in Fish declares a name that is written out,
+  not one that a variable holds.
+
+## Rust
+
+- Names in strings, as in `"{name}"`, are read in the macros of the standard library that format, and in those of `log`,
+  `tracing` and `anyhow`, there also in a string that is only an argument. In the strings of others they have the
+  color of the string, and `uses` does not see them. `r#name` is found where it is written so, not as `name`.
 
 ## Sigil
 
@@ -126,18 +144,22 @@ described in the [architecture](architecture.md#syntax).
 
 - Columns are not declared.
 
+## Swift
+
+- Code in strings between `#` marks, as in `#"\#(name)"#`, has the color of the string. Patterns in slashes are read as
+  code.
+
 ## Terraform
 
-- There is no outline: names are strings.
+- The last label of a block is its name, with quotes or without. `var.name`, `module.name`, `type.name` and
+  `data.type.name` mean the block of that kind and type, and `local.name` what stands in `locals`. Values in a `.tfvars`
+  file declare nothing.
+- `uses` goes by the name alone, as in all languages: `this` of one type is found together with `this` of another.
 
 ## YAML
 
 - `tidy` leaves the blanks of an empty line alone that stands behind a text in YAML, as its color is that of the text.
 - Folds go by indentation, not by brackets, so a list in brackets folds when its lines are indented.
-
-## Zig
-
-- In a function that returns `error{A}!T`, parameters are not found.
 
 ## Formatting
 

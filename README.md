@@ -78,10 +78,11 @@ What it does not do is listed under [Limits](docs/architecture.md#limits) and, f
 
 ### Languages
 
-- **Colors and declarations:** C, C++, C#, Dart, Elixir, Fish, GLSL, Go, Groovy, Java, JavaScript, Kotlin, Lua, Perl,
-  PHP, PowerShell, Protobuf, Python, R, Ruby, Rust, Shell, Sigil, SQL, Swift, TypeScript and Zig.
-- **Colors:** CMake, CSS, Diff, Dockerfile, Haskell, HTML (also Vue and Svelte), INI, JSON, JSON Lines, Makefile,
-  Markdown, Meson, Nix, SCSS (also Less), Terraform, TOML, XML and YAML.
+- **Colors and declarations:** C, C++, C#, CSS, Dart, Elixir, Fish, GLSL, Go, Groovy, Haskell, Java, JavaScript,
+  Kotlin, Lua, Perl, PHP, PowerShell, Protobuf, Python, R, Ruby, Rust, SCSS (also Less), Shell, Sigil, SQL, Swift,
+  Terraform, TypeScript and Zig.
+- **Colors:** CMake, Diff, Dockerfile, HTML (also Vue and Svelte), INI, JSON, JSON Lines, Makefile, Markdown, Meson,
+  Nix, TOML, XML and YAML.
 
 The uses of a name are found in both kinds, as far as a format has names. The engine goes by the name of the file, or by
 the interpreter that a script names in its first line; anything else is plain text.

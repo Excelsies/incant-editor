@@ -430,12 +430,14 @@ impl Document {
     }
 
     /// Puts `new` in place of `old` at each of `starts`, given in any order, as one undo step. Nothing changes unless
-    /// all of them hold `old` and no two share text. The selections stay on their text, which may grow by `room` bytes.
+    /// all of them hold `old`, where `any_case` its ASCII letters in any case, and no two share text. The selections stay
+    /// on their text, which may grow by `room` bytes.
     pub fn change_places(
         &mut self,
         old: &str,
         new: &str,
         mut starts: Vec<usize>,
+        any_case: bool,
         room: usize,
         now_ms: u64,
     ) -> Result<Vec<LineEdit>, ReplaceError> {
@@ -451,7 +453,8 @@ impl Document {
             |stored: &mut Reader, at: usize| at > 0 && stored.byte(at) == b'\n' && stored.byte(at - 1) == b'\r';
         for &at in &starts {
             let end = at.saturating_add(old.len());
-            let there = end <= stored.len() && stored.starts_with(at, old);
+            let is_old = if any_case { Reader::starts_with_any_case } else { Reader::starts_with };
+            let there = end <= stored.len() && is_old(&mut stored, at, old);
             if !there || splits(&mut stored, at) || splits(&mut stored, end) {
                 return Err(ReplaceError::OtherText(at));
             }

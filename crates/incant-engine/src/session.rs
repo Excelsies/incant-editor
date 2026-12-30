@@ -22,7 +22,7 @@ use incant_core::navigation::{self, Outline, OutlineReader, Symbol, SymbolKind, 
 use incant_core::opening::{Opening, Reloading};
 use incant_core::replace::{ReplaceError, Search};
 use incant_core::search::Finding;
-use incant_core::syntax::{Highlighter, Kind, for_content, languages};
+use incant_core::syntax::{Highlighter, JUDGED, Kind, Language, for_content, is_header, languages};
 use incant_core::text::{Text, floor_char_boundary};
 use laid_out::LaidOut;
 use std::collections::HashMap;
@@ -67,8 +67,6 @@ const NO_PARTS: &str = "no parts are due for this document";
 const TOO_LONG: &str = "the parts are longer than the file";
 /// How much of a file is looked at to tell what it is.
 const MAX_START: usize = 1024 * 1024;
-/// What a language may be told by when the name of the file says nothing.
-const MAX_FIRST_LINE: usize = 1024;
 const MAX_EXCERPT: usize = 400;
 /// Lines that are read one after another rather than looked for.
 const FAR: usize = 100;
@@ -84,6 +82,9 @@ struct Open {
     // Bytes that its text may have, which a host that opened it at once can also save at once.
     most: usize,
     highlighter: Highlighter,
+    is_header: bool,
+    // The text of a reload has another language than the one before, so that `undo` may bring that one back.
+    changes_language: bool,
     first: usize,
     count: usize,
     // The rows last sent held guessed colors.
@@ -488,10 +489,12 @@ impl Session {
             8 => {
                 let edits = open.doc.undo();
                 open.follow_edits(edits);
+                open.judge_reloaded();
             }
             9 => {
                 let edits = open.doc.redo();
                 open.follow_edits(edits);
+                open.judge_reloaded();
             }
             21 => {
                 return content(request, NO_SAVE, &open.doc, UTF_8);
@@ -658,6 +661,7 @@ impl Session {
                 let edits = open.doc.reload_within(content, open.most, now).map_err(not_text)?;
                 let edits = edits.ok_or(TOO_LARGE_FILE)?;
                 open.follow_edits(edits);
+                open.judge_again();
             }
             37 => match fields.byte()? {
                 action @ (0 | 1) => open.doc.add_occurrence(action == 1),
@@ -678,7 +682,8 @@ impl Session {
                 open.follow_edits(edits);
             }
             41 => {
-                let edits = PlaceChange::read(fields)?.make(&mut open.doc, open.most, now)?;
+                let edits =
+                    PlaceChange::read(fields)?.make(&mut open.doc, open.highlighter.language(), open.most, now)?;
                 open.follow_edits(edits);
             }
             43 => {
@@ -768,8 +773,7 @@ impl Session {
 
     /// Adds a document. The reply of this kind says what it is.
     fn start(&mut self, request: usize, kind: u8, number: usize, name: &str, doc: Document, most: usize) -> Frame {
-        let start = doc.text().slice(0..doc.text().clamp(MAX_FIRST_LINE));
-        let highlighter = Highlighter::new(for_content(name, start.as_bytes()), doc.text());
+        let highlighter = Highlighter::new(language(name, doc.text()), doc.text());
         let mut frame = Frame::new(request, kind);
         frame.text(highlighter.language().name);
         frame.byte(u8::from(doc.line_break() == "\r\n"));
@@ -777,6 +781,8 @@ impl Session {
             doc,
             most,
             highlighter,
+            is_header: is_header(name),
+            changes_language: false,
             first: 0,
             count: 0,
             guessed: false,
@@ -909,14 +915,20 @@ fn lacks(request: usize, doc: &Document, encoding: Encoding, at: usize) -> Frame
     frame
 }
 
+/// The language of a document by its name and the start of its text.
+fn language(name: &str, text: &Text) -> &'static Language {
+    for_content(name, text.slice(0..text.clamp(JUDGED)).as_bytes())
+}
+
 /// What this engine can do, so that a host can work with older and newer ones.
 fn hello(request: usize) -> Frame {
     let mut frame = Frame::new(request, 10);
     frame.text(env!("CARGO_PKG_VERSION"));
     frame.number(OPERATIONS.len());
     OPERATIONS.iter().for_each(|&operation| frame.byte(operation));
-    // PHP with its tags and without is one to a host.
-    let languages: Vec<_> = languages().iter().filter(|language| !language.tagged).collect();
+    // PHP with its tags and without is one to a host, and so is TypeScript with elements and without.
+    let is_first = |&(i, language): &(usize, &Language)| languages()[..i].iter().all(|l| l.name != language.name);
+    let languages: Vec<_> = languages().iter().enumerate().filter(is_first).map(|(_, language)| language).collect();
     frame.number(languages.len());
     for language in languages {
         let has_comments = !language.line_comments.is_empty() || language.block_comment.is_some();
@@ -991,7 +1003,7 @@ fn scan(request: usize, name: &str, file: &str, content: &[u8], from: From) -> R
     let older;
     let text = match std::str::from_utf8(content) {
         Ok(text) if !content.contains(&0) => text.strip_prefix('\u{FEFF}').unwrap_or(text),
-        _ if name.is_empty() || (is_ascii_text(content, name) && !holds(content, name.as_bytes())) => "",
+        _ if name.is_empty() || (is_ascii_text(content, name) && !holds(file, content, name)) => "",
         _ => {
             older = decoded(content)?;
             &older[..]
@@ -1021,8 +1033,9 @@ fn is_ascii_text(content: &[u8], name: &str) -> bool {
     name.is_ascii() && !content.contains(&0)
 }
 
-fn holds(content: &[u8], name: &[u8]) -> bool {
-    content.windows(name.len()).any(|bytes| bytes == name)
+/// Whether a name of ASCII characters stands in a file, whatever its other characters are.
+fn holds(file: &str, content: &[u8], name: &str) -> bool {
+    navigation::holds(for_content(file, b""), &String::from_utf8_lossy(content), name)
 }
 
 /// The text of a file that is not in UTF-8, as it opens in parts.
@@ -1056,11 +1069,13 @@ impl<'a> PlaceChange<'a> {
         Ok(Self { old, new, starts })
     }
 
-    fn make(self, doc: &mut Document, most: usize, now: u64) -> Result<Vec<LineEdit>, String> {
+    /// Takes the places that `uses` and `scan` give in the language.
+    fn make(self, doc: &mut Document, language: &Language, most: usize, now: u64) -> Result<Vec<LineEdit>, String> {
         if self.new.contains('\0') {
             return Err("text cannot hold a zero byte".to_owned());
         }
-        doc.change_places(self.old, self.new, self.starts, room(doc, most), now).map_err(refusal)
+        let any_case = navigation::names_ignore_case(language);
+        doc.change_places(self.old, self.new, self.starts, any_case, room(doc, most), now).map_err(refusal)
     }
 }
 
@@ -1074,7 +1089,8 @@ fn room(doc: &Document, most: usize) -> usize {
 fn rewrite(request: usize, fields: &mut Fields) -> Result<Frame, String> {
     let change = PlaceChange::read(fields)?;
     let mut doc = read(fields.bytes()?)?;
-    change.make(&mut doc, MAX_FILE, 0)?;
+    let file = if fields.is_empty() { "" } else { fields.text()? };
+    change.make(&mut doc, for_content(file, b""), MAX_FILE, 0)?;
     content(request, 0, &doc, UTF_8)
 }
 
@@ -1170,6 +1186,22 @@ impl Open {
         self.highlighter.edited(&edits);
         self.lay_out_edits(&edits);
         self.drop_jobs(CHANGED);
+    }
+
+    /// Whether a header is C or C++ may have changed with the whole of its text.
+    fn judge_again(&mut self) {
+        let now = if self.is_header { language("a.h", self.doc.text()) } else { return };
+        if !std::ptr::eq(now, self.highlighter.language()) {
+            self.highlighter = Highlighter::new(now, self.doc.text());
+            self.changes_language = true;
+            self.drop_jobs(CHANGED);
+        }
+    }
+
+    fn judge_reloaded(&mut self) {
+        if self.changes_language {
+            self.judge_again();
+        }
     }
 
     /// The line of the last row that replies hold.

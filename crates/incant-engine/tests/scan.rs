@@ -77,6 +77,13 @@ fn a_mark_does_not_change_the_language() {
 }
 
 #[test]
+fn a_header_is_searched_as_what_it_holds() {
+    let (c, cpp) = ("struct a { int new; };\nint b = c->new;\n", "class a { int b = new int; };\n");
+    let found = scan("new", &[("a.h", c.as_bytes()), ("b.h", cpp.as_bytes())]);
+    assert_eq!([places(&found[0]), places(&found[1])], [vec![(0, 5), (1, 255)], vec![]]);
+}
+
+#[test]
 fn a_file_that_is_not_text_is_an_error_and_the_next_is_read() {
     // UTF-8 and older text in one, a zero, and a byte that no text has.
     let files: [&[u8]; 4] = [b"a = 10\0", "é a\0".as_bytes(), b"a \x01\xFF", b"a = 1"];
@@ -222,4 +229,12 @@ fn a_long_line_is_told_by_its_start() {
 fn an_empty_name_is_used_nowhere() {
     let replies = scan("", &[("a.py", b"a = 1"), ("a.py", b"\xFF = 1"), ("a.py", b"\x01\0\x02\xFF")]);
     replies.iter().for_each(|reply| assert_eq!(places(reply), []));
+}
+
+#[test]
+fn names_in_any_case_are_found_in_what_is_no_utf_8_too() {
+    let script = b"function Get-Size { '\xE9' }\nget-size";
+    let replies = scan("GET-SIZE", &[("a.ps1", script), ("a.psm1", b"get-size"), ("a.sh", script)]);
+    let found: Vec<_> = replies.iter().map(|reply| places(reply)).collect();
+    assert_eq!(found, [vec![(0, 2), (1, 255)], vec![(0, 255)], vec![]]);
 }

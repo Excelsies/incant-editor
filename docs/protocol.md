@@ -67,7 +67,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 39 complete | position | names |
 | 40 put name | text | rows |
 | 41 change places | old text, new text, list of starts | rows |
-| 42 rewrite | old text, new text, list of starts, content as a string | content |
+| 42 rewrite | old text, new text, list of starts, content as a string, optionally file name | content |
 | 43 take | the other document, first line and line count in it, first line and line count in this one | rows |
 | 44 tidy | options `u8` (bit 0: blanks at line ends, bit 1: one line break at the end of the text) | rows |
 | 45 configure | list of: the file's path below the folder of that `.editorconfig`, its content as a string; the nearest first | style |
@@ -85,9 +85,10 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 ### Opening, viewing and saving
 
 `open` takes a document number that is not in use, and chooses the language by the file's name or extension. When those
-say nothing, the first line does, if it names an interpreter, as `#!/usr/bin/env python3`; `scan` goes by the same rule.
-The language stays as chosen until the document is closed: a host that wants another one, as after a rename, opens the
-text again. Only UTF-8 opens this way, and no text with a zero byte in it.
+say nothing, the first line does, if it names an interpreter, as `#!/usr/bin/env python3`. A `.h` file is C or C++ by
+what is in it. `scan` goes by the same rules. The language stays as chosen until the document is closed, but `reload`
+looks at a `.h` file again, and so do `undo` and `redo` once a reload changed the language: a host that wants another
+one, as after a rename, opens the text again. Only UTF-8 opens this way, and no text with a zero byte in it.
 
 `view` sets the lines that every later reply of rows holds, at most 2,000; before the first one, replies hold none.
 After `save`, the host writes the content and sends `saved`; edits made meanwhile stay unsaved.
@@ -224,7 +225,9 @@ those of its text in UTF-8. One that is no text gets an error, unless it has no 
 a name in ASCII: then it has no uses, as every file has none of an empty name. To find all uses in a project, a host
 starts a second engine, so that typing does not wait, and sends it the files, a few at a time. The host ends that engine
 to cancel. It may leave out a file that does not hold the bytes of the name when that file is UTF-8, or when the name is
-ASCII and the file has no zero byte. In others, such as one in UTF-16, the name has other bytes.
+ASCII and the file has no zero byte. In others, such as one in UTF-16, the name has other bytes. In a file of
+PowerShell, ASCII letters count in any case: `scan` for `Get-Size` finds `get-size` too. A host that cannot tell the
+language compares so in every file, and sends a few more.
 
 ### Typing and changing text
 
@@ -234,8 +237,9 @@ comments and strings and before a word, another opening mark or a quote; an apos
 Around a selection the two marks are put. Typing the closing mark steps over a partner that typing added, as long as the
 cursor has not left the pair, and `erase` of one character takes both marks of such a pair when it is empty. A line
 break after an opening bracket indents one step and puts the closing one on a line of its own, and one after a colon at
-the end of a line of Python or YAML indents as well; a closing bracket on a blank line takes the indentation of the line
-of its opening one. All of it is undone like other typing.
+the end of a line of Python or YAML indents as well, in Python also with a comment behind the colon. Behind `return`,
+`pass`, `break`, `continue` or `raise` in Python the next line goes a step back. A closing bracket on a blank line takes
+the indentation of the line of its opening one. All of it is undone like other typing.
 
 Backward, `erase` of one character takes a letter with its accents, a kana with its voice mark and an emoji of any parts
 at once. Of a letter with marks that are typed by themselves, as in Thai, Hindi, Hebrew or Arabic, it takes the last
@@ -250,12 +254,17 @@ where none is called so. One new text may ask for nine different groups.
 
 `change places` puts the new text in place of the old one at every start given, as for renaming. The starts may come in
 any order, such as from `uses` and `scan`. Unless each of them holds the old text, byte for byte, and no two places
-share text, the request gets an error and nothing changes. An empty old text is refused. It is one undo step, and the
-selections and marks stay on their text, as a mark around the old text is around the new one. A cursor inside of it goes
-as with `replace`. `rewrite` does the same to a file that is not open and answers with all of it, with save number 0;
-its document number means nothing. Every byte beside the places stays, and starts count from behind a byte order mark,
-as those of `scan` do. New line breaks are those most lines of the file have. It takes UTF-8 only; a file in another
-encoding is opened in parts, changed with `change places` and saved.
+share text, the request gets an error and nothing changes. In PowerShell, whose names ignore case, ASCII letters may
+have another one than in the old text. An empty old text is refused. It is one undo step, and the selections and marks
+stay on their text, as a mark around the old text is around the new one. A cursor inside of it goes as with `replace`.
+`rewrite` does the same to a file that is not open and answers with all of it, with save number 0; its document number
+means nothing, and without a file name case matters in every file. Every byte beside the places stays, and starts count
+from behind a byte order mark, as those of `scan` do. New line breaks are those most lines of the file have. It takes
+UTF-8 only; a file in another encoding is opened in parts, changed with `change places` and saved.
+
+A mark that belongs to a name, as in `#size` of JavaScript, `@limit` of Elixir, `r#type` of Rust or in backticks, is in
+the places of `follow`, `uses` and `scan`, so it is part of the old text, and a host puts it in the new one. In PHP,
+`$size` holds its dollar unless it is a property: `$this->size`, `A::$size` and its declaration all give `size`.
 
 `complete` answers with the part of a name before the position and with the names of the document that start with it,
 nearest first and 50 at most, each with what it is at its nearest place. The name at the position itself does not count,

@@ -2,7 +2,7 @@
 
 use crate::document::{Document, Kind as Step, LineEdit, is_word, outgrows};
 use crate::navigation::{is_name, tokens_of};
-use crate::syntax::{Grammar, Highlighter, Kind, Token};
+use crate::syntax::{Grammar, Highlighter, Kind, Language, Token};
 use crate::text::{MAX_CHAR, Text, ceil_char_boundary, floor_char_boundary};
 use crate::typing::is_in_words;
 use std::collections::HashMap;
@@ -22,6 +22,8 @@ const PLACE: usize = 6;
 const COLORED: usize = 2;
 /// Bytes of a line that are searched, or of a part that is searched for, in one step.
 const SEARCHED: usize = 4;
+/// Bytes in front of a name that may be marks it has itself.
+const MAX_LEAD: usize = 8;
 /// Bytes of a name. A longer one is not one that somebody types, and is neither completed nor given.
 const MAX_NAME: usize = 1000;
 
@@ -56,6 +58,11 @@ fn ends_name(c: char) -> bool {
     !c.is_ascii() && !is_in_name(c)
 }
 
+/// Whether a name that starts with `mark` ends with one too.
+fn is_quote(mark: &str) -> bool {
+    mark.ends_with(['`', '"'])
+}
+
 /// The names in a token, as ranges. What starts like a number behind another one is none.
 fn names_in(token: &str) -> impl Iterator<Item = Range<usize>> {
     let mut at = 0;
@@ -82,6 +89,7 @@ struct Line {
     text: String,
     tokens: Vec<Token>,
     is_text: bool,
+    language: Option<&'static Language>,
 }
 
 impl Line {
@@ -89,6 +97,7 @@ impl Line {
         let number = text.line_of(at);
         if self.number != Some(number) {
             (self.number, self.start) = (Some(number), text.line_start(number));
+            self.language = Some(highlighter.language());
             text.lines_from(number).next_start(&mut self.text, MAX_LINE);
             self.text.truncate(floor_char_boundary(&self.text, MAX_LINE));
             tokens_of(highlighter, number, &self.text, &mut self.tokens);
@@ -99,7 +108,8 @@ impl Line {
     /// Where the part of a name before `at`, a place in this line, starts: `at` itself when there is none, and nothing
     /// in a number, where no name can be, and behind too long a name.
     fn part(&self, text: &Text, at: usize) -> Option<usize> {
-        self.name_before(text, at).filter(|start| at - start <= MAX_NAME)
+        let start = self.name_before(text, at).filter(|start| at - start <= MAX_NAME)?;
+        Some(self.with_mark(start - self.start, at - self.start) + self.start)
     }
 
     /// The same, where a name that is too long starts anywhere that shows it.
@@ -124,6 +134,47 @@ impl Line {
         let part = &before[before.trim_end_matches(is_in_name).len()..];
         (!part.starts_with(char::is_numeric)).then_some(at - part.len())
     }
+
+    /// `start`, or where the mark in front of it starts that names have, as in `#size`: what is typed up to `end` may be
+    /// too little to be read as one.
+    fn with_mark(&self, start: usize, end: usize) -> usize {
+        let Some(language) = self.language.filter(|_| start <= self.text.len()) else { return start };
+        let before = &self.text[..start];
+        // `$total` is `total` behind `self::`.
+        if language.name == "PHP" && before.ends_with("::") && self.text[start..].starts_with('$') && start < end {
+            return start + 1;
+        }
+        // The token at a mark that starts nothing yet is the mark, or a letter of it, and else the name, up to `to`.
+        let is_mark = |from: usize, to: usize| {
+            let next = self.tokens.partition_point(|t| t.end as usize <= from);
+            self.tokens.get(next).is_none_or(|t| match t.kind {
+                Kind::Operator | Kind::Punctuation => true,
+                Kind::String | Kind::Comment | Kind::Escape => false,
+                _ => t.start as usize == from && t.end as usize >= to,
+            })
+        };
+        // A name in quotes may hold blanks and marks: `` `is em ``.
+        let quoted = language.name_leads.iter().filter(|mark| is_quote(mark));
+        let near = floor_char_boundary(before, start.saturating_sub(MAX_NAME));
+        if let Some(from) =
+            quoted.filter_map(|mark| before[near..].rfind(mark)).max().filter(|&at| is_mark(near + at, end))
+        {
+            return near + from;
+        }
+        let Some(mark) = language.name_leads.iter().find(|mark| before.ends_with(**mark)) else { return start };
+        let from = start - mark.len();
+        // `a.b` and `a#b` are two names in style sheets.
+        let last = before[..from].chars().next_back();
+        let joins = last.is_some_and(|c| mark.starts_with(c) || is_in_name(c) && !matches!(*mark, "." | "#"));
+        if joins || !is_mark(from, from) { start } else { from }
+    }
+
+    /// What ends a name whose mark is typed from `start` to `end`, as in `` `is empty` ``.
+    fn closing(&self, start: usize, end: usize) -> Option<&'static str> {
+        let typed = self.text.get(start - self.start..end - self.start)?;
+        let mark = self.language?.name_leads.iter().find(|mark| is_quote(mark) && typed.starts_with(**mark))?;
+        Some(&mark[mark.len() - 1..])
+    }
 }
 
 /// The nearest place of a name.
@@ -141,6 +192,8 @@ struct Search<'a> {
     highlighter: &'a Highlighter,
     at: usize,
     part: String,
+    // The end of what stands before the part.
+    before: String,
     // Whether words of comments, strings and running text count as well.
     words: bool,
     found: HashMap<String, Found>,
@@ -164,7 +217,7 @@ impl Search<'_> {
         let (from, to) = (start + range.start, start + range.end);
         let far = self.distance(from, to);
         let itself = from <= self.at && self.at <= to;
-        if itself || far >= self.limit {
+        if itself || far >= self.limit || self.has_lead(name) {
             return;
         }
         let next = line[range.end..].chars().next().unwrap_or('\n');
@@ -182,6 +235,12 @@ impl Search<'_> {
         if self.found.len() > 2 * MAX_NAMES {
             self.forget_far_ones();
         }
+    }
+
+    /// Whether the marks that a name starts with stand before the part already, so that they would be there twice.
+    fn has_lead(&self, name: &str) -> bool {
+        let lead = name.len() - name.trim_start_matches(|c: char| !is_in_name(c)).len();
+        lead > 0 && self.before.ends_with(&name[..lead])
     }
 
     /// Keeps the nearest names only.
@@ -256,6 +315,10 @@ impl Search<'_> {
                 for name in names_in(&line[range.clone()]) {
                     self.take(line, range.start + name.start..range.start + name.end, start, token.kind);
                 }
+                // PHP declares a property as `$name`, and with it a variable where it is a parameter as well.
+                if self.part.starts_with('$') && line[..range.start].ends_with('$') {
+                    self.take(line, range.start - 1..range.end, start, token.kind);
+                }
             } else if self.words && matches!(token.kind, Kind::Comment | Kind::String) {
                 self.take_words(line, range.clone(), start, token.kind, &[]);
             }
@@ -301,6 +364,7 @@ pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion
         highlighter,
         at,
         part: text.slice(from..at),
+        before: text.slice(text.clamp(from.saturating_sub(MAX_LEAD)).max(line.start)..from),
         words: is_in_words(text, highlighter, at),
         found: HashMap::new(),
         limit: usize::MAX,
@@ -363,7 +427,9 @@ impl Document {
             let start = line.part(self.text(), range.start).unwrap_or(range.start);
             // Two cursors may be in one name.
             let done = ranges.last().map_or(0, |last| last.end);
-            ranges.push(start.max(done)..range.end);
+            let next = || self.text().slice(range.end..self.text().clamp(range.end + MAX_CHAR));
+            let is_closed = line.closing(start, range.start).is_some_and(|mark| next().starts_with(mark));
+            ranges.push(start.max(done)..range.end + usize::from(is_closed));
         }
         // Before there is a copy for each cursor.
         if outgrows(ranges.iter().map(|range| (range.len(), name.len())), room) {

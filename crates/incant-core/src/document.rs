@@ -1195,7 +1195,7 @@ mod tests {
     fn very_many_replacements_are_told_together() {
         for (count, told) in [(MAX_TOLD, MAX_TOLD..=MAX_TOLD), (MAX_TOLD + 1, 1..=MAX_TOLD / 100)] {
             let mut doc = Document::open(&b"a\n".repeat(count)).unwrap();
-            let edits = doc.change_places("a", "b", (0..count).map(|i| i * 2).collect(), 0, 0).unwrap();
+            let edits = doc.change_places("a", "b", (0..count).map(|i| i * 2).collect(), false, 0, 0).unwrap();
             for edits in [edits, doc.undo(), doc.redo()] {
                 assert!(told.contains(&edits.len()), "{} edits", edits.len());
             }

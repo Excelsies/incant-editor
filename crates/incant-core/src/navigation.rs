@@ -8,7 +8,7 @@ mod words;
 pub use reader::OutlineReader;
 pub use scan::{Found, scan};
 
-use crate::syntax::{Highlighter, Kind, Language};
+use crate::syntax::{Highlighter, Kind, Language, Shape};
 use crate::text::Text;
 use reader::{Scope, ScopeKind};
 use std::ops::Range;
@@ -54,7 +54,8 @@ pub struct Outline {
 
 fn hash(name: &str) -> u16 {
     let name = name.trim_start_matches('$').bytes();
-    let all = name.fold(0x811C_9DC5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    // Some languages ignore case.
+    let all = name.fold(0x811C_9DC5u32, |h, b| (h ^ u32::from(b.to_ascii_lowercase())).wrapping_mul(0x0100_0193));
     (all ^ (all >> 16)) as u16
 }
 
@@ -79,17 +80,25 @@ impl Outline {
     /// or every member of that name after a dot. Empty when this file does not declare it.
     pub fn definitions(&self, text: &Text, word: &Range<usize>) -> Vec<usize> {
         let name = text.slice(word.clone());
-        let owner = owner_before(text, word.start, self.language);
+        let (owner_start, owner) = owner_before(text, word.start, self.language).unzip();
         let hash = hash(&name);
         // PHP declares `$name` and reads it as `$this->name`.
         let dollar = usize::from(owner.is_some() && self.language.name == "PHP" && !name.starts_with('$'));
         let named = |s: &Symbol| {
-            let same = |skip: usize| s.end - s.start == name.len() + skip && text.slice(s.start + skip..s.end) == name;
+            let same = |skip: usize| {
+                s.end - s.start == name.len() + skip
+                    && is_same(self.language, &text.slice(s.start + skip..s.end), &name)
+            };
             s.hash == hash && (same(0) || (dollar == 1 && same(1) && text.slice(s.start..s.start + 1) == "$"))
         };
         let matching: Vec<usize> = (0..self.symbols.len()).filter(|&i| named(&self.symbols[i])).collect();
         if let Some(own) = matching.iter().find(|&&i| self.symbols[i].start == word.start) {
             return vec![*own];
+        }
+        if self.language.shape == Shape::Blocks {
+            let kind = owner_start.and_then(|start| owner_before(text, start, self.language)).map(|(_, kind)| kind);
+            let path = owner.as_deref().map(|owner| (kind.as_deref(), owner));
+            return matching.into_iter().filter(|&i| self.is_block(text, i, path)).collect();
         }
         let members = || matching.iter().copied().filter(|&i| self.is_member(i));
         if let Some(owner) = &owner {
@@ -104,6 +113,10 @@ impl Outline {
             return members().collect();
         }
         let scope = |i: usize| &self.scopes[self.symbols[i].scope as usize];
+        // PHP: `function __construct(private $name)` declares `$name` for its body and a property `name`.
+        if self.language.name == "PHP" && name.starts_with('$') && matching.is_empty() {
+            return self.promoted(text, word.start, &name[1..]);
+        }
         // What is farther than anything else: names of other files, and members that need an owner before them.
         let owned = matches!(self.language.name, "JavaScript" | "TypeScript" | "PHP" | "Python" | "Rust" | "Go");
         let far = |i: usize| match self.symbols[i].kind {
@@ -128,10 +141,43 @@ impl Outline {
         near
     }
 
+    /// Whether a declaration in Terraform is the one that the words before a name lead to: `var.a`, `local.a`,
+    /// `module.a`, `type.a` or `data.type.a`.
+    fn is_block(&self, text: &Text, symbol: usize, path: Option<(Option<&str>, &str)>) -> bool {
+        let s = &self.symbols[symbol];
+        let head = text.slice(text.line_start(s.line)..s.start);
+        let mut words = head.split([' ', '\t', '"']).filter(|word| !word.is_empty());
+        let (block, label) = (words.next().unwrap_or(""), words.next());
+        match path {
+            None => s.kind == SymbolKind::Module && block != "module",
+            Some((None, "var")) => s.kind == SymbolKind::Variable,
+            Some((None, "local")) => s.kind == SymbolKind::Member && block != "output",
+            Some((None, "module")) => s.kind == SymbolKind::Module && block == "module",
+            Some((kind, owner)) => {
+                let is_kind = kind.map_or(!matches!(block, "data" | "ephemeral"), |kind| kind == block);
+                s.kind == SymbolKind::Type && is_kind && label == Some(owner)
+            }
+        }
+    }
+
     fn is_member(&self, symbol: usize) -> bool {
         let s = &self.symbols[symbol];
         let inside = self.has_members(s.scope as usize) || self.scopes[s.scope as usize].kind == ScopeKind::Module;
         s.kind == SymbolKind::Member || inside || matches!(s.kind, SymbolKind::Function | SymbolKind::Type)
+    }
+
+    /// The properties of a name that are declared as parameters of the functions around `at`.
+    fn promoted(&self, text: &Text, at: usize, name: &str) -> Vec<usize> {
+        let is_in = |scope: &Scope, at: usize| scope.start as usize <= at && at < scope.end as usize;
+        let around = self.scopes.iter().filter(|scope| scope.kind == ScopeKind::Function && is_in(scope, at));
+        let (around, hash): (Vec<_>, _) = (around.collect(), hash(name));
+        let is_promoted = |s: &Symbol| {
+            s.hash == hash
+                && s.kind == SymbolKind::Member
+                && around.iter().any(|scope| is_in(scope, s.start))
+                && text.slice(s.start..s.end) == name
+        };
+        (0..self.symbols.len()).filter(|&i| is_promoted(&self.symbols[i])).collect()
     }
 
     fn has_members(&self, scope: usize) -> bool {
@@ -158,14 +204,14 @@ impl Outline {
     }
 }
 
-/// The name before the dot, arrow or double colon in front of `at`; empty when something else is before it. In some
-/// languages an arrow starts the body of a lambda instead.
-fn owner_before(text: &Text, at: usize, language: &Language) -> Option<String> {
+/// The name before the dot, arrow or double colon in front of `at`, and where it starts; empty when something else is
+/// before it. In most languages an arrow leads to a type or a body instead.
+fn owner_before(text: &Text, at: usize, language: &Language) -> Option<(usize, String)> {
     let line = text.line_of(at);
     let start = text.line_start(line);
     let before = text.slice(start..at);
     let body = before.trim_end();
-    if language.arrow == "->" && body.ends_with("->") {
+    if body.ends_with("->") && !matches!(language.name, "C" | "C++" | "Perl" | "PHP") {
         return None;
     }
     // In PHP a dot joins strings.
@@ -177,8 +223,12 @@ fn owner_before(text: &Text, at: usize, language: &Language) -> Option<String> {
     if body.ends_with('.') {
         return None;
     }
-    let name = body.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '$').len();
-    Some(body[name..].to_owned())
+    let has_dashes = language.name == "Terraform";
+    let is_part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$') || c == '-' && has_dashes;
+    let name = body.trim_end_matches(is_part).len();
+    // `-a.b` turns a number around.
+    let name = name + body[name..].bytes().take_while(|&b| b == b'-').count();
+    Some((start + name, body[name..].to_owned()))
 }
 
 /// The name at `at`, or just before it; nothing in comments, strings, numbers, marks and the text of Markdown.
@@ -186,25 +236,61 @@ pub fn name_at(text: &Text, highlighter: &Highlighter, at: usize) -> Option<Rang
     let line = text.line_of(at);
     let start = text.line_start(line);
     let mut tokens = Vec::new();
-    tokens_of(highlighter, line, &text.line(line), &mut tokens);
+    let content = text.line(line);
+    tokens_of(highlighter, line, &content, &mut tokens);
     let local = (at - start) as u32;
+    let is_before_property = highlighter.language().name == "PHP" && content.as_bytes().get(at - start) == Some(&b'$');
     let mut names = tokens.iter().filter(|t| is_name(t.kind) && t.start <= local && local <= t.end);
-    names.next_back().map(|t| start + t.start as usize..start + t.end as usize)
+    // The dollar of a property in PHP is no part of its name, but belongs to it.
+    let marked = || tokens.iter().find(|t| is_name(t.kind) && t.start == local + 1).filter(|_| is_before_property);
+    names.next_back().or_else(marked).map(|t| start + t.start as usize..start + t.end as usize)
+}
+
+/// Whether two words are the same name: PowerShell ignores case.
+fn is_same(language: &Language, one: &str, other: &str) -> bool {
+    one == other || (names_ignore_case(language) && one.eq_ignore_ascii_case(other))
+}
+
+pub fn names_ignore_case(language: &Language) -> bool {
+    language.name == "PowerShell"
+}
+
+/// The last place `name` stands at in `text`, be it code or not.
+fn last_of(language: &Language, text: &str, name: &str) -> Option<usize> {
+    if names_ignore_case(language) {
+        return in_any_case(text, name, |text, name| text.rfind(name));
+    }
+    text.rfind(name)
+}
+
+/// Whether `name` stands in a line, be it code or not. Looking for the last place takes longer.
+pub fn holds(language: &Language, line: &str, name: &str) -> bool {
+    if names_ignore_case(language) {
+        return in_any_case(line, name, |line, name| line.find(name)).is_some();
+    }
+    line.contains(name)
+}
+
+/// Looks for a name in a text, both with small letters where ASCII has them. Comparing at every place takes far longer
+/// for a long name.
+fn in_any_case(text: &str, name: &str, look: impl Fn(&str, &str) -> Option<usize>) -> Option<usize> {
+    if text.len() < name.len() { None } else { look(&text.to_ascii_lowercase(), &name.to_ascii_lowercase()) }
 }
 
 /// Every place `name` stands in code, in order.
 pub fn uses(text: &Text, highlighter: &Highlighter, name: &str) -> Vec<Use> {
     let (mut found, mut line, mut tokens) = (Vec::new(), String::new(), Vec::new());
     let mut lines = text.lines_from(0);
+    let language = highlighter.language();
     let mut start = 0;
     for number in 0..text.line_count() {
         lines.next_into(&mut line);
         // Most lines do not hold the name, and looking for it costs less than reading tokens.
-        if line.contains(name) {
+        if holds(language, &line, name) {
             tokens_of(highlighter, number, &line, &mut tokens);
             for t in &tokens {
                 let (from, to) = (t.start as usize, t.end as usize);
-                if is_name(t.kind) && &line[from..to] == name {
+                if is_name(t.kind) && is_same(language, &line[from..to], name) {
                     found.push(Use { start: start + from, end: start + to, line: number });
                 }
             }

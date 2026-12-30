@@ -1,14 +1,23 @@
-//! Scripts that name their interpreter in the first line and not their language in the file's name.
+//! The language of a file, also of a script that names its interpreter in the first line.
 
+use super::headers;
 use super::languages::{Language, by_name, for_file};
 
 /// Bytes looked at. Linux itself reads no more of the line than this.
 const FIRST: usize = 256;
 
-/// The language of a file by its name and, when that says nothing, by the interpreter in its first line. `content` may
-/// be the whole file or the start of it.
+/// The language of a file by its name and, when that says nothing, by the interpreter in its first line. A `.h` file is C
+/// or C++ by what is in it. `content` may be the whole file or its first [`super::JUDGED`] bytes.
 pub fn for_content(name: &str, content: &[u8]) -> &'static Language {
+    if is_header(name) {
+        return headers::language(content);
+    }
     by_name(name).or_else(|| by_interpreter(content)).unwrap_or_else(|| for_file(""))
+}
+
+/// Whether the name leaves open if the file is C or C++. `.H` is C++.
+pub fn is_header(name: &str) -> bool {
+    name.ends_with(".h")
 }
 
 fn by_interpreter(content: &[u8]) -> Option<&'static Language> {

@@ -82,6 +82,38 @@ impl<'a> Reader<'a> {
         token.is_none_or(|t| matches!(t.kind, Kind::Punctuation | Kind::Operator))
     }
 
+    /// The start of the line without a comment at its end.
+    fn without_comment<'b>(&mut self, before: &'b str) -> &'b str {
+        if self.left < before.len() {
+            return before;
+        }
+        self.left -= before.len();
+        self.highlighter.read(before, self.highlighter.start(self.line), &mut self.tokens);
+        let comment = self.tokens.last().filter(|t| t.kind == Kind::Comment);
+        comment.map_or(before, |t| &before[..t.start as usize])
+    }
+
+    /// Whether nothing follows in a block of Python after the statement that ends at `end`, which is `before` on its
+    /// line: `return x`, but not `return f(` or `return \\`.
+    fn leaves_block(&mut self, before: &str, end: usize) -> bool {
+        let rest = self.text.slice(end..self.text.clamp(end + TAIL));
+        if self.left < before.len() || !rest[blanks(&rest)..].bytes().next().is_none_or(|b| matches!(b, b'\n' | b'\r'))
+        {
+            return false;
+        }
+        self.left -= before.len();
+        let state = self.highlighter.read(before, self.highlighter.start(self.line), &mut self.tokens);
+        let text = |t: &Token| &before[t.start as usize..t.end as usize];
+        let leaves = |t: &Token| matches!(text(t), "return" | "pass" | "break" | "continue" | "raise");
+        let marks = |all: [&str; 3]| {
+            self.tokens.iter().filter(|t| t.kind == Kind::Punctuation && all.contains(&text(t))).count()
+        };
+        self.tokens.first().is_some_and(leaves)
+            && !state.is_open()
+            && marks(["(", "[", "{"]) == marks([")", "]", "}"])
+            && !before.ends_with('\\')
+    }
+
     fn place(&mut self, local: usize) -> Place {
         if self.left < self.body.len() {
             return Place::Unknown;
@@ -333,9 +365,10 @@ impl Document {
             return edits.put(range, text) + head;
         }
         // What follows a colon at the end of a line belongs to it and is indented.
-        let blocks = matches!(reader.highlighter.language().name, "Python" | "YAML");
-        if blocks
-            && let Some(colon) = before.trim_end_matches([' ', '\t']).strip_suffix(':')
+        let is_python = reader.highlighter.language().name == "Python";
+        let code = if is_python { reader.without_comment(&before) } else { &before[..] };
+        if (is_python || reader.highlighter.language().name == "YAML")
+            && let Some(colon) = code.trim_end_matches([' ', '\t']).strip_suffix(':')
             && reader.is_mark(&before, colon.len())
         {
             // In YAML, the key of a list item starts after its dash.
@@ -345,6 +378,8 @@ impl Document {
             }
             text.push_str(&" ".repeat(key - blanks(&before)));
             text.push_str(unit);
+        } else if is_python && text.ends_with(unit) && reader.leaves_block(&before, range.end) {
+            text.truncate(text.len() - unit.len());
         }
         let head = text.len();
         edits.put(range, text) + head
