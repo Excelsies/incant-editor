@@ -2,7 +2,8 @@
 //! on request; nothing is kept.
 
 use crate::brackets::{is_bracket, opens, partner_of};
-use crate::syntax::{Grammar, Highlighter, Kind, Shape, State, Token};
+use crate::markdown::blocks::{HtmlEnd, front_matter, html_start, is_definition, is_footnote};
+use crate::syntax::{Grammar, Highlighter, Kind, Shape, State, Token, is_columns};
 use crate::text::Text;
 use std::cmp::Reverse;
 
@@ -51,6 +52,17 @@ struct Imports {
     depth: usize,
 }
 
+/// What a line below may go on with in Markdown.
+#[derive(Clone, Copy)]
+enum Lines {
+    Nothing,
+    /// A paragraph: its first line, and the last one before it that is not blank. Marks below it make it a heading.
+    Paragraph(usize, usize),
+    Html(HtmlEnd),
+    /// A quote, a list, a footnote or a table, which text without a mark goes on with, or text that is indented.
+    Other,
+}
+
 struct Reader {
     folds: Vec<Fold>,
     open: Vec<Open>,
@@ -61,6 +73,9 @@ struct Reader {
     blocks: Vec<Block>,
     // Markdown headings: line and level.
     sections: Vec<(usize, usize)>,
+    // The first lines of a Markdown file, which hold no headings.
+    front: usize,
+    text: Lines,
     comment: Option<usize>,
     fence: Option<usize>,
     imports: Option<Imports>,
@@ -79,6 +94,8 @@ pub fn folds(text: &Text, highlighter: &Highlighter) -> Vec<Fold> {
         in_tag: false,
         blocks: Vec::new(),
         sections: Vec::new(),
+        front: if language.grammar == Grammar::Markdown { front_matter(text) } else { 0 },
+        text: Lines::Nothing,
         comment: None,
         fence: None,
         imports: None,
@@ -114,6 +131,15 @@ pub fn folds(text: &Text, highlighter: &Highlighter) -> Vec<Fold> {
         (state, line) = (next, line + 1);
     }
     reader.finish(line - 1)
+}
+
+/// Whether a line is the mark of a list's item and nothing else.
+fn is_item(text: &str) -> bool {
+    let number = text.trim_end_matches(['.', ')']);
+    matches!(text, "-" | "*" | "+")
+        || (number.len() + 1 == text.len()
+            && matches!(number.len(), 1..=9)
+            && number.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn hash(name: &str, fold: bool) -> u64 {
@@ -155,12 +181,55 @@ impl Reader {
         let level = body.trim_ascii_start().bytes().take_while(|&b| b == b'#').count();
         let heading =
             tokens.first().is_some_and(|t| t.kind == Kind::Keyword && body[t.start as usize..].starts_with('#'));
-        if heading && !state.is_open() {
-            while let Some((first, _)) = self.sections.pop_if(|s| s.1 >= level) {
-                self.add(first, self.last, FoldKind::Section);
-            }
-            self.sections.push((line, level));
+        if line < self.front {
+            return;
         }
+        if heading && !state.is_open() {
+            self.section(line, self.last, level);
+        }
+        let text = body.trim_ascii();
+        let marks = text.as_bytes();
+        let blanks = body.len() - body.trim_ascii_start().len();
+        // A list, a quote, a table and a rule start with a token for their mark.
+        let mark = tokens.first().filter(|t| t.start as usize == blanks).map(|t| t.kind);
+        let html = html_start(text, matches!(self.text, Lines::Paragraph(..)));
+        let html = html.filter(|_| blanks < 4 && !state.is_open()).map(|end| match end {
+            _ if end.is_on(text) => Lines::Nothing,
+            // What is indented may be in an item, and ends with that.
+            _ if blanks > 0 => Lines::Html(HtmlEnd::BlankLine),
+            _ => Lines::Html(end),
+        });
+        self.text = match (self.text, marks.first(), mark, html) {
+            (Lines::Html(end), ..) if end.is_on(text) => Lines::Nothing,
+            (Lines::Html(_), ..) => self.text,
+            (_, None, ..) => Lines::Nothing,
+            (.., Some(html)) => html,
+            _ if state.is_open() || next.is_open() => Lines::Nothing,
+            (Lines::Paragraph(first, last), Some(&byte @ (b'=' | b'-')), _, _)
+                if blanks < 4 && marks.iter().all(|&b| b == byte) =>
+            {
+                self.section(first, last, if byte == b'=' { 1 } else { 2 });
+                Lines::Nothing
+            }
+            (Lines::Paragraph(..), _, _, _) if is_columns(marks) => Lines::Other,
+            (_, Some(b'['), ..) if is_footnote(text) => Lines::Other,
+            (Lines::Nothing, Some(b'['), ..) if is_definition(text) => Lines::Nothing,
+            (_, _, Some(Kind::Punctuation), _) => Lines::Other,
+            (_, _, Some(Kind::Directive), _) => Lines::Nothing,
+            _ if heading => Lines::Nothing,
+            (Lines::Nothing, ..) if is_item(text) => Lines::Other,
+            (Lines::Nothing, _, _, _) if blanks == 0 => Lines::Paragraph(line, self.last),
+            (Lines::Nothing, _, _, _) => Lines::Other,
+            (text, _, _, _) => text,
+        };
+    }
+
+    /// Starts a section, which ends those of its level and below on line `last`.
+    fn section(&mut self, line: usize, last: usize, level: usize) {
+        while let Some((first, _)) = self.sections.pop_if(|s| s.1 >= level) {
+            self.add(first, last, FoldKind::Section);
+        }
+        self.sections.push((line, level));
     }
 
     /// Follows the indentation. A line that goes on with a bracket or string has none of its own.

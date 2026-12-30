@@ -60,14 +60,17 @@ impl Reply {
             for bit in [4, 5].into_iter().filter(|bit| style >> bit & 1 == 1) {
                 styles.push(format!("{} \u{1}{}\u{1}", names[bit], self.number()));
             }
-            assert!(style < 128 && !(text.is_empty() && style & 32 == 0), "an empty run");
+            if style >> 7 == 1 {
+                styles.push(format!("footnote {} from {}", self.number(), self.number()));
+            }
+            assert!(!text.is_empty() || style & 32 != 0, "an empty run");
             out += &if style == 0 { text } else { format!("⟦{}|{text}⟧", styles.join(" ")) };
         }
         out
     }
 
-    /// The blocks as the conformance file writes them.
-    fn blocks(mut self) -> Vec<String> {
+    /// The blocks as the conformance file writes them, asked for with `options`.
+    fn blocks(mut self, options: u8) -> Vec<String> {
         assert_eq!(self.byte(), 7, "{}", String::from_utf8_lossy(&self.0));
         let mut out = Vec::new();
         for _ in 0..self.number() {
@@ -110,12 +113,19 @@ impl Reply {
                 }
                 6 => "rule".to_owned(),
                 7 => format!("image | {}", self.runs()),
+                9 => format!("footnote {} | {}", self.number(), self.text()),
+                10 => format!("alert {}", ["note", "tip", "important", "warning", "caution"][self.byte() as usize]),
                 _ => panic!("no such kind of block: {kind}"),
             };
             out.push(format!("{head} {what}"));
             out.append(&mut more);
         }
-        let targets: Vec<_> = (0..self.number()).map(|_| self.text()).collect();
+        let mut targets: Vec<_> = (0..self.number()).map(|_| self.text()).collect();
+        if options == 1 {
+            let titles: Vec<_> = (0..self.number()).map(|_| (self.number(), self.text())).collect();
+            assert!(titles.is_sorted_by(|one, next| one.0 < next.0), "titles are out of order");
+            titles.iter().for_each(|(target, title)| targets[*target] += &format!(" \"{title}\"").replace('\n', "⏎"));
+        }
         assert_eq!(self.1, self.0.len(), "bytes are left over");
         let target = |(i, part): (usize, &str)| match i % 2 {
             0 => part.to_owned(),
@@ -173,7 +183,10 @@ impl Host {
     }
 
     fn blocks(&mut self, document: usize, first: usize, count: usize) -> Vec<String> {
-        self.ask(24, document, &[&number(first), &number(count)]).blocks()
+        let reply = self.ask(24, document, &[&number(first), &number(count)]);
+        // The same as options without the one that is known.
+        assert!(reply.0 == self.ask(24, document, &[&number(first), &number(count), &[0xFE]]).0);
+        reply.blocks(0)
     }
 }
 
@@ -195,14 +208,17 @@ fn conformance() {
         let (title, body) = case.split_once('\n').unwrap();
         let (source, expected) = body.split_once("\n-->\n").unwrap();
         host.open(i, "a.md", source);
-        let found = host.blocks(i, 0, usize::MAX);
+        let found = match title.strip_suffix(": options 1") {
+            Some(_) => host.ask(24, i, &[&number(0), &number(usize::MAX), &[1]]).blocks(1),
+            None => host.blocks(i, 0, usize::MAX),
+        };
         let expected: Vec<_> = expected.trim_end_matches('\n').lines().collect();
         if found != expected {
             failed.push(format!("{title}\nexpected\n{}\nfound\n{}", expected.join("\n"), found.join("\n")));
         }
     }
     assert!(failed.is_empty(), "{} cases failed\n\n{}", failed.len(), failed.join("\n\n"));
-    assert!(cases.len() >= 24, "only {} cases were found", cases.len());
+    assert!(cases.len() >= 32, "only {} cases were found", cases.len());
 }
 
 #[test]

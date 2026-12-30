@@ -1,6 +1,6 @@
 use incant_core::document::Document;
 use incant_core::navigation::{Found, Outline, OutlineReader, Symbol, SymbolKind, name_at, scan, uses};
-use incant_core::syntax::{Highlighter, for_file};
+use incant_core::syntax::{Highlighter, fenced, for_file};
 use std::collections::HashMap;
 
 #[path = "support/clock.rs"]
@@ -40,7 +40,7 @@ fn unmark(marked: &str) -> (String, HashMap<u32, usize>, Vec<Reference>) {
 fn found_when_open(file: &str, source: &str, name: &str) -> Vec<Found> {
     let (doc, highlighter) = open(file, source);
     let (text, outline) = (doc.text(), Outline::read(doc.text(), &highlighter));
-    let kinds: HashMap<_, _> = outline.symbols().iter().map(|s| (s.start, s.kind)).collect();
+    let kinds: HashMap<_, _> = outline.symbols().iter().map(|s| ((s.start, s.end), s.kind)).collect();
     let around = |line: usize| text.line_start(line)..text.line_start(line) + text.line(line).len();
     let found = uses(text, &highlighter, name).into_iter();
     found
@@ -49,7 +49,7 @@ fn found_when_open(file: &str, source: &str, name: &str) -> Vec<Found> {
             end: u.end,
             line: u.line,
             around: around(u.line),
-            declares: kinds.get(&u.start).copied(),
+            declares: kinds.get(&(u.start, u.end)).copied(),
         })
         .collect()
 }
@@ -81,6 +81,42 @@ fn a_file_that_is_not_open_has_the_same_uses() {
         }
     }
     assert!(names > 2000 && declared > 1000, "{names} names, {declared} declarations");
+}
+
+/// Code in a document has the names it has in a file of its own.
+#[test]
+fn code_in_a_document_has_the_same_uses() {
+    let data = include_str!("../../../conformance/navigation.txt");
+    let mut names = 0;
+    for case in data.split("\n=== ").skip(1) {
+        let (head, marked) = case.split_once('\n').unwrap();
+        let (file, source) = (head.split(' ').next().unwrap(), unmark(marked).0);
+        let word = file.rsplit('.').next().unwrap();
+        // A block of PHP starts without `<?php`, and what a header is depends on all of it.
+        if source.contains("<?") || word == "h" || fenced().all(|l| !std::ptr::eq(l, for_file(file))) {
+            continue;
+        }
+        let quoted: String = source.split_inclusive('\n').map(|line| format!("> {line}")).collect();
+        let mut documents = vec![
+            ("a.md", format!("a\n\n```{word}\n{source}\n```\n"), 3, 0),
+            ("a.md", format!("a\n\n> ```{word}\n{quoted}\n> ```\n"), 3, 2),
+        ];
+        documents.extend((word == "js").then(|| ("a.vue", format!("<script>\n{source}\n</script>\n"), 1, 0)));
+        let mut words: Vec<&str> = source.split(|c: char| !(c.is_alphanumeric() || "_$@-#".contains(c))).collect();
+        words.sort_unstable();
+        words.dedup();
+        for (name, (page, text, lines, marks)) in words.iter().flat_map(|name| documents.iter().map(move |d| (name, d)))
+        {
+            let place = |f: &Found| (f.line, f.start - f.around.start, f.end - f.around.start);
+            let own = scan(&source, for_file(file), name, 0, usize::MAX);
+            let expected: Vec<_> = own.iter().map(place).map(|(l, a, b)| (l + lines, a + marks, b + marks)).collect();
+            let found = scan(text, for_file(page), name, 0, usize::MAX);
+            assert_eq!(found, found_when_open(page, text, name), "{name:?} in {head}, {page}");
+            assert_eq!(found.iter().map(place).collect::<Vec<_>>(), expected, "{name:?} in {head}, {page}");
+            names += usize::from(!found.is_empty());
+        }
+    }
+    assert!(names > 1000, "{names} names");
 }
 
 #[test]
@@ -135,11 +171,62 @@ fn uses_leave_out_comments_strings_and_longer_names() {
 }
 
 #[test]
+fn uses_go_by_what_the_language_takes_for_the_same_name() {
+    let php = "<?php class A { private int $a = 1; function b($a) { return $this->a + $a + self::$a; } }";
+    let ps = "function Get-A { }\nget-a; $b = 'Get-A' # GET-A\nGET-A $B";
+    let ex = "defmodule A do\n  @doc \"a\"\n  @a 1\n  def b(a), do: a + @a\nend\n";
+    let cases: [(&str, &str, &str, &[usize]); 9] = [
+        ("a.php", php, "a", &[29, 67, 83]),
+        ("a.php", php, "$a", &[47, 71]),
+        ("a.php", "<?php class A { public $a { get { $b = 1; return $b; } } }", "$b", &[34, 49]),
+        ("a.ps1", ps, "Get-A", &[9, 19, 47]),
+        ("a.ps1", ps, "b", &[27, 54]),
+        ("a.ex", ex, "@a", &[28, 53]),
+        ("a.ex", ex, "a", &[41, 49]),
+        ("a.ex", ex, "@doc", &[]),
+        ("a.sql", "select a from A", "a", &[7]),
+    ];
+    for (file, source, name, expected) in cases {
+        let (doc, highlighter) = open(file, source);
+        let found: Vec<_> = uses(doc.text(), &highlighter, name).iter().map(|u| u.start).collect();
+        assert_eq!(found, expected, "{name} in {file}: {source}");
+        assert_eq!(scan(source, for_file(file), name, 0, usize::MAX), found_when_open(file, source, name));
+    }
+}
+
+#[test]
 fn a_name_is_found_at_both_of_its_ends_and_not_in_a_comment() {
     let (doc, highlighter) = open("a.ts", "ab(cd) // ef");
     let name = |at| name_at(doc.text(), &highlighter, at);
     assert_eq!((name(0), name(2), name(3), name(5)), (Some(0..2), Some(0..2), Some(3..5), Some(3..5)));
     assert_eq!((name(6), name(10)), (None, None));
+}
+
+#[test]
+fn a_name_is_found_on_both_sides_of_its_mark() {
+    let cases = [
+        ("a.js", "a.", "#size", "#size"),
+        ("a.ex", "a + ", "@limit", "@limit"),
+        ("a.rs", "a + ", "r#type", "r#type"),
+        ("a.kt", "a + ", "`is empty`", "`is empty`"),
+        ("a.css", "a ", ".size", ".size"),
+        ("a.php", "<?php a::", "$size", "size"),
+        ("a.php", "<?php class A { private int ", "$size", "size"),
+        ("a.php", "<?php ", "$size", "$size"),
+        ("a.md", "```php\na::", "$size", "size"),
+        ("a.md", "> ```php\n> a::", "$size", "size"),
+        ("a.ts", "a = b\n > ", "type", "type"),
+    ];
+    for (file, before, written, name) in cases {
+        let source = format!("{before}{written} ");
+        let (doc, highlighter) = open(file, &source);
+        for at in before.len()..=before.len() + written.len() {
+            let found = name_at(doc.text(), &highlighter, at).map(|range| &source[range]);
+            assert_eq!(found, Some(name), "{file}: {written} at {}", at - before.len());
+        }
+        let found = name_at(doc.text(), &highlighter, before.len() - 1).map(|range| &source[range]);
+        assert_ne!(found, Some(name), "{file}: {written} in front of what is before it");
+    }
 }
 
 #[test]
@@ -182,7 +269,52 @@ fn an_outline_shows_kinds_and_depths() {
         ),
         ("a.ts", js, "Variable o\n Member a\n  Member b\n Function c\n  Variable e\nVariable w\nVariable p\n"),
     ];
-    for (file, source, expected) in cases {
+    let css = "@import url(a.css);\n/* a */ .a:not(.b, .c) > p,\na[href=\"b,c\"],\n.d\n  .e /* e */ {}\n@media print {\n  .f { color: red }\n}\n@font-face { }\n@keyframes g { from { top: 0 } to { top: 2px } 50%, 60% { top: 1px } }\n:root{--h:1}p{}@keyframes{}{.z{}}";
+    let scss = "$a: 1;\n.b { @include c(1px) { .d { top: 0 } } @if $a { &:hover { top: 1px } } font: { size: 1px } }\n.e-#{$a} .f { width: calc(1px + #{$a}); .g & { top: 0 } }\n%l .m { } @mixin h { p { top: 0 } }\n";
+    let less = ".a() { @r: { top: 0 }; .b-@{c} { top: 0 } }\n.d; .e(@f; @g: 1) when (@f) { .h(1; 2); .i { top: 0 } }\n";
+    let tf = "locals {\n  a = { b = 1 }\n}\nterraform {\n  backend \"c\" {}\n  required_providers { d = {} }\n}\nresource \"e\" \"f\" {\n  lifecycle { }\n  provisioner \"g\" { h = 1 }\n}\nvariable \"i j\" {}\nk = { l = 1 }\n\"m\" {}\nn = \"o\" { }\noutput \"\" { }\np q r s {}\nt u v w x {}\n";
+    let hs = "infixl 5 +++\na :: Int\na = 1\n{-# INLINE a #-}\nb x\n  | x = c\n  where c = 1\ndata D = E\nb = 2\nx +++ y = x\nf <$> g\nh == i = j\nk (l) [m] = \"\"\nn 1 'a' = 2\no @p q = 1\ntype r :~: s = t\nu\nv w = 1\npattern P x = y\nclass F where\n  z :: Eq a => G\ntype H = Eq a => I\ndata J\nk :: Eq a => K\n";
+    let more = [
+        ("a.R", "a <- \\(x) x\nb <- function(y) y\nc <- 1\n", "Function a\nFunction b\nVariable c\n"),
+        (
+            "a.css",
+            css,
+            "Type .a:not(.b, .c) > p\nType a[href=\"b,c\"]\nType .d\nModule @media print\n Type .f\nModule @font-face\nFunction g\nType :root\nType p\nModule @keyframes\nType .z\n",
+        ),
+        (
+            "a.scss",
+            scss,
+            "Type .b\n Type .d\n Type &:hover\nType .e-#{$a} .f\n Type .g &\nType %l .m\nFunction h\n Type p\n",
+        ),
+        ("a.less", less, "Type .a()\n Type .b-@{c}\nType .e(@f; @g: 1) when (@f)\n Type .i\n"),
+        ("a.tf", tf, "Module locals\n Member a\nModule terraform\n Type c\nType f\n Type g\nType s\n"),
+        (
+            "a.hs",
+            hs,
+            "Function a\nFunction b\nType D\nFunction b\nFunction k\nFunction n\nFunction o\nFunction v\nType F\nType H\nType J\nFunction k\n",
+        ),
+    ];
+    let sh = "read -d , a\nread -n1 -t 5 -rp \"b c\" d _ e\nread -a f -u $g h\nIFS=, read i\nwhile IFS=: J='k l' read -r m; do n; done\n\
+              o=1 p read q\nmapfile -t -O 1 -C r -c 2 s\ngetopts tu:v w\ngetopts hvx h1\nread -p -a j1\ngetopts :x y \"$@\"\nz=; read b1\nread -du c1\n\
+              J=\"\\\" x\" read d1\nJ='\\' read e1\nJ=a\\ b read f1\necho a='b c' read g1\nJ='\\' b read g1\nread -cn k1\nread -ln l1\n";
+    let fish = "set -gx \"$a[1]\" (b c)\nset -e d\nset -l --query e\nset -Ux f g\nset $h i\nset --erase j\nset k[1] l\nread -P m -l n o\n\
+                read --prompt-str p q\nread -d , -a r\nread -u s\nset -- t\nset -l -- u v\nset \"$a[1]\" -- w\n";
+    let ex = "@a 5\n@b - 1\n@c -> 1\n@d-1\n@e [1]\nwith <<f::8, g::binary-size(f), h::size(i)-unit(8)>> <- j,\n<<k::size(k)>> <- l, {<<m, n::8>>, o} <- p, do: 1\n\
+              case q do\n  <<r::8>> <> s -> 1\nend\nfor <<t, u::8>> <- v, do: 1\n";
+    let more = more.into_iter().chain([
+        (
+            "a.sh",
+            sh,
+            "Variable a\nVariable d\nVariable e\nVariable f\nVariable h\nVariable IFS\nVariable i\nVariable m\nVariable o\nVariable s\nVariable w\nVariable h1\nVariable j1\nVariable y\nVariable z\nVariable b1\nVariable c1\nVariable J\nVariable d1\nVariable J\nVariable e1\nVariable J\nVariable f1\nVariable J\nVariable k1\nVariable l1\n",
+        ),
+        ("a.fish", fish, "Variable f\nVariable k\nVariable n\nVariable o\nVariable q\nVariable r\nVariable s\nVariable t\nVariable u\n"),
+        (
+            "a.ex",
+            ex,
+            "Variable @a\nVariable @e\nVariable f\nVariable g\nVariable h\nVariable k\nVariable m\nVariable n\nVariable o\nVariable r\nVariable s\nVariable t\nVariable u\n",
+        ),
+    ]);
+    for (file, source, expected) in cases.into_iter().chain(more) {
         let (doc, highlighter) = open(file, source);
         assert_eq!(shown(&Outline::read(doc.text(), &highlighter), source), expected, "{file}");
     }
@@ -219,6 +351,8 @@ fn time_grows_with_the_input_and_not_with_its_square() {
         ("a.js", "a=(b=>"),
         ("a.js", "{a:"),
         ("a.ts", "f(a,<b,c,"),
+        ("a.tsx", "=<a>{"),
+        ("a.tsx", "=<a b={a=><c d="),
         ("a.rs", "fn a("),
         ("a.rs", "let ("),
         ("a.rs", "|a"),
@@ -232,6 +366,36 @@ fn time_grows_with_the_input_and_not_with_its_square() {
         ("a.java", "int a, b"),
         ("a.php", "<?php foreach(["),
         ("a.sh", "export a "),
+        ("a.css", "a,"),
+        ("a.css", "a{"),
+        ("a.css", "a(b{"),
+        ("a.scss", "#{a}"),
+        ("a.scss", "}a{b"),
+        ("a.tf", "\"a\" "),
+        ("a.tf", "a \"a\" {\n"),
+        ("a.hs", "a (\n"),
+        ("a.hs", "a ("),
+        ("a.hs", "a,"),
+        ("a.hs", "\na b"),
+        ("a.ex", "a ->"),
+        ("a.ex", "a ->\n"),
+        ("a.ex", "with a <- "),
+        ("a.ex", "<<a::b>> <- "),
+        ("a.ex", "::a "),
+        ("a.sh", "a=b read c "),
+        ("a.sh", "read -d "),
+        ("a.fish", "set \"$a\" b "),
+        ("a.hs", "\na, b ::"),
+        ("a.ex", "case a do\n"),
+        ("a.ex", "\n@a a"),
+        ("a.php", "<?php private $a,"),
+        ("a.ps1", "$a = A;"),
+        ("a.R", "\\(a)"),
+        ("a.dart", "f((a) {"),
+        ("a.dart", "((int a) {}"),
+        ("a.zig", "error{a}"),
+        ("a.sh", "read a "),
+        ("a.fish", "set -a "),
     ];
     for (file, piece) in pieces {
         let read = |(doc, highlighter): &mut (Document, Highlighter)| drop(Outline::read(doc.text(), highlighter));
@@ -241,17 +405,49 @@ fn time_grows_with_the_input_and_not_with_its_square() {
     }
 }
 
+#[test]
+fn many_properties_declared_as_parameters_do_not_take_long() {
+    let ready = |n: usize| {
+        let class = "class A { function __construct(private int $size) { f($size); } }\n";
+        let source = "<?php\n".to_owned() + &class.repeat(n);
+        let (doc, highlighter) = open("a.php", &source);
+        let outline = Outline::read(doc.text(), &highlighter);
+        (doc, outline, source.rfind("$size").unwrap())
+    };
+    clock::grows("follow a parameter that is a property", 8_000, ready, |(doc, outline, at)| {
+        assert_eq!(outline.definitions(doc.text(), &(*at..*at + 5)).len(), 1);
+    });
+}
+
+#[test]
+fn looking_for_a_long_name_among_short_lines_does_not_take_long() {
+    let short_lines = |n: usize| (";\n".repeat(n) + &"a".repeat(n), "a".repeat(n));
+    let one_line = |n: usize| ("a".repeat(n - 1) + ";" + &"a".repeat(n), "a".repeat(n));
+    let sources: [fn(usize) -> (String, String); 2] = [short_lines, one_line];
+    for (file, source) in ["a.go", "a.ps1"].into_iter().flat_map(|file| sources.map(|source| (file, source))) {
+        let opened = |n: usize| (open(file, &source(n).0), source(n).1);
+        let look = |((doc, highlighter), name): &mut ((Document, Highlighter), String)| {
+            assert_eq!(uses(doc.text(), highlighter, name).len(), 1);
+        };
+        clock::grows(&format!("{file}: uses"), 16_000, opened, look);
+        let look = |(source, name): &mut (String, String)| {
+            assert_eq!(scan(source, for_file(file), name, 0, usize::MAX).len(), 1);
+        };
+        clock::grows(&format!("{file}: scan"), 16_000, source, look);
+    }
+}
+
 /// Where nothing is declared, a line without the name only says how the next one starts.
 #[test]
 fn a_comment_goes_on_over_lines_without_the_name() {
     let source = "/* a\n b\n foo */\nfoo { }\n";
-    let found = scan(source, for_file("a.css"), "foo", 0, usize::MAX);
-    assert_eq!(found, found_when_open("a.css", source, "foo"));
+    let found = scan(source, for_file("a.nix"), "foo", 0, usize::MAX);
+    assert_eq!(found, found_when_open("a.nix", source, "foo"));
     assert_eq!(found.iter().map(|found| found.line).collect::<Vec<_>>(), [3]);
     for blanks in [99_990, 100_010] {
         let source = " ".repeat(blanks) + "/* a\nfoo { }\n";
-        let found = scan(&source, for_file("a.css"), "foo", 0, usize::MAX);
-        assert_eq!(found, found_when_open("a.css", &source, "foo"));
+        let found = scan(&source, for_file("a.nix"), "foo", 0, usize::MAX);
+        assert_eq!(found, found_when_open("a.nix", &source, "foo"));
         assert_eq!(found.len(), usize::from(blanks > 100_000));
     }
 }
@@ -299,4 +495,49 @@ fn many_parameters_behind_a_function_are_in_order() {
         let found = scan(&source, for_file("a.js"), name, 0, usize::MAX);
         assert_eq!(found, found_when_open("a.js", &source, name));
     }
+}
+
+/// Only code has names: the text of a document is none, whatever color it has.
+#[test]
+fn text_of_markdown_has_no_names() {
+    let code = "\n\n```js\nlet guide = 1;\nguide\n```\n> ```js\n> guide\nguide\n";
+    let around = [
+        ("", ""),
+        ("*", "*"),
+        ("_", "_"),
+        ("**", "**"),
+        ("~~", "~~"),
+        ("`", "`"),
+        ("[", "](x)"),
+        ("# ", ""),
+        ("- [", "]"),
+        ("<b>", "</b>"),
+        ("`", "\n`"),
+        ("**", "\n**"),
+        ("[", "\n][x]"),
+        ("*", "\nb*"),
+    ];
+    for (open, close) in around {
+        for words in ["guide", "a guide", "a\nguide", "guide\nb", "a\nguide\nb"] {
+            let source = format!("{open}{words}{close}{code}");
+            let (doc, colors) = open_file(&source);
+            let start = source.len() - code.len();
+            for at in 0..start {
+                assert_eq!(name_at(doc.text(), &colors, at), None, "{at} in {source:?}");
+            }
+            let places: Vec<_> = uses(doc.text(), &colors, "guide").iter().map(|u| u.start - start).collect();
+            assert_eq!(places, [12, 23, 43], "{source:?}");
+            assert_eq!(name_at(doc.text(), &colors, start + 24), Some(start + 23..start + 28));
+            let found = scan(&source, for_file("a.md"), "guide", 0, usize::MAX);
+            assert_eq!(found.iter().map(|f| f.start - start).collect::<Vec<_>>(), places, "{source:?}");
+            let whole = source[..start].lines().next().unwrap();
+            assert_eq!(uses(doc.text(), &colors, whole).len(), if whole == "guide" { 3 } else { 0 }, "{source:?}");
+            let found = scan(&source, for_file("a.md"), whole, 0, usize::MAX);
+            assert_eq!(found.len(), if whole == "guide" { 3 } else { 0 }, "{source:?}");
+        }
+    }
+}
+
+fn open_file(source: &str) -> (Document, Highlighter) {
+    open("a.md", source)
 }

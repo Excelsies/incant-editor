@@ -2,30 +2,46 @@
 
 use crate::session::token_number;
 use crate::wire::Frame;
-use incant_core::markdown::{Align, Block, BlockKind, Content, IMAGE, LINK, Markdown, Run, Span, Task};
+use incant_core::markdown::{
+    Alert, Align, Block, BlockKind, Content, FOOTNOTE, IMAGE, LINK, Markdown, Run, Span, Task,
+};
 use incant_core::syntax::{Grammar, Language};
 use incant_core::text::Text;
 use std::ops::Range;
 
-/// The blocks with a line in `lines`. Nothing of them is kept: a host asks again when the text or its view changes.
-pub fn blocks(request: usize, text: &Text, language: &Language, lines: Range<usize>) -> Result<Frame, String> {
+/// The blocks with a line in `lines`, with footnotes and the like when the host asks for `extras`. Nothing of them is
+/// kept: a host asks again when the text or its view changes.
+pub fn blocks(
+    request: usize,
+    text: &Text,
+    language: &Language,
+    lines: Range<usize>,
+    extras: bool,
+) -> Result<Frame, String> {
     if language.grammar != Grammar::Markdown {
         return Err("this document is not Markdown".to_owned());
     }
-    let mut read = Markdown::read(text, lines).ok_or("the document is too long for a rendered view")?;
+    let mut read = Markdown::read(text, lines, extras).ok_or("the document is too long for a rendered view")?;
     let mut frame = Frame::new(request, 7);
     frame.number(read.blocks.len());
     let mut content = Content::default();
     for i in 0..read.blocks.len() {
         read.content(i, &mut content);
-        write_block(&mut frame, &read.blocks[i], &content);
+        write_block(&mut frame, &read, &read.blocks[i], &content);
     }
     frame.number(read.targets.iter().len());
     read.targets.iter().for_each(|target| frame.text(target));
+    if extras {
+        frame.number(read.targets.titles().len());
+        for (target, title) in read.targets.titles() {
+            frame.number(target as usize);
+            frame.text(title);
+        }
+    }
     Ok(frame)
 }
 
-fn write_block(frame: &mut Frame, block: &Block, content: &Content) {
+fn write_block(frame: &mut Frame, read: &Markdown, block: &Block, content: &Content) {
     frame.byte(match block.kind {
         BlockKind::Paragraph if content.is_image() => 7,
         BlockKind::Paragraph => 0,
@@ -36,16 +52,29 @@ fn write_block(frame: &mut Frame, block: &Block, content: &Content) {
         BlockKind::Table => 5,
         BlockKind::Rule => 6,
         BlockKind::FrontMatter(_) => 8,
+        BlockKind::Footnote(_) => 9,
+        BlockKind::Alert(_) => 10,
     });
     frame.byte(block.depth);
     frame.number(block.first as usize);
     frame.number(block.last as usize);
     match block.kind {
         BlockKind::Quote | BlockKind::Rule => {}
-        BlockKind::Paragraph => write_runs(frame, content, &content.runs),
+        BlockKind::Paragraph => write_runs(frame, read, content, &content.runs),
+        BlockKind::Footnote(number) => {
+            frame.number(number as usize);
+            frame.text(&content.text);
+        }
+        BlockKind::Alert(alert) => frame.byte(match alert {
+            Alert::Note => 0,
+            Alert::Tip => 1,
+            Alert::Important => 2,
+            Alert::Warning => 3,
+            Alert::Caution => 4,
+        }),
         BlockKind::Heading(level) => {
             frame.byte(level);
-            write_runs(frame, content, &content.runs);
+            write_runs(frame, read, content, &content.runs);
         }
         BlockKind::Item { numbered, number, task } => {
             frame.byte(u8::from(numbered));
@@ -84,13 +113,13 @@ fn write_block(frame: &mut Frame, block: &Block, content: &Content) {
             for row in &content.rows {
                 frame.number(row.range().len());
                 let runs = |cell: &Span| &content.runs[cell.range()];
-                content.cells[row.range()].iter().for_each(|cell| write_runs(frame, content, runs(cell)));
+                content.cells[row.range()].iter().for_each(|cell| write_runs(frame, read, content, runs(cell)));
             }
         }
     }
 }
 
-fn write_runs(frame: &mut Frame, content: &Content, runs: &[Run]) {
+fn write_runs(frame: &mut Frame, read: &Markdown, content: &Content, runs: &[Run]) {
     frame.number(runs.len());
     for run in runs {
         frame.byte(run.style);
@@ -100,6 +129,11 @@ fn write_runs(frame: &mut Frame, content: &Content, runs: &[Run]) {
         }
         if run.style & IMAGE != 0 {
             frame.number(run.image as usize);
+        }
+        if run.style & FOOTNOTE != 0 {
+            let (number, line) = read.footnote(run);
+            frame.number(number as usize);
+            frame.number(line as usize);
         }
     }
 }

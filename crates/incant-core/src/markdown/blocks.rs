@@ -1,26 +1,40 @@
 //! Finds the blocks: which quotes and list items each line goes on, and what starts or ends on it.
 
 use super::content::cells;
-use super::inline::{self, Inline, Label};
-use super::{Block, BlockKind, MAX_DEPTH, Markdown, Span, Targets, Task};
+use super::inline::{self, Inline, Label, Note};
+use super::{Alert, Block, BlockKind, MAX_DEPTH, Markdown, Span, Targets, Task};
 use crate::text::Text;
 use std::ops::Range;
 
-/// An open quote or list item.
+/// An open quote, list item or footnote.
 struct Container {
     block: usize,
-    /// The columns the lines of an item are indented by; nothing for a quote.
+    /// The columns the lines of an item or a footnote are indented by; nothing for a quote.
     indent: Option<usize>,
     /// Nothing is in it yet.
     empty: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum HtmlEnd {
+pub(crate) enum HtmlEnd {
     /// The end tag of a script, a style or text kept as it is.
     Raw,
     Mark(&'static str),
     BlankLine,
+}
+
+impl HtmlEnd {
+    /// Whether the block ends on `line`, or before it when it is blank.
+    pub(crate) fn is_on(self, line: &str) -> bool {
+        match self {
+            HtmlEnd::Raw => {
+                let line = line.to_ascii_lowercase();
+                ["</script>", "</pre>", "</style>", "</textarea>"].iter().any(|tag| line.contains(tag))
+            }
+            HtmlEnd::Mark(mark) => line.contains(mark),
+            HtmlEnd::BlankLine => line.trim_ascii().is_empty(),
+        }
+    }
 }
 
 /// The open block that takes lines of text.
@@ -38,10 +52,12 @@ enum Leaf {
 struct Reader {
     blocks: Vec<Block>,
     lines: Range<usize>,
+    extras: bool,
     /// The text of the blocks that stay. Code has the word that names its language on a line before it, and a table
-    /// has all of its lines.
+    /// has all of its lines. A footnote has its name.
     raw: String,
     labels: Vec<Label>,
+    notes: Vec<Note>,
     targets: Targets,
     containers: Vec<Container>,
     /// The mark and number of the item that was the last block at each depth.
@@ -128,12 +144,14 @@ impl<'a> Cursor<'a> {
     }
 }
 
-pub(super) fn read(text: &Text, lines: Range<usize>) -> Markdown {
+pub(super) fn read(text: &Text, lines: Range<usize>, extras: bool) -> Markdown {
     let mut reader = Reader {
         blocks: Vec::new(),
         lines,
+        extras,
         raw: String::new(),
         labels: Vec::new(),
+        notes: Vec::new(),
         targets: Targets::default(),
         containers: Vec::new(),
         siblings: [None; MAX_DEPTH + 2],
@@ -155,44 +173,53 @@ pub(super) fn read(text: &Text, lines: Range<usize>) -> Markdown {
         number += 1;
     }
     reader.close_to(0);
-    let (mut labels, targets) = (reader.labels, reader.targets);
+    let (mut labels, mut notes, targets) = (reader.labels, reader.notes, reader.targets);
     // The first definition of a label counts, so equal ones keep their order.
     labels.sort_by(|a, b| targets.text_of(a.name).cmp(targets.text_of(b.name)));
-    let inline = Inline::new(labels);
-    Markdown { blocks: reader.blocks, targets, source: reader.raw, inline, lexers: Vec::new() }
+    notes.sort_by(|a, b| targets.text_of(a.name).cmp(targets.text_of(b.name)));
+    let inline = Inline::new(labels, notes, extras);
+    Markdown { blocks: reader.blocks, targets, source: reader.raw, extras, inline, lexers: Vec::new() }
+}
+
+/// The lines of the front matter at the start of a document, with those around it.
+pub(crate) fn front_matter(text: &Text) -> usize {
+    let (mut source, mut line) = (text.lines_from(0), String::new());
+    source.next_into(&mut line);
+    if line.trim_end() != "---" {
+        return 0;
+    }
+    let mut count = 1;
+    while source.next_into(&mut line) {
+        let end = line.trim_end();
+        // Two rules with text between them have a blank line after the first.
+        if count == 1 && end.is_empty() {
+            break;
+        }
+        count += 1;
+        if matches!(end, "---" | "...") {
+            return count;
+        }
+    }
+    0
 }
 
 impl Reader {
     /// Reads the block between two lines of dashes at the start of the file; gives the lines it takes.
     fn front_matter(&mut self, text: &Text) -> usize {
-        let (mut source, mut line) = (text.lines_from(0), String::new());
-        source.next_into(&mut line);
-        if line.trim_end() != "---" {
-            return 0;
-        }
-        let mut count = 1;
-        while source.next_into(&mut line) {
-            let end = line.trim_end();
-            // Two rules with text between them have a blank line after the first.
-            if count == 1 && end.is_empty() {
-                break;
+        let count = front_matter(text);
+        if count > 0 {
+            self.open(BlockKind::FrontMatter(1), 0, Leaf::Fence { mark: 0, run: 0, indent: 0 });
+            self.touch(count - 1);
+            self.raw.push_str("YAML\n");
+            let (mut source, mut line) = (text.lines_from(1), String::new());
+            for _ in 0..count - 2 {
+                source.next_into(&mut line);
+                self.raw.push_str(&line);
+                self.raw.push('\n');
             }
-            count += 1;
-            if matches!(end, "---" | "...") {
-                self.open(BlockKind::FrontMatter(1), 0, Leaf::Fence { mark: 0, run: 0, indent: 0 });
-                self.touch(count - 1);
-                self.raw.push_str("YAML\n");
-                let mut source = text.lines_from(1);
-                for _ in 0..count - 2 {
-                    source.next_into(&mut line);
-                    self.raw.push_str(&line);
-                    self.raw.push('\n');
-                }
-                self.close_leaf();
-                return count;
-            }
+            self.close_leaf();
         }
-        0
+        count
     }
 
     fn push(&mut self, kind: BlockKind, line: usize) -> usize {
@@ -295,9 +322,11 @@ impl Reader {
 
     /// Takes the link definitions that start the paragraph out of it.
     fn take_definitions(&mut self) {
-        while let Some((name, target, end)) = inline::definition(&self.raw[self.leaf_start..]) {
+        while let Some((name, target, title, end)) = inline::definition(&self.raw[self.leaf_start..]) {
             let (name, target) = (self.targets.add_text(&name), self.targets.add_text(&target));
-            self.labels.push(Label { name, target, number: None });
+            let title = title.filter(|_| self.extras).map(inline::unescape).unwrap_or_default();
+            let title = if title.is_empty() { Span::default() } else { self.targets.add_text(&title) };
+            self.labels.push(Label { name, target, title, number: None });
             let lines = self.raw.as_bytes()[self.leaf_start..][..end].iter().filter(|&&b| b == b'\n').count();
             self.blocks[self.leaf_block].first += lines as u32;
             self.leaf_start += end;
@@ -358,15 +387,7 @@ impl Reader {
         cursor.rest_into(&mut self.raw);
         self.raw.push('\n');
         self.touch(number);
-        let ends = match end {
-            HtmlEnd::Raw => {
-                let line = cursor.line.to_ascii_lowercase();
-                ["</script>", "</pre>", "</style>", "</textarea>"].iter().any(|tag| line.contains(tag))
-            }
-            HtmlEnd::Mark(mark) => cursor.text().contains(mark),
-            HtmlEnd::BlankLine => false,
-        };
-        if ends {
+        if end.is_on(cursor.text()) {
             self.close_leaf();
         }
     }
@@ -459,6 +480,17 @@ impl Reader {
                 }
                 return;
             }
+            if self.extras
+                && depth < MAX_DEPTH
+                && let Some((name, width)) = inline::footnote(text)
+            {
+                self.close_to(depth);
+                self.open_footnote(number, name);
+                cursor.pass(width);
+                cursor.skip(cursor.indent());
+                (depth, open) = (depth + 1, false);
+                continue;
+            }
             if let Some(mark) = list_mark(bytes)
                 && depth < MAX_DEPTH
                 && !(open && whole && !mark.interrupts(bytes))
@@ -479,9 +511,38 @@ impl Reader {
             self.add_line(number, cursor.text());
         } else {
             self.close_to(depth);
+            if self.extras && self.starts_alert(number, cursor.text()) {
+                return;
+            }
             self.open(BlockKind::Paragraph, number, Leaf::Paragraph);
             self.add_line(number, cursor.text());
         }
+    }
+
+    fn open_footnote(&mut self, line: usize, name: &str) {
+        let start = self.raw.len();
+        self.raw.push_str(name);
+        let folded = self.targets.add_text(&inline::fold(name));
+        let number = self.notes.len() as u32 + 1;
+        self.notes.push(Note { name: folded, number, line: line as u32 });
+        self.open_container(BlockKind::Footnote(number), line, Some(4));
+        if let Some(block) = self.blocks.last_mut() {
+            block.source = Span::new(start, self.raw.len());
+        }
+        // Unlike an item, it may start with any number of blank lines.
+        if let Some(container) = self.containers.last_mut() {
+            container.empty = false;
+        }
+    }
+
+    /// Makes an alert of a quote that nothing is around or in yet, when `text` says so.
+    fn starts_alert(&mut self, line: usize, text: &str) -> bool {
+        let [Container { block, indent: None, empty: empty @ true }] = &mut self.containers[..] else { return false };
+        let Some(alert) = alert(text) else { return false };
+        *empty = false;
+        self.blocks[*block].kind = BlockKind::Alert(alert);
+        self.last = line;
+        true
     }
 
     fn open_item(&mut self, line: usize, mark: &ListMark, cursor: &mut Cursor) {
@@ -524,6 +585,14 @@ impl Reader {
         self.add_line(line, text);
         true
     }
+}
+
+/// `[!NOTE]` and nothing else.
+fn alert(text: &str) -> Option<Alert> {
+    let name = text.trim_ascii_end().strip_prefix("[!")?.strip_suffix(']')?;
+    let names = ["note", "tip", "important", "warning", "caution"];
+    let kinds = [Alert::Note, Alert::Tip, Alert::Important, Alert::Warning, Alert::Caution];
+    Some(kinds[names.iter().position(|known| name.eq_ignore_ascii_case(known))?])
 }
 
 /// Dashes, with a colon at the sides the column is aligned to.
@@ -596,6 +665,16 @@ fn list_mark(line: &[u8]) -> Option<ListMark> {
     Some(ListMark { width: digits + 1, sign, number })
 }
 
+/// Whether `line` starts a footnote.
+pub(crate) fn is_footnote(line: &str) -> bool {
+    inline::footnote(line).is_some()
+}
+
+/// Whether a paragraph that starts with `line` says there where a link leads.
+pub(crate) fn is_definition(line: &str) -> bool {
+    inline::definition(&format!("{line}\n")).is_some()
+}
+
 /// Tags that start a block of HTML, which ends at a blank line.
 const HTML_BLOCKS: &str = "address article aside base basefont blockquote body caption center col colgroup dd details \
     dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html \
@@ -603,7 +682,7 @@ const HTML_BLOCKS: &str = "address article aside base basefont blockquote body c
     tbody td tfoot th thead title tr track ul";
 
 /// How the block of HTML that starts with `text` ends, when it does start one.
-fn html_start(text: &str, open_paragraph: bool) -> Option<HtmlEnd> {
+pub(crate) fn html_start(text: &str, open_paragraph: bool) -> Option<HtmlEnd> {
     let rest = text.strip_prefix('<')?;
     match rest.as_bytes().first()? {
         b'?' => return Some(HtmlEnd::Mark("?>")),

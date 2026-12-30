@@ -1,8 +1,9 @@
 //! The words of a file as the outline reads them: names, keywords and marks, with each bracket joined to its partner.
 
 use super::is_name;
-use crate::syntax::{Highlighter, Kind, Language, Token};
+use crate::syntax::{Grammar, Highlighter, Kind, Language, Lexer, State, Token};
 use crate::text::{Text, floor_char_boundary};
+use std::ops::Range;
 
 /// A token of the file; comments, strings and numbers are left out. There are millions of them in a large file, so it
 /// is small: a file is under 4 GiB, as its size on the wire is.
@@ -171,6 +172,16 @@ impl Words {
         if at < self.list.len() { &self.all[self.start(at)..self.end(at)] } else { "" }
     }
 
+    pub(super) fn slice(&self, range: Range<usize>) -> &str {
+        &self.all[range]
+    }
+
+    /// Up to `most` bytes from `start` on.
+    pub(super) fn after(&self, start: usize, most: usize) -> &[u8] {
+        let rest = &self.all.as_bytes()[start..];
+        &rest[..rest.len().min(most)]
+    }
+
     pub(super) fn start(&self, at: usize) -> usize {
         self.list[at].start as usize
     }
@@ -227,6 +238,16 @@ impl Words {
         self.all.as_bytes()[..self.start(at)].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1)
     }
 
+    /// `end`, or where the line of `start` ends before it.
+    pub(super) fn end_of_line(&self, start: usize, end: usize) -> usize {
+        self.all[start..end].lines().next().map_or(end, |line| start + line.trim_ascii_end().len())
+    }
+
+    /// The rest of the line behind a word.
+    pub(super) fn rest_of_line(&self, at: usize) -> &str {
+        self.all[self.end(at)..].lines().next().unwrap_or("")
+    }
+
     /// Whether a string or a number is right before a word, which is not among the words.
     pub(super) fn follows_literal(&self, at: usize) -> bool {
         self.list.get(at).is_some_and(|w| w.literal)
@@ -265,14 +286,35 @@ impl Words {
     }
 }
 
-/// The tokens of a line, with the kind of a name where they stand for one.
+/// The tokens of a line, with the kind of a name where they stand for one, and only there.
 pub(crate) fn tokens_of(highlighter: &Highlighter, number: usize, line: &str, tokens: &mut Vec<Token>) {
     highlighter.tokens(number, line, tokens);
-    soften_all(highlighter.language(), line, tokens);
+    let code = behind_quotes(highlighter.language(), line, tokens);
+    soften_all(highlighter.language_of(number, line).name, highlighter.is_text(number, line), line, code);
 }
 
-pub(super) fn soften_all(language: &Language, line: &str, tokens: &mut [Token]) {
-    (0..tokens.len()).for_each(|at| soften(language.name, line, tokens, at));
+/// The same of a line that is read by itself. Gives how the next one starts.
+pub(super) fn follow(lexer: &Lexer, line: &str, state: State, tokens: &mut Vec<Token>) -> State {
+    let next = lexer.follow(line, state, Some(tokens));
+    let code = behind_quotes(lexer.language(), line, tokens);
+    soften_all(lexer.language_of(line, state).name, lexer.is_text(line, state), line, code);
+    next
+}
+
+/// The tokens of a line behind the marks of quotes in Markdown, where a line of code starts.
+fn behind_quotes<'a>(document: &Language, line: &str, tokens: &'a mut [Token]) -> &'a mut [Token] {
+    let is_mark = |t: &&Token| line.as_bytes()[t.start as usize..t.end as usize] == *b">";
+    let marks = tokens.iter().take_while(is_mark).count();
+    if document.grammar == Grammar::Markdown { &mut tokens[marks..] } else { tokens }
+}
+
+fn soften_all(language: &str, is_text: bool, line: &str, tokens: &mut [Token]) {
+    if !is_text {
+        return (0..tokens.len()).for_each(|at| soften(language, line, tokens, at));
+    }
+    // A color of Markdown text covers a heading, a link or emphasis as a whole, and is no name.
+    let covers = |kind: Kind| is_name(kind) || kind == Kind::Keyword;
+    tokens.iter_mut().filter(|t| covers(t.kind)).for_each(|t| t.kind = Kind::Annotation);
 }
 
 /// Gives the token at `at` the kind of a name when it is a keyword that stands for one here.
@@ -280,12 +322,73 @@ fn soften(language: &str, line: &str, tokens: &mut [Token], at: usize) {
     let is_dot = |t: &Token| &line[t.start as usize..t.end as usize] == ".";
     let name = match tokens[at].kind {
         Kind::Keyword => (Neighbors { line, tokens, at }).show_a_name(language),
+        Kind::String if language == "Terraform" => return soften_label(line, tokens, at),
+        // `@limit` names a value, `@doc` does not.
+        Kind::Annotation if language == "Elixir" => {
+            let name = &line[tokens[at].start as usize + 1..tokens[at].end as usize];
+            !RESERVED.contains(&name)
+        }
+        Kind::Name if language == "PHP" && is_property(line, tokens, at) => {
+            tokens[at].start += 1;
+            return;
+        }
         // `...rest` is a name after dots, not a member.
         Kind::Property => at > 1 && is_dot(&tokens[at - 1]) && is_dot(&tokens[at - 2]),
         _ => false,
     };
     if name {
         tokens[at].kind = Kind::Name;
+    }
+}
+
+/// Attributes that mean something to Elixir itself.
+#[rustfmt::skip]
+const RESERVED: &[&str] = &[
+    "after_compile", "before_compile", "behaviour", "callback", "compile", "deprecated", "derive", "dialyzer", "doc",
+    "enforce_keys", "external_resource", "impl", "macrocallback", "moduledoc", "on_definition", "on_load", "opaque",
+    "optional_callbacks", "spec", "type", "typedoc", "typep", "vsn",
+];
+
+/// How far in front of a property in PHP a word such as `private` is looked for.
+const NEAR: usize = 12;
+
+/// Whether `$name` is a property where it is declared, as in `private int $name`, or behind `::`. It is `name` then, as
+/// it is behind `->`.
+fn is_property(line: &str, tokens: &[Token], at: usize) -> bool {
+    let text = |at: usize| tokens.get(at).map_or("", |t| &line[t.start as usize..t.end as usize]);
+    if at == 0 || !text(at).starts_with('$') || text(at).len() < 2 {
+        return false;
+    }
+    if at > 1 && text(at - 1) == ":" && text(at - 2) == ":" {
+        return true;
+    }
+    // In `private $a, $b;` the word leads both, but not in `(private $a, $b)`. Far into a line it is not known.
+    let (mut lists, mut leads) = (false, false);
+    for before in (at.saturating_sub(NEAR)..at).rev() {
+        match text(before) {
+            "function" => return false,
+            ";" | "{" | "}" => return leads,
+            "," => lists = true,
+            "public" | "private" | "protected" | "readonly" | "var" if !lists => return true,
+            "public" | "private" | "protected" | "readonly" | "var" => leads = true,
+            _ => {}
+        }
+    }
+    leads && at <= NEAR
+}
+
+/// Makes a name of the last label of a block: `web` in `resource "aws_instance" "web" {`.
+fn soften_label(line: &str, tokens: &mut [Token], at: usize) {
+    let text = |t: &Token| &line[t.start as usize..t.end as usize];
+    let is_block = matches!(at, 1..=3)
+        && tokens[1..at].iter().all(|t| t.kind == Kind::String)
+        && tokens.get(at + 1).is_some_and(|t| text(t) == "{");
+    let label = text(&tokens[at]).strip_prefix('"').and_then(|rest| rest.strip_suffix('"'));
+    let is_word =
+        |label: &str| !label.is_empty() && label.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'));
+    if is_block && label.is_some_and(is_word) {
+        let t = &mut tokens[at];
+        (t.start, t.end, t.kind) = (t.start + 1, t.end - 1, Kind::Name);
     }
 }
 

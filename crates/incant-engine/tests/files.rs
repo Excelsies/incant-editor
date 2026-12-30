@@ -247,6 +247,116 @@ fn parts_that_make_no_file_open_none() {
     assert_eq!(refused(host.error(51, 2, &[0])), "no such document");
 }
 
+/// The first part of a file that is read again, of so many bytes in all.
+fn again(length: usize, part: &[u8]) -> Vec<u8> {
+    [number(length).to_vec(), bytes(part)].concat()
+}
+
+const ROWS: u8 = 2;
+const CHANGED: (&str, u8) = ("the text changed", 2);
+
+#[test]
+fn a_file_is_reloaded_in_parts() {
+    let mut host = Host::start();
+    let line = "a line of a log, ünd another one\n";
+    let old = line.repeat(100_000);
+    let new = old.replacen("another", "yet another", 1) + &line.repeat(30_000);
+    host.open(1, "a.log", "", old.as_bytes(), 1 << 20);
+    host.ask(3, 1, &[number(100_000), number(9)].concat());
+    let end = number(old.len());
+    host.ask(4, 1, &[number(1), end, end].concat());
+    let size = 700_001;
+    assert_eq!(host.ask(54, 1, &again(new.len(), &new.as_bytes()[..size])), (DONE, vec![]));
+    for part in new.as_bytes()[size..].chunks(size) {
+        // Whatever leaves the text alone is answered as before.
+        assert_eq!(host.ask(3, 1, &[number(100_000), number(9)].concat()).0, ROWS);
+        assert_eq!(host.ask(17, 1, &[]).0, 6);
+        assert!(host.save(1, 0).1 == old.as_bytes());
+        assert_eq!(host.ask(4, 1, &[number(1), end, end].concat()).0, ROWS);
+        // Another file may come at the same time.
+        host.open(2, "b", "", b"ab", 1);
+        host.ask(2, 2, &[]);
+        let is_last = part.as_ptr_range().end == new.as_bytes().as_ptr_range().end;
+        assert_eq!(host.ask(50, 1, &bytes(part)).0, if is_last { ROWS } else { DONE });
+    }
+    assert!(host.save(1, 0).1 == new.as_bytes());
+    assert_eq!(host.encoding(1, "", false).2, 0, "saved");
+    // The cursor stays on the empty last line.
+    host.ask(5, 1, &text("x"));
+    assert!(host.save(1, 0).1 == [&new[..], "x"].concat().into_bytes());
+    host.ask(8, 1, &[]);
+    host.ask(8, 1, &[]);
+    assert!(host.save(1, 0).1 == old.as_bytes());
+    host.ask(9, 1, &[]);
+    assert!(host.save(1, 0).1 == new.as_bytes());
+    // One part is enough for a small file, and an empty one has an empty part.
+    assert_eq!(host.ask(54, 1, &again(0, b"")).0, ROWS);
+    assert_eq!(host.save(1, 0).1, b"");
+}
+
+#[test]
+fn a_reload_in_parts_ends_with_a_part_that_is_refused_or_another_text() {
+    let mut host = Host::start();
+    let refused = |(message, reason, rest): (String, u8, Vec<u8>)| {
+        assert_eq!((reason, rest), (0, vec![]), "{message}");
+        message
+    };
+    let none = "no parts are due for this document";
+    assert_eq!(refused(host.error(54, 1, &again(1, b"a"))), "no such document");
+    host.open(1, "a", "", b"a file\n", 9);
+    assert_eq!(refused(host.error(50, 1, &bytes(b"a"))), none);
+    assert_eq!(host.ask(55, 1, &[]), (DONE, vec![]), "there may be none");
+    assert_eq!(refused(host.error(54, 1, &again((1 << 30) + 1, b"a"))), "the file is too large");
+    assert_eq!(refused(host.error(54, 1, &again(1, b"ab"))), "the parts are longer than the file");
+    assert_eq!(refused(host.error(54, 1, &again(3, b"a\xFFb"))), "not UTF-8 text (byte 1)");
+    let begin = again(9, b"other");
+    for (operation, fields, message) in [
+        (50, bytes(b"12345"), "the parts are longer than the file"),
+        (50, bytes(b" \xFFab"), "not UTF-8 text (byte 6)"),
+        (50, bytes(b"\0abc"), "not a text file (zero byte at 5)"),
+        (50, vec![9, 0], "the request ends early"),
+        (54, vec![9, 0], "the request ends early"),
+        (54, again((1 << 30) + 1, b"a"), "the file is too large"),
+    ] {
+        assert_eq!(host.ask(54, 1, &begin), (DONE, vec![]));
+        assert_eq!(refused(host.error(operation, 1, &fields)), message);
+        assert_eq!(refused(host.error(50, 1, &bytes(b"a"))), none, "after {message}");
+        assert_eq!(host.save(1, 0).1, b"a file\n");
+    }
+    // It is given up, or another one takes its place.
+    host.ask(54, 1, &begin);
+    assert_eq!(host.ask(55, 1, &[]), (DONE, vec![]));
+    assert_eq!(refused(host.error(50, 1, &bytes(b" one"))), none);
+    host.ask(54, 1, &begin);
+    host.ask(54, 1, &again(4, b"new"));
+    assert_eq!(host.ask(50, 1, &bytes(b"\n")).0, ROWS);
+    assert_eq!(host.save(1, 0).1, b"new\n");
+    // Whatever changes the document is the end of it, also when that is undone. This is told once.
+    let encoding = [text("UTF-16LE"), vec![0]].concat();
+    let edits = [(5, text("x")), (8, vec![]), (9, vec![]), (36, bytes(b"y")), (54, again(1, b"z")), (52, encoding)];
+    for (operation, fields) in edits {
+        host.ask(54, 1, &begin);
+        assert_ne!(host.ask(operation, 1, &fields).0, 0, "{operation}");
+        let part = host.error(50, 1, &bytes(b" one"));
+        let told = if operation == 54 { (none, 0) } else { CHANGED };
+        assert_eq!((part.0.as_str(), part.1), told, "{operation}");
+        assert_eq!(refused(host.error(50, 1, &bytes(b" one"))), none);
+    }
+    host.open(3, "a", "", b"one\n", 9);
+    host.ask(5, 3, &text("x"));
+    host.ask(54, 3, &begin);
+    host.ask(8, 3, &[]);
+    host.ask(9, 3, &[]);
+    assert_eq!(host.error(50, 3, &bytes(b" one")).0, CHANGED.0);
+    // A failure and `close` end it, too.
+    host.ask(54, 3, &begin);
+    let broken = host.error(255, 3, &[]).0;
+    assert_eq!(host.error(50, 3, &bytes(b" one")).0, broken);
+    host.ask(2, 3, &[]);
+    host.open(3, "a", "", b"one\n", 9);
+    assert_eq!(refused(host.error(50, 3, &bytes(b" one"))), none);
+}
+
 #[test]
 fn a_file_is_written_in_its_encoding() {
     let mut host = Host::start();

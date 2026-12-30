@@ -2,17 +2,18 @@
 
 use incant_core::complete::complete;
 use incant_core::config::Style;
-use incant_core::document::{Document, Selection};
+use incant_core::document::{Document, LineEdit, Selection, Unit};
 use incant_core::layout::Layout;
 use incant_core::lines::LineAction;
 use incant_core::motion::Motion;
+use incant_core::replace::Search;
 use incant_core::syntax::{Highlighter, for_file};
 use incant_core::wrap::Wrap;
 
 #[path = "support/clock.rs"]
 mod clock;
 
-use clock::grows;
+use clock::{grows, within};
 
 fn open(text: &str) -> Document {
     Document::open(text.as_bytes()).unwrap()
@@ -59,7 +60,7 @@ fn going_to_a_column() {
 fn changing_places() {
     let change = |doc: &mut Document, old: &str, every: usize| {
         let starts = (0..doc.text().len() / every).map(|i| i * every).collect();
-        drop(doc.change_places(old, "xy", starts, usize::MAX, 0));
+        drop(doc.change_places(old, "xy", starts, |_, _| false, usize::MAX, 0));
     };
     grows("every other letter", MB / 2, |n| open(&"a ".repeat(n / 2)), |doc| change(doc, "a", 2));
     let cursors = |n: usize| selected(&"a ".repeat(n * 5), (0..n).map(|i| (i * 10, i * 10 + 1)));
@@ -67,7 +68,7 @@ fn changing_places() {
     let long = |n: usize| open(&("a".repeat(n) + "b"));
     grows("a long text that is not there twice", MB / 2, long, |doc| {
         let old = "a".repeat(doc.text().len() / 2) + "b";
-        assert!(doc.change_places(&old, "x", vec![0], usize::MAX, 0).is_err());
+        assert!(doc.change_places(&old, "x", vec![0], |_, _| false, usize::MAX, 0).is_err());
     });
 }
 
@@ -138,7 +139,11 @@ fn selections_whose_lines_move() {
 }
 
 fn colored(doc: Document) -> (Document, Highlighter) {
-    let mut highlighter = Highlighter::new(for_file("a.js"), doc.text());
+    colored_as("a.js", doc)
+}
+
+fn colored_as(file: &str, doc: Document) -> (Document, Highlighter) {
+    let mut highlighter = Highlighter::new(for_file(file), doc.text());
     while !highlighter.advance(doc.text(), usize::MAX) {}
     (doc, highlighter)
 }
@@ -150,6 +155,10 @@ fn completing() {
         |n: usize| (0..n).map(|i| format!("ab{i}{}", if i % 100 == 0 { "\n" } else { " " })).collect::<String>();
     grows("many names", 20_000, |n| colored(open(&("ab\n".to_owned() + &names(n)))), ask);
     grows("one long line of names", 4_000, |n| colored(open(&("ab ".to_owned() + &names(n).replace('\n', " ")))), ask);
+    for piece in ["_ab_ ", "`c` _ab ", "_ab_ `c` ", "*c* ab_ "] {
+        let line = |n: usize| colored_as("a.md", open(&("ab\n".to_owned() + &piece.repeat(n))));
+        grows(&format!("one long line of {piece}"), 4_000, line, ask);
+    }
     grows("no such name", MB / 4, |n| colored(open(&("zq\n".to_owned() + &"a b\n".repeat(n / 4)))), ask);
     grows("one long word", MB / 4, |n| colored(open(&("ab ".to_owned() + &"ab".repeat(n / 2)))), ask);
     let long = |n: usize| colored(open(&("a".repeat(n) + &"\n".repeat(20 * n))));
@@ -237,6 +246,91 @@ fn moving_by_rows() {
             grows(name, 30_000, ready, |(doc, layout)| doc.move_by_rows(layout, true, motion, 1, extend));
         }
     }
+}
+
+/// Lines below which something is shown do not go through all of the edits each.
+#[test]
+fn following_many_edits() {
+    let search = |pattern| Search { pattern, match_case: true, whole_words: false, regex: true };
+    // Edits on one line and one that joins the next line to it, and edits that each join two lines.
+    for (name, unit, pattern, with) in [("one line", "ab ", r"a|\n", "b"), ("joined lines", "ab\n", "b\n", " \n\n")] {
+        let ready = |n: usize| {
+            let mut doc = open(&(unit.repeat(n) + "\nlast"));
+            let lines = doc.text().line_count();
+            let below: Vec<_> = (0..1000).map(|i| i * lines / 1000).collect();
+            let layout = Layout::new(Wrap::new(80, 4).unwrap(), lines, &[], &below, None);
+            (doc.replace_matches(search(pattern), with, false, usize::MAX, 0).unwrap(), layout)
+        };
+        let follow = |(edits, layout): &mut (Vec<LineEdit>, Layout)| layout.edited(edits);
+        within(&format!("edits on {name}"), 50, || ready(200_000), follow);
+        grows(&format!("edits on {name}"), 100_000, ready, follow);
+    }
+}
+
+/// A word, a character or a line is read once for all cursors in it.
+#[test]
+fn stepping_in_long_words_and_characters() {
+    const N: usize = 1500;
+    let cursors = |unit: &str, n: usize| {
+        let line = unit.repeat(8 * n);
+        let places = (1..n).map(|i| i * 8 * unit.len()).map(|at| (at, at)).collect::<Vec<_>>();
+        selected(&line, places.into_iter())
+    };
+    let steps = |unit| {
+        move |doc: &mut Document| {
+            for forward in [true, false] {
+                doc.move_heads(forward, unit, 1, false);
+            }
+        }
+    };
+    for unit in ["ab", " ", "=", "\u{301}", "🇫🇷", "🇫", "\u{200D}🇫"] {
+        // Those that stay apart come back to one place, so each way starts with all of them.
+        for forward in [true, false] {
+            for (name, motion, by) in
+                [("word", Motion::Word, Unit::Word), ("character", Motion::Character, Unit::Character)]
+            {
+                let what = format!("{name} of {unit:?}, forward {forward}");
+                grows(&what, N, |n| cursors(unit, n), |doc| doc.move_heads(forward, motion, 1, false));
+                let erase = |doc: &mut Document| {
+                    drop(if forward { doc.erase_forward(by, 0) } else { doc.erase_backward(by, 0) });
+                };
+                grows(&format!("erasing a {what}"), N, |n| cursors(unit, n), erase);
+            }
+        }
+        grows(&format!("the words at {unit:?}"), N, |n| cursors(unit, n), |doc| doc.add_occurrence(false));
+    }
+    // Several steps for each cursor, in words that are all long.
+    let words = |n: usize| {
+        let doc = cursors("a", n);
+        let mut line = doc.text().slice(0..doc.text().len());
+        (1..40).for_each(|i| line.replace_range(i * line.len() / 40..i * line.len() / 40 + 1, " "));
+        selected(&line, (0..500).map(|i| (i * 4, i * 4)))
+    };
+    grows("many words at once", 20 * N, words, |doc| doc.move_heads(true, Motion::Word, 30, false));
+    for unit in ["é", "\u{301}"] {
+        let twice = |doc: &mut Document| (0..2).for_each(|_| steps(Motion::Line)(doc));
+        grows(&format!("up and down in {unit:?}"), N, |n| cursors(unit, n), twice);
+    }
+    // Characters of two bytes, or one that is as long as the line.
+    for unit in ["é", "\u{301}"] {
+        let two = |n: usize| {
+            let line = unit.repeat(8 * n);
+            selected(&format!("{line}\n{line}"), (0..n).map(|i| (i * 16, i * 16)))
+        };
+        grows(&format!("down and up again in {unit:?}"), N, two, steps(Motion::Line));
+        for forward in [true, false] {
+            let what = format!("a line of {unit:?}, forward {forward}");
+            grows(&what, N, two, |doc| doc.move_heads(forward, Motion::Line, 1, false));
+        }
+    }
+    grows(
+        "the start of a blank line",
+        N,
+        |n| cursors(" ", n),
+        |doc| {
+            doc.move_heads(false, Motion::LineEdge, 1, true);
+        },
+    );
 }
 
 #[test]

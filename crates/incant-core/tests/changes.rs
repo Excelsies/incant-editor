@@ -217,7 +217,7 @@ fn marks_stay_on_their_text() {
 fn marks_follow_each_place_that_changes() {
     let mut doc = Document::open(b"f;x;f").unwrap();
     doc.set_marks(1, &[mark(0, 1, 1), mark(2, 3, 2)]);
-    doc.change_places("f", "a\nb", vec![0, 4], usize::MAX, 0).unwrap();
+    doc.change_places("f", "a\nb", vec![0, 4], |_, _| false, usize::MAX, 0).unwrap();
     assert_eq!(held(&doc), [(1, "a\nb".to_owned(), true), (2, "x".to_owned(), false)]);
     doc.undo();
     assert_eq!(held(&doc), [(1, "f".to_owned(), true), (2, "x".to_owned(), false)]);
@@ -237,7 +237,7 @@ fn marks_follow_each_place_that_changes() {
         assert!(doc.set_marks(1, &marks));
         // Asked for by their places, or found by a search.
         let places = if round % 2 == 0 {
-            doc.change_places(old, new, some.clone(), usize::MAX, 0).unwrap();
+            doc.change_places(old, new, some.clone(), |_, _| false, usize::MAX, 0).unwrap();
             some
         } else {
             let search = Search { pattern: old, match_case: true, whole_words: false, regex: false };
@@ -667,6 +667,76 @@ fn a_large_file_with_other_line_breaks_keeps_its_marks() {
         assert_eq!(doc.marks().len(), 700);
     };
     clock::within("reload", 6000, || (), ask);
+}
+
+/// A step holds only the text that the document has not, so it has to get the other one from there, however often and
+/// from wherever it is undone.
+#[test]
+fn undo_and_redo_go_through_every_text_there_was() {
+    let mut random = Random(0x51DE_C0DE_0F0F_1234);
+    let words = ["one", "zwei é", "日本", "  ", "\n", "\n", "\r\n", "}", "x"];
+    let (mut undone, mut large) = (0, 0);
+    for round in 0..400 {
+        // Few that take long: what is over 1 MiB is kept in another way.
+        let is_large = round % 40 == 0;
+        let mut text = |count: usize| -> String {
+            let count = if is_large && random.below(3) > 0 { 300_000 + random.below(200_000) } else { count };
+            (0..random.below(count)).map(|_| words[random.below(words.len())]).collect()
+        };
+        let texts: Vec<String> = (0..12).map(|_| text(60)).collect();
+        let mut doc = Document::open(texts[0].as_bytes()).unwrap();
+        let state = |doc: &Document| (doc.text().to_string(), doc.selections().to_vec());
+        let place = |doc: &Document, random: &mut Random| doc.text().clamp(random.below(doc.text().len() + 1));
+        doc.select(&[Selection { anchor: place(&doc, &mut random), head: place(&doc, &mut random) }]);
+        // The states between steps, and the number of the one at hand. Selecting is no step.
+        let (mut states, mut at) = (vec![(state(&doc), state(&doc))], 0_usize);
+        for (i, new) in texts.iter().cycle().enumerate().skip(1).take(if is_large { 25 } else { 60 }) {
+            let now = i as u64 * 10_000;
+            if random.below(5) < 3 {
+                let back = random.below(3) > 0;
+                let next = if back { at.checked_sub(1) } else { Some(at + 1).filter(|&next| next < states.len()) };
+                let before = doc.text().to_string();
+                if back {
+                    doc.undo()
+                } else {
+                    doc.redo()
+                };
+                let Some(next) = next else {
+                    assert_eq!(doc.text().to_string(), before, "round {round}");
+                    continue;
+                };
+                let wanted = if back { &states[at].0 } else { &states[next].1 };
+                assert!(state(&doc) == *wanted, "round {round}, step {i}, back {back}");
+                (at, undone) = (next, undone + 1);
+                continue;
+            }
+            let selected = Selection { anchor: place(&doc, &mut random), head: place(&doc, &mut random) };
+            let all = Selection { anchor: 0, head: doc.text().len() };
+            let more = Selection::cursor(place(&doc, &mut random));
+            match random.below(4) {
+                0 => doc.select(&[all]),
+                1 => doc.select(&[selected]),
+                _ => doc.select(&[selected, more]),
+            }
+            let before = state(&doc);
+            match random.below(5) {
+                0 => _ = doc.reload(new.as_bytes(), now).unwrap(),
+                1 => _ = doc.replace_all(new, usize::MAX, now).unwrap(),
+                2 => _ = doc.erase_backward(incant_core::document::Unit::Character, now),
+                3 => _ = doc.insert("typed", now),
+                _ => _ = doc.insert(new, now),
+            }
+            let after = state(&doc);
+            if after.0 != before.0 {
+                states.truncate(at + 1);
+                // The step from one state to the next is undone to what was selected before it.
+                states.push((before, after));
+                at += 1;
+                large += usize::from(is_large);
+            }
+        }
+    }
+    assert!(undone > 5000 && large > 50, "{undone} undone, {large} large");
 }
 
 #[test]
@@ -2000,7 +2070,7 @@ fn no_cursor_lands_inside_of_a_joined_character() {
                     match way {
                         "replace" => drop(doc.replace_matches(search, &new, false, usize::MAX, 0).unwrap()),
                         "change places" => {
-                            drop(doc.change_places("abcdefgh", &new, vec![2], usize::MAX, 0).unwrap());
+                            drop(doc.change_places("abcdefgh", &new, vec![2], |_, _| false, usize::MAX, 0).unwrap());
                         }
                         _ => become_by(way, &mut doc, &format!("q {new} q\n")),
                     }

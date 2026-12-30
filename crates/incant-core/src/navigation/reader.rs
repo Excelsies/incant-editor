@@ -1,9 +1,12 @@
 //! Finds the declarations of a file from its words, in one pass that can stop anywhere and go on later.
 
+mod unnamed;
+
 use super::words::Words;
 use super::{Outline, Symbol, SymbolKind, hash, is_name};
 use crate::syntax::{Highlighter, Kind, Language, Shape};
 use crate::text::Text;
+use std::ops::Range;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ScopeKind {
@@ -63,6 +66,8 @@ const REACH: usize = 64;
 const NEAR: usize = 64;
 
 const NONE: usize = usize::MAX;
+/// Bytes of an option of a command in a shell.
+const MAX_OPTION: usize = 100;
 
 /// Reads the declarations of a file in steps, so that typing never waits for them. The text and its colors must stay
 /// as they are until the last step; after an edit, start again.
@@ -74,6 +79,7 @@ pub struct OutlineReader {
     rust: bool,
     php: bool,
     shell: bool,
+    fish: bool,
     kotlin: bool,
     groovy: bool,
     dart: bool,
@@ -96,6 +102,8 @@ pub struct OutlineReader {
     // Scopes of declarations whose bodies have not started, and the bracket depth each was declared at.
     pending: Vec<(u32, u32)>,
     brackets: u32,
+    // In Elixir, the columns of the blocks around that hold lines with arrows, and whether those start with patterns.
+    arms: Vec<(u32, bool)>,
     // The bracket depth inside the last `for (`.
     loops: u32,
     // In Go, what the words that start lines declare inside `var (`, with the bracket depth and count of open scopes.
@@ -132,6 +140,7 @@ impl OutlineReader {
             rust: is(&["Rust", "Sigil"]),
             php: is(&["PHP"]),
             shell: is(&["Shell"]),
+            fish: is(&["Fish"]),
             kotlin: is(&["Kotlin"]),
             groovy: is(&["Groovy"]),
             dart: is(&["Dart"]),
@@ -151,6 +160,7 @@ impl OutlineReader {
             open: vec![Open { scope: 0, brackets: 0, depth: 0, body: 0, list: None, arrow: false }],
             pending: Vec::new(),
             brackets: 0,
+            arms: Vec::new(),
             loops: 0,
             group: None,
             indent: 0,
@@ -309,11 +319,14 @@ impl OutlineReader {
         self.pending.last().is_some_and(|&(_, depth)| depth == self.brackets)
     }
 
-    fn add(&mut self, at: usize, kind: SymbolKind, mut scope: u32) {
+    fn add(&mut self, at: usize, kind: SymbolKind, scope: u32) {
+        self.add_range(self.words.start(at)..self.words.end(at), kind, scope);
+    }
+
+    fn add_range(&mut self, Range { start, end }: Range<usize>, kind: SymbolKind, mut scope: u32) {
         while self.scopes[scope as usize].kind == ScopeKind::Unnamed {
             scope = self.scopes[scope as usize].parent;
         }
-        let (start, end) = (self.words.start(at), self.words.end(at));
         let symbol = Symbol {
             start,
             end,
@@ -321,7 +334,7 @@ impl OutlineReader {
             kind,
             depth: self.top().depth as usize,
             scope,
-            hash: hash(self.words.text(at)),
+            hash: hash(self.words.slice(start..end)),
         };
         // Nearly all of them come in order.
         let near = self.symbols.iter().rev().take(NEAR).take_while(|s| s.start > start).count();
@@ -414,6 +427,15 @@ impl OutlineReader {
             self.end_lambdas(at);
             self.top_mut().list = None;
         }
+        if self.r && self.is_pending_here() && self.starts_statement(at) && !self.follows_parameters(at) {
+            self.end_pending(self.words.start(at));
+        }
+    }
+
+    /// Whether the parameters of the function that waits for its body end right before `at`.
+    fn follows_parameters(&self, at: usize) -> bool {
+        let open = self.words.partner(at.wrapping_sub(1)).map(|open| self.words.start(open) as u32);
+        self.pending.last().is_some_and(|&(scope, _)| open == Some(self.scopes[scope as usize].start))
     }
 
     /// Whether the first word of a line does not go on with what the line before it said.
@@ -465,12 +487,15 @@ impl OutlineReader {
                 let kind = self.brace_kind(at);
                 let owner = self.pending.last().map(|p| self.scopes[p.0 as usize].kind);
                 // `func f() struct{} {` has braces before its body.
-                let inline = self.go && kind == ScopeKind::Type && owner == Some(ScopeKind::Function);
+                let inline = (self.go && kind == ScopeKind::Type && owner == Some(ScopeKind::Function))
+                    // `fn f() error{A}!T {`
+                    || (self.zig && self.is_keyword_before(at) && self.is(at - 1, "error"));
                 let pending = if self.is_pending_here() && !inline { self.pending.pop() } else { None };
                 if pending.is_some() {
                     self.end_lambdas(at);
                 }
-                let scope = pending.map_or_else(|| self.new_scope(start, kind), |p| p.0);
+                let closure = if self.dart && pending.is_none() { self.dart_closure(at) } else { None };
+                let scope = closure.or(pending.map(|p| p.0)).unwrap_or_else(|| self.new_scope(start, kind));
                 self.enter(scope, at);
             }
             b'}' if !self.indented && self.mark(partner.unwrap_or(NONE)) == b'{' => {
@@ -567,6 +592,12 @@ impl OutlineReader {
     }
 
     fn word(&mut self, at: usize) {
+        match self.language.shape {
+            Shape::Rules => return self.rule(at),
+            Shape::Blocks => return self.block(at),
+            Shape::Equations => return self.equation(at),
+            _ => {}
+        }
         match self.words.kind(at) {
             Some(Kind::Keyword) => return self.keyword_word(at),
             Some(Kind::Directive) => return self.directive(at),
@@ -592,7 +623,7 @@ impl OutlineReader {
             Shape::TypeFirst => self.typed(at),
             Shape::Named => self.member_or_assignment(at),
             Shape::Indented => self.assignment(at),
-            Shape::Create | Shape::None => {}
+            _ => {}
         }
         if self.scope_kind() == ScopeKind::Enum && self.at_bracket_depth() {
             let first = at > 0
@@ -627,7 +658,12 @@ impl OutlineReader {
             // `for` walks a list here, and what it binds is not read.
             "for" if self.elixir || self.zig || self.perl => {}
             "alias" if self.elixir => self.import(at),
-            "fn" if self.elixir => self.elixir_lambda(at),
+            "fn" if self.elixir => {
+                self.elixir_block(at);
+                self.elixir_lambda(at);
+            }
+            "set" if self.fish => self.set_name(at),
+            "case" | "cond" | "receive" | "with" | "try" if self.elixir => self.elixir_block(at),
             "package" if self.perl => self.package(at),
             "my" | "our" | "state" if self.perl => {
                 if next == b'(' {
@@ -699,6 +735,13 @@ impl OutlineReader {
             if self.words.is_pair(at, self.language.arrow) {
                 self.lambda(at);
             }
+        } else if mark == b'\\' && self.r && self.mark(at + 1) == b'(' && self.words.touch(at) {
+            // `\(x) x + 1`
+            self.function(at + 1);
+        } else if self.elixir && self.words.is_pair(at, "->") {
+            self.elixir_arm(at);
+        } else if self.elixir && self.words.is_pair(at, "<-") {
+            self.elixir_generator(at);
         } else if mark == b'|' && (self.rust || self.zig) {
             self.closure(at);
         } else if mark == b'$' && self.powershell && self.is_name(at + 1) {
@@ -889,6 +932,15 @@ impl OutlineReader {
         }
     }
 
+    /// Where a part of a binary in Elixir ends, as in `<<a::8, b::binary>>`.
+    fn segment_end(&self, from: usize, to: usize) -> usize {
+        let mut at = from;
+        while at < to && self.mark(at) != b',' && !self.words.is_pair(at, ">>") {
+            at = self.words.partner(at).map_or(at, |end| end.max(at)) + 1;
+        }
+        at
+    }
+
     /// Declares every name of a pattern in Elixir: `%User{name: name} = user, [first | rest], size \\ 1`.
     fn elixir_names(&mut self, from: usize, to: usize, scope: Option<u32>) {
         let mut at = from;
@@ -897,8 +949,13 @@ impl OutlineReader {
                 at = self.part_end(at, to);
                 continue;
             }
+            // `<<size, rest::binary-size(size)>>`: what a part is like uses names.
+            if self.words.is_pair(at, "::") {
+                at = self.segment_end(at + 2, to);
+                continue;
+            }
             let key = self.mark(at + 1) == b':' && !self.words.is_pair(at + 1, "::");
-            let size = self.is_after_path(at);
+            let size = self.is_after_path(at) || self.mark_before(at) == b'^';
             if self.words.kind(at) == Some(Kind::Name) && !key && !size && !self.is(at, "_") {
                 match scope {
                     Some(scope) => self.add(at, SymbolKind::Parameter, scope),
@@ -907,6 +964,77 @@ impl OutlineReader {
             }
             at += 1;
         }
+    }
+
+    /// The first word of the line of `at`, if that is near.
+    fn line_first(&self, at: usize) -> Option<usize> {
+        (at.saturating_sub(REACH)..=at).rev().find(|&i| self.words.is_first(i))
+    }
+
+    fn column(&self, first: usize) -> u32 {
+        (self.words.start(first) - self.words.line_start(first)) as u32
+    }
+
+    /// Remembers whether lines with an arrow in the block that starts here hold patterns; in `cond` they do not.
+    fn elixir_block(&mut self, keyword: usize) {
+        let Some(first) = self.line_first(keyword) else { return };
+        self.arms.push((self.column(first), !self.is(keyword, "cond")));
+    }
+
+    fn leave_arms(&mut self, column: u32) {
+        while self.arms.last().is_some_and(|arms| arms.0 >= column) {
+            self.arms.pop();
+        }
+    }
+
+    /// `{:ok, name} when name > 1 ->` in `case` and the like.
+    fn elixir_arm(&mut self, arrow: usize) {
+        let Some(mut last) = arrow.checked_sub(1) else { return };
+        if matches!(self.mark(last), b')' | b']' | b'}') {
+            last = self.words.partner(last).unwrap_or(last);
+        }
+        let Some(first) = self.line_first(last) else { return };
+        let guard = (first..arrow).find(|&at| self.keyword(at) == "when").unwrap_or(arrow);
+        // `fn` declares what is behind it.
+        if (first..guard).any(|at| self.is_keyword(at)) {
+            return;
+        }
+        let column = self.column(first);
+        self.leave_arms(column);
+        if self.arms.last().is_some_and(|arms| arms.1) {
+            self.elixir_names(first, guard, None);
+        }
+    }
+
+    /// `{:ok, name} <- value` in `with` and `for`.
+    fn elixir_generator(&mut self, arrow: usize) {
+        let mut from = arrow;
+        for _ in 0..REACH {
+            let Some(before) = from.checked_sub(1) else { break };
+            from = match self.mark(before) {
+                b',' | b'(' | b'[' | b'{' | b'<' | b';' => break,
+                b')' | b']' | b'}' => self.words.partner(before).unwrap_or(before),
+                b'>' => {
+                    let near = before.saturating_sub(REACH)..before;
+                    near.rev().find(|&at| self.words.is_pair(at, "<<")).unwrap_or(before)
+                }
+                _ if matches!(self.keyword(before), "with" | "for") => break,
+                _ => before,
+            };
+        }
+        let guard = (from..arrow).find(|&at| self.keyword(at) == "when").unwrap_or(arrow);
+        self.elixir_names(from, guard, None);
+    }
+
+    /// Whether `@name` stands before the value it gets, and not for its value.
+    fn is_attribute_set(&self, at: usize) -> bool {
+        let rest = self.words.rest_of_line(at);
+        let value = rest.trim_ascii();
+        rest.starts_with(' ')
+            && !value.is_empty()
+            && !value.starts_with(['|', '<', '>', '=', '*', '/', '+', '&', '.', ',', ')', ']', '}', '#'])
+            && !["- ", "->"].iter().any(|mark| value.starts_with(mark))
+            && !matches!(value.split(' ').next(), Some("and" | "or" | "in" | "not" | "do"))
     }
 
     /// `fn a, {b, c} -> ... end`
@@ -1051,7 +1179,7 @@ impl OutlineReader {
                     | "crossinline" | "inout" | "comptime" | "noalias" => {}
                     _ => return,
                 },
-                _ if self.php && !self.words.text(at).starts_with('$') => {}
+                _ if self.php && !self.is_variable(at) => {}
                 _ if matches!(self.mark(at), b'&' | b'*' | b'.' | b'?' | b'#') => {}
                 _ => break,
             }
@@ -1397,6 +1525,121 @@ impl OutlineReader {
         }
     }
 
+    /// Whether a word is the command `read` or one like it.
+    fn reads_input(&self, at: usize) -> bool {
+        matches!(self.words.text(at), "read" | "mapfile" | "readarray" | "getopts") && self.is_command(at)
+    }
+
+    fn is_command(&self, mut at: usize) -> bool {
+        for _ in 0..REACH {
+            let marks = b"|&;({!";
+            if self.words.is_first(at) || self.is_keyword_before(at) || marks.contains(&self.mark_before(at)) {
+                return true;
+            }
+            // `IFS=, read`
+            let Some(name) = self.assigned_before(at) else { return false };
+            at = name;
+        }
+        false
+    }
+
+    /// The name that is given a value right before the word at `at`.
+    fn assigned_before(&self, at: usize) -> Option<usize> {
+        let low = at.saturating_sub(NEAR);
+        let sign = (low..at).rev().find(|&sign| self.mark(sign) == b'=' && sign > 0 && self.words.touch(sign - 1))?;
+        let value = self.words.slice(self.words.start(sign) + 1..self.words.start(at));
+        let (mut quote, mut escaped) = (None, false);
+        // Blanks end a value outside of quotes.
+        let is_part = |c: char| {
+            let is_escaped = std::mem::replace(&mut escaped, false);
+            let is_blank = c.is_ascii_whitespace() && quote.is_none() && !is_escaped;
+            escaped = c == '\\' && !is_escaped && quote != Some('\'');
+            match quote {
+                _ if is_escaped => {}
+                None if matches!(c, '"' | '\'') => quote = Some(c),
+                Some(open) if open == c => quote = None,
+                _ => {}
+            }
+            !is_blank
+        };
+        value.trim_end().chars().all(is_part).then_some(sign - 1)
+    }
+
+    /// `set -gx name value` in Fish, where `-q` asks and `-e` erases.
+    fn set_name(&mut self, command: usize) {
+        let mut before = command;
+        for at in (command + 1..self.words.len()).take(REACH) {
+            if self.words.is_first(at) || matches!(self.mark(at), b';' | b'&' | b'|' | b'$' | b')') {
+                return;
+            }
+            let word = self.words.text(at);
+            let is_long = at > 1 && self.words.is_pair(at - 2, "--");
+            if !self.is_name(at) {
+                continue;
+            } else if self.words.around(at).0 != b'-' {
+                // `"$a[1]"` is no word, so what is behind it is the value.
+                let between = self.words.slice(self.words.end(before)..self.words.start(at));
+                if matches!(between.trim_ascii(), "" | "--") {
+                    self.add(at, SymbolKind::Variable, 0);
+                }
+                return;
+            } else if matches!(word, "query" | "erase") || (!is_long && word.contains(['q', 'e'])) {
+                return;
+            }
+            before = at;
+        }
+    }
+
+    /// `read -r -p "size" width height`, and `getopts ab: option`
+    fn input_names(&mut self, command: usize) {
+        // Where an option ends whose value comes next, as the letters of `getopts` do behind it.
+        let mut taking = self.is(command, "getopts").then_some(self.words.end(command));
+        for at in (command + 1..self.words.len()).take(REACH) {
+            if self.words.is_first(at) || matches!(self.mark(at), b';' | b'&' | b'|' | b'<' | b'>' | b')' | b'}') {
+                return;
+            }
+            let (before, after) = self.words.around(at);
+            let alone = matches!(before, b' ' | b'\t') && matches!(after, b' ' | b'\t' | b'\r' | b'\n' | b';' | b')');
+            if taking.is_some_and(|end| self.words.start(at) < end) {
+                continue;
+            }
+            if before == b'-' {
+                taking = self.end_before_value(command, at);
+            } else if taking.take().is_some_and(|end| self.is_blank(end, at)) {
+                // `-d : a`, but not `-p "size" a`.
+            } else if self.is_name(at) && alone && !self.is(at, "_") {
+                self.add(at, SymbolKind::Variable, 0);
+            }
+        }
+    }
+
+    /// Whether nothing but blanks stands from `end` to a word.
+    fn is_blank(&self, end: usize, at: usize) -> bool {
+        self.words.slice(end..self.words.start(at)).trim_ascii().is_empty()
+    }
+
+    /// The end of an option of `read` or `mapfile` when its value is the next word, as in `-rd ,`.
+    fn end_before_value(&self, command: usize, option: usize) -> Option<usize> {
+        const LONG: [&str; 6] = ["command", "delimiter", "nchars", "prompt", "prompt-str", "right-prompt"];
+        let start = self.words.start(option);
+        let length = self.words.after(start, MAX_OPTION).iter().position(|b| b.is_ascii_whitespace())?;
+        let word = self.words.slice(start..start + length);
+        let letters = match self.words.text(command) {
+            "read" if self.fish => "cdnpPR",
+            // Only Zsh has these, and no number behind `n`.
+            "read" if word.contains(['c', 'l']) => "du",
+            "read" => "dinNptu",
+            _ => "cCdnOsu",
+        };
+        let takes = if option > 1 && self.words.is_pair(option - 2, "--") {
+            LONG.contains(&word)
+        } else {
+            // What is behind such a letter is its value.
+            word.find(|c| letters.contains(c)) == Some(length - 1)
+        };
+        takes.then_some(start + length)
+    }
+
     /// `foreach ($all as $key => $value)`
     fn loop_names(&mut self, from: usize) {
         let mut at = from;
@@ -1447,17 +1690,41 @@ impl OutlineReader {
         let close = if self.mark(last) == b')' { Some(last) } else { self.before_return_type(last) };
         if let Some(close) = close {
             let Some(open) = self.words.partner(close) else { return };
-            // `(int a) ->` was read as a declaration of `a`.
-            let start = self.words.start(open);
-            while self.symbols.last().is_some_and(|s| s.start > start && s.kind == SymbolKind::Variable) {
-                self.symbols.pop();
-            }
+            self.forget_values(open);
             self.enter_lambda(open, close, arrow + 2);
         } else if self.is_plain(last) && self.mark_before(last) != b'.' {
             let scope = self.new_scope(self.words.start(last), ScopeKind::Lambda);
             self.add(last, SymbolKind::Parameter, scope);
             self.enter(scope, arrow + 2);
         }
+    }
+
+    /// Takes back what was declared behind a bracket: `(int a) ->` was read as a declaration of `a`.
+    fn forget_values(&mut self, open: usize) {
+        let start = self.words.start(open);
+        while self.symbols.last().is_some_and(|s| s.start > start && s.kind == SymbolKind::Variable) {
+            self.symbols.pop();
+        }
+    }
+
+    /// The scope of `(a, b) {` where a value is due, with its parameters.
+    fn dart_closure(&mut self, brace: usize) -> Option<u32> {
+        let mut close = brace.checked_sub(1)?;
+        // `async*`
+        close -= usize::from(self.mark(close) == b'*' && close > 0);
+        close -= usize::from(matches!(self.words.text(close), "async" | "sync") && close > 0);
+        let open = self.words.partner(close).filter(|_| self.mark(close) == b')')?;
+        let before = open.checked_sub(1)?;
+        let is_value = matches!(self.mark(before), b'(' | b',' | b'=' | b':' | b'[' | b'?' | b'{')
+            || self.words.is_pair(before.checked_sub(1)?, "=>")
+            || self.keyword(before) == "return";
+        if !is_value {
+            return None;
+        }
+        self.forget_values(open);
+        let scope = self.new_scope(self.words.start(open), ScopeKind::Block);
+        self.declare_parameters(open + 1, close, scope);
+        Some(scope)
     }
 
     /// The bracket that closes the parameters in `(a): Type =>`, where `last` ends the type.
@@ -1698,6 +1965,7 @@ impl OutlineReader {
             b']' => before == b'[',
             b'?' => typed,
             b'*' | b'&' => self.is_pointer(at),
+            _ if self.keyword(at) == "restrict" => before == b'*' && self.is_pointer(at - 1),
             // `list.remove x` in Groovy calls.
             _ => {
                 self.is_name(at)
@@ -1751,6 +2019,8 @@ impl OutlineReader {
                 }
                 name -= 2;
             }
+        } else if (self.shell || self.fish) && self.reads_input(at) {
+            self.input_names(at);
         } else if self.shell && first {
             if self.mark(at + 1) == b'(' && self.mark(at + 2) == b')' {
                 self.add_owner(at, SymbolKind::Function, ScopeKind::Function);
@@ -1768,7 +2038,7 @@ impl OutlineReader {
             } else {
                 return;
             };
-            if self.keyword(value) == "function" {
+            if self.keyword(value) == "function" || self.mark(value) == b'\\' {
                 self.add(at, SymbolKind::Function, self.scope());
             } else {
                 self.add_value(at);
@@ -1776,6 +2046,11 @@ impl OutlineReader {
         } else if self.php && first && self.mark(at + 1) == b'=' && !self.words.is_pair(at + 1, "==") {
             self.add_value(at);
         }
+    }
+
+    /// Whether a name in PHP has a dollar, which is not part of the name of a property.
+    fn is_variable(&self, at: usize) -> bool {
+        self.words.text(at).starts_with('$') || self.words.around(at).0 == b'$'
     }
 
     fn member(&mut self, at: usize) {
@@ -1796,7 +2071,7 @@ impl OutlineReader {
             return;
         }
         if self.php {
-            if self.words.text(at).starts_with('$') && matches!(next, b'=' | b';' | b',' | b'{') {
+            if self.is_variable(at) && matches!(next, b'=' | b';' | b',' | b'{') {
                 self.add(at, SymbolKind::Member, self.scope());
             }
             return;
@@ -1819,7 +2094,10 @@ impl OutlineReader {
             return;
         }
         let after = first || matches!(before, b'{' | b',' | b';' | b'}' | b')' | b']') || self.is_keyword_before(at);
-        let marked = matches!(next, b':' | b'?' | b'!') || (self.script && next == b'=');
+        // `#name;` declares even without a value: a private member has no other way to be there.
+        let private =
+            self.words.starts_with(self.words.start(at), "#") && (next == b';' || self.words.is_first(at + 1));
+        let marked = matches!(next, b':' | b'?' | b'!') || (self.script && (next == b'=' || private));
         if after && marked && self.scope_kind() == ScopeKind::Type && !self.words.is_pair(at + 1, "::") {
             self.add(at, SymbolKind::Member, self.scope());
         }
@@ -1846,6 +2124,12 @@ impl OutlineReader {
     /// Python: `name = value`, `a, b = value`, `name: Type`, `name := value`, `self.name = value`, `as name`.
     fn assignment(&mut self, at: usize) {
         let next = self.mark(at + 1);
+        if self.elixir && self.words.is_first(at) && self.words.text(at).starts_with('@') {
+            if self.is_attribute_set(at) {
+                self.add_value(at);
+            }
+            return;
+        }
         let matches = self.elixir && self.words.is_pair(at + 1, "=~");
         let assigns = self.brackets == 0 && next == b'=' && !self.words.is_pair(at + 1, "==") && !matches;
         // `name: value` in Elixir is an option of the call above.

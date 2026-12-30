@@ -19,10 +19,10 @@ use incant_core::lines::LineAction;
 use incant_core::marks::Mark;
 use incant_core::motion::{Motion, Pick};
 use incant_core::navigation::{self, Outline, OutlineReader, Symbol, SymbolKind, name_at, uses};
-use incant_core::opening::Opening;
+use incant_core::opening::{Opening, Reloading};
 use incant_core::replace::{ReplaceError, Search};
 use incant_core::search::Finding;
-use incant_core::syntax::{Highlighter, Kind, for_content, languages};
+use incant_core::syntax::{Highlighter, JUDGED, Kind, Language, for_content, for_file, is_header, languages};
 use incant_core::text::{Text, floor_char_boundary};
 use laid_out::LaidOut;
 use std::collections::HashMap;
@@ -31,9 +31,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 /// Every operation there is.
-const OPERATIONS: [u8; 52] = [
+const OPERATIONS: [u8; 54] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32,
-    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53,
+    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
 ];
 const MAX_ROW: usize = 20_000;
 const MAX_ROWS: usize = 2_000;
@@ -63,10 +63,10 @@ const NO_LINES: &str = "no such lines";
 const TOO_LARGE: &str = "the document would grow too large";
 const TOO_LARGE_FOR_THIS: &str = "the document is too large for this";
 const TOO_LARGE_FILE: &str = "the file is too large";
+const NO_PARTS: &str = "no parts are due for this document";
+const TOO_LONG: &str = "the parts are longer than the file";
 /// How much of a file is looked at to tell what it is.
 const MAX_START: usize = 1024 * 1024;
-/// What a language may be told by when the name of the file says nothing.
-const MAX_FIRST_LINE: usize = 1024;
 const MAX_EXCERPT: usize = 400;
 /// Lines that are read one after another rather than looked for.
 const FAR: usize = 100;
@@ -82,6 +82,9 @@ struct Open {
     // Bytes that its text may have, which a host that opened it at once can also save at once.
     most: usize,
     highlighter: Highlighter,
+    is_header: bool,
+    // The text of a reload has another language than the one before, so that `undo` may bring that one back.
+    changes_language: bool,
     first: usize,
     count: usize,
     // The rows last sent held guessed colors.
@@ -89,6 +92,8 @@ struct Open {
     // Most documents have no layout.
     laid_out: Option<Box<LaidOut>>,
     saves: Vec<StateId>,
+    // The file as it is now, on its way.
+    reload: Reload,
     // Requests that are answered once enough was read, the first one first.
     jobs: Vec<Job>,
     // Those that get no answer, and why.
@@ -158,6 +163,15 @@ struct Coming {
     left: usize,
 }
 
+/// The parts of a file that take the place of the text once all are there.
+enum Reload {
+    None,
+    /// With the bytes of the parts to come.
+    Coming(Box<Reloading>, usize),
+    /// The document changed, which the next part is told.
+    Ended,
+}
+
 /// A save whose parts are being sent.
 struct Saving {
     request: usize,
@@ -209,6 +223,7 @@ impl Session {
             replies.extend(closed.dropped.iter().map(|&(request, why)| error(request, why)));
         }
         if let Some(open) = self.documents.get_mut(&number) {
+            open.end_old_reload();
             replies.extend(open.dropped.drain(..).map(|(request, why)| error(request, why)));
         }
         Ok(replies)
@@ -241,7 +256,7 @@ impl Session {
 
     /// Takes in a part of a file, and opens it once that was the last one.
     fn take_part(&mut self, request: usize, number: usize, mut coming: Coming, part: &[u8]) -> Result<Frame, String> {
-        coming.left = coming.left.checked_sub(part.len()).ok_or("the parts are longer than the file")?;
+        coming.left = coming.left.checked_sub(part.len()).ok_or(TOO_LONG)?;
         coming.opening.push(part, coming.left == 0).map_err(not_text)?;
         // Some texts take more bytes than their files.
         if coming.opening.len() > MAX_LARGE {
@@ -381,9 +396,9 @@ impl Session {
             let coming = Coming { opening: Opening::new(encoding), name: name.to_owned(), left: length };
             return self.take_part(request, number, coming, part);
         }
-        if operation == 50 {
+        if operation == 50 && !self.documents.contains_key(&number) {
             // A file whose part is refused is not opened any more.
-            let coming = self.coming.remove(&number).ok_or("no parts are due for this document")?;
+            let coming = self.coming.remove(&number).ok_or(NO_PARTS)?;
             let part = fields.bytes()?;
             return self.take_part(request, number, coming, part);
         }
@@ -474,10 +489,12 @@ impl Session {
             8 => {
                 let edits = open.doc.undo();
                 open.follow_edits(edits);
+                open.judge_reloaded();
             }
             9 => {
                 let edits = open.doc.redo();
                 open.follow_edits(edits);
+                open.judge_reloaded();
             }
             21 => {
                 return content(request, NO_SAVE, &open.doc, UTF_8);
@@ -559,7 +576,9 @@ impl Session {
             24 => {
                 let (first, count) = (fields.number()?, fields.number()?);
                 let lines = first..first.saturating_add(count);
-                return blocks(request, open.doc.text(), open.highlighter.language(), lines);
+                // An older host ends the request here.
+                let extras = !fields.is_empty() && fields.byte()? & 1 != 0;
+                return blocks(request, open.doc.text(), open.highlighter.language(), lines, extras);
             }
             25 => return open.bracket(request, fields.number()?),
             26 => {
@@ -638,13 +657,9 @@ impl Session {
                 if content.len() > MAX_FILE {
                     return Err(TOO_LARGE_FILE.to_owned());
                 }
-                let file = open.doc.read_again(content).map_err(not_text)?;
                 // Some texts take more bytes than their files.
-                if file.text().len() > open.most {
-                    return Err(TOO_LARGE_FILE.to_owned());
-                }
-                let edits = open.doc.take_over(file, now);
-                open.follow_edits(edits);
+                let edits = open.doc.reload_within(content, open.most, now).map_err(not_text)?;
+                open.take_file(edits.ok_or(TOO_LARGE_FILE)?);
             }
             37 => match fields.byte()? {
                 action @ (0 | 1) => open.doc.add_occurrence(action == 1),
@@ -665,7 +680,7 @@ impl Session {
                 open.follow_edits(edits);
             }
             41 => {
-                let edits = PlaceChange::read(fields)?.make(&mut open.doc, open.most, now)?;
+                let edits = PlaceChange::read(fields)?.make(&mut open.doc, &mut open.highlighter, open.most, now)?;
                 open.follow_edits(edits);
             }
             43 => {
@@ -719,6 +734,24 @@ impl Session {
                 frame.byte(u8::from(open.doc.is_modified()));
                 return Ok(frame);
             }
+            50 | 54 => {
+                // One whose part is refused does not go on.
+                let mut coming = std::mem::replace(&mut open.reload, Reload::None);
+                if operation == 54 {
+                    let length = fields.number()?;
+                    if length > MAX_LARGE {
+                        return Err(TOO_LARGE_FILE.to_owned());
+                    }
+                    coming = Reload::Coming(Box::new(open.doc.begin_reload()), length);
+                }
+                if !open.reload_part(coming, fields.bytes()?, now)? {
+                    return Ok(Frame::new(request, 5));
+                }
+            }
+            55 => {
+                open.reload = Reload::None;
+                return Ok(Frame::new(request, 5));
+            }
             46 => open.lay_out(fields)?,
             47 => open.look(fields)?,
             // Tests see what a failure does.
@@ -737,8 +770,7 @@ impl Session {
 
     /// Adds a document. The reply of this kind says what it is.
     fn start(&mut self, request: usize, kind: u8, number: usize, name: &str, doc: Document, most: usize) -> Frame {
-        let start = doc.text().slice(0..doc.text().clamp(MAX_FIRST_LINE));
-        let highlighter = Highlighter::new(for_content(name, start.as_bytes()), doc.text());
+        let highlighter = Highlighter::new(language(name, doc.text()), doc.text());
         let mut frame = Frame::new(request, kind);
         frame.text(highlighter.language().name);
         frame.byte(u8::from(doc.line_break() == "\r\n"));
@@ -746,11 +778,14 @@ impl Session {
             doc,
             most,
             highlighter,
+            is_header: is_header(name),
+            changes_language: false,
             first: 0,
             count: 0,
             guessed: false,
             laid_out: None,
             saves: Vec::new(),
+            reload: Reload::None,
             jobs: Vec::new(),
             dropped: Vec::new(),
             broken: false,
@@ -877,14 +912,20 @@ fn lacks(request: usize, doc: &Document, encoding: Encoding, at: usize) -> Frame
     frame
 }
 
+/// The language of a document by its name and the start of its text.
+fn language(name: &str, text: &Text) -> &'static Language {
+    for_content(name, text.slice(0..text.clamp(JUDGED)).as_bytes())
+}
+
 /// What this engine can do, so that a host can work with older and newer ones.
 fn hello(request: usize) -> Frame {
     let mut frame = Frame::new(request, 10);
     frame.text(env!("CARGO_PKG_VERSION"));
     frame.number(OPERATIONS.len());
     OPERATIONS.iter().for_each(|&operation| frame.byte(operation));
-    // PHP with its tags and without is one to a host.
-    let languages: Vec<_> = languages().iter().filter(|language| !language.tagged).collect();
+    // PHP with its tags and without is one to a host, and so is TypeScript with elements and without.
+    let is_first = |&(i, language): &(usize, &Language)| languages()[..i].iter().all(|l| l.name != language.name);
+    let languages: Vec<_> = languages().iter().enumerate().filter(is_first).map(|(_, language)| language).collect();
     frame.number(languages.len());
     for language in languages {
         let has_comments = !language.line_comments.is_empty() || language.block_comment.is_some();
@@ -959,7 +1000,7 @@ fn scan(request: usize, name: &str, file: &str, content: &[u8], from: From) -> R
     let older;
     let text = match std::str::from_utf8(content) {
         Ok(text) if !content.contains(&0) => text.strip_prefix('\u{FEFF}').unwrap_or(text),
-        _ if name.is_empty() || (is_ascii_text(content, name) && !holds(content, name.as_bytes())) => "",
+        _ if name.is_empty() || (is_ascii_text(content, name) && !holds(file, content, name)) => "",
         _ => {
             older = decoded(content)?;
             &older[..]
@@ -989,8 +1030,9 @@ fn is_ascii_text(content: &[u8], name: &str) -> bool {
     name.is_ascii() && !content.contains(&0)
 }
 
-fn holds(content: &[u8], name: &[u8]) -> bool {
-    content.windows(name.len()).any(|bytes| bytes == name)
+/// Whether a name of ASCII characters stands in a file, whatever its other characters are.
+fn holds(file: &str, content: &[u8], name: &str) -> bool {
+    navigation::holds(navigation::may_ignore_case(for_content(file, content)), &String::from_utf8_lossy(content), name)
 }
 
 /// The text of a file that is not in UTF-8, as it opens in parts.
@@ -1024,11 +1066,31 @@ impl<'a> PlaceChange<'a> {
         Ok(Self { old, new, starts })
     }
 
-    fn make(self, doc: &mut Document, most: usize, now: u64) -> Result<Vec<LineEdit>, String> {
+    /// Takes the places that `uses` and `scan` give.
+    fn make(
+        self,
+        doc: &mut Document,
+        colors: &mut Highlighter,
+        most: usize,
+        now: u64,
+    ) -> Result<Vec<LineEdit>, String> {
         if self.new.contains('\0') {
             return Err("text cannot hold a zero byte".to_owned());
         }
-        doc.change_places(self.old, self.new, self.starts, room(doc, most), now).map_err(refusal)
+        let any_case = |text: &Text, at: usize| {
+            navigation::may_ignore_case(colors.language()) && {
+                read_to_line(colors, text, text.line_of(at));
+                navigation::ignores_case_at(text, colors, at)
+            }
+        };
+        doc.change_places(self.old, self.new, self.starts, any_case, room(doc, most), now).map_err(refusal)
+    }
+}
+
+/// Reads as far as it takes to know how a line starts.
+fn read_to_line(colors: &mut Highlighter, text: &Text, line: usize) {
+    while !colors.is_known(line) {
+        colors.advance(text, SLICE);
     }
 }
 
@@ -1042,7 +1104,10 @@ fn room(doc: &Document, most: usize) -> usize {
 fn rewrite(request: usize, fields: &mut Fields) -> Result<Frame, String> {
     let change = PlaceChange::read(fields)?;
     let mut doc = read(fields.bytes()?)?;
-    change.make(&mut doc, MAX_FILE, 0)?;
+    let file = if fields.is_empty() { "" } else { fields.text()? };
+    let language = if file.is_empty() { for_file("") } else { language(file, doc.text()) };
+    let mut colors = Highlighter::new(language, doc.text());
+    change.make(&mut doc, &mut colors, MAX_FILE, 0)?;
     content(request, 0, &doc, UTF_8)
 }
 
@@ -1091,6 +1156,47 @@ impl Open {
         room(&self.doc, self.most)
     }
 
+    /// Takes in a part of the file as it is now, and says whether that was the last one. Then the file takes the place
+    /// of the text.
+    fn reload_part(&mut self, coming: Reload, part: &[u8], now: u64) -> Result<bool, String> {
+        let (mut coming, left) = match coming {
+            Reload::Coming(coming, left) => (coming, left),
+            Reload::Ended => return Err(CHANGED.to_owned()),
+            Reload::None => return Err(NO_PARTS.to_owned()),
+        };
+        let left = left.checked_sub(part.len()).ok_or(TOO_LONG)?;
+        self.doc.reload_part(&mut coming, part, left == 0).map_err(not_text)?;
+        // Some texts take more bytes than their files.
+        if coming.len() > MAX_LARGE {
+            return Err(TOO_LARGE_FILE.to_owned());
+        }
+        if left > 0 {
+            self.reload = Reload::Coming(coming, left);
+            return Ok(false);
+        }
+        let edits = self.doc.finish_reload(*coming, MAX_LARGE, now).map_err(not_text)?;
+        let edits = edits.ok_or(TOO_LARGE_FILE)?;
+        // The host has shown that it knows how to handle a file in parts.
+        self.most = MAX_LARGE;
+        self.take_file(edits);
+        Ok(true)
+    }
+
+    /// Follows a file that took the place of the text, however it came.
+    fn take_file(&mut self, edits: Vec<LineEdit>) {
+        self.follow_edits(edits);
+        self.judge_again();
+    }
+
+    /// Lets go of a reload that began with another text.
+    fn end_old_reload(&mut self) {
+        if let Reload::Coming(coming, _) = &self.reload
+            && !self.doc.is_as_before(coming)
+        {
+            self.reload = Reload::Ended;
+        }
+    }
+
     fn can_outline(&self) -> Result<(), String> {
         let small = self.doc.text().len() <= MAX_OUTLINE;
         small.then_some(()).ok_or_else(|| "the file is too large to look for declarations".to_owned())
@@ -1103,6 +1209,22 @@ impl Open {
         self.highlighter.edited(&edits);
         self.lay_out_edits(&edits);
         self.drop_jobs(CHANGED);
+    }
+
+    /// Whether a header is C or C++ may have changed with the whole of its text.
+    fn judge_again(&mut self) {
+        let now = if self.is_header { language("a.h", self.doc.text()) } else { return };
+        if !std::ptr::eq(now, self.highlighter.language()) {
+            self.highlighter = Highlighter::new(now, self.doc.text());
+            self.changes_language = true;
+            self.drop_jobs(CHANGED);
+        }
+    }
+
+    fn judge_reloaded(&mut self) {
+        if self.changes_language {
+            self.judge_again();
+        }
     }
 
     /// The line of the last row that replies hold.
@@ -1204,6 +1326,7 @@ impl Open {
     fn fail(&mut self) {
         self.broken = true;
         self.laid_out = None;
+        self.reload = Reload::None;
         self.drop_jobs(BROKEN);
     }
 
@@ -1320,9 +1443,7 @@ impl Open {
         if language.line_comments.is_empty() && language.block_comment.is_some() {
             let last = self.doc.selections().iter().map(|s| s.range().end).max().unwrap_or(0);
             let last = self.doc.text().line_of(last);
-            while !self.highlighter.is_known(last) {
-                self.highlighter.advance(self.doc.text(), SLICE);
-            }
+            read_to_line(&mut self.highlighter, self.doc.text(), last);
         }
     }
 
@@ -1409,6 +1530,7 @@ fn refusal(error: ReplaceError) -> String {
     match error {
         ReplaceError::Pattern(e) => format!("the pattern is wrong at byte {}: {}", e.at, e.message),
         ReplaceError::TooLong => "this pattern takes too long on this text".to_owned(),
+        ReplaceError::TooManyGroups => "the new text asks for more than nine groups".to_owned(),
         ReplaceError::TooLarge => "the new text would be too large".to_owned(),
         ReplaceError::TooFar => "there is too much text between the matches to replace all at once".to_owned(),
         ReplaceError::NothingSelected => "nothing is selected".to_owned(),

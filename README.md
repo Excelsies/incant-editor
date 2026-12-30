@@ -73,15 +73,16 @@ The changes of a session with a note between the lines, and a merge request side
 - **Marks:** an application or its plugins can tie notes or findings to a range of text. They follow it through edits,
   moved lines and reloads.
 
-What it does not do is listed under [Limits](docs/architecture.md#limits). It reads names, not types: it is not a
-language server.
+What it does not do is listed under [Limits](docs/architecture.md#limits) and, for each language, in
+[Languages](docs/languages.md). It reads names, not types: it is not a language server.
 
 ### Languages
 
-- **Colors and declarations:** C, C++, C#, Dart, Elixir, Fish, GLSL, Go, Groovy, Java, JavaScript, Kotlin, Lua, Perl,
-  PHP, PowerShell, Protobuf, Python, R, Ruby, Rust, Shell, Sigil, SQL, Swift, TypeScript and Zig.
-- **Colors:** CMake, CSS, Diff, Dockerfile, Haskell, HTML (also Vue and Svelte), INI, JSON, JSON Lines, Makefile,
-  Markdown, Meson, Nix, SCSS (also Less), Terraform, TOML, XML and YAML.
+- **Colors and declarations:** C, C++, C#, CSS, Dart, Elixir, Fish, GLSL, Go, Groovy, Haskell, Java, JavaScript,
+  Kotlin, Lua, Perl, PHP, PowerShell, Protobuf, Python, R, Ruby, Rust, SCSS (also Less), Shell, Sigil, SQL, Swift,
+  Terraform, TypeScript and Zig.
+- **Colors:** CMake, Diff, Dockerfile, HTML (also Vue and Svelte), INI, JSON, JSON Lines, Makefile, Markdown, Meson,
+  Nix, TOML, XML and YAML.
 
 The uses of a name are found in both kinds, as far as a format has names. The engine goes by the name of the file, or by
 the interpreter that a script names in its first line; anything else is plain text.
@@ -158,10 +159,10 @@ print(ask(5, 13, 1)[8:].decode())                            # save: the text af
 
 ## Ready-made programs
 
-A [release](https://github.com/Excelsies/incant-editor/releases) has the program for Linux with glibc 2.28 or newer,
-for macOS, both for Intel or AMD and for ARM processors, and for Windows on Intel or AMD, which needs the Microsoft
-Visual C++ runtime. The tests that talk to an engine ran with exactly these programs. Each package holds the program, its license and the
-notices that go with it.
+A [release](https://github.com/Excelsies/incant-editor/releases) has the program for Linux with glibc 2.28 or newer, for
+macOS, both for Intel or AMD and for ARM processors, and for Windows on Intel or AMD, which needs the Microsoft Visual
+C++ runtime. The tests that talk to an engine ran with exactly these programs. Each package holds the program, its
+license and the notices that go with it.
 
 An application pins to a package by its name and its sum in `SHA256SUMS`. GitHub signs where a package was built:
 
@@ -192,6 +193,10 @@ compilers leave out a few crates; the file and a warning of the build then name 
 apart from the target folder, the file is in that one, and `cargo install` does not copy it.
 
 The program is then `target/release/incant-engine`.
+
+An application pins to one of the [releases](https://github.com/Excelsies/incant-editor/releases), whose tags never move.
+Until 1.0, a new middle number can bring changes that an application has to adapt to, and a new last number brings fixes
+only.
 
 ### Trying it in Luciole
 
@@ -240,7 +245,8 @@ A request that takes far too long is a failure too. A failure prints the texts, 
 round; with that seed, the same commit fails at once.
 Every week, GitHub does this for ten minutes from a new seed.
 
-[docs/architecture.md](docs/architecture.md) explains how the engine works inside.
+[docs/architecture.md](docs/architecture.md) explains how the engine works inside, and
+[docs/languages.md](docs/languages.md) what it does not read in each language.
 
 ## License
 

@@ -1,0 +1,176 @@
+# Languages
+
+What the engine does not read, or reads differently, in each language. The colors, names and formatting themselves are
+described in the [architecture](architecture.md#syntax).
+
+## All languages
+
+- A text up to a word, as `<<EOF` opens one, is known by 13 bits of the word's hash, so one in 8,000 other words alone
+  on a line ends it early. Code in it, as `$(...)`, ends with its line, but not in Terraform. A text whose end is
+  missing goes on to the end of the file.
+- A mark that is part of a name belongs to it wherever it is used: `#size` in JavaScript, `@limit` in Elixir, `r#type`
+  in Rust, `-Path` in PowerShell, `.card` in CSS and names in backticks. `follow` and `uses` find it on both sides of
+  the mark, `complete` and `put name` count a mark that is typed as the start of the name, and a new name for it has to
+  hold the mark. `occurrence` goes by words and leaves the mark out.
+- Code in strings is read in five strings around each other, in four in the script of a page and in three in a code
+  block of Markdown. Kinds that have more to remember, such as raw strings and texts up to a word, are read in two, and
+  in one in a code block of Markdown. From where deeper code starts, every word of the line counts as a name, also in
+  quotes and comments, so that `uses` and `scan` miss none of them. The rest of that code, and the lines after the first
+  that it goes over, have the color of the string.
+- On one line, regular expressions in slashes are looked for until 32,000 bytes were searched in vain. Behind that, a
+  slash divides.
+- Names declared by macros are not declared.
+- Markup, build files, Nix and formats for data have no outline.
+- A regular expression is colored when it ends within 2,000 bytes.
+
+## C and C++
+
+- A `.h` file is C when it holds code and nothing in its first 64 KiB is C++ alone, such as a `namespace`, a class,
+  `std::string` or `#include <vector>`, also behind `#ifdef __cplusplus`. A C++ header that shows none of this is read
+  as C, also when it includes one from a folder, as in `#include <a/vector>`.
+- In C and C++, `a * b;` alone on a line reads as a pointer named `b`, as only the types could tell.
+
+## CSS, SCSS and Less
+
+- A rule is declared by its whole selector, so `.a` finds `.a {` and `.a, .b {`, but not `.a:hover {`. Custom
+  properties and variables declare nothing.
+
+## Elixir
+
+- What a clause, `with` or `for` binds is known up to the end of the function around it. `#{}` in a sigil is code only
+  in those with a small letter, and brackets inside a sigil end it as they do in Elixir.
+- `@limit -1` sets an attribute, and `@limit - 1` uses it. An arm such as `@limit ->` in `receive`, `after` or `case`
+  counts as a declaration too.
+- `<<n, rest::binary>> = x` declares nothing, unlike the same pattern in parameters and arms, and behind `<-`.
+
+## Haskell
+
+- Only the start of a line declares: signatures, equations and types. Operators, functions in backticks, constructors,
+  methods, parameters and what stands behind `where` or `let` are not declared.
+- `[name|` opens a quotation unless a `]` without a bar follows on its line. Template Haskell's quotes are marks.
+
+## HTML
+
+- HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text.
+- In the code blocks of Markdown and the scripts of HTML, quotes get partners by the rules of the document around them.
+  So a new line there is not indented further behind the `:` of Python.
+- A `.` alone completes no classes when the `<style>` starts on the same line.
+
+## JavaScript and TypeScript
+
+- Elements (JSX) are read in `.js`, `.jsx`, `.mjs`, `.cjs` and `.tsx` files, but not in other TypeScript, where
+  `<A>b` turns a value into another type. `<A>(b)` is an element when an end tag follows within 1,000 bytes on its line.
+- Elements in the code of others are read seven deep, five in the script of a page and three in a code block of
+  Markdown. They share the room with strings that have code in them, of which one, with a string in its code, always
+  fits. Around each of them eight elements and three braces may be open; with more, only about half as many are read.
+  Deeper ones are read as code: an apostrophe in their text opens a string. In a code block of Markdown, so are
+  elements in the code of a template string inside an element, and in the script of a page those with one more element
+  with code around them.
+- `//` toggles comments in the text of an element too, where it is no comment.
+
+## Kotlin
+
+- A name in backticks is found where it stands in them, not where it is written without. So it is in Swift and R.
+
+## Markdown
+
+- A link, emphasis or tag is colored when it ends within 1,000 bytes. Brackets in a link count up to 32 deep, and a tag
+  with a `<` in it is no tag.
+- Emphasis, code and the text of a link go on over the lines of a paragraph, for up to eight lines below the first and
+  in lines of up to 1,000 bytes. The marks have to be plain: only the first four of a line that nothing on it closes
+  are looked at, a mark that ends emphasis does not stand before a letter, and emphasis with another one of its own
+  kind or with code over a line end in it stays within its line. The target of a link stands on the line that its text
+  ends on. Blocks made by indentation, and text inside HTML, are read as text of a paragraph.
+- In front matter and in the rows of a table they end with the line. A table lasts up to a blank line, and a rule of
+  columns that no table stands above counts as one. Front matter has the colors of text; when a file starts with `---`
+  and a line of text, and no `---` or `...` ends that, all of it is read as front matter.
+- Words of running text are no names, whatever color they have: `follow` and `uses` find those of code blocks only. For
+  `complete`, `_` around a word with a color is no part of it, unless the part to complete starts with one.
+- The rendered view of Markdown differs from CommonMark and GitHub in these ways: math and emoji names stay text, and
+  Markdown inside HTML blocks is not read. Of the named characters, those of HTML 4 and some punctuation are known.
+- In the rendered view, quotes and items are at most 32 deep, a paragraph over 4 MiB is plain text, and code has colors
+  in the first 20,000 bytes of a line, or 4,000 for a host that does not ask for more.
+- A heading underlined with `=` or `-` makes a section when neither its first line nor the one above that is indented,
+  and has no color of its own. Below a line of text, one of dashes with a bar or a colon makes a table, however many
+  columns it has. Where a link leads has to stand on the line of its name, or its next line may be taken for a heading.
+  An indented `<pre>` or script ends with a blank line. A line that starts with `#` makes a section also between HTML
+  tags. Folds do not follow brackets.
+
+## Perl
+
+- A slash after a name divides, also after a function without brackets that is not known to take a pattern. Code in
+  strings and texts, `@{[ ... ]}`, and `@name` in them have no colors, and neither has `$name` in a pattern without `m`,
+  as in `/$name/`. Formats are read as code. A second part of `s{...}` on a line of its own is read as code. Brackets in
+  a string count up to seven deep.
+
+## PHP
+
+- A property is found as `name`, where it is declared and behind `->` and `::`, and so are a method and a function of
+  that name. One that is a parameter of the constructor too is found from `$name` there, but `uses` of the one leaves
+  out the other.
+- In strings and texts, `$a->b` is read, and in braces a chain such as `{$a[$i]->b->c}` up to 200 bytes long. Words in
+  the square brackets have the color of the string.
+
+## PowerShell
+
+- Names are the same in any case. What stands behind a dot ends before a dash, so `$a.Count-1` calculates. A bare
+  argument such as `a.b-c` is split there too.
+
+## Python
+
+- Names in a comprehension belong to the function around it.
+
+## R
+
+- `assign` and `setClass` declare nothing.
+
+## Ruby
+
+- `list <<Item` opens a text, `list /2/` a pattern and `list %w[a]` words, as they do behind the name of a method, also
+  when `list` is a variable. `<<item` in small letters opens one only behind `puts` and the like, and where a value is
+  due. A pattern in slashes that goes over several lines is read as code behind a name. `%|it's|` and `%!it's!` without
+  a letter are not read as strings, so the quotes in them open one.
+
+## Shells
+
+- A `<<` opens a text in a calculation that goes over several lines or started more than 200 bytes before it.
+- `read` declares the names behind its options, also behind `IFS=,`. `set` in Fish declares a name that is written out,
+  not one that a variable holds.
+
+## Rust
+
+- Names in strings, as in `"{name}"`, are read in the macros of the standard library that format, and in those of `log`,
+  `tracing` and `anyhow`, there also in a string that is only an argument. In the strings of others they have the
+  color of the string, and `uses` does not see them. `r#name` is found where it is written so, not as `name`.
+
+## Sigil
+
+- Words that are special in one place only, such as `send` and `body`, are colored as names.
+
+## SQL
+
+- Columns are not declared.
+
+## Swift
+
+- Code in strings between `#` marks, as in `#"\#(name)"#`, has the color of the string. Patterns in slashes are read as
+  code.
+
+## Terraform
+
+- The last label of a block is its name, with quotes or without. `var.name`, `module.name`, `type.name` and
+  `data.type.name` mean the block of that kind and type, and `local.name` what stands in `locals`. Values in a `.tfvars`
+  file declare nothing.
+- `uses` goes by the name alone, as in all languages: `this` of one type is found together with `this` of another.
+
+## YAML
+
+- `tidy` leaves the blanks of an empty line alone that stands behind a text in YAML, as its color is that of the text.
+- Folds go by indentation, not by brackets, so a list in brackets folds when its lines are indented.
+
+## Formatting
+
+- Formatting checks brackets, quotes and tags, not all of a language: an unknown property or a repeated attribute
+  passes. JSON5's own syntax and JSON Lines are refused, as are XML files with several outermost elements.
+- Formatting does not join lines, wrap long ones or line up values, and leaves HTML alone.
+- XML elements that hold only elements are laid out even if a document type declares their blanks to matter.

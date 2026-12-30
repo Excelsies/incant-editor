@@ -1,6 +1,6 @@
 use incant_core::document::{Document, LineEdit, Selection, Unit};
 use incant_core::syntax::{
-    Grammar, Highlighter, Kind, Lexer, State, Token, fenced, for_content, for_fence, for_file, languages,
+    Grammar, Highlighter, JUDGED, Kind, Lexer, State, Token, fenced, for_content, for_fence, for_file, languages,
 };
 use incant_core::text::Text;
 
@@ -20,10 +20,13 @@ impl Random {
 
 /// Tokens as `kind:text`, punctuation and operators left out, lines joined.
 fn read(file: &str, source: &str) -> Vec<String> {
-    let lexer = Lexer::new(for_file(file));
-    let (mut state, mut tokens, mut out) = (State::default(), Vec::new(), Vec::new());
-    for line in source.split('\n') {
-        state = lexer.line(line, state, &mut tokens);
+    let text = Text::new(source);
+    let mut highlighter = Highlighter::new(for_file(file), &text);
+    assert!(highlighter.advance(&text, usize::MAX));
+    let (mut tokens, mut out) = (Vec::new(), Vec::new());
+    for at in 0..text.line_count() {
+        let line = text.line(at);
+        highlighter.tokens(at, &line, &mut tokens);
         let shown = tokens.iter().filter(|t| !matches!(t.kind, Kind::Punctuation | Kind::Operator));
         out.extend(shown.map(|t| format!("{:?} {}", t.kind, &line[t.start as usize..t.end as usize])));
     }
@@ -46,6 +49,23 @@ fn conformance() {
     assert!(count >= 25, "only {count} cases were found");
 }
 
+/// What a line starts in is a number, and that of a text up to a word depends on the word.
+#[test]
+fn every_word_ends_a_text_in_a_script() {
+    for (open, plain) in [("<<", false), ("<<-", false), ("<<'", true), ("<<-'", true)] {
+        for word in (0..300).map(|i| format!("END{i}")) {
+            let close = if plain { "'" } else { "" };
+            let script = format!("cat {open}{word}{close}\nif it\'s for me\nfi\n{word}\necho\n");
+            for (file, source) in [("a.sh", script.clone()), ("a.md", format!("a\n\n```sh\n{script}```\n"))] {
+                let tokens = read(file, &source);
+                let body = tokens.iter().filter(|t| t.contains("s for me") || t.as_str() == "String fi").count();
+                assert_eq!(body, 2, "{file} {source:?}: {tokens:?}");
+                assert!(!tokens.iter().any(|t| t.starts_with("Keyword")), "{file} {source:?}: {tokens:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn file_names_choose_the_language() {
     for (file, language) in [
@@ -55,6 +75,7 @@ fn file_names_choose_the_language() {
         ("a/meson.build", "Meson"),
         ("src/main.sg", "Sigil"),
         ("x.tsx", "TypeScript"),
+        ("x.ts", "TypeScript"),
         ("noextension", "Plain Text"),
         ("CMakeLists.txt", "CMake"),
         ("notes.txt", "Plain Text"),
@@ -87,6 +108,7 @@ fn code_blocks_go_by_names_and_extensions() {
         ("r R", "R"),
         ("dart", "Dart"),
         ("zig", "Zig"),
+        ("ts tsx typescript", "TypeScript"),
         ("console zsh sh", "Shell"),
     ] {
         words.split(' ').for_each(|word| assert_eq!(of(word), Some(language), "{word}"));
@@ -94,6 +116,61 @@ fn code_blocks_go_by_names_and_extensions() {
     assert_eq!(of("unknown"), None);
     // A line's state holds the place of one in a byte, and the last value stands for none.
     assert!(fenced().count() < 255);
+}
+
+#[test]
+fn a_header_is_c_or_cpp_by_what_is_in_it() {
+    let c = [
+        "int a(void);",
+        "// class A {};\n/* namespace b { */\nint c;\nconst char *d = \"std::e\";",
+        "#ifdef __cplusplus\nextern \"C\" {\n#endif\nint a(void);\n#ifdef __cplusplus\n}\n#endif",
+        "struct a *class, *new; int class UNUSED; int private : 3; int delete(int this, int operator);",
+        "struct a {\n  int template;\n  unsigned\n  private : 2;\n};",
+        "#include <stdio.h>\n#include \"a\"\n#define A(b) class b {}\nint c;",
+        "[[gnu::packed]] struct a { int b : 3; }; int c = d ? e : f;",
+        "enum a { b }; struct c d = { .e = 1 }; void f(struct g h[static 2]);",
+        "int a = namespace; f(namespace {});",
+        "int a[] = { [0] = delete, [1] = delete };\nint b = delete + 1;",
+        "#include <sys/types>\nint a;",
+    ];
+    let cpp = [
+        "",
+        "// only words",
+        "#pragma once\n#define A 1",
+        "# include <vector>\nint a;",
+        "int a;\nclass B;",
+        "int a;\nnamespace b {\n}",
+        "namespace\n{ int a; }\nnamespace { }",
+        "template <typename T> struct A {};",
+        "struct A { int b;\npublic:\n  int c; };",
+        "using a = int;",
+        "using namespace a;",
+        "struct A {\n  virtual void b(); };",
+        "struct A {\n  explicit A(int); };",
+        "struct A : B {};",
+        "enum class A { B };",
+        "std::string a();",
+        "int a = static_cast<int>(b);",
+        "struct A { A() = default; };",
+        "void a() noexcept;",
+        "int a(void);\n#ifdef __cplusplus\nclass B {};\n#endif",
+    ];
+    let of = |name: &str, content: &str| for_content(name, content.as_bytes()).name;
+    c.iter().for_each(|text| assert_eq!(of("a/b.h", text), "C", "{text}"));
+    cpp.iter().for_each(|text| assert_eq!(of("a/b.h", text), "C++", "{text}"));
+    // Other names say it.
+    assert_eq!([of("a.H", c[0]), of("a.hpp", c[0]), of("a.c", cpp[3])], ["C++", "C++", "C"]);
+}
+
+#[test]
+fn a_header_is_judged_by_its_start() {
+    let line = "int a_name_of_some_length(void);\n";
+    let after = |lines: usize| format!("{}class A {{}};\n", line.repeat(lines));
+    let of = |text: &str| for_content("a.h", text.as_bytes()).name;
+    let fits = JUDGED / line.len();
+    assert_eq!([of(&after(fits - 1)), of(&after(fits + 1))], ["C++", "C"]);
+    // A character cut in two is no harm.
+    assert_eq!(of(&format!("int a; //{}\u{2028}", " ".repeat(JUDGED - 10))), "C");
 }
 
 #[test]
@@ -249,12 +326,25 @@ fn every_language_covers_any_text() {
         "-}",
         "{-#",
         ".",
+        "<a>",
+        "<A.b ",
+        "/>",
+        "</a>",
+        "=> <",
+        "r#a",
+        "format!(",
+        "{a",
+        ":>b$}",
+        "\\(",
+        "`a`",
+        "#\"",
     ];
     let mut random = Random(77);
     for language in languages() {
         // Running text has no token.
-        let document =
-            matches!(language.grammar, Grammar::Markup | Grammar::Markdown | Grammar::Diff) || language.tagged;
+        let document = matches!(language.grammar, Grammar::Markup | Grammar::Markdown | Grammar::Diff)
+            || language.tagged
+            || language.elements;
         let lexer = Lexer::new(language);
         let (mut state, mut tokens) = (State::default(), Vec::<Token>::new());
         for _ in 0..4000 {
@@ -281,6 +371,101 @@ fn colors_after_edits_equal_colors_from_scratch() {
 }
 
 #[test]
+fn a_string_of_swift_has_63_signs_at_most() {
+    for signs in [63, 64] {
+        let string = format!("{}\"a \" b\"{0}", "#".repeat(63));
+        let found = read("a.swift", &format!("{}{string} + c", "#".repeat(signs - 63)));
+        assert!(found.ends_with(&[format!("String {string}"), "Name c".to_owned()]), "{signs}: {found:?}");
+    }
+}
+
+#[test]
+fn elements_leave_room_for_a_string_in_their_code() {
+    for depth in 1..8 {
+        let open = "(<a>isn't {";
+        let source = format!("{}`it}}s`{} + b;", open.repeat(depth), "}</a>)".repeat(depth));
+        let found = read("a.jsx", &source);
+        assert!(found.contains(&"String `it}s`".to_owned()), "{depth}: {found:?}");
+        let names = found.iter().filter(|token| *token == "Name a").count();
+        assert!(names == 2 * depth && found.ends_with(&["Name b".to_owned()]), "{depth}: {found:?}");
+    }
+}
+
+#[test]
+fn a_string_with_code_is_read_in_the_deepest_element() {
+    for (depth, braces) in (1..12).flat_map(|depth| (0..6).map(move |braces| (depth, braces))) {
+        // Where the element has no room, its text is code, but the strings in it are read.
+        let fits = depth <= if braces > 3 { 4 } else { 7 };
+        let text = if fits { "isn't" } else { "" };
+        let open = format!("(<i><a>{{{}", "{".repeat(braces)).repeat(depth - 1);
+        let close = format!("{}}}</a></i>)", "}".repeat(braces)).repeat(depth - 1);
+        for line in [" ", "\n"] {
+            let inner = format!("<a b={{`c ${{d['e']}} f`}}>{text}</a>{line}");
+            let found = read("a.jsx", &format!("{open}{inner}{close}{line}+ g"));
+            let context = format!("{depth} with {braces}: {found:?}");
+            let string = ["String `c ", "Name d", "String 'e'", "String  f`"].map(str::to_owned);
+            assert!(found.windows(4).any(|part| part == string), "{context}");
+            assert!(found.ends_with(&["Name g".to_owned()]) && !found.contains(&"Name isn".to_owned()), "{context}");
+        }
+    }
+}
+
+#[test]
+fn elements_have_less_room_in_the_code_of_documents() {
+    let deepest = |file: &str, start: &str, inside: usize| {
+        let reads = |depth: &usize| {
+            let open = format!("(<a>{}{{", "<p>".repeat(inside)).repeat(depth - 1);
+            let close = format!("}}{}</a>)", "</p>".repeat(inside)).repeat(depth - 1);
+            let found = read(file, &format!("{start}{open}<a>isn't {{`b${{c}}`}}</a>{close} + d"));
+            found.windows(2).any(|part| part == ["String `b", "Name c"]) && found.last().unwrap() == "Name d"
+        };
+        (1..12).take_while(reads).count()
+    };
+    for (file, start, plain) in [("a.jsx", "", 7), ("a.html", "<script>", 5), ("a.md", "```jsx\n", 3)] {
+        // With more than eight open elements, each depth takes a place of its own.
+        let found = [0, 7, 8].map(|inside| deepest(file, start, inside));
+        assert_eq!(found, [plain, plain, plain / 2 + 1], "{file}");
+    }
+}
+
+#[test]
+fn an_element_before_a_bracket_has_an_end_tag_near() {
+    for (blanks, is_element) in [(900, true), (1100, false)] {
+        let found = read("a.tsx", &format!("a = <B>(it's{}</B>; c", " ".repeat(blanks)));
+        assert_eq!(found.ends_with(&["Name c".to_owned()]), is_element, "{found:?}");
+    }
+}
+
+#[test]
+fn a_string_without_an_end_leaves_the_elements_around_it_open() {
+    for depth in 1..8 {
+        let (open, close) = ("(<a>{".repeat(depth), "}isn't</a>)".repeat(depth));
+        let found = read("a.jsx", &format!("{open}\"b\n{close} + c"));
+        assert!(found.ends_with(&["Name c".to_owned()]), "{depth}: {found:?}");
+    }
+}
+
+#[test]
+fn braces_in_an_element_are_counted_as_far_as_they_fit() {
+    for depth in [3, 4, 15, 16, 60, 300] {
+        let source = format!("(<a>{{{}'it}}s'{}}}</a>)\nlet b = \"it's\";", "{".repeat(depth), "}".repeat(depth));
+        let found = read("a.jsx", &source);
+        let after = ["Keyword let", "Name b", "String \"it's\""];
+        assert!(found.contains(&"String 'it}s'".to_owned()) && found.ends_with(&after.map(str::to_owned)), "{found:?}");
+    }
+}
+
+#[test]
+fn colors_of_elements_after_edits_equal_colors_from_scratch() {
+    let pieces = [
+        "(<a>", "</a>", "<b c", "/>", ">", "{", "}", "\"", "'", "\n", "\n", "(<A>\n", "</A>\n", "`${", "/*", "*/",
+        "it ",
+    ];
+    edits_in("a.tsx", &pieces, 60);
+    edits_in("a.jsx", &pieces, 20);
+}
+
+#[test]
 fn colors_of_documents_after_edits_equal_colors_from_scratch() {
     edits_in(
         "a.html",
@@ -288,6 +473,53 @@ fn colors_of_documents_after_edits_equal_colors_from_scratch() {
         20,
     );
     edits_in("a.md", &["```js\n", "```\n", "~~~\n", "/*", "*/", "`", "\n", "\n", "<!--", "-->", "- x ", "> "], 20);
+    edits_in(
+        "a.md",
+        &[
+            "*", "**", "*a", "b*", "`", "~~", "[", "](c)", "\n", "\n", "\n", "> ", "- ", "x ", "x", "\n\n", "```\n",
+            "<!-- ",
+        ],
+        60,
+    );
+    let long = "y".repeat(1001);
+    edits_in(
+        "a.md",
+        &[
+            "_",
+            "__",
+            "***",
+            "``",
+            "\\",
+            "\\*",
+            "|",
+            " | ",
+            "a|b\n",
+            "---|---\n",
+            ":-:\n",
+            "# ",
+            "\n===\n",
+            "\n---\n",
+            "\r\n",
+            "\r\n",
+            "\n",
+            "\n",
+            "é",
+            "ü ",
+            "漢",
+            "*",
+            "**",
+            "`",
+            "[",
+            "](c)",
+            "x",
+            "x ",
+            "> ",
+            &long,
+        ],
+        60,
+    );
+    // Front matter is told by the first lines, so most edits have to be there.
+    edits_in("a.md", &["---\n", "---\n", "...\n", "\n", "*a", "b* ", "x\n", "```\n", "> "], 60);
     edits_in("a.pl", &["<<A;", "\n", "\n", "A\n", "=pod\n", "=cut\n", "q{", "}", "s{", "\"", "$x ", "# "], 20);
     edits_in("a.ps1", &["@\"\n", "\"@\n", "$(", ")", "\"", "\n", "\n", "<#", "#>", "'", "$x "], 20);
     edits_in("a.yaml", &["a: |\n", "  ", "\n", "\n", "b: ", "- ", "\"", "'", "x"], 20);
@@ -336,6 +568,70 @@ fn same_as_fresh(highlighter: &Highlighter, text: &Text) {
     }
 }
 
+/// The kinds and texts of the tokens of each line.
+fn lines_of(source: &str) -> Vec<Vec<(Kind, String)>> {
+    let text = Text::new(source);
+    let mut colors = Highlighter::new(for_file("a.md"), &text);
+    colors.advance(&text, usize::MAX);
+    let read = |line: usize| {
+        let (body, mut tokens) = (text.line(line), Vec::new());
+        colors.tokens(line, &body, &mut tokens);
+        tokens.iter().map(|t| (t.kind, body[t.start as usize..t.end as usize].to_owned())).collect()
+    };
+    (0..text.line_count()).map(read).collect()
+}
+
+/// Whether the mark on the second to last line goes on to the last one.
+fn goes_on(source: &str) -> bool {
+    let lines = lines_of(source);
+    let kinds = [Kind::Annotation, Kind::Constant, Kind::Comment, Kind::String, Kind::Function];
+    lines[lines.len() - 1].iter().any(|(kind, _)| kinds.contains(kind))
+}
+
+#[test]
+fn emphasis_stays_in_its_row_of_a_table() {
+    for (mark, end) in [("**", "**"), ("*", "*"), ("`", "`"), ("~~", "~~"), ("[", "](x)")] {
+        for rule in ["--|--", ":- | -:", "|--|--|", "--|"] {
+            let (one, other) = (format!("a | {mark}b"), format!("c{end} | d"));
+            assert!(!goes_on(&format!("a | b\n{rule}\n{one}\n{other}")), "{mark} {rule}");
+            assert!(!goes_on(&format!("> a | b\n> {rule}\n> {one}\n> {other}")), "{mark} {rule}");
+            assert!(!goes_on(&format!("a | b\n{rule}\ne | f\n{one}\r\n{other}")), "{mark} {rule}");
+            // The head, which is told by the line below it.
+            let head = lines_of(&format!("{one}\n{rule}\n{other}"));
+            assert!(head.iter().flatten().all(|token| token.0 == Kind::Punctuation), "{mark} {rule} {head:?}");
+            assert!(goes_on(&format!("a | b\n{rule}\n{one}\n\n{one}\n{other}")), "{mark} {rule}");
+        }
+        assert!(goes_on(&format!("{mark}b\nc-d | e: f{end}")));
+        // Without a line below the head it is no table.
+        assert!(goes_on(&format!("a | {mark}b\nc{end} | d")));
+    }
+    assert!(goes_on("a | b\n--|--\n```\n```\n*a\nb*"));
+}
+
+#[test]
+fn front_matter_is_no_text() {
+    let front = "globs: \"**/*.ts\"\nother: \"**/*.js\"\n";
+    assert!(lines_of(&format!("---\n{front}---\n")).concat().iter().all(|token| token.0 == Kind::Directive));
+    assert!(!goes_on("---\n*a\nb*"));
+    assert!(!goes_on("---\na\n\n*a\nb*"));
+    for end in ["---", "...", "--- ", "...\r"] {
+        assert!(goes_on(&format!("---\n{front}{end}\n*a\nb*")), "{end}");
+    }
+    // A rule.
+    assert!(goes_on("---\n\n*a\nb*"));
+    assert!(goes_on("a\n---\n*a\nb*"));
+    assert!(goes_on("----\n*a\nb*"));
+}
+
+#[test]
+fn the_color_of_a_line_ends_with_its_text() {
+    for blanks in ["", " ", "  ", " \t", "\r"] {
+        let found = lines_of(&format!("*a{blanks}\nb{blanks}\nc*"));
+        let expected = ["*a", "b", "c*"].map(|text| vec![(Kind::Annotation, text.to_owned())]);
+        assert_eq!(found, expected, "{blanks:?}");
+    }
+}
+
 /// Each took seconds to minutes when it was read once for every mark. The limit is far above what a busy machine needs.
 #[test]
 fn a_long_line_of_opening_marks_is_read_once() {
@@ -346,6 +642,17 @@ fn a_long_line_of_opening_marks_is_read_once() {
         ("a.md", "*a `"),
         ("a.md", "``` "),
         ("a.js", "/["),
+        ("a.rs", "format!("),
+        ("a.kt", "a`"),
+        ("a.swift", "\"\\("),
+        ("a.swift", "#\""),
+        ("a.swift", "#"),
+        ("a.fish", "\"$("),
+        ("a.js", "=<a>("),
+        ("a.js", "<a"),
+        ("a.js", "=<a<"),
+        ("a.js", "=<a b={"),
+        ("a.js", "<a>{<b "),
         ("a.css", "#fff "),
         ("a.css", "a:b"),
         ("a.html", "<a &"),
@@ -382,6 +689,72 @@ fn a_long_line_of_opening_marks_is_read_once() {
     }
 }
 
+/// Each line looks for an end on the ones below it, and none is there.
+#[test]
+fn many_lines_of_opening_marks_take_time_in_proportion() {
+    for piece in ["*a _b [c `", "*a", "`", "``", "[", "*a [b _c ~~d ", "> *a", "*a `*`"] {
+        for length in [1, 8, 90, 990] {
+            let line = piece.repeat((length / piece.len()).max(1)) + "\n";
+            let ready = |n: usize| {
+                let text = Text::new(&line.repeat(n / line.len()));
+                (Highlighter::new(for_file("a.md"), &text), text)
+            };
+            clock::grows(&format!("{piece} {length}"), 400_000, ready, |(colors, text)| {
+                assert!(colors.advance(text, usize::MAX));
+            });
+        }
+    }
+}
+
+#[test]
+fn emphasis_goes_on_for_some_lines_of_some_length() {
+    for (lines, length, found) in [(7, 5, true), (8, 5, false), (1, 1000, true), (1, 1001, false)] {
+        let source = format!("*a\n{}b*", ("x".repeat(length) + "\n").repeat(lines));
+        assert_eq!(!read("a.md", &source).is_empty(), found, "{lines} lines of {length}");
+    }
+    for (length, found) in [(1000, true), (1001, false)] {
+        let source = format!("*{}\nb* c", "x".repeat(length - 1));
+        assert_eq!(!read("a.md", &source).is_empty(), found, "{length}");
+        let source = format!("*a\n{}* c", "x".repeat(length - 3));
+        assert_eq!(!read("a.md", &source).is_empty(), found, "{length}");
+    }
+    // The fifth mark of a line is not looked at.
+    assert_eq!(read("a.md", "[a [b [c *d\ne*"), ["Annotation *d", "Annotation e*"]);
+    assert!(read("a.md", "[a [b [c [d *e\nf*").is_empty());
+}
+
+/// The first line has to be read again when the last one that it looks at changes.
+#[test]
+fn emphasis_starts_and_ends_with_a_mark_far_below() {
+    let mut doc = Document::open(format!("*a\n{}b", "x\n".repeat(7)).as_bytes()).unwrap();
+    let mut colors = Highlighter::new(for_file("a.md"), doc.text());
+    let first = |colors: &mut Highlighter, doc: &Document| {
+        colors.advance(doc.text(), usize::MAX);
+        let mut tokens = Vec::new();
+        colors.tokens(0, "*a", &mut tokens);
+        tokens.len()
+    };
+    assert_eq!(first(&mut colors, &doc), 0);
+    doc.select(&[Selection::cursor(doc.text().len())]);
+    let edits = doc.insert("*", 0);
+    colors.edited(&edits);
+    assert_eq!(first(&mut colors, &doc), 1);
+    let edits = doc.undo();
+    colors.edited(&edits);
+    assert_eq!(first(&mut colors, &doc), 0);
+}
+
+/// What asks how a line starts sees nothing of the emphasis it may be in.
+#[test]
+fn emphasis_holds_nothing_open() {
+    let text = Text::new("*a\nb\nc*\n");
+    let mut colors = Highlighter::new(for_file("a.md"), &text);
+    assert!(!colors.advance(&text, 1));
+    assert!(colors.is_known(0) && !colors.is_known(1));
+    assert!(colors.advance(&text, 9));
+    (0..4).for_each(|line| assert!(colors.is_known(line) && colors.start(line) == State::default()));
+}
+
 /// Each slash may start a pattern, and none of them has an end.
 #[test]
 fn patterns_without_an_end_do_not_take_long() {
@@ -389,6 +762,21 @@ fn patterns_without_an_end_do_not_take_long() {
     for file in ["a.js", "a.rb"] {
         let ready = || Highlighter::new(for_file(file), &text);
         clock::within(file, 400, ready, |highlighter| assert!(highlighter.advance(&text, usize::MAX)));
+    }
+}
+
+#[test]
+fn braces_in_a_long_string_do_not_take_long() {
+    let rust = ["{", "{a:b", "{:a", "{a"].map(|piece| ("a.rs", "print!(\"", piece));
+    for (file, start, piece) in rust.into_iter().chain([("a.php", "<?php \"", "{$a"), ("a.php", "<?php \"", "{$a->b")])
+    {
+        let ready = |n: usize| {
+            let text = Text::new(&format!("{start}{}", piece.repeat(n / piece.len())));
+            (Highlighter::new(for_file(file), &text), text)
+        };
+        clock::grows(piece, 45_000, ready, |(highlighter, text)| {
+            highlighter.tokens(0, &text.line(0), &mut Vec::new());
+        });
     }
 }
 

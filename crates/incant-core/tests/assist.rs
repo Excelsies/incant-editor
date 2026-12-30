@@ -3,10 +3,11 @@ use incant_core::complete::complete;
 use incant_core::document::{Document, LineEdit, Selection, Unit};
 use incant_core::folds::folds;
 use incant_core::marks::Mark;
+use incant_core::navigation::name_at;
 use incant_core::regex::{Matcher, Pattern};
 use incant_core::replace::{ReplaceError, Search, find_pattern};
 use incant_core::search::{Finding, find};
-use incant_core::syntax::{Highlighter, for_file};
+use incant_core::syntax::{Highlighter, Language, fenced, for_file, languages};
 use incant_core::text::Text;
 use std::rc::Rc;
 
@@ -83,6 +84,9 @@ fn grow(random: &mut Random, depth: usize, groups: &mut usize, written: &mut Str
                     *groups += 1;
                     let number = *groups;
                     written.push('(');
+                    if random.below(3) == 0 {
+                        written.push_str(&format!("?<g{number}>"));
+                    }
                     let inner = grow(random, depth - 1, groups, written);
                     written.push(')');
                     Node::Group(number, inner)
@@ -170,11 +174,16 @@ fn repeat(
 
 #[test]
 fn patterns_match_as_a_search_that_tries_everything() {
-    let (mut matches, mut held) = (0, 0);
+    let (mut matches, mut held, mut far) = (0, 0, 0);
     for seed in 1..=6000 {
         let mut random = Random(u64::wrapping_mul(seed, 0x9E37_79B9_7F4A_7C15));
-        let (mut groups, mut written) = (0, String::new());
-        let tree = grow(&mut random, 2, &mut groups, &mut written);
+        // Some patterns start with groups of nothing, so that those behind them have no digit.
+        let mut groups = if seed % 3 == 0 { 9 } else { 0 };
+        let mut written = "()".repeat(groups);
+        let mut tree = grow(&mut random, 2, &mut groups, &mut written);
+        if seed % 3 == 0 {
+            tree[0].splice(0..0, (1..=9).map(|n| Node::Group(n, vec![Vec::new()])));
+        }
         let chars: Vec<char> = (0..random.below(9)).map(|_| ['a', 'b', 'é', ' '][random.below(4)]).collect();
         let text: String = chars.iter().collect();
         let byte = |i: usize| chars[..i].iter().map(|c| c.len_utf8()).sum::<usize>();
@@ -189,15 +198,41 @@ fn patterns_match_as_a_search_that_tries_everything() {
         }
         let pattern = Pattern::new(&written, true, false).unwrap_or_else(|e| panic!("{written}: {e:?}"));
         assert_eq!(pattern.groups(), groups);
+        let is_named = |n: usize| written.contains(&format!("?<g{n}>"));
+        assert!((1..=groups).all(|n| pattern.named(&format!("g{n}")) == is_named(n).then_some(n)));
         let mut matcher = Matcher::new(Rc::new(pattern), groups + 1, text.len());
         let found = matcher.search(&text, 0, text.len()).unwrap();
+        // Any of the groups may be kept, in any order.
+        let mut pattern = Pattern::new(&written, true, false).unwrap();
+        let mut kept: Vec<usize> = (0..=groups).filter(|&n| n < 10 || is_named(n)).collect();
+        let last = kept.len() - 1;
+        (0..last).for_each(|i| kept.swap(i + 1, 1 + random.below(last)));
+        kept.truncate(1 + random.below(10));
+        pattern.keep(&kept);
+        let mut chosen = Matcher::new(Rc::new(pattern), kept.len(), text.len());
+        chosen.search(&text, 0, text.len()).unwrap();
+        let all = expected.as_deref().unwrap_or(&[]);
+        assert!(kept.iter().enumerate().all(|(i, &n)| chosen.group(i) == all.get(n).cloned().flatten()), "{written}");
+        far += usize::from(kept.iter().any(|&n| all.get(n).is_some_and(|g| n > 9 && g.is_some())));
         let expected = expected.map(|groups| groups.into_iter().take(10).collect::<Vec<_>>());
         let found = found.map(|_| (0..(groups + 1).min(10)).map(|n| matcher.group(n)).collect::<Vec<_>>());
         assert_eq!(found, expected, "{written} in {text:?} (seed {seed})");
         matches += usize::from(found.is_some());
-        held += usize::from(found.is_some_and(|f| f[1..].iter().any(Option::is_some)));
+        held += usize::from(seed % 3 > 0 && found.is_some_and(|f| f[1..].iter().any(Option::is_some)));
     }
-    assert!(matches > 2000 && held > 500, "only {matches} matched, {held} with groups");
+    assert!(matches > 2000 && held > 400 && far > 20, "only {matches} matched, {held} with groups, {far} past nine");
+}
+
+#[test]
+fn names_are_looked_up_quickly() {
+    // As many names as a pattern holds, and a new text full of them, of what looks like one and of ends that miss.
+    let pattern: String = (0..900).map(|i| format!("(?<a{i:03}>)")).collect();
+    let search = Search { pattern: &pattern, match_case: true, whole_words: false, regex: true };
+    for new in ["${a899}", "${b", "${", "${a899", "${a899}$"] {
+        let new = new.repeat((8 << 20) / new.len());
+        let ready = || Document::open(b"x").unwrap();
+        clock::within("replace", 1500, ready, |doc| _ = doc.replace_matches(search, &new, false, usize::MAX, 0));
+    }
 }
 
 #[test]
@@ -251,11 +286,17 @@ fn undo_takes_back_every_keystroke_and_replacement() {
             let edits = match random.below(12) {
                 0 => doc.erase_backward(Unit::Character, now),
                 1 => {
-                    let pattern = random.pick(&["a|b", "^", "$", r"\(", "(a)(b)?", r"\n"]);
+                    let pattern = random.pick(&["a|b", "^", "$", r"\(", "(a)(?<b>b)?", r"\n"]);
                     let search = Search { pattern, match_case: false, whole_words: false, regex: true };
                     let inside = random.below(2) == 0 && doc.selections().iter().any(|s| !s.is_empty());
-                    doc.replace_matches(search, random.pick(&["", "a", "$1b", "x\ny"]), inside, usize::MAX, now)
-                        .unwrap()
+                    doc.replace_matches(
+                        search,
+                        random.pick(&["", "a", "$1b", "${b}$1", "x\ny"]),
+                        inside,
+                        usize::MAX,
+                        now,
+                    )
+                    .unwrap()
                 }
                 _ => doc.type_text(random.pick(&keys), &highlighter, usize::MAX, now).unwrap(),
             };
@@ -403,6 +444,87 @@ fn folds_are_apart_or_inside_each_other() {
     }
 }
 
+fn sections(source: &str) -> Vec<(usize, usize)> {
+    let text = Text::new(source);
+    let found = folds(&text, &Highlighter::new(for_file("a.md"), &text));
+    found.iter().map(|fold| (fold.first, fold.last)).collect()
+}
+
+/// The conformance files have no bars in Markdown, as one stands for the caret there.
+#[test]
+fn a_table_is_no_heading() {
+    assert_eq!(sections("| a |\n---\nb"), []);
+    assert_eq!(sections("a | b\n---\nc"), [(0, 2)]);
+    for rule in ["---|---", ":-- | --:", "|-|-|", ":-:"] {
+        assert_eq!(sections(&format!("a | b\n{rule}\n---\nc")), [], "{rule}");
+        assert_eq!(sections(&format!("a | b\n{rule}\nc | d\n---\ne")), [], "{rule}");
+        assert_eq!(sections(&format!("a | b\n{rule}\n\nc\n---\nd")), [(3, 5)], "{rule}");
+    }
+    assert_eq!(sections("a\n- | b\n---\nc"), []);
+    assert_eq!(sections("a\n|:|\n---\nc"), []);
+    assert_eq!(sections("a\n:|:\n---\nc"), [(0, 3)]);
+    assert_eq!(sections("a\nb-c | d: e\n---\nc"), [(0, 3)]);
+}
+
+#[test]
+fn the_mark_of_an_item_alone_is_no_heading() {
+    assert_eq!(sections("# Todo\n\n-\n-\n-\ntext\n"), [(0, 5)]);
+    for mark in ["-", "*", "+", "1.", "12)"] {
+        assert_eq!(sections(&format!("{mark}\n===\nz")), [], "{mark}");
+        assert_eq!(sections(&format!("a\n\n{mark}\n---\nz")), [], "{mark}");
+    }
+    for text in ["--", "1", "a.", "1.)", "1234567890."] {
+        assert_eq!(sections(&format!("{text}\n===\nz")), [(0, 2)], "{text}");
+    }
+    assert_eq!(sections("a\n-\nz"), [(0, 2)]);
+}
+
+#[test]
+fn a_heading_may_stand_around_html_and_links() {
+    let found = [(1, 3)];
+    for before in ["<!-- x -->", "  <!-- x --> y", "<?x?>", "<!X y>", "<pre>x</pre>", "[a]: b", "[a]: <b c> 'd'"] {
+        assert_eq!(sections(&format!("{before}\nT\n---\na")), found, "{before}");
+    }
+    assert_eq!(sections("a\n<!-- x -->\nT\n---\na"), [(2, 4)]);
+    assert_eq!(sections("```\n<div>\n```\nT\n---\na"), [(0, 1), (3, 5)]);
+    assert_eq!(sections("a\n    <div>\n---\na"), [(0, 3)]);
+    assert_eq!(sections("<!--\n\nx\n-->\nT\n---\na"), [(0, 3), (4, 6)]);
+    for title in
+        ["<a name=\"x\"></a>T", "<b>T</b>", "<b>T", "<https://a.b>", "[T]: a b c", "[T]:", "a\n<b>", "<br/>\nT"]
+    {
+        assert_eq!(sections(&format!("{title}\n---\na"))[0].0, 0, "{title}");
+    }
+    let none = [
+        "<div>\nT\n---\na",
+        "<b>\nT\n---\na",
+        "</p>\nT\n---\na",
+        "<div>\n<!-- x -->\nT\n---\na",
+        "- x\nT\n---\na",
+        "<pre>\n\nT\n---\na",
+        "<PRE>\n\nT\n---\n</pre> a\n---",
+        "<script>\n\nT\n---\n</script>",
+        "<?x\n\nT\n---\na",
+        "[^a]: T\n---\na",
+        "T\n[^a]: T\n---\na",
+    ];
+    for source in none {
+        assert_eq!(sections(source), [], "{source}");
+    }
+    assert_eq!(sections("<pre>\n\nT\n---\n</pre>\nT\n---\na"), [(5, 7)]);
+    assert_eq!(sections("<div>\n<!-- x\ny -->\nT\n---\na"), [(1, 2)]);
+    // What is indented may be in an item, and ends with that.
+    assert_eq!(sections("- a\n  <pre>\n\nT\n---\na"), [(3, 5)]);
+}
+
+#[test]
+fn front_matter_has_no_headings() {
+    assert_eq!(sections("---\n# a\nb\n---\nc\n---\nd"), [(4, 6)]);
+    assert_eq!(sections("---\na\nb\n...\nc\n---\nd"), [(4, 6)]);
+    // Without an end it is none.
+    assert_eq!(sections("---\n# a\nb\nc\n===\nd"), [(2, 5)]);
+    assert_eq!(sections("---\n\nb\n---\nd"), [(2, 4)]);
+}
+
 #[test]
 fn many_replacements_come_out_as_in_a_plain_string() {
     for (gap, count) in [(1, 600_000), (3, 30_000), (100, 9_000), (300, 6_000), (5_000, 300)] {
@@ -412,7 +534,9 @@ fn many_replacements_come_out_as_in_a_plain_string() {
         doc.select(&[Selection { anchor: at, head: at + 4 }]);
         let search = Search { pattern: "w(or)d", match_case: true, whole_words: false, regex: true };
         let edits = doc.replace_matches(search, "$1$1\n!", false, usize::MAX, 0).unwrap();
-        assert!(edits.len() <= 2000, "{} edits", edits.len());
+        // Each is told, unless there are very many.
+        let told = if count > 100_000 { 1..=2000 } else { count..=count };
+        assert!(told.contains(&edits.len()), "{} edits", edits.len());
         assert!(written(&doc) == source.replace("word", "oror\n!"), "{gap} apart");
         let before = at / (gap + 5) * 2;
         assert_eq!(doc.selections(), [Selection { anchor: at + before, head: at + before + 6 }]);
@@ -706,5 +830,237 @@ fn a_name_that_starts_out_of_reach_is_not_offered_in_part() {
         colors.advance(&text, usize::MAX);
         let names: Vec<_> = complete(&text, &colors, at).names.into_iter().map(|(name, _)| name).collect();
         assert_eq!(names, ["helo_near"]);
+    }
+}
+
+/// The caret is where `‸` stands.
+fn completed_in_markdown(marked: &str) -> (String, Vec<String>) {
+    let at = marked.find('‸').unwrap();
+    let source = marked.replacen('‸', "", 1);
+    let text = Text::new(&source);
+    let mut colors = Highlighter::new(for_file("a.md"), &text);
+    colors.advance(&text, usize::MAX);
+    let found = complete(&text, &colors, at);
+    (source[found.part].to_owned(), found.names.into_iter().map(|(name, _)| name).collect())
+}
+
+#[test]
+fn words_of_markdown_are_found_whatever_color_they_have() {
+    let around = [
+        ("", ""),
+        ("*", "*"),
+        ("_", "_"),
+        ("**", "**"),
+        ("__", "__"),
+        ("***", "***"),
+        ("~~", "~~"),
+        ("`", "`"),
+        ("[", "](x)"),
+        ("[", "][x]"),
+        ("**[", "](x)**"),
+        ("*_", "_*"),
+        ("# ", ""),
+        ("> # ", " #"),
+        ("- [x] ", ""),
+        ("<b>", "</b>"),
+        ("| ", " |"),
+        ("<!-- ", " -->"),
+    ];
+    for (open, close) in around {
+        for words in ["guide", "a guide", "guide b", "a guide b", "(guide)", "the guide-lines", "über guide’s"] {
+            for gap in [" ", "\n"] {
+                let source = format!("{open}{}{close} x\n\ngu‸", words.replace(' ', gap));
+                assert_eq!(completed_in_markdown(&source), ("gu".to_owned(), vec!["guide".to_owned()]), "{source:?}");
+            }
+        }
+    }
+    // What is there is a word as well, inside of a color and at the end of one.
+    for (open, close) in around {
+        for gap in [" ", "\n"] {
+            let source = format!("some text\n\n{open}bold{gap}and more tex‸{gap}in it{close}");
+            assert_eq!(completed_in_markdown(&source), ("tex".to_owned(), vec!["text".to_owned()]), "{source:?}");
+        }
+    }
+}
+
+#[test]
+fn marks_of_markdown_are_no_part_of_a_word() {
+    let names = |marked: &str| completed_in_markdown(marked).1;
+    assert_eq!(names("_guide_ __gust__ *_gulf_* _a\ngum_\n\ngu‸"), ["gum", "gulf", "gust", "guide"]);
+    assert_eq!(names("snake_case _snap_shot_ sn‸"), ["snap_shot", "snake_case"]);
+    for source in ["_private pr‸", "_private *b* pr‸", "*a* _private pr‸", "*a* `b` _private pr‸"] {
+        assert_eq!(names(source), Vec::<String>::new(), "{source}");
+    }
+    // Who types the marks means them.
+    assert_eq!(names("a __init__ b __in‸"), ["__init__"]);
+    assert_eq!(names("a `__init__` b __in‸"), ["__init__"]);
+    assert_eq!(names("&nbsp; nb‸"), Vec::<String>::new());
+    assert_eq!(names("*___* a‸"), Vec::<String>::new());
+}
+
+#[test]
+fn code_in_markdown_has_names_of_its_own() {
+    let code = "tone *a\ntotal* **top**\n\n```js\nlet tower; // toad\n";
+    assert_eq!(completed_in_markdown(&format!("{code}to‸\n```\n[too](x)")).1, ["tower"]);
+    let all = ["too", "toad", "tower", "top", "total", "tone"];
+    assert_eq!(completed_in_markdown(&format!("{code}```\n[too](x) to‸")).1, all);
+    // The code in a quote ends with it.
+    assert_eq!(completed_in_markdown("> ```js\n> let tower\n**too** to‸").1, ["too", "tower"]);
+}
+
+/// What counts is only what stands between other characters: no color hides a word or adds something to one.
+#[test]
+fn words_of_random_markdown_are_all_found() {
+    let pieces = [
+        "gu", "gust", "guide", "snake_gu", "gué", "gu’s", "x", "9", " ", " ", " ", "\n", "\n", "\n\n", "\r\n", "*",
+        "**", "_", "__", "***", "~~", "`", "``", "[", "](x) ", "][gulf]", "# ", "> ", "- ", "|", "<b>", "</b>",
+        "<!-- ", " -->", "--|--\n", "\n===\n", "(", ".",
+    ];
+    let is_part = |c: char| c.is_alphanumeric() || c == '_';
+    let mut found = 0;
+    for seed in 1..=3000 {
+        let mut random = Random(u64::wrapping_mul(seed, 0x9E37_79B9_7F4A_7C15));
+        let source: String = (0..random.below(60)).map(|_| pieces[random.below(pieces.len())]).collect();
+        // Code blocks have names of their own.
+        if source.contains("```") || source.contains("~~~") {
+            continue;
+        }
+        let names = completed_in_markdown(&format!("{source}\n\ngu‸")).1;
+        let words: Vec<_> = source.split(|c| !is_part(c)).collect();
+        let is_word = |name: &String| words.iter().any(|word| word == name || word.trim_matches('_') == name);
+        assert!(names.iter().all(is_word), "{names:?} in {source:?}");
+        for word in words.iter().filter(|word| word.starts_with("gu") && !word.ends_with('_')) {
+            assert!(names.iter().any(|name| name == word), "{word} is not among {names:?} in {source:?}");
+            found += 1;
+        }
+    }
+    assert!(found > 5000, "only {found} words");
+}
+
+/// The names offered at the end of `before`, and the text with `name` put there.
+fn completed(language: &'static Language, before: &str, after: &str, name: &str) -> (Vec<String>, String) {
+    let mut doc = Document::open(format!("{before}{after}").as_bytes()).unwrap();
+    let mut highlighter = Highlighter::new(language, doc.text());
+    highlighter.advance(doc.text(), usize::MAX);
+    let offered = complete(doc.text(), &highlighter, before.len()).names.into_iter().map(|(name, _)| name).collect();
+    doc.select(&[Selection::cursor(before.len())]);
+    doc.put_name(name, &highlighter, usize::MAX, 0).unwrap();
+    (offered, written(&doc))
+}
+
+/// Every start of `name`, one character at least.
+fn starts(name: &str) -> impl Iterator<Item = &str> {
+    name.char_indices().skip(1).map(|(at, _)| &name[..at])
+}
+
+/// Documents that hold code of a language: their own language, what stands before the code and before each of its lines.
+fn documents_of(language: &'static Language) -> Vec<(&'static Language, String, &'static str)> {
+    let mut all = vec![(language, String::new(), "")];
+    if fenced().any(|l| std::ptr::eq(l, language)) {
+        let word = language.name.to_lowercase();
+        all.push((for_file("a.md"), format!("a\n\n```{word}\n"), ""));
+        all.push((for_file("a.md"), format!("> ```{word}\n"), "> "));
+    }
+    match language.name {
+        "JavaScript" => all.push((for_file("a.vue"), "<p></p>\n<script>\n".to_owned(), "")),
+        "CSS" => all.push((for_file("a.vue"), "<p></p>\n<style>\n".to_owned(), "")),
+        _ => {}
+    }
+    all
+}
+
+/// Names that start with a mark in any language, found by trying all marks.
+#[test]
+fn a_completion_does_not_repeat_the_mark_of_a_name() {
+    let marks = (33u8..127).filter(|b| !b.is_ascii_alphanumeric()).map(|b| (b as char).to_string());
+    let leads: Vec<String> = marks.chain(["r#", "@\""].map(String::from)).collect();
+    let mut tried = Vec::new();
+    for language in languages() {
+        for (lead, close) in leads.iter().flat_map(|lead| ["", "`", "\""].map(|close| (lead, close))) {
+            let first = format!("x = {lead}size{close}\n");
+            let doc = Document::open(first.as_bytes()).unwrap();
+            let mut highlighter = Highlighter::new(language, doc.text());
+            highlighter.advance(doc.text(), usize::MAX);
+            let Some(name) = name_at(doc.text(), &highlighter, 4 + lead.len() + 1).map(|range| &first[range]) else {
+                continue;
+            };
+            if name != format!("{lead}size{close}") || name == "size" {
+                continue;
+            }
+            tried.push(format!("{} {name}", language.name));
+            let documents = documents_of(language);
+            for (start, (language, head, mark)) in starts(name).flat_map(|s| documents.iter().map(move |d| (s, d))) {
+                let first = format!("{head}{mark}{first}{mark}");
+                // What was typed with its partner has that behind it.
+                let partner = if start.starts_with(lead.as_str()) { close } else { "" };
+                for after in ["", "\n", partner] {
+                    let (offered, text) = completed(language, &format!("{first}x = {start}"), after, name);
+                    let context = format!("{} {start:?} {after:?}: {offered:?}", language.name);
+                    assert!(offered.contains(&name.to_owned()), "{context}");
+                    let rest = after.strip_prefix(close).unwrap_or(after);
+                    assert_eq!(text, format!("{first}x = {name}{rest}"), "{context}");
+                }
+            }
+        }
+    }
+    let known =
+        ["JavaScript #size", "Kotlin `size`", "Rust r#size", "Zig @\"size\"", "Elixir @size", "CSS .size", "PHP $size"];
+    assert!(known.iter().all(|name| tried.iter().any(|tried| tried == name)), "{tried:?}");
+}
+
+#[test]
+fn a_completion_fits_what_stands_before_it() {
+    let php = "<?php class A { private static $total; function __construct(private $store) { ";
+    let js = "class A { #size = 1; f() { ";
+    let ex = "@limit 5\n";
+    let cases = [
+        ("a.js", js, "this.", "#size", "; } }"),
+        ("a.js", js, "return ", "#size", "; } }"),
+        ("a.vue", "<script>class A { #size = 1; f() { ", "this.", "#size", "; } }</script>"),
+        ("a.ex", ex, "def f, do: ", "@limit", "\n"),
+        ("a.ex", ex, "def f, do: {1,", "@limit", "}\n"),
+        ("a.ex", "size = 1\n", "<<a::", "size", ">>"),
+        ("a.ex", "size = 1\n", "\"#{a}:", "size", "\""),
+        ("a.html", "<p>size</p>\n", "<a href=#", "size", ">"),
+        ("a.html", "<p>size</p>\n", "<!-- #", "size", " -->"),
+        ("a.rs", "let r#type = 1;\n", "x + ", "r#type", ";"),
+        ("a.kt", "val `my val` = 1\n", "f(", "`my val`", ")"),
+        ("a.swift", "let `my val` = 1\n", "f(", "`my val`", ")"),
+        ("a.css", ".card { }\n", "a", ".card", " { }"),
+        ("a.css", "#card { }\n", "a, ", "#card", " { }"),
+        ("a.ps1", "f -Path x\n", "f ", "-Path", ""),
+        ("a.ps1", "f -x- 1\n", "f ", "-x-", "-y"),
+        ("a.kt", "val name = 1\n", "f(`b c`, ", "name", ")"),
+        ("a.zig", "const name = 1;\n", "@\"b c\" + ", "name", ";"),
+        ("a.php", php, "", "$store", "; } }"),
+        ("a.php", php, "self::$", "total", "; } }"),
+        ("a.php", php, "$this->", "total", "; } }"),
+    ];
+    for (file, declared, before, name, after) in cases {
+        for start in starts(name) {
+            let (offered, text) = completed(for_file(file), &format!("{declared}{before}{start}"), after, name);
+            assert_eq!(text, format!("{declared}{before}{name}{after}"), "{file} {start:?}");
+            assert!(offered.contains(&name.to_owned()), "{file} {start:?}: {offered:?}");
+        }
+    }
+    // A backtick closes a name that was typed with one; else it opens another one.
+    let (_, text) = completed(for_file("a.kt"), "f(my", "`c`)", "`my val`");
+    assert_eq!(text, "f(`my val``c`)");
+    let (_, text) = completed(for_file("a.kt"), "f(`my", "`)", "name");
+    assert_eq!(text, "f(name)");
+    let (_, text) = completed(for_file("a.kt"), "f(", "`c`)", "name");
+    assert_eq!(text, "f(name`c`)");
+    // Here the mark is none of a name, so what is put there would hold it twice.
+    let marked = [
+        ("a.js", js, "// #", "", "#size"),
+        ("a.js", js, "\"#", "", "#size"),
+        ("a.ex", ex, "x = a@", "", "@limit"),
+        ("a.php", php, "self::$", "", "$store"),
+        ("a.php", php, "self::", "$total; } }", "$store"),
+        ("a.ex", "x = :size\n", "<<a::si", "", ":size"),
+    ];
+    for (file, declared, before, after, name) in marked {
+        let (offered, _) = completed(for_file(file), &format!("{declared}{before}"), after, name);
+        assert!(!offered.contains(&name.to_owned()), "{file} {before:?}: {offered:?}");
     }
 }

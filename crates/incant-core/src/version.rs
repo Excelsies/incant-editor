@@ -23,6 +23,7 @@ pub(crate) struct Block {
 
 /// A block of lines with its bytes. When it holds the last line, `last` is set.
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct Stretch {
     lines: Block,
     old: (usize, usize),
@@ -48,7 +49,7 @@ impl Document {
             return None;
         }
         let mut fresh = Reader::over(vec![new]);
-        let mut changes = self.changes_to(&mut fresh, false);
+        let mut changes = self.changes_to(&mut fresh, 0, false);
         if changes.is_empty() {
             return Some(Vec::new());
         }
@@ -60,11 +61,13 @@ impl Document {
     }
 
     /// What turns the text into `new`: byte for byte when `exact`, else lines keep their breaks or get the document's.
-    pub(crate) fn changes_to(&self, new: &mut Reader, exact: bool) -> Packed {
+    /// Both are known to start with the same bytes, `known` of them.
+    pub(crate) fn changes_to(&self, new: &mut Reader, known: usize, exact: bool) -> Packed {
         let mut old = Reader::new(self.text());
         let mut changes = Packed::default();
         let line_break = (!exact).then(|| self.line_break());
-        for stretch in &stretches(&mut old, new, self.text().line_count(), exact) {
+        let head = self.text().line_at(known);
+        for stretch in &stretches(&mut old, new, head, exact) {
             if stretch.paired || only_blanks_differ(&mut old, new, stretch) {
                 let breaks = match line_break {
                     None => Breaks::Exact,
@@ -83,13 +86,13 @@ impl Document {
 }
 
 /// The lines that differ, in order; those with other breaks too when `exact`. Those in which only blanks do are apart
-/// from others.
-fn stretches(old: &mut Reader, new: &mut Reader, old_lines: usize, exact: bool) -> Vec<Stretch> {
-    let new_lines = 1 + (0..new.len()).filter(|&i| new.byte(i) == b'\n').count();
+/// from others. `known` is how many lines at the start are the same for certain, and their bytes.
+fn stretches(old: &mut Reader, new: &mut Reader, known: (usize, usize), exact: bool) -> Vec<Stretch> {
+    let (old_lines, new_lines) = (known.0 + 1 + old.breaks_from(known.1), known.0 + 1 + new.breaks_from(known.1));
     let fewest = old_lines.min(new_lines);
     let line = |text: &mut Reader, at: usize| line_at(text, at, exact);
     // The lines both start with, and where the first other one starts.
-    let (mut head, mut a, mut b) = (0, 0, 0);
+    let (mut head, mut a, mut b) = (known.0, known.1, known.1);
     while head < fewest {
         let ((a_end, a_next), (b_end, b_next)) = (line(old, a), line(new, b));
         if !same(old, new, (a, a_end), (b, b_end)) {
@@ -103,6 +106,13 @@ fn stretches(old: &mut Reader, new: &mut Reader, old_lines: usize, exact: bool) 
     }
     // The lines both end with, and where they start.
     let (mut tail, mut a_tail, mut b_tail) = (0, old.len(), new.len());
+    // Most of them are found faster by their bytes: all behind the first break of those.
+    let same_end = old.same_end(new, (old.len() - a).min(new.len() - b));
+    let (_, first) = old.line(old.len() - same_end);
+    if let Some(first) = first {
+        tail = 1 + old.breaks_from(first);
+        (a_tail, b_tail) = (first, new.len() - (old.len() - first));
+    }
     while head + tail < fewest {
         // The break before the last such line.
         let cut = usize::from(tail > 0);
@@ -460,6 +470,7 @@ fn is_blank(byte: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::{Text, floor_char_boundary};
 
     /// The most lines two texts have in common in order.
     fn common(a: &[u64], b: &[u64]) -> usize {
@@ -472,6 +483,73 @@ mod tests {
             }
         }
         row[b.len()]
+    }
+
+    /// How much of the start is known does not matter, nor what is found by bytes at the end.
+    #[test]
+    fn what_is_known_to_be_the_same_changes_nothing() {
+        let mut random = 0x2545_F491_4F6C_DD1D_u64;
+        let mut below = |limit: usize| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            (random % limit as u64) as usize
+        };
+        let lines = ["a\n", "a\r\n", "  a\n", "\n", "\r\n", "b\n", "\r", "é", " ", "ab"];
+        for round in 0..20_000 {
+            let mut list: Vec<&str> = (0..below(14)).map(|_| lines[below(lines.len())]).collect();
+            let old = list.concat();
+            for _ in 0..below(4) {
+                let at = below(list.len() + 1);
+                let end = (at + below(3)).min(list.len());
+                list.splice(at..end, (0..below(3)).map(|_| lines[below(lines.len())]));
+            }
+            let new = list.concat();
+            let doc = Document::open(old.as_bytes()).unwrap();
+            let same = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
+            let end = old.bytes().rev().zip(new.bytes().rev()).take_while(|(a, b)| a == b).count();
+            // The texts are in other pieces.
+            let cut = floor_char_boundary(&new, below(new.len() + 1));
+            let pieces = || Reader::over([&new[..cut], &new[cut..]].into_iter().filter(|p| !p.is_empty()).collect());
+            let (mut whole, mut other) = (pieces(), Reader::new(doc.text()));
+            let most = below(new.len().min(old.len()) + 1);
+            assert_eq!(whole.same_end(&other, most), end.min(most), "{old:?} {new:?}");
+            let at = below(new.len() + 1);
+            assert_eq!(whole.breaks_from(at), new.bytes().skip(at).filter(|&b| b == b'\n').count(), "{new:?} {at}");
+            let start = floor_char_boundary(&new, same);
+            assert_eq!(doc.text().same_from(0, new.as_bytes()), same);
+            assert_eq!(doc.text().pieces(start).concat(), new[..start]);
+            for exact in [true, false] {
+                let wanted = stretches(&mut other, &mut whole, (0, 0), exact);
+                for known in [below(start + 1), start] {
+                    let known = doc.text().line_at(floor_char_boundary(&new, known));
+                    let found = stretches(&mut other, &mut whole, known, exact);
+                    assert_eq!(found, wanted, "round {round}: {old:?} {new:?} {known:?} {exact}");
+                }
+            }
+            // The lines at either end that are the same are in none of them.
+            let all = stretches(&mut other, &mut whole, (0, 0), true);
+            let Some((first, last)) = all.first().zip(all.last()) else { continue };
+            let (a, b): (Vec<_>, Vec<_>) = (old.split('\n').collect(), new.split('\n').collect());
+            let head = a.iter().zip(&b).take_while(|(a, b)| a == b).count().min(a.len().min(b.len()) - 1);
+            let tail = a.iter().rev().zip(b.iter().rev()).take_while(|(a, b)| a == b).count();
+            let tail = tail.min(a.len().min(b.len()) - head);
+            assert!(first.lines.a.0 >= head && last.lines.a.1 <= a.len() - tail, "{old:?} {new:?}");
+            assert!(last.lines.b.1 <= b.len() - tail, "{old:?} {new:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_text_is_compared_piece_by_piece() {
+        let text = Text::new(&"a line of some é length\n".repeat(10_000));
+        let whole = text.to_string();
+        for (at, end) in
+            [(0, whole.len()), (0, 100_000), (70_000, 70_001), (12_345, 200_000), (whole.len(), whole.len())]
+        {
+            let new = [&whole.as_bytes()[at..end], b"x"].concat();
+            assert_eq!(text.same_from(at, &new), end - at);
+            assert_eq!(text.same_from(at, &new[..end - at]), end - at);
+        }
     }
 
     #[test]

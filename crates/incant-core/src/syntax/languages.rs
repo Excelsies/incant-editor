@@ -27,6 +27,10 @@ pub enum Interpolation {
     Shell,
     /// `$name`, and never code: a quote inside of brackets ends the string all the same.
     Names,
+    /// `\(code)`
+    Backslash,
+    /// `{name}` and the names in `{:width$}`, in the strings of a macro that formats.
+    Format,
 }
 
 impl Interpolation {
@@ -35,7 +39,8 @@ impl Interpolation {
         match self {
             Self::None => [0; 2],
             Self::DollarBraces | Self::Dollar | Self::Parens | Self::Shell | Self::Names => [b'$'; 2],
-            Self::Braces | Self::PrefixedBraces => [b'{'; 2],
+            Self::Braces | Self::PrefixedBraces | Self::Format => [b'{'; 2],
+            Self::Backslash => [b'\\'; 2],
             Self::Hash => [b'#'; 2],
             Self::Template => *b"$%",
         }
@@ -49,12 +54,16 @@ pub enum Dialect {
     Elixir,
     Docker,
     Haskell,
+    Kotlin,
+    Nix,
     Perl,
     Php,
     PowerShell,
     R,
     Ruby,
+    Script,
     Shell,
+    Swift,
     Terraform,
     Zig,
 }
@@ -63,7 +72,7 @@ impl Dialect {
     /// The first bytes of what is its own.
     pub(super) fn opens(self) -> &'static [u8] {
         match self {
-            Self::None => b"",
+            Self::None | Self::Nix => b"",
             Self::Elixir => b":?~",
             Self::Haskell => b"-'{[#",
             Self::Perl => b"$@%&*<=/",
@@ -71,6 +80,9 @@ impl Dialect {
             Self::PowerShell => b"$@-`",
             Self::R => b"`.",
             Self::Ruby => b"<%/=$?",
+            Self::Kotlin => b"`",
+            Self::Script => b"#",
+            Self::Swift => b"`#",
             Self::Terraform => b"<-",
             Self::Zig => b"\\@",
         }
@@ -100,6 +112,12 @@ pub enum Shape {
     Indented,
     /// `create table size`.
     Create,
+    /// `.size:hover {`: what stands before a brace.
+    Rules,
+    /// `variable "size" {`: the last label before a brace.
+    Blocks,
+    /// `size x = 1` and `size :: Int` at the start of a line.
+    Equations,
 }
 
 /// How the lines of a language are read.
@@ -147,6 +165,8 @@ pub struct Language {
     pub glyphs: bool,
     /// Marks that are part of a name.
     pub name_marks: &'static str,
+    /// What a name may start with that is none by itself: `#size`, `r#type`.
+    pub name_leads: &'static [&'static str],
     pub ignores_case: bool,
     /// A name with a capital first letter is a type, and one in capitals a constant.
     pub capital_types: bool,
@@ -156,7 +176,13 @@ pub struct Language {
     pub lifetimes: bool,
     pub hashed_strings: bool,
     pub raw_delimiters: bool,
+    /// `r#type` is a name.
+    pub raw_names: bool,
+    /// Macros whose strings hold names, as `format!("{name}")` does.
+    pub formats: &'static [&'static str],
     pub regexes: bool,
+    /// Elements stand in the code: `<p>text</p>`.
+    pub elements: bool,
     pub shape: Shape,
     /// The arrow between a lambda's parameters and its body.
     pub arrow: &'static str,
@@ -209,6 +235,7 @@ const BASE: Language = Language {
     constants: "",
     glyphs: false,
     name_marks: "",
+    name_leads: &[],
     ignores_case: false,
     capital_types: false,
     annotations: false,
@@ -216,7 +243,10 @@ const BASE: Language = Language {
     lifetimes: false,
     hashed_strings: false,
     raw_delimiters: false,
+    raw_names: false,
+    formats: &[],
     regexes: false,
+    elements: false,
     shape: Shape::None,
     arrow: "",
 };
@@ -257,6 +287,8 @@ const MARKUP: Language = Language {
 
 const STYLE: Language = Language {
     name: "CSS",
+    name_leads: &[".", "#"],
+    shape: Shape::Rules,
     grammar: Grammar::Style,
     extensions: "css",
     line_comments: &[],
@@ -285,6 +317,27 @@ const PHP: Language = Language {
     ..BRACES
 };
 
+const TYPESCRIPT: Language = Language {
+    name: "TypeScript",
+    name_leads: &["#"],
+    dialect: Dialect::Script,
+    shape: Shape::Named,
+    arrow: "=>",
+    extensions: "ts mts cts",
+    line_comments: SCRIPT_COMMENTS,
+    quotes: &[TEMPLATE, quote("\""), quote("'")],
+    keywords: "abstract accessor as asserts async await break case catch class const continue debugger declare \
+        default delete do else enum export extends finally for from function get if implements import in infer \
+        instanceof interface is keyof let module namespace new of out override private protected public readonly \
+        return satisfies set static super switch this throw try type typeof var void while with yield",
+    types: "any bigint boolean never number object string symbol unknown",
+    constants: "true false null undefined NaN Infinity",
+    name_marks: "$",
+    annotations: true,
+    regexes: true,
+    ..BRACES
+};
+
 static LANGUAGES: &[Language] = &[
     BASE,
     Language {
@@ -305,6 +358,8 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Kotlin",
+        name_leads: &["`"],
+        dialect: Dialect::Kotlin,
         shape: Shape::Named,
         arrow: "->",
         extensions: "kt kts",
@@ -341,6 +396,8 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "JavaScript",
+        name_leads: &["#"],
+        dialect: Dialect::Script,
         shape: Shape::Named,
         arrow: "=>",
         extensions: "js mjs cjs jsx",
@@ -351,26 +408,11 @@ static LANGUAGES: &[Language] = &[
         name_marks: "$",
         annotations: true,
         regexes: true,
+        elements: true,
         ..BRACES
     },
-    Language {
-        name: "TypeScript",
-        shape: Shape::Named,
-        arrow: "=>",
-        extensions: "ts mts cts tsx",
-        line_comments: SCRIPT_COMMENTS,
-        quotes: &[TEMPLATE, quote("\""), quote("'")],
-        keywords: "abstract accessor as asserts async await break case catch class const continue debugger declare \
-            default delete do else enum export extends finally for from function get if implements import in infer \
-            instanceof interface is keyof let module namespace new of out override private protected public readonly \
-            return satisfies set static super switch this throw try type typeof var void while with yield",
-        types: "any bigint boolean never number object string symbol unknown",
-        constants: "true false null undefined NaN Infinity",
-        name_marks: "$",
-        annotations: true,
-        regexes: true,
-        ..BRACES
-    },
+    TYPESCRIPT,
+    Language { extensions: "tsx", elements: true, ..TYPESCRIPT },
     Language {
         name: "Python",
         shape: Shape::Indented,
@@ -396,8 +438,9 @@ static LANGUAGES: &[Language] = &[
         extensions: "c",
         prefixes: "l u u8",
         keywords: "break case const constexpr continue default do else enum extern for goto if inline register restrict \
-            return sizeof static struct switch typedef typeof union volatile while alignas alignof static_assert",
-        types: "auto bool char double float int long short signed size_t ssize_t unsigned void int8_t int16_t int32_t \
+            return sizeof static struct switch typedef typeof union volatile while alignas alignof asm static_assert \
+            thread_local",
+        types: "auto bool char char8_t char16_t char32_t wchar_t double float int long short signed size_t ssize_t unsigned void int8_t int16_t int32_t \
             int64_t uint8_t uint16_t uint32_t uint64_t intptr_t uintptr_t ptrdiff_t",
         constants: "true false NULL nullptr",
         directives: true,
@@ -458,14 +501,46 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Rust",
+        name_leads: &["r#"],
         shape: Shape::Named,
         arrow: "=>",
         extensions: "rs",
         block_comment: Some(&NESTED),
-        quotes: &[block("\""), quote("'")],
+        quotes: &[with(block("\""), Interpolation::Format), quote("'")],
         prefixes: "r b br c cr",
         keywords: "as async await break const continue crate dyn else enum extern fn for if impl in let loop match mod \
             move mut pub ref return self static struct super trait type unsafe use where while yield",
+        raw_names: true,
+        // Those of the standard library and of the crates that log and tell errors.
+        formats: &[
+            "anyhow",
+            "assert",
+            "assert_eq",
+            "assert_ne",
+            "bail",
+            "debug",
+            "debug_assert",
+            "debug_assert_eq",
+            "debug_assert_ne",
+            "ensure",
+            "eprint",
+            "eprintln",
+            "error",
+            "format",
+            "format_args",
+            "info",
+            "log",
+            "panic",
+            "print",
+            "println",
+            "todo",
+            "trace",
+            "unimplemented",
+            "unreachable",
+            "warn",
+            "write",
+            "writeln",
+        ],
         types: "bool char f32 f64 i8 i16 i32 i64 i128 isize str u8 u16 u32 u64 u128 usize Self",
         constants: "true false",
         lifetimes: true,
@@ -499,10 +574,12 @@ static LANGUAGES: &[Language] = &[
     Language { extensions: "php phtml", tagged: true, ..PHP },
     Language {
         name: "Swift",
+        name_leads: &["`"],
+        dialect: Dialect::Swift,
         shape: Shape::Named,
         extensions: "swift",
         block_comment: Some(&NESTED),
-        quotes: &[block("\"\"\""), quote("\"")],
+        quotes: &[with(block("\"\"\""), Interpolation::Backslash), with(quote("\""), Interpolation::Backslash)],
         keywords: "actor as async await break case catch class continue default defer deinit do else enum extension \
             fallthrough fileprivate final for func guard if import in init inout internal is lazy let mutating open \
             operator override private protocol public repeat required rethrows return self static struct subscript \
@@ -551,7 +628,8 @@ static LANGUAGES: &[Language] = &[
         escapes: true,
         extensions: "sh bash zsh ksh",
         file_names: ".bashrc .bash_profile .profile .zshrc pkgbuild",
-        quotes: &[with(block("\""), Interpolation::Shell), literal("'")],
+        // In `$'...'` a backslash takes the quote with it.
+        quotes: &[with(block("\""), Interpolation::Shell), literal("'"), Quote { open: "$'", ..block("'") }],
         keywords: "break case continue do done elif else esac eval exec exit export fi for function if in local \
             readonly return select set shift source then trap unset until while declare typeset",
         constants: "true false",
@@ -563,7 +641,7 @@ static LANGUAGES: &[Language] = &[
         spaced_comments: true,
         escapes: true,
         extensions: "fish",
-        quotes: &[block("\""), block("'")],
+        quotes: &[with(block("\""), Interpolation::Parens), block("'")],
         keywords: "and begin break case continue else end for function if in not or return set switch while",
         constants: "true false",
         ..HASH
@@ -618,6 +696,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Zig",
+        name_leads: &["@\"", "@"],
         dialect: Dialect::Zig,
         shape: Shape::Named,
         extensions: "zig zon",
@@ -635,6 +714,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Elixir",
+        name_leads: &["@", ":"],
         dialect: Dialect::Elixir,
         // A body has no braces, but the formatter indents every one.
         shape: Shape::Indented,
@@ -657,6 +737,7 @@ static LANGUAGES: &[Language] = &[
     // A function has no word before its name, so there is no outline.
     Language {
         name: "Haskell",
+        shape: Shape::Equations,
         dialect: Dialect::Haskell,
         extensions: "hs hs-boot hsc",
         line_comments: &["--"],
@@ -674,6 +755,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "R",
+        name_leads: &["`"],
         dialect: Dialect::R,
         shape: Shape::Named,
         extensions: "r rprofile",
@@ -702,6 +784,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "PowerShell",
+        name_leads: &["-"],
         dialect: Dialect::PowerShell,
         shape: Shape::Named,
         extensions: "ps1 psm1 psd1",
@@ -727,6 +810,7 @@ static LANGUAGES: &[Language] = &[
     // The names of its blocks are strings, so there is no outline.
     Language {
         name: "Terraform",
+        shape: Shape::Blocks,
         dialect: Dialect::Terraform,
         extensions: "tf tfvars hcl tofu",
         file_names: ".terraformrc terraform.rc",
@@ -753,6 +837,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Nix",
+        dialect: Dialect::Nix,
         extensions: "nix",
         block_comment: Some(&SLASH),
         quotes: &[with(literal("''"), Interpolation::DollarBraces), with(block("\""), Interpolation::DollarBraces)],
@@ -830,7 +915,7 @@ static LANGUAGES: &[Language] = &[
         constants: "true false",
         ..HASH
     },
-    Language { name: "HTML", extensions: "html htm xhtml vue svelte", embeds: true, ..MARKUP },
+    Language { name: "HTML", name_leads: &["#"], extensions: "html htm xhtml vue svelte", embeds: true, ..MARKUP },
     Language {
         name: "XML",
         extensions: "xml svg xsd xsl xslt wsdl plist pom csproj props targets resx xaml ui qrc jrxml kml rss iml",

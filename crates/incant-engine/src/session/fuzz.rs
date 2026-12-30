@@ -62,11 +62,19 @@ const PIECES: &[&str] = &[
     "class ", "fn ", "if ", "0", "1.5e", "=", ":", ";", ",", ".", "<!--", "-->", "<a>", "</a>", "<b/>", "<![CDATA[",
     "]]>", "```", "- ", "> ", "1. ", "|", "**", "_", "~~", "![", "](", "&amp;", "r#\"", "R\"x(", "=>", "->", "::", "?>",
     "<?php ", "@media", "url(", "\u{1}", "İ", "ß", "\u{200d}", "🇫🇷",
+    "=<a b='", "return <A.b>", "/>", "</A.b>", "{<i>", "#a", "it's ", "print!(\"{a}", "{a:b$}", "\\(",
+    ".foo, a{", "@media a{", "%foo", "#{", "resource \"a\" \"foo\" {", "locals {", "foo ::", "\nfoo a = ",
+    "\ndata Foo ",
+    "$'", "''$", "'''", "qq{$foo ", "s/$foo/", "private $foo", "\n@foo 1", "foo ->\n", "{foo} <- ", "\\(foo)",
+    "error{foo}!", "(foo) {", "read foo ", "\nset foo ", "__END__\n", "    return foo", "# foo",
+    "\nclass foo {\n", "this.#foo", "r#foo", "`foo`", "@\"foo\"", "self::$foo", "$this->foo", "\"$a->foo", "Foo", ".foo ",
+    "<a>{", "a={`${", "`}", "}</a>)",
+    "\n```ps1\nFoo ", "\n> ```ps1\n> Foo ", "\n```js\nthis.#",
 ];
 #[rustfmt::skip]
 const PATTERNS: &[&str] = &[
     "a*", "(a|b)*c", "\\b", "^", "$", "\\n", "(?:a?){5}", "[^a-z]+", "(\\w+)\\s(\\w+)", "", "x{2,3}?", "\\s*$",
-    "(|a)+", "(a*)*", "é|\\u00e9", "[\\]-a]", "^\\s*\\n", "((a)|(b))+?", "\\B.", "[İß]", "(",
+    "(?<x>\\w)(?<y>.)?", "(|a)+", "(a*)*", "é|\\u00e9", "[\\]-a]", "^\\s*\\n", "((a)|(b))+?", "\\B.", "[İß]", "(",
 ];
 const KEYS: &[&str] = &["(", ")", "[", "]", "{", "}", "\"", "'", "`", "\n", "a", "é", ":"];
 /// Every operation but open and close; what edits stands more than once.
@@ -75,6 +83,7 @@ const ASKED: &[u8] = &[
     3, 4, 4, 5, 5, 6, 7, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 22, 23, 24, 25, 26, 27, 27,
     27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 41, 41, 42,
     43, 43, 39, 39, 40, 40, 44, 44, 45, 46, 46, 46, 47, 47, 48, 51, 51, 52, 52, 53,
+    54, 54, 50, 50, 50, 50, 55,
 ];
 /// Those that change nothing. Some are sent before others are done, so that they wait or go by guessed colors.
 const READING: &[u8] = &[3, 3, 10, 10, 11, 11, 12, 12, 17, 18, 18, 18, 24, 25, 26, 32, 33, 34, 35, 39, 39, 47];
@@ -145,6 +154,10 @@ impl Random {
 
     /// The name of a file in any language.
     fn name(&mut self) -> String {
+        // What is in these says which language they have.
+        if self.one_in(20) {
+            return "x.h".to_owned();
+        }
         let language: &Language = self.of(languages());
         let extensions = language.extensions.split_whitespace().map(|e| format!("x.{e}"));
         let names: Vec<_> = extensions.chain(language.file_names.split_whitespace().map(str::to_owned)).collect();
@@ -248,8 +261,9 @@ fn places(text: &str, old: &str) -> Vec<usize> {
     text.match_indices(old).map(|(at, _)| at).collect()
 }
 
-/// The text after `change places` or `rewrite` with these fields; nothing when they have to be refused.
-fn changed_places(text: &str, own: &str, fields: &[u8]) -> Option<String> {
+/// The text after `change places` or `rewrite` with these fields, in which case may matter; nothing when they have to be
+/// refused.
+fn changed_places(text: &str, own: &str, any_case: impl Fn(usize) -> bool, fields: &[u8]) -> Option<String> {
     let mut fields = Fields(fields);
     let (old, new) = (fields.text().ok()?, fields.text().ok()?);
     let mut starts = (0..fields.number().ok()?).map(|_| fields.number()).collect::<Result<Vec<_>, _>>().ok()?;
@@ -259,13 +273,22 @@ fn changed_places(text: &str, own: &str, fields: &[u8]) -> Option<String> {
     let (mut out, mut last) = (String::new(), 0);
     for at in starts {
         let end = at + old.len();
-        if at < last || old.is_empty() || text.get(at..end) != Some(old) || inside(at) || inside(end) {
+        let is_old = |there: &str| there == old || there.eq_ignore_ascii_case(old) && any_case(at);
+        if at < last || old.is_empty() || !text.get(at..end).is_some_and(is_old) || inside(at) || inside(end) {
             return None;
         }
         out = out + &text[last..at] + &new;
         last = end;
     }
     (!old.is_empty() && !new.contains('\0')).then(|| out + &text[last..])
+}
+
+/// Whether names are the same in any case in the line of a place.
+fn ignores_case(text: &str, language: &'static Language) -> impl Fn(usize) -> bool {
+    let text = Text::new(text);
+    let mut colors = Highlighter::new(language, &text);
+    colors.advance(&text, usize::MAX);
+    move |at| navigation::ignores_case_at(&text, &colors, at)
 }
 
 /// The text with every line indented by `blanks`, or with these for all others too, which changes it in many places.
@@ -299,6 +322,16 @@ struct Edited {
     history: usize,
 }
 
+/// A file of which this many bytes were sent, and the text that it is to take the place of.
+struct Again {
+    file: Vec<u8>,
+    sent: usize,
+    old: (String, Encoding, bool),
+    changed: bool,
+    // Whether nothing was asked since but what reads.
+    quiet: bool,
+}
+
 struct Round {
     session: Session,
     random: Random,
@@ -316,6 +349,8 @@ struct Round {
     saved: Vec<u8>,
     /// The operations that were done while the document was laid out.
     laid_out: BTreeSet<u8>,
+    /// The files that are being reloaded in parts.
+    coming: [Option<Again>; 2],
 }
 
 impl Round {
@@ -358,6 +393,7 @@ impl Round {
             clock: Clock::start(),
             saved: Vec::new(),
             laid_out: BTreeSet::new(),
+            coming: [None, None],
         }
     }
 
@@ -527,7 +563,17 @@ impl Round {
         if !self.waiting.is_empty() {
             return Err(format!("no answer to {:?}", self.waiting));
         }
-        answer.ok_or_else(|| "no answer".to_owned())
+        let answer = answer.ok_or("no answer")?;
+        // Where the whole text may be another one, what is in it says the language as when it is opened.
+        let open = self.session.documents.get(&document).filter(|_| answer.kind != 0 && operation != 2);
+        if let Some(open) = open
+            && (matches!(operation, 1 | 36 | 50 | 54) && answer.kind != 5
+                || open.changes_language && matches!(operation, 8 | 9))
+            && !std::ptr::eq(open.highlighter.language(), language(&self.name, open.doc.text()))
+        {
+            return Err(format!("the language is still {}", open.highlighter.language().name));
+        }
+        Ok(answer)
     }
 
     /// Checks that every reply answers a request that waits, and gives the one to `request`.
@@ -562,6 +608,8 @@ impl Round {
         let mut fields = self.fields(operation, sources);
         let (mut ends_early, mut odd) = (false, false);
         if self.random.one_in(40) {
+            // A part that was made for it is not sent.
+            self.coming[self.own] = None;
             // Also reaches operations that are not known here yet. A document that was closed has nothing to check.
             operation = *self.random.of(&OPERATIONS);
             operation = if operation == 2 { 30 } else { operation };
@@ -605,6 +653,7 @@ impl Round {
                 return Err(format!("the other document failed, and the answer is {:?}", reply.fields.escape_ascii()));
             }
         }
+        self.check_reload(operation, &reply, odd || ends_early)?;
         match operation {
             4 if reply.kind != 0 => self.check_sides(&fields)?,
             46 if reply.kind != 0 && Self::has_too_many(&fields) => return Err("a list was too long".to_owned()),
@@ -613,7 +662,12 @@ impl Round {
                 self.check_places(operation, &fields, &reply)?;
                 self.check_scan(&fields, &reply)?;
             }
-            39 if reply.kind != 0 => self.check_names(&before.0, &fields, &reply.fields)?,
+            39 if reply.kind != 0 => {
+                self.check_names(&before.0, &fields, &reply.fields)?;
+                if self.random.one_in(2) {
+                    self.take_name(&before.0, &reply.fields)?;
+                }
+            }
             45 if reply.kind != 0 => {
                 let same = before.0 == after.0 && before.1 == after.1;
                 let line_break = self.document().line_break();
@@ -631,7 +685,9 @@ impl Round {
             }
             43 if reply.kind != 0 => self.check_taken(&before.0, &after.0, &fields)?,
             41 if !ends_early && fields.len() >= 12 => {
-                let wanted = changed_places(&before.0, self.document().line_break(), &fields);
+                let colors = &self.session.documents[&own].highlighter;
+                let any_case = ignores_case(&before.0, colors.language());
+                let wanted = changed_places(&before.0, self.document().line_break(), any_case, &fields);
                 if (reply.kind != 0) != wanted.is_some() || after.0 != wanted.unwrap_or(before.0.clone()) {
                     return Err(format!("places were changed to {:?}", after.0));
                 }
@@ -644,7 +700,10 @@ impl Round {
                 let mark = &before.0[..before.0.len() - body.len()];
                 let crlf = body.matches("\r\n").count() * 2 > body.matches('\n').count();
                 let own = if crlf { "\r\n" } else { "\n" };
-                if given != changed_places(body, own, &fields).map(|text| mark.to_owned() + &text) {
+                let is_named = Self::length_needed(42, &fields) < fields.len();
+                let own_language = if is_named { language(&self.name, &Text::new(body)) } else { for_file("") };
+                let any_case = ignores_case(body, own_language);
+                if given != changed_places(body, own, any_case, &fields).map(|text| mark.to_owned() + &text) {
                     return Err(format!("the rewritten file is {given:?}"));
                 }
             }
@@ -742,22 +801,65 @@ impl Round {
     }
 
     /// Whether only what a host may leave out is cut off.
+    /// Whether a file that comes in parts takes the place of the text with the last of them, and of no other text.
+    /// `is_cut` is when the request was not what the round thinks it is.
+    fn check_reload(&mut self, operation: u8, reply: &Reply, is_cut: bool) -> Result<(), String> {
+        let is_part = matches!(operation, 50 | 54);
+        let Some(mut again) = self.coming[self.own].take_if(|_| !(is_cut && is_part) && operation != 55) else {
+            self.coming[self.own] = None;
+            return Ok(());
+        };
+        if is_part && again.changed {
+            return if reply.kind == 0 { Ok(()) } else { Err("a part came in place of another text".to_owned()) };
+        }
+        let is_last = again.sent == again.file.len();
+        if is_part && !(if is_last { [2, 17] } else { [5; 2] }).contains(&reply.kind) {
+            // The text may have changed to what it was.
+            let is_told = reply.kind == 0 && Fields(&reply.fields).text()? == CHANGED && !again.quiet;
+            return if is_told {
+                Ok(())
+            } else {
+                Err(format!("a part of {} gets {}", again.file.escape_ascii(), reply.fields.escape_ascii()))
+            };
+        }
+        let doc = self.document();
+        if is_part && is_last {
+            let is_file = self.file().as_ref() == Some(&again.file) && !doc.is_modified();
+            return if is_file { Ok(()) } else { Err("the document is not the file that came in parts".to_owned()) };
+        }
+        again.changed |= again.old != (self.text(), doc.encoding(), doc.has_byte_order_mark());
+        again.quiet &= is_part || READING.contains(&operation);
+        self.coming[self.own] = Some(again);
+        Ok(())
+    }
+
     fn has_all_it_needs(operation: u8, fields: &[u8]) -> bool {
+        fields.len() == Self::length_needed(operation, fields)
+    }
+
+    /// How long the fields are without those that a host may leave out, for operations that have some.
+    fn length_needed(operation: u8, fields: &[u8]) -> usize {
         let count = |at: usize| Fields(fields.get(at..).unwrap_or_default()).number().unwrap_or_default();
         match operation {
-            4 => fields.len() == 4 + 8 * count(0),
-            10 | 11 => fields.len() == 4,
-            12 => fields.is_empty(),
-            16 => fields.len() == 6,
+            4 => 4 + 8 * count(0),
+            10 | 11 => 4,
+            12 => 0,
+            16 => 6,
+            24 => 8,
             20 => {
                 let below = 8 + count(0) + count(4 + count(0));
-                fields.len() == below + 4 + count(below)
+                below + 4 + count(below)
+            }
+            42 => {
+                let starts = 8 + count(0) + count(4 + count(0));
+                let content = starts + 4 + 4 * count(starts);
+                content + 4 + count(content)
             }
             46 => {
                 let below = 28 + 8 * count(24);
-                fields.len() == below + 4 + 4 * count(below)
+                below + 4 + 4 * count(below)
             }
-            _ => false,
+            _ => usize::MAX,
         }
     }
 
@@ -781,7 +883,13 @@ impl Round {
         let random = &mut self.random;
         let mut out = Vec::new();
         match operation {
-            3 | 24 => (0..2).for_each(|_| out.extend(number(random.below(shown)))),
+            3 | 24 => {
+                (0..2).for_each(|_| out.extend(number(random.below(shown))));
+                // The options of `blocks`, which a host may leave out.
+                if operation == 24 && random.one_in(2) {
+                    out.push(random.below(4) as u8);
+                }
+            }
             4 => {
                 let count = 1 + random.below(4);
                 out.extend(number(count));
@@ -833,7 +941,7 @@ impl Round {
                 out = text(random.of::<&str>(if options & 4 != 0 { PATTERNS } else { PIECES }));
                 out.push(options);
                 if operation == 28 {
-                    out.extend(text(random.of::<&str>(&["", "x", "$1", "$0$0", "\n", "$$\r\n"])));
+                    out.extend(text(random.of::<&str>(&["", "x", "$1", "$0$0", "${y}${x}", "\n", "$$\r\n"])));
                     out.push(random.below(2) as u8);
                 }
             }
@@ -845,8 +953,21 @@ impl Round {
                     out.extend(number(random.below(past)));
                 }
             }
-            23 | 36 => {
-                let mut new = current;
+            // Mostly one goes on, and without one a part is not due.
+            50 => {
+                let part = match &mut self.coming[self.own] {
+                    Some(again) => {
+                        let left = again.file.len() - again.sent;
+                        let most = if random.one_in(2) { left } else { random.below(left + 1) };
+                        again.sent += most;
+                        again.file[again.sent - most..again.sent].to_vec()
+                    }
+                    None => b"a".to_vec(),
+                };
+                out = [number(part.len()).to_vec(), part].concat();
+            }
+            23 | 36 | 54 => {
+                let mut new = current.clone();
                 for _ in 0..random.below(4) {
                     let start = random.place(&new);
                     if random.one_in(2) {
@@ -865,10 +986,16 @@ impl Round {
                 // Another program writes the file in the encoding it is in.
                 let doc = self.session.documents[&EDITED[self.own]].doc.encoding();
                 let mut file = if random.one_in(3) { doc.mark().to_vec() } else { Vec::new() };
-                if operation == 36 && Encoder::new(doc).push(&new, &mut file).is_ok() {
-                    out = [number(file.len()).to_vec(), file].concat();
-                } else {
-                    out = text(&new);
+                let is_whole = operation != 23 && Encoder::new(doc).push(&new, &mut file).is_ok();
+                let file = if is_whole { file } else { new.into_bytes() };
+                out = [number(file.len()).to_vec(), file.clone()].concat();
+                if operation == 54 {
+                    let sent = random.below(file.len() + 1);
+                    out = [&number(file.len())[..], &number(sent), &file[..sent]].concat();
+                    let own = &self.session.documents[&EDITED[self.own]].doc;
+                    let old = (current, own.encoding(), own.has_byte_order_mark());
+                    // A file in another encoding is refused, or is what its bytes are in this one.
+                    self.coming[self.own] = is_whole.then_some(Again { file, sent, old, changed: false, quiet: true });
                 }
             }
             48 => {
@@ -918,10 +1045,14 @@ impl Round {
                     starts.push(random.below(past));
                 }
                 let new: &str = random.of::<&str>(&["", "x", "é\n", "\r", "longer than it was", "\0"]);
-                out = [&text(old)[..], &text(new), &number(starts.len())].concat();
+                let old = if random.one_in(4) { old.to_ascii_uppercase() } else { old.to_owned() };
+                out = [&text(&old)[..], &text(new), &number(starts.len())].concat();
                 starts.iter().for_each(|&at| out.extend(number(at)));
                 if operation == 42 {
                     out.extend(text(&current));
+                    if random.one_in(2) {
+                        out.extend(text(&self.name));
+                    }
                 }
             }
             44 => out.push(random.below(4) as u8),
@@ -1001,6 +1132,39 @@ impl Round {
             return Err(format!("wrong names for {part:?} at {start}: {given:?}"));
         }
         Ok(())
+    }
+
+    /// Any of the names given stands in place of the part before the caret once it is taken.
+    fn take_name(&mut self, before: &str, names: &[u8]) -> Result<(), String> {
+        let mut names = Fields(names);
+        let (start, end, count) = (names.number()?, names.number()?, names.number()?);
+        if count == 0 {
+            return Ok(());
+        }
+        for _ in 0..self.random.below(count) {
+            names.text()?;
+            names.byte()?;
+        }
+        let (name, own) = (names.text()?, EDITED[self.own]);
+        self.ask(4, own, &[number(1), number(end), number(end)].concat())?;
+        self.ask(40, own, &text(name))?;
+        self.edited[self.own].history += (before.len() + self.text().len()) * 64;
+        let (head, now) = (before[..start].to_owned() + name, self.text());
+        // The end of a name in marks goes with the start of it.
+        let rest =
+            [Some(&before[end..]), before[end..].strip_prefix(['`', '"']).filter(|_| name.ends_with(['`', '"']))];
+        if !now.strip_prefix(&head).is_some_and(|tail| rest.contains(&Some(tail))) {
+            let near = floor_char_boundary(before, start.saturating_sub(20));
+            return Err(format!("{name:?} was put in behind {:?}: {:?}", &before[near..end], now.get(near..)));
+        }
+        // One that stood there already is no step.
+        if now == before {
+            return Ok(());
+        }
+        // A file that comes in parts may have ended with that.
+        self.coming[self.own].iter_mut().for_each(|again| again.quiet = false);
+        self.ask(8, own, &[])?;
+        if self.text() != before { Err("undo does not take the name away".to_owned()) } else { Ok(()) }
     }
 
     /// The lines taken stand where they should, between the others.
@@ -1085,13 +1249,15 @@ impl Round {
         let mut fresh = Highlighter::new(open.highlighter.language(), content);
         fresh.advance(content, usize::MAX);
         open.highlighter.advance(content, usize::MAX);
-        let (mut lines, mut line, mut tokens) = (content.lines_from(0), String::new(), Vec::<Token>::new());
+        let (mut lines, mut line) = (content.lines_from(0), String::new());
+        let (mut kept, mut tokens) = (Vec::new(), Vec::<Token>::new());
         for i in 0..content.line_count() {
-            if open.highlighter.start(i) != fresh.start(i) {
+            lines.next_into(&mut line);
+            open.highlighter.tokens(i, &line, &mut kept);
+            fresh.tokens(i, &line, &mut tokens);
+            if open.highlighter.start(i) != fresh.start(i) || kept != tokens {
                 return Err(format!("line {i} has colors that are out of date"));
             }
-            lines.next_into(&mut line);
-            fresh.tokens(i, &line, &mut tokens);
             let mut last = 0;
             for token in &tokens {
                 let (start, end) = (token.start as usize, token.end as usize);

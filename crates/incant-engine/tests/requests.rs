@@ -155,6 +155,63 @@ fn changes_of_places_are_refused_as_a_whole() {
 }
 
 #[test]
+fn places_in_any_case_are_changed_where_names_have_any() {
+    let mut host = Host::start();
+    let script = "function Get-Size($Path) { $PATH }\nget-size $path";
+    let changed = "function Get-Area($Path) { $PATH }\nGet-Area $path";
+    let starts = [9, 35];
+    let refused = "the text at byte 9 is not the one to change";
+    for (document, file, is_open) in [(1, "a.ps1", true), (2, "a.PSM1", true), (3, "a.sh", false), (4, "", false)] {
+        host.open(document, file, script);
+        let fields = change("GET-SIZE", "Get-Area", &starts);
+        let closed = [&fields[..], &text(script), &text(file)].concat();
+        if is_open {
+            // What `uses` gives fits.
+            let (kind, reply) = host.ask(11, document, &number(10));
+            let place = |at: usize| u32::from_le_bytes(reply[at..at + 4].try_into().unwrap()) as usize;
+            assert_eq!((kind, reply[0]), (3, 1));
+            let first = 1 + 4 + place(1);
+            assert_eq!((place(first), place(first + 4)), (2, 9));
+            assert_eq!(host.ask(41, document, &fields).0, 2);
+            assert_eq!(host.rescued(document), changed);
+            assert_eq!(host.ask(42, 0, &closed), (4, [number(0).to_vec(), text(changed)].concat()));
+        } else {
+            assert_eq!(host.error(41, document, &fields), refused);
+            assert_eq!(host.error(42, 0, &closed), refused);
+        }
+        // Without a file's name, and with other letters.
+        assert_eq!(host.error(42, 0, &[&fields[..], &text(script)].concat()), refused);
+        let other = [change("Get-Sizé", "x", &starts), text(script), text(file)].concat();
+        assert_eq!(host.error(42, 0, &other), refused);
+    }
+    // The first line of a file may say its language too, and in a document each line has its own.
+    let run = format!("#!/usr/bin/env pwsh\n{script}");
+    let pages = ["a\n\n```powershell\nGet-Size\n```\n", "> ```pwsh\n> Get-Size\n> ```\n"];
+    for (file, content) in [("run", run.as_str()), ("a.md", pages[0]), ("a.md", pages[1])] {
+        let starts: Vec<_> = content.to_lowercase().match_indices("get-size").map(|(at, _)| at).collect();
+        let fields = change("GET-SIZE", "Get-Area", &starts);
+        let wanted = content.replace("Get-Size", "Get-Area").replace("get-size", "Get-Area");
+        host.open(9, file, content);
+        assert_eq!(host.ask(41, 9, &fields).0, 2, "{content}");
+        assert_eq!(host.rescued(9), wanted);
+        let closed = [&fields[..], &text(content), &text(file)].concat();
+        assert_eq!(host.ask(42, 0, &closed), (4, [number(0).to_vec(), text(&wanted)].concat()));
+        host.ask(2, 9, &[]);
+        assert_eq!(host.ask(42, 0, &[&fields[..], &text(content)].concat()).0, 0);
+    }
+    let page = "```sh\nget-size\n```\n> ```ps1\n> a\nget-size\n```ps1\nget-size\n```\nget-size\n";
+    host.open(9, "a.md", page);
+    let at = |nth: usize| page.match_indices("get-size").nth(nth).unwrap().0;
+    let is_changed = [0, 1, 2, 3].map(|nth| {
+        let fields = [change("Get-Size", "b", &[at(nth)]), text(page), text("a.md")].concat();
+        host.ask(42, 0, &fields).0 == 4
+    });
+    assert_eq!(is_changed, [false, false, true, false]);
+    let refused = format!("the text at byte {} is not the one to change", at(3));
+    assert_eq!(host.error(41, 9, &change("Get-Size", "b", &[at(2), at(3)])), refused);
+}
+
+#[test]
 fn a_file_that_is_not_open_is_rewritten_and_every_other_byte_stays() {
     let mut host = Host::start();
     let content = "\u{feff}one\r\ntwo\none\r\n\r";
@@ -473,5 +530,17 @@ fn editing_many_lines_holds_up_nobody() {
     host.ask(4, 1, &ready[1].1);
     for (what, action) in [("outdent", 1), ("move up", 3), ("move down", 4), ("duplicate", 5), ("delete", 6)] {
         assert!(host.time(&format!("{what} 100,000 lines"), 19, 1, &[action], &ready) < SLOW);
+    }
+}
+
+#[test]
+fn a_long_name_is_looked_for_in_what_is_no_utf_8() {
+    let mut host = Host::start();
+    let (name, large) = ("a".repeat(30_000), 1 << 20);
+    let mut content = (name[1..].to_owned() + ";").repeat(large / name.len()).into_bytes();
+    content.push(0xFF);
+    for file in ["a.ps1", "a.go"] {
+        let fields = [text(&name), text(file), number(content.len()).to_vec(), content.clone()].concat();
+        assert!(host.time(&format!("scan {file} for a long name"), 20, 0, &fields, &[]) < SLOW);
     }
 }

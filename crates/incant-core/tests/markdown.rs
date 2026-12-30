@@ -1,4 +1,4 @@
-use incant_core::markdown::{Block, BlockKind, Content, IMAGE, LINK, MAX_BYTES, MAX_DEPTH, Markdown};
+use incant_core::markdown::{Block, BlockKind, Content, FOOTNOTE, IMAGE, LINK, MAX_BYTES, MAX_DEPTH, Markdown};
 use incant_core::text::Text;
 use std::ops::Range;
 
@@ -16,7 +16,7 @@ impl Random {
     }
 }
 
-const PIECES: [&str; 72] = [
+const PIECES: [&str; 84] = [
     "\n",
     "\n",
     "\n",
@@ -64,6 +64,18 @@ const PIECES: [&str; 72] = [
     ")",
     "[a]",
     "[a]: ",
+    "[^a]",
+    "[^A]",
+    "[^a]: ",
+    "[^b]:",
+    "[!NOTE]",
+    "> [!tip]\n",
+    " \"t\"",
+    "[a](b \"t\")",
+    "[b]",
+    "[b]: c 't'\n",
+    "^",
+    "~~~md\n",
     "<u>",
     "<",
     ">",
@@ -94,15 +106,26 @@ const PIECES: [&str; 72] = [
 /// The blocks with a line in `lines` and what is in each, and where their links lead.
 type Whole = (Vec<(Block, Content)>, Vec<String>);
 
-fn read(text: &Text, lines: Range<usize>) -> Whole {
-    let mut read = Markdown::read(text, lines).unwrap();
+/// With footnotes and the like, also the titles of links and which footnotes the runs name.
+type More = (Whole, Vec<(u32, String)>, Vec<(u32, u32)>);
+
+fn read_more(text: &Text, lines: Range<usize>, extras: bool) -> More {
+    let mut read = Markdown::read(text, lines, extras).unwrap();
     let count = read.blocks.len();
     let content = |i: usize| {
         let mut content = Content::default();
         read.content(i, &mut content);
         (read.blocks[i], content)
     };
-    ((0..count).map(content).collect(), read.targets.iter().map(str::to_owned).collect())
+    let blocks: Vec<_> = (0..count).map(content).collect();
+    let runs = blocks.iter().flat_map(|(_, content)| &content.runs);
+    let notes = runs.filter(|run| run.style & FOOTNOTE != 0).map(|run| read.footnote(run)).collect();
+    let titles = read.targets.titles().map(|(target, title)| (target, title.to_owned())).collect();
+    ((blocks, read.targets.iter().map(str::to_owned).collect()), titles, notes)
+}
+
+fn read(text: &Text, lines: Range<usize>) -> Whole {
+    read_more(text, lines, false).0
 }
 
 fn blocks(source: &str) -> Whole {
@@ -118,7 +141,9 @@ fn check(block: &Block, content: &Content, targets: &[String], lines: usize, ope
     if let Some(around) = open.last() {
         assert!(around.first <= block.first && block.last <= around.last, "{block:?} is not inside {around:?}");
     }
-    if matches!(block.kind, BlockKind::Quote | BlockKind::Item { .. }) {
+    let holds =
+        matches!(block.kind, BlockKind::Quote | BlockKind::Alert(_) | BlockKind::Footnote(_) | BlockKind::Item { .. });
+    if holds {
         open.push(*block);
     }
     if let BlockKind::Code(line) | BlockKind::FrontMatter(line) = block.kind {
@@ -141,6 +166,11 @@ fn check(block: &Block, content: &Content, targets: &[String], lines: usize, ope
     }
 }
 
+fn describe((b, c): &(Block, Content)) -> impl PartialEq + std::fmt::Debug + use<> {
+    let runs: Vec<_> = c.runs.iter().map(|r| (r.style, r.text)).collect();
+    (b.depth, b.first, b.last, b.kind, c.text.clone(), runs, (c.rows.len(), c.tokens.len()))
+}
+
 fn check_all(read: &Whole, lines: usize) {
     let (mut open, mut first) = (Vec::new(), 0);
     for (block, content) in &read.0 {
@@ -153,29 +183,44 @@ fn check_all(read: &Whole, lines: usize) {
 #[test]
 fn any_text_gives_blocks_in_order() {
     let mut random = Random(4242);
+    let (mut all_titles, mut all_notes) = (0, 0);
     for _ in 0..60_000 {
         let source: String = (0..random.below(40)).map(|_| PIECES[random.below(PIECES.len())]).collect();
         let text = Text::new(&source);
         let lines = text.line_count();
         let first = random.below(lines);
         let end = first + random.below(6);
+        let mut plain = Vec::new();
         let compare = || {
-            let whole = blocks(&source);
-            check_all(&whole, lines);
-            // Part of the lines gives the same blocks as all of them do.
-            let part = read(&text, first..end);
-            check_all(&part, lines);
-            let describe = |(b, c): &(Block, Content)| {
-                let runs: Vec<_> = c.runs.iter().map(|r| (r.style, r.text)).collect();
-                (b.depth, b.first, b.last, b.kind, c.text.clone(), runs, (c.rows.len(), c.tokens.len()))
-            };
-            let shown = |(b, _): &&(Block, Content)| (b.first as usize) < end && b.last as usize >= first;
-            let expected: Vec<_> = whole.0.iter().filter(shown).map(describe).collect();
-            assert_eq!(part.0.iter().map(describe).collect::<Vec<_>>(), expected);
+            for extras in [false, true] {
+                let (whole, titles, notes) = read_more(&text, 0..usize::MAX, extras);
+                check_all(&whole, lines);
+                // Part of the lines gives the same blocks as all of them do.
+                let (part, ..) = read_more(&text, first..end, extras);
+                check_all(&part, lines);
+                let shown = |(b, _): &&(Block, Content)| (b.first as usize) < end && b.last as usize >= first;
+                let expected: Vec<_> = whole.0.iter().filter(shown).map(describe).collect();
+                assert_eq!(part.0.iter().map(describe).collect::<Vec<_>>(), expected);
+                assert!(titles.is_sorted_by(|a, b| a.0 < b.0) && titles.iter().all(|t| !t.1.is_empty()));
+                assert!(titles.last().is_none_or(|(target, _)| (*target as usize) < whole.1.len()));
+                let named = |(number, line): &(u32, u32)| {
+                    whole.0.iter().any(|(b, _)| b.first == *line && b.kind == BlockKind::Footnote(*number))
+                };
+                assert!(notes.iter().all(named), "a footnote that is not there");
+                (all_titles, all_notes) = (all_titles + titles.len(), all_notes + notes.len());
+                if !extras {
+                    assert!(titles.is_empty() && notes.is_empty());
+                    plain = whole.0.iter().map(describe).collect();
+                } else if ["[^", "[!", "~~~md"].iter().all(|mark| !source.contains(mark)) {
+                    // Text without any of it reads as it does for a host that does not ask.
+                    assert!(whole.0.iter().map(describe).eq(plain.drain(..)));
+                }
+            }
         };
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(compare));
         assert!(done.is_ok(), "lines {first}..{end} of {source:?}");
     }
+    assert!(all_titles > 500 && all_notes > 500, "only {all_titles} titles and {all_notes} footnotes");
 }
 
 /// Input made to be slow. Each of these takes far more than the limit when some part of it is read again and again.
@@ -273,6 +318,19 @@ fn hostile_text_takes_time_in_proportion_to_its_length() {
         "日*",
         "- [ ] a\n",
         "- - a\n\n",
+        "[^a]: b\n",
+        "[^a]: b\n\n    c\n",
+        "[^a]:",
+        "[^a]",
+        "[^",
+        "![^a]",
+        "[^a[",
+        "[^a*b",
+        "> [!NOTE]\n",
+        "> [!NOTE]\n\n",
+        "[!NOTE]",
+        "[a](b \"c\")",
+        "[a]: b \"c\"\n",
         "> - > a\n\n",
     ];
     let time = |name: &str, source: String| {
@@ -281,7 +339,7 @@ fn hostile_text_takes_time_in_proportion_to_its_length() {
             3000,
             || Text::new(&source),
             |text| {
-                let mut read = Markdown::read(text, 0..usize::MAX).unwrap();
+                let mut read = Markdown::read(text, 0..usize::MAX, true).unwrap();
                 let mut content = Content::default();
                 (0..read.blocks.len()).for_each(|i| read.content(i, &mut content));
             },
@@ -291,8 +349,9 @@ fn hostile_text_takes_time_in_proportion_to_its_length() {
     for piece in repeated {
         let many = piece.repeat(size / piece.len());
         time(piece, many.clone());
-        // The same inside a line of a list and a quote, with a link definition, and with something that closes at the very end.
-        time(&format!("ends {piece}"), format!("[a]: b\n\n- > x {many}*_~`\"')]>|"));
+        // The same inside a line of a list and a quote, with a link definition, and with something that closes at the
+        // very end.
+        time(&format!("ends {piece}"), format!("[a]: b\n[^a]: b\n\n- > x {many}*_~`\"')]>|"));
     }
     for (open, close) in
         [("[", "]"), ("![", "](a)"), ("*", "*"), ("**a ", " a**"), ("(", ")"), ("~~a ", " a~~"), ("[", "](a)")]
@@ -307,11 +366,21 @@ fn hostile_text_takes_time_in_proportion_to_its_length() {
     for language in ["html", "css", "js", "yaml", "md", "diff", "kt", "sql"] {
         for piece in ["a:", "(a:", "#a", "<script>", "<a ", "[", "(", "{", "'", "\"", "/*", "&a", "`", "${"] {
             time(&format!("{language} {piece}"), format!("```{language}\n{}", piece.repeat(size / piece.len())));
-            let line = piece.repeat(4000 / piece.len()) + "\n";
-            time(&format!("{language} lines of {piece}"), format!("```{language}\n{}", line.repeat(size / 4000)));
+            let line = piece.repeat(20_000 / piece.len()) + "\n";
+            time(&format!("{language} lines of {piece}"), format!("```{language}\n{}", line.repeat(size / 20_000)));
         }
         let lines = "a: '\" /* {\n".repeat(size / 12);
         time(&format!("{language} lines"), format!("```{language}\n{lines}"));
+    }
+}
+
+#[test]
+fn a_long_line_of_code_is_colored_in_part() {
+    let text = Text::new(&format!("```js\n{}\n```", "1 ".repeat(20_000)));
+    for (extras, colored) in [(false, 2_000), (true, 10_000)] {
+        let mut content = Content::default();
+        Markdown::read(&text, 0..usize::MAX, extras).unwrap().content(0, &mut content);
+        assert_eq!((content.tokens.len(), content.text.len()), (colored, "JavaScript".len() + 40_000));
     }
 }
 
@@ -356,6 +425,6 @@ fn deep_and_long_text_has_limits() {
     assert_eq!((linked(999), linked(1000)), (1, 0));
     let style = |ticks: usize| blocks(&format!("a {0}b{0}", "`".repeat(ticks))).0[0].1.runs.len();
     assert_eq!((style(64), style(65)), (2, 1));
-    assert!(Markdown::read(&Text::new(&"a".repeat(MAX_BYTES)), 0..1).is_some());
-    assert!(Markdown::read(&Text::new(&"a".repeat(MAX_BYTES + 1)), 0..1).is_none());
+    assert!(Markdown::read(&Text::new(&"a".repeat(MAX_BYTES)), 0..1, false).is_some());
+    assert!(Markdown::read(&Text::new(&"a".repeat(MAX_BYTES + 1)), 0..1, true).is_none());
 }

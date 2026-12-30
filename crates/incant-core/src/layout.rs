@@ -5,7 +5,7 @@ use crate::document::LineEdit;
 use crate::text::{Lines, Text, floor_char_boundary};
 use crate::wrap::{AHEAD, Count, Wrap};
 use std::borrow::Cow;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 /// A line of more bytes than this is counted in parts, so that a key in it does not count all of it.
 pub const LONG: usize = 64 * 1024;
@@ -536,23 +536,45 @@ impl Layout {
                 (spot.column, spot.own) = (0, 0);
             }
         }
-        for below in &mut self.below {
-            if (first_old..=last_old).contains(&below.line) {
-                below.row = None;
-            }
-            let at = all.partition_point(|lines| lines.old.end <= below.line);
-            if let Some(lines) = all.get(at).filter(|lines| lines.old.start <= below.line) {
-                // Seen from the last edit to the first, each is where it was, and those before these move them as a whole.
-                let own = edits[edits.len() - lines.edits.end..edits.len() - lines.edits.start].iter();
-                (below.line, below.column) = own.fold((below.line, below.column), |place, edit| edit.moved(place));
-                below.line = below.line + lines.new.start - lines.old.start;
-            } else {
-                below.line = start(below.line);
-            }
-        }
+        self.move_below(edits, first_old..=last_old);
         let waiting = self.todo[self.next..].iter().filter(|range| !range.is_empty());
         let todo = waiting.chain(&shown).map(whole).chain(all.iter().map(|lines| lines.new.clone())).collect();
         (self.todo, self.next) = (joined(todo), 0);
+    }
+
+    /// Moves the lines below which something is shown; the rows below the `touched` ones are looked for again.
+    fn move_below(&mut self, edits: &[LineEdit], touched: RangeInclusive<usize>) {
+        // Both go from the start of the text to its end. Of the edits passed, the breaks they remove and insert.
+        let (mut passed, mut removed, mut inserted) = (0, 0, 0);
+        // Where the line before it got to with the edit next to it, and where with all of them.
+        let mut last = None;
+        for below in &mut self.below {
+            if touched.contains(&below.line) {
+                below.row = None;
+            }
+            let place = (below.line, below.column);
+            while let Some(edit) = edits.iter().nth_back(passed).filter(|edit| (edit.first, edit.column) <= place) {
+                (passed, removed, inserted) = (passed + 1, removed + edit.removed, inserted + edit.inserted);
+            }
+            let mut before = edits[edits.len() - passed..].iter();
+            let Some(edit) = before.next() else { continue };
+            let near = (passed, edit.moved(place));
+            let end = last.filter(|last: &(_, _)| last.0 == near).map(|last| last.1).unwrap_or_else(|| {
+                let (mut line, mut column) = near.1;
+                let (mut removed, mut inserted) = (removed - edit.removed, inserted - edit.inserted);
+                for edit in before {
+                    // This and those before it only move the line up or down.
+                    if edit.first + edit.removed < line {
+                        break;
+                    }
+                    (line, column) = edit.moved((line, column));
+                    (removed, inserted) = (removed - edit.removed, inserted - edit.inserted);
+                }
+                (line + inserted - removed, column)
+            });
+            (below.line, below.column) = end;
+            last = Some((near, end));
+        }
     }
 
     /// Gives every touched line one row, to be counted, and the others their new numbers.

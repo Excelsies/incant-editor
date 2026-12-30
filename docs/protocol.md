@@ -50,7 +50,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 21 rescue | | content |
 | 22 format | | rows |
 | 23 replace all | text | rows |
-| 24 blocks | first line, line count | blocks |
+| 24 blocks | first line, line count, options `u8` (bit 0: footnotes, alerts, titles and more colors in code) | blocks |
 | 25 bracket | position | bracket |
 | 26 folds | | folds |
 | 27 type | text of one keystroke | rows |
@@ -67,7 +67,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 39 complete | position | names |
 | 40 put name | text | rows |
 | 41 change places | old text, new text, list of starts | rows |
-| 42 rewrite | old text, new text, list of starts, content as a string | content |
+| 42 rewrite | old text, new text, list of starts, content as a string, optionally file name | content |
 | 43 take | the other document, first line and line count in it, first line and line count in this one | rows |
 | 44 tidy | options `u8` (bit 0: blanks at line ends, bit 1: one line break at the end of the text) | rows |
 | 45 configure | list of: the file's path below the folder of that `.editorconfig`, its content as a string; the nearest first | style |
@@ -75,27 +75,30 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 47 look | from `u8` (0 a row, 1 the row of a position, 2 the first row of a line), which one, rows above it, row count | laid out rows |
 | 48 identify | the first bytes of a file, whether these are all of it `u8` | identity |
 | 49 open in parts | file name, encoding or an empty string, length of the file in bytes, its first part | done, or opened in parts |
-| 50 part | the next part | done, or opened in parts |
+| 50 part | the next part | done, or opened in parts, or rows when it was a reload |
 | 51 save in parts | what for `u8` (0 a save, 1 a rescue) | parts of a file |
 | 52 set encoding | encoding or an empty string, whether the file starts with a byte order mark `u8` | encoding |
 | 53 encodings | | encodings |
+| 54 reload in parts | length of the file in bytes, its first part | done, or rows |
+| 55 end reload | | done |
 
 ### Opening, viewing and saving
 
 `open` takes a document number that is not in use, and chooses the language by the file's name or extension. When those
-say nothing, the first line does, if it names an interpreter, as `#!/usr/bin/env python3`; `scan` goes by the same rule.
-The language stays as chosen until the document is closed: a host that wants another one, as after a rename, opens the
-text again. Only UTF-8 opens this way, and no text with a zero byte in it.
+say nothing, the first line does, if it names an interpreter, as `#!/usr/bin/env python3`. A `.h` file is C or C++ by
+what is in it. `scan` goes by the same rules. The language stays as chosen until the document is closed, but `reload`
+looks at a `.h` file again, and so do `undo` and `redo` once a reload changed the language: a host that wants another
+one, as after a rename, opens the text again. Only UTF-8 opens this way, and no text with a zero byte in it.
 
 `view` sets the lines that every later reply of rows holds, at most 2,000; before the first one, replies hold none.
 After `save`, the host writes the content and sends `saved`; edits made meanwhile stay unsaved.
 
 `follow` answers with the declarations of the name at the position, or with its uses when it is a declaration itself or
 is declared elsewhere. Uses are places in code: a name in a comment or in the text of a string is none, and neither is
-one in code that has no colors, or those of a string, by the [limits](architecture.md#limits). Where code in strings is
-nested too deep to be read, words in quotes are among them as well, so a host that renames shows the list before it
-changes anything. `find` gives the other places of the name. `outline` gives every declaration but parameters and
-imports.
+a word in the text of Markdown, or one in code that has no colors, or those of a string, by the
+[limits](languages.md#all-languages). Where code in strings is nested too deep to be read, words in quotes are among
+them as well, so a host that renames shows the list before it changes anything. `find` gives the other places of the
+name. `outline` gives every declaration but parameters and imports.
 
 ### Files of any kind, size and encoding
 
@@ -115,16 +118,16 @@ guess, right for most texts of a sentence or more: a host shows the encoding, an
 as those that `identify` lists, it closes the document and opens the file again. `encodings` lists all there are. Their
 names count in any case.
 
-A document stays in its encoding: `save` and `save in parts` write it, `reload` reads it, and `rescue` gives UTF-8
-always. Another program may have written the file anew in UTF-8, which UTF-16 and most of the older encodings can read
-as other characters without an error. So before a host reloads a document that is not in UTF-8, it asks `identify`, and
-opens the file again when that says another one of UTF-8, UTF-16 and UTF-32. A file whose bytes would not all be written
-back as they were does not open. When the text has a character that the encoding lacks, a save gets an error with reason
-5 and the place of the first one, and nothing is saved. `set encoding` then chooses another, for the text as it is; with
-an empty name it changes nothing and says what is set. This is an undo step, and so is a `reload` that changes the
-encoding, so a host that shows the encoding or the byte order mark asks again after `undo`, `redo` and `reload`. The
-byte order mark counts only in UTF-8, UTF-16 and UTF-32. A text near the limits may make a file in UTF-16 or UTF-32 that
-is too large to be opened again, so a host may refuse to save one over 1 GiB.
+A document stays in its encoding: `save` and `save in parts` write it, `reload` and `reload in parts` read it, and
+`rescue` gives UTF-8 always. Another program may have written the file anew in UTF-8, which UTF-16 and most of the older
+encodings can read as other characters without an error. So before a host reloads a document that is not in UTF-8, it
+asks `identify`, and opens the file again when that says another one of UTF-8, UTF-16 and UTF-32. A file whose bytes
+would not all be written back as they were does not open. When the text has a character that the encoding lacks, a save
+gets an error with reason 5 and the place of the first one, and nothing is saved. `set encoding` then chooses another,
+for the text as it is; with an empty name it changes nothing and says what is set. This is an undo step, and so is a
+`reload` that changes the encoding, so a host that shows the encoding or the byte order mark asks again after `undo`,
+`redo` and `reload`. The byte order mark counts only in UTF-8, UTF-16 and UTF-32. A text near the limits may make a file
+in UTF-16 or UTF-32 that is too large to be opened again, so a host may refuse to save one over 1 GiB.
 
 The parts of a save come one right after another, with the number of the request and at most about 1 MiB in each, and no
 other request is taken before the last one, for up to about 10 seconds at 1 GiB. The host writes them to a new file, and
@@ -132,9 +135,22 @@ puts it in place of the old one when the last part is there. An error in between
 after `save`.
 
 A document over 256 MiB, which only `open in parts` or edits after it make, gets an error for what needs all of the text
-at once: `rescue`, which has to go in parts, `reload`, `replace all`, `format`, `tidy`, `compare`, `changed words` and
-`folds`. So do `copy` and `lines` with more than 256 MiB selected, and `save` when the file is that large, which may be
-more or less than the text. After a change by another program, a host opens such a file again.
+at once: `rescue` and `reload`, which have to go in parts, `replace all`, `format`, `tidy`, `compare`, `changed words`
+and `folds`. So do `copy` and `lines` with more than 256 MiB selected, and `save` when the file is that large, which may
+be more or less than the text.
+
+`reload in parts` does what `reload` does with a file of up to 1 GiB, whose other parts follow as `part`. Until the last
+one is there the document stays as it is, and any request for it may come in between. One that changes it ends the
+reload, also when it is undone: the next part gets an error with reason 2, and the host begins again. A part that is
+refused ends it too, and so does `end reload`, which is no error when there is none. Another `reload in parts` takes the
+place of one that is not complete. The last part is answered once the file is compared and the text changed, and every
+other request waits for that: 5 to 20 seconds for 250 MiB with 2 million lines that all changed, and longer with a
+selection than without. A document that was reloaded in parts may grow like one that was opened in parts.
+
+What the file has in common with the text up to the first difference is not held, so a log that grew takes a few times
+as much as it grew by. From there on the rest of the file is held beside the document until it is compared. When more
+than 4 million lines, those of both texts together, lie between the first difference and the last one, they are not
+compared, and all of them count as changed.
 
 ### Cursors and lines
 
@@ -195,9 +211,11 @@ the last place, before anything else changes the document.
 `open` takes a file of up to 256 MiB and `open in parts` one of up to 1 GiB, also counted as UTF-8, and no edit makes a
 document larger than what the way it was opened allows. One request adds at most 64 MiB, over all cursors, less what it
 takes away; what does not fit is refused, and so is text with a zero byte. `replace` with very many matches is also
-refused when there is more than 512 MiB of text between them. `reload` takes files of the same size as `open`, and
-`undo` and `redo` bring back every text in the history whatever its size; the history takes 8 MiB, and besides that only
-its last step. `follow` and `outline` refuse a file over 32 MiB.
+refused when there is more than 512 MiB of text between them. `reload` takes files of the same size as `open` and
+`reload in parts` as `open in parts`, and `undo` and `redo` bring back every text in the history whatever its size; the
+history takes 8 MiB, and besides that only its last step. What was undone keeps the text it had put in until the next
+edit, so it and the document take no more than the document and the history did before. `follow` and `outline` refuse a
+file over 32 MiB.
 
 ### Searching a project
 
@@ -207,7 +225,9 @@ those of its text in UTF-8. One that is no text gets an error, unless it has no 
 a name in ASCII: then it has no uses, as every file has none of an empty name. To find all uses in a project, a host
 starts a second engine, so that typing does not wait, and sends it the files, a few at a time. The host ends that engine
 to cancel. It may leave out a file that does not hold the bytes of the name when that file is UTF-8, or when the name is
-ASCII and the file has no zero byte. In others, such as one in UTF-16, the name has other bytes.
+ASCII and the file has no zero byte. In others, such as one in UTF-16, the name has other bytes. In a file of
+PowerShell, or a code block of it in Markdown, ASCII letters count in any case: `scan` for `Get-Size` finds `get-size`
+too. A host that cannot tell the language compares so in every file, and sends a few more.
 
 ### Typing and changing text
 
@@ -217,8 +237,9 @@ comments and strings and before a word, another opening mark or a quote; an apos
 Around a selection the two marks are put. Typing the closing mark steps over a partner that typing added, as long as the
 cursor has not left the pair, and `erase` of one character takes both marks of such a pair when it is empty. A line
 break after an opening bracket indents one step and puts the closing one on a line of its own, and one after a colon at
-the end of a line of Python or YAML indents as well; a closing bracket on a blank line takes the indentation of the line
-of its opening one. All of it is undone like other typing.
+the end of a line of Python or YAML indents as well, in Python also with a comment behind the colon. Behind `return`,
+`pass`, `break`, `continue` or `raise` in Python the next line goes a step back. A closing bracket on a blank line takes
+the indentation of the line of its opening one. All of it is undone like other typing.
 
 Backward, `erase` of one character takes a letter with its accents, a kana with its voice mark and an emoji of any parts
 at once. Of a letter with marks that are typed by themselves, as in Thai, Hindi, Hebrew or Arabic, it takes the last
@@ -227,27 +248,35 @@ line break when the cursor is there.
 
 `replace` is one undo step, and the selections stay on their text; a place inside a match is as far from the start of
 the new text, at most at its end. What a match of no text, as of `^` or `$`, puts in at either end of a selection is in
-the selection. In the new text of a regular expression, `$1` to `$9` are its groups, `$0` is the match and `$$` a
-dollar.
+the selection. In the new text of a regular expression, `$1` to `$9` are its groups, `${name}` is the group of that
+name, `$0` the match and `$$` a dollar. What names no group stays as it is, such as `$4` after three groups or `${home}`
+where none is called so. One new text may ask for nine different groups.
 
 `change places` puts the new text in place of the old one at every start given, as for renaming. The starts may come in
 any order, such as from `uses` and `scan`. Unless each of them holds the old text, byte for byte, and no two places
-share text, the request gets an error and nothing changes. An empty old text is refused. It is one undo step, and the
-selections and marks stay on their text, as a mark around the old text is around the new one. A cursor inside of it goes
-as with `replace`. `rewrite` does the same to a file that is not open and answers with all of it, with save number 0;
-its document number means nothing. Every byte beside the places stays, and starts count from behind a byte order mark,
-as those of `scan` do. New line breaks are those most lines of the file have. It takes UTF-8 only; a file in another
-encoding is opened in parts, changed with `change places` and saved.
+share text, the request gets an error and nothing changes. In PowerShell, whose names ignore case, also in a code block
+of Markdown, ASCII letters may have another one than in the old text. An empty old text is refused. It is one undo step,
+and the selections and marks stay on their text, as a mark around the old text is around the new one. A cursor inside of
+it goes as with `replace`. `rewrite` does the same to a file that is not open and answers with all of it, with save
+number 0; its document number means nothing, and without a file name case matters in every file. Every byte beside the
+places stays, and starts count from behind a byte order mark, as those of `scan` do. New line breaks are those most
+lines of the file have. It takes UTF-8 only; a file in another encoding is opened in parts, changed with `change places`
+and saved.
+
+A mark that belongs to a name, as in `#size` of JavaScript, `@limit` of Elixir, `r#type` of Rust or in backticks, is in
+the places of `follow`, `uses` and `scan`, so it is part of the old text, and a host puts it in the new one. In PHP,
+`$size` holds its dollar unless it is a property: `$this->size`, `A::$size` and its declaration all give `size`.
 
 `complete` answers with the part of a name before the position and with the names of the document that start with it,
 nearest first and 50 at most, each with what it is at its nearest place. The name at the position itself does not count,
 but one that is the same elsewhere does. With nothing before the position all names fit, and in a number or behind a
 name of more than 1,000 bytes none do. A name is made of letters, marks, digits and `_`, and of what else the language
-has in one, such as `$` or `-`; a dash or a quotation mark ends it. Words of comments, strings and running text are
-given only when the position is in one. Case matters. The search looks at most 1 MiB each way and ends sooner when about
-10 ms are up, so far names may be missing. Keywords are not names; an application that offers them has a list of its
-own. `put name` takes the chosen one: at every cursor it replaces the part of a name before it, if `complete` would give
-one, and what is selected, as one undo step. What stands behind a cursor stays.
+has in one, such as `$` or `-`; a dash or a quotation mark ends it. Words of comments, strings and running text, in
+Markdown also those of headings, links and emphasis, are given only when the position is in one. Case matters. The
+search looks at most 1 MiB each way and ends sooner when about 10 ms are up, so far names may be missing. Keywords are
+not names; an application that offers them has a list of its own. `put name` takes the chosen one: at every cursor it
+replaces the part of a name before it, if `complete` would give one, and what is selected, as one undo step. What stands
+behind a cursor stays.
 
 `bracket` is meant for every move of the caret: it finds the bracket at the position, else the one just before it, and
 its partner, looking no further than about 32 KiB of colored lines. `folds` reads the whole text, so a host asks some
@@ -281,7 +310,7 @@ selection stays selected, up to the first text that was not. When nothing of it 
 else the first one that is left, and with nothing left the selection becomes a cursor. So of lines that change their
 order among themselves, some may not be selected any more. New text between two characters that were selected is
 selected, too. Selections do not come to overlap, and two that touch stay two while each has something. The
-[limits](architecture.md#limits) tell what counts as new and which lines are not followed.
+[architecture](architecture.md#comparing-and-marks) tells what counts as new and which lines are not followed.
 
 `tidy` is for a host that cleans a text before it saves, as one undo step. With bit 0 it takes away the blanks and tabs
 at line ends, but not those of a string or a text such as that behind `<<EOF` that goes on to the next line. With bit 1
@@ -365,7 +394,8 @@ what lies past the last line is ignored, and line 0 is never hidden. For each li
 the number of the first row below it, in the order the host gave them, for whatever it shows between two lines; a line
 past the last counts as the last. The engine moves these lines and the hidden ones along with edits. An edit inside a
 run of hidden lines, or one that joins a line to it, shows that whole run; a host that wants it hidden lays out again.
-At most 1,000 lines and 100,000 hidden ranges are taken.
+What `format`, `tidy`, `replace all` and a reload change near each other counts as one edit with the lines between, and
+so does a replacement of more than 100,000 places. At most 1,000 lines and 100,000 hidden ranges are taken.
 
 **Where a row ends.** At the last of these places that fits: after a blank, and beside a character of two cells, but not
 before a closing mark or after an opening one. Without such a place, after the last character that fits. A blank is a
@@ -416,12 +446,13 @@ go by lines, as without a layout.
 
 ### Regular expressions
 
-`.`, `[a-z]`, `[^a-z]`, `\d`, `\w`, `\s` and their capitals; `(...)`, `(?:...)` and `|`; `*`, `+`, `?`, `{2}`, `{2,}`
-and `{2,5}`, each with `?` behind it for as few as possible; `^` and `$` for the edges of a line; `\b` and `\B`; `\n`,
-`\r`, `\t`, `\f`, `\v`, `\xHH`, `\uHHHH` and `\x{H}`. A backslash makes any mark plain. Only `\n` matches a line break,
-of either kind. The first alternative that matches wins. A pattern has at most 10,000 bytes, a repetition counts to
-1,000 at most, and a pattern with its repetitions written out has at most about 4,000 characters. A search that takes
-too long ends with an error. A pattern that is wrong gets the error `the pattern is wrong at byte N: ` and the reason.
+`.`, `[a-z]`, `[^a-z]`, `\d`, `\w`, `\s` and their capitals; `(...)`, `(?<name>...)`, `(?:...)` and `|`; `*`, `+`, `?`,
+`{2}`, `{2,}` and `{2,5}`, each with `?` behind it for as few as possible; `^` and `$` for the edges of a line; `\b` and
+`\B`; `\n`, `\r`, `\t`, `\f`, `\v`, `\xHH`, `\uHHHH` and `\x{H}`. A backslash makes any mark plain. Only `\n` matches a
+line break, of either kind. The first alternative that matches wins. A name has letters, digits and `_`, does not start
+with a digit and stands for one group; case matters. A pattern has at most 10,000 bytes, a repetition counts to 1,000 at
+most, and a pattern with its repetitions written out has at most about 4,000 characters. A search that takes too long
+ends with an error. A pattern that is wrong gets the error `the pattern is wrong at byte N: ` and the reason.
 
 ## Replies
 
@@ -437,7 +468,7 @@ guess are sent again once they are known, and a layout that takes long to count 
 | 4 content | save number, content |
 | 5 done | |
 | 6 copied | whole lines `u8`, text |
-| 7 blocks | list of blocks, list of targets |
+| 7 blocks | list of blocks, list of targets, and with bit 0 of the options a list of titles: number of the target, title |
 | 8 bracket | what `u8` (0 no bracket, 1 a pair, 2 no partner, 3 partner not within reach), position, partner |
 | 9 folds | list of folds |
 | 10 hello | version, list of operations, each `u8`, list of languages: name, abilities `u8` (bit 0: `format`, bit 1: comments to toggle, of either kind) |
@@ -493,13 +524,14 @@ parameter, 5 member, 6 import, 254 match, 255 use.
 ## Blocks
 
 `blocks` describes a Markdown document for a host that draws a rendered view of it. It gives every block that has a line
-among those asked for, each one whole, together with the quotes and list items around it. A host asks for the lines it
-shows and asks again when they or the text change; a count of 4294967295 asks for all of them. Other documents, and text
-over 32 MiB, get an error.
+among those asked for, each one whole, together with the quotes, list items, alerts and footnotes around it. A host asks
+for the lines it shows and asks again when they or the text change; a count of 4294967295 asks for all of them. Other
+documents, and text over 32 MiB, get an error.
 
-A block is its kind `u8`, its depth `u8`, its first and its last source line, then the fields of its kind. Quotes and
-list items come before the blocks they hold, which are one deeper; the next block that is not deeper ends them. The
-lines let a host scroll the source and the view together: blocks come in the order of their first lines.
+A block is its kind `u8`, its depth `u8`, its first and its last source line, then the fields of its kind. Quotes,
+alerts, footnotes and list items come before the blocks they hold, which are one deeper; the next block that is not
+deeper ends them. The lines let a host scroll the source and the view together: blocks come in the order of their first
+lines.
 
 | Kind | Fields |
 |---|---|
@@ -512,6 +544,8 @@ lines let a host scroll the source and the view together: blocks come in the ord
 | 6 rule | |
 | 7 image | text, which is one run that is an image |
 | 8 front matter | as code |
+| 9 footnote | number, name |
+| 10 alert | what `u8` (0 note, 1 tip, 2 important, 3 warning, 4 caution) |
 
 A text is a list of runs. A run is its style `u8`, its string, the number of its link's target when the style has bit 4,
 and the number of its image's target when it has bit 5. Numbers count from 0 in the list of targets, which follows the
@@ -529,6 +563,21 @@ only `<br>` becomes a line break. Targets are data from the document, as it writ
 read, with `mailto:` or `http://` before a plain mail or `www.` address. They may name any scheme, such as `javascript:`
 or `file:`, or any path. The host decides what may be opened, and it loads nothing, images included, unless its user or
 its settings allow that.
+
+**Options.** They may be left out. Kinds 9 and 10, bit 7 of a style and the list of titles are there only with bit 0,
+as footnotes and alerts are text for a host that does not ask for them. Markdown in a block of code has colors only with
+it, and other code has them further into a long line. An engine that does not know the options
+ignores them, and its reply ends with the targets.
+
+A footnote is a block that starts with `[^name]:` and holds what follows on that line, the rest of its paragraph and all
+that is indented by four columns, also behind blank lines. It comes at its place in the source, and the host decides
+where to show it. Footnotes are counted from 1 in the order of the document. A run with bit 7 names one: its string is
+the name as it is written there, and behind the numbers of targets come the footnote's number and its first source line,
+which a host needs when the footnote is not among the lines it asked for. Of several with one name, the first is meant,
+and `[^name]` without a footnote is text. An alert is an outermost quote whose first line is `[!NOTE]` or one of the
+others and nothing else; that line is not among its blocks. The title of a link or an image is what stands in quotes
+behind its target, with a line break where the source has one. Titles come in the order of their targets, for those that
+have one.
 
 ## Failure
 

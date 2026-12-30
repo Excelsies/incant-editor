@@ -6,12 +6,13 @@ use crate::config::{LineBreak, Style};
 use crate::encoding::{Encoder, Encoding, UTF_8};
 use crate::journey::{self, Ends, Journey};
 use crate::lines::Place;
+use crate::long_runs::LongRuns;
 use crate::marks::{Mark, Moved};
 use crate::motion::Goals;
-use crate::opening::Opening;
+use crate::opening::Newer;
 use crate::packed::Packed;
 use crate::reader::Reader;
-use crate::text::Text;
+use crate::text::{Text, count_breaks};
 use crate::typing::follow;
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -66,11 +67,15 @@ pub struct LineEdit {
 impl LineEdit {
     /// The edit that puts `new` in place of `old`, which is at `at` of `text`.
     pub(crate) fn new(text: &Text, at: usize, old: &str, new: &str) -> Self {
-        let (first, start) = text.line_at(at);
-        let column = at - start;
-        let breaks = |s: &str| s.bytes().filter(|&b| b == b'\n').count();
-        let end = |s: &str| s.rfind('\n').map_or(column + s.len(), |last| s.len() - last - 1);
-        Self { first, removed: breaks(old), inserted: breaks(new), column, old_end: end(old), new_end: end(new) }
+        let (line, start) = text.line_at(at);
+        Self::at((line, at - start), old, new)
+    }
+
+    /// The same for what is at a line and a byte in it.
+    pub(crate) fn at(place: (usize, usize), old: &str, new: &str) -> Self {
+        let ((first, column), (last, old_end)) = (place, behind(place, old));
+        let (last_new, new_end) = behind(place, new);
+        Self { first, removed: last - first, inserted: last_new - first, column, old_end, new_end }
     }
 
     /// Where a place, a line and a byte in it, is after the edit. What was put in at the place is before it then.
@@ -128,7 +133,7 @@ pub(crate) enum Kind {
     Other,
 }
 
-/// Bytes read on either side of a cursor, and more only where they do not show what is asked.
+/// Bytes read on either side of a cursor. Where they do not show what is asked, [`LongRuns`] do.
 const REACH: usize = 1024;
 
 /// Part of a line, kept while cursors near each other are read one after another.
@@ -142,6 +147,7 @@ pub(crate) struct Stretch {
     starts: bool,
     ends: bool,
     read: bool,
+    pub(crate) long: LongRuns,
 }
 
 pub(crate) struct Change {
@@ -193,6 +199,13 @@ impl Transaction {
             + size_of::<Self>()
     }
 
+    /// Lets go of what a large one inserted, once that is in the text.
+    fn pack(&mut self) {
+        if self.packed.is_empty() && self.bytes() >= STEP_BYTES {
+            self.packed = Packed::made(std::mem::take(&mut self.changes));
+        }
+    }
+
     /// Makes this and the transaction after it one, when each change types or erases on from the same one here.
     fn take_in(&mut self, next: &Transaction) -> bool {
         if self.changes.len() != next.changes.len() {
@@ -241,13 +254,37 @@ struct Step {
     file: Option<[Form; 2]>,
 }
 
+impl Step {
+    /// Whether more may join it. One that was packed is large, whatever is left of it.
+    fn is_small(&self) -> bool {
+        self.bytes < STEP_BYTES && self.transactions.last().is_none_or(|last| last.packed.is_empty())
+    }
+}
+
 /// How a file writes its text.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Form {
+pub(crate) struct Form {
     encoding: Encoding,
     has_mark: bool,
     // What most lines end with.
     line_break: &'static str,
+}
+
+impl Form {
+    /// That of a text which has so many line breaks, `crlf` of them `\r\n`.
+    pub(crate) fn of(encoding: Encoding, has_mark: bool, crlf: usize, breaks: usize) -> Self {
+        Self { encoding, has_mark, line_break: if crlf * 2 > breaks { "\r\n" } else { "\n" } }
+    }
+}
+
+/// The text of a file in UTF-8 without its byte order mark, and whether it has one.
+pub(crate) fn as_text(bytes: &[u8]) -> Result<(&str, bool), OpenError> {
+    let text = std::str::from_utf8(bytes).map_err(|e| OpenError::NotUtf8(e.valid_up_to()))?;
+    if let Some(at) = bytes.iter().position(|&b| b == 0) {
+        return Err(OpenError::Binary(at));
+    }
+    let body = text.strip_prefix(BOM).unwrap_or(text);
+    Ok((body, body.len() < text.len()))
 }
 
 pub struct Document {
@@ -280,21 +317,16 @@ pub struct Document {
 impl Document {
     /// Opens the bytes of a file. Every byte is kept: a byte order mark and mixed line breaks are saved as they were.
     pub fn open(bytes: &[u8]) -> Result<Self, OpenError> {
-        let text = std::str::from_utf8(bytes).map_err(|e| OpenError::NotUtf8(e.valid_up_to()))?;
-        if let Some(at) = bytes.iter().position(|&b| b == 0) {
-            return Err(OpenError::Binary(at));
-        }
-        let body = text.strip_prefix(BOM).unwrap_or(text);
-        let crlf = body.matches("\r\n").count();
-        Ok(Self::of(Text::new(body), UTF_8, body.len() < text.len(), crlf))
+        let (body, has_mark) = as_text(bytes)?;
+        let (text, crlf) = (Text::new(body), body.matches("\r\n").count());
+        let form = Form::of(UTF_8, has_mark, crlf, text.line_count() - 1);
+        Ok(Self::of(text, form))
     }
 
-    /// The document of a text that so many lines of end with `\r\n`.
-    pub(crate) fn of(text: Text, encoding: Encoding, has_mark: bool, crlf: usize) -> Self {
-        let line_break = if crlf * 2 > text.line_count() - 1 { "\r\n" } else { "\n" };
+    pub(crate) fn of(text: Text, form: Form) -> Self {
         Self {
             text,
-            form: Form { encoding, has_mark, line_break },
+            form,
             selections: vec![Selection::cursor(0)],
             primary: 0,
             row_ends: Vec::new(),
@@ -496,6 +528,10 @@ impl Document {
         self.saved = state;
     }
 
+    pub(crate) fn state(&self) -> StateId {
+        self.state
+    }
+
     pub fn is_modified(&self) -> bool {
         self.state != self.saved
     }
@@ -559,37 +595,27 @@ impl Document {
         self.apply(edits, Kind::Other, now_ms)
     }
 
-    /// Takes over what the file holds now, byte for byte, as one undo step, and counts as saved. Only what differs
-    /// changes, so marks and selections stay on their text.
-    pub fn reload(&mut self, bytes: &[u8], now_ms: u64) -> Result<Vec<LineEdit>, OpenError> {
-        Ok(self.take_over(self.read_again(bytes)?, now_ms))
-    }
-
-    /// The same with the file read by [`Self::read_again`].
-    pub fn take_over(&mut self, file: Self, now_ms: u64) -> Vec<LineEdit> {
-        let mut changes = self.changes_to(&mut Reader::new(&file.text), true);
+    /// Takes over what the file holds now, as one undo step, and counts as saved.
+    pub(crate) fn take_over(&mut self, file: Newer, now_ms: u64) -> Vec<LineEdit> {
+        let form = file.form;
+        let mut changes = {
+            let mut pieces = self.text.pieces(file.same);
+            pieces.extend(file.rest.chunks());
+            self.changes_to(&mut Reader::over(pieces), file.same, true)
+        };
+        drop(file);
         let mut lines = Vec::new();
         // A mark or a line break alone is a step, too: with that taken back, each step before it finds the file it was
         // made in.
         if !changes.is_empty() {
             changes.finish();
             lines = self.change(changes, true, now_ms);
-            self.note_form(file.form);
-        } else if self.form != file.form {
-            self.change_form(file.form, now_ms);
+            self.note_form(form);
+        } else if self.form != form {
+            self.change_form(form, now_ms);
         }
         self.saved = self.save_point();
         lines
-    }
-
-    /// The file as a document of its own, in the encoding of this one.
-    pub fn read_again(&self, bytes: &[u8]) -> Result<Self, OpenError> {
-        if self.form.encoding == UTF_8 {
-            return Self::open(bytes);
-        }
-        let mut opening = Opening::new(Some(self.form.encoding));
-        opening.push(bytes, true)?;
-        opening.finish()
     }
 
     /// Puts other text in place of whole lines, as one undo step. At least one must change. The selections go where most
@@ -687,15 +713,19 @@ impl Document {
         at
     }
 
-    /// Reads up to `reach` bytes of the line on either side of `at`.
-    fn read_near(&self, near: &mut Stretch, at: usize, reach: usize) {
+    /// Reads some of the line on either side of `at`.
+    fn read_near(&self, near: &mut Stretch, at: usize) {
         let (number, first) = self.text.line_at(at);
-        let mut from = at.saturating_sub(reach).max(first);
+        let mut from = at.saturating_sub(REACH).max(first);
         while !self.text.is_char_boundary(from) {
             from -= 1;
         }
-        let to = self.text.clamp(at.saturating_add(reach)).max(at);
-        *near = Stretch { number, start: from, text: self.text.slice(from..to), ..Stretch::default() };
+        // What a joiner brings is told by that.
+        if let Some((joiner, '\u{200D}')) = self.text.chars_before(from).next() {
+            from = joiner;
+        }
+        let to = self.text.clamp(at.saturating_add(REACH)).max(at);
+        (near.number, near.start, near.text) = (number, from, self.text.slice(from..to));
         let end = near.text[at - from..].find('\n').map(|end| at - from + end);
         if let Some(end) = end {
             near.text.truncate(end);
@@ -704,24 +734,38 @@ impl Document {
         (near.starts, near.ends, near.read) = (from == first, end.is_some() || to == self.text.len(), true);
     }
 
-    /// What `look` finds in a stretch of the line around `at`, given `at` in it. The stretch grows until `look` finds
-    /// something.
-    pub(crate) fn look_near<T>(&self, near: &mut Stretch, at: usize, look: impl Fn(&Stretch, usize) -> Option<T>) -> T {
-        let mut reach = REACH;
-        if !near.read || at < near.start || at > near.start + near.text.len() {
-            self.read_near(near, at, reach);
+    /// What `look` finds in the stretch of the line around `at`, given `at` in it; nothing when that goes on too far.
+    pub(crate) fn look_near<T>(
+        &self,
+        near: &mut Stretch,
+        at: usize,
+        look: impl Fn(&Stretch, usize) -> Option<T>,
+    ) -> Option<T> {
+        if near.read
+            && at >= near.start
+            && at <= near.start + near.text.len()
+            && let Some(found) = look(near, at - near.start)
+        {
+            return Some(found);
         }
-        loop {
-            if let Some(found) = look(near, at - near.start) {
-                return found;
-            }
-            assert!(!(near.starts && near.ends), "a whole line shows everything");
-            self.read_near(near, at, reach);
-            reach = reach.saturating_mul(4);
-        }
+        self.read_near(near, at);
+        look(near, at - near.start)
     }
 
     fn step_back(&self, near: &mut Stretch, at: usize, unit: Unit) -> usize {
+        if !near.long.knows(at, false, unit)
+            && let Some(start) = self.near_start(near, at, unit)
+        {
+            return start;
+        }
+        match unit {
+            Unit::Word => near.long.word_before(&self.text, at),
+            _ => near.long.character_before(&self.text, at),
+        }
+    }
+
+    /// Where the unit before `at` starts when that is near.
+    fn near_start(&self, near: &mut Stretch, at: usize, unit: Unit) -> Option<usize> {
         self.look_near(near, at, |near, local| {
             if local == 0 && near.starts {
                 return Some(if near.number == 0 { 0 } else { self.text.line_end(near.number - 1) });
@@ -744,6 +788,19 @@ impl Document {
     }
 
     fn step_on(&self, near: &mut Stretch, at: usize, unit: Unit) -> usize {
+        if !near.long.knows(at, true, unit)
+            && let Some(end) = self.near_end(near, at, unit)
+        {
+            return end;
+        }
+        match unit {
+            Unit::Word => near.long.word_after(&self.text, at),
+            _ => near.long.character_after(&self.text, at),
+        }
+    }
+
+    /// Where the unit after `at` ends when that is near.
+    fn near_end(&self, near: &mut Stretch, at: usize, unit: Unit) -> Option<usize> {
         self.look_near(near, at, |near, local| {
             if local == near.text.len() {
                 return near.ends.then(|| self.text.line_start(near.number + 1));
@@ -788,7 +845,7 @@ impl Document {
         if transaction.changes.is_empty() {
             return Vec::new();
         }
-        let lines = self.make(&transaction, true);
+        let lines = self.make(&mut transaction, true);
         // Erasing what stands between a `\r` and a `\n` makes one break of them.
         for s in &mut self.selections {
             *s = Selection { anchor: self.text.clamp(s.anchor), head: self.text.clamp(s.head) };
@@ -866,7 +923,7 @@ impl Document {
         let after = Cursors::default();
         let mut transaction = Transaction { changes: Vec::new(), packed, exact: false, before, after };
         let ends = Ends::new(&self.text, &self.selections, reorders, || transaction.moves(true));
-        let lines = self.make(&transaction, true);
+        let lines = self.make(&mut transaction, true);
         self.settle(ends.end(&self.text, transaction.moves(true)), self.primary);
         self.pairs.clear();
         transaction.after = self.cursors();
@@ -879,10 +936,10 @@ impl Document {
         if packed.is_empty() {
             return Vec::new();
         }
-        let before = self.cursors();
+        let (packed, before) = (packed.tell_each(), self.cursors());
         let mut transaction =
             Transaction { changes: Vec::new(), packed, exact: true, before, after: Cursors::default() };
-        let lines = self.make(&transaction, true);
+        let lines = self.make(&mut transaction, true);
         self.land_on_characters(after, self.primary, false);
         follow(&mut self.pairs, transaction.moves(true), &self.selections);
         transaction.after = self.cursors();
@@ -890,7 +947,7 @@ impl Document {
         lines
     }
 
-    fn make(&mut self, transaction: &Transaction, forward: bool) -> Vec<LineEdit> {
+    fn make(&mut self, transaction: &mut Transaction, forward: bool) -> Vec<LineEdit> {
         if self.marks.is_empty() {
             return run(&mut self.text, transaction, forward);
         }
@@ -905,7 +962,8 @@ impl Document {
         lines
     }
 
-    fn record(&mut self, transaction: Transaction, kind: Kind, now_ms: u64) {
+    fn record(&mut self, mut transaction: Transaction, kind: Kind, now_ms: u64) {
+        transaction.pack();
         let bytes = transaction.bytes();
         let state_before = self.state;
         self.state = StateId(self.next_state);
@@ -914,7 +972,7 @@ impl Document {
         let joins = self.group_open && kind != Kind::Other;
         let recent = |step: &Step| now_ms.saturating_sub(step.time_ms) <= TYPING_GROUP_MS;
         match self.undo.back_mut() {
-            Some(last) if joins && last.kind == kind && recent(last) && last.bytes < STEP_BYTES => {
+            Some(last) if joins && last.kind == kind && recent(last) && last.is_small() => {
                 self.history_bytes -= last.bytes;
                 if !last.transactions.last_mut().is_some_and(|own| own.take_in(&transaction)) {
                     last.transactions.push(transaction);
@@ -945,9 +1003,9 @@ impl Document {
 
     /// Takes back the last step; nothing when there is none.
     pub fn undo(&mut self) -> Vec<LineEdit> {
-        let Some(step) = self.undo.pop_back() else { return Vec::new() };
+        let Some(mut step) = self.undo.pop_back() else { return Vec::new() };
         let mut lines = Vec::new();
-        for transaction in step.transactions.iter().rev() {
+        for transaction in step.transactions.iter_mut().rev() {
             lines.extend(self.make(transaction, false));
             self.put_back(&transaction.before);
         }
@@ -964,9 +1022,9 @@ impl Document {
 
     /// Does the last undone step again; nothing when there is none.
     pub fn redo(&mut self) -> Vec<LineEdit> {
-        let Some(step) = self.redo.pop() else { return Vec::new() };
+        let Some(mut step) = self.redo.pop() else { return Vec::new() };
         let mut lines = Vec::new();
-        for transaction in &step.transactions {
+        for transaction in &mut step.transactions {
             lines.extend(self.make(transaction, true));
             self.put_back(&transaction.after);
         }
@@ -979,6 +1037,14 @@ impl Document {
         self.pairs.clear();
         self.undo.push_back(step);
         lines
+    }
+}
+
+/// The place, a line and a byte in it, where a text ends that starts at one.
+pub(crate) fn behind((line, column): (usize, usize), text: &str) -> (usize, usize) {
+    match text.rfind('\n') {
+        Some(last) => (line + count_breaks(text.as_bytes()), text.len() - last - 1),
+        None => (line, column + text.len()),
     }
 }
 
@@ -995,7 +1061,7 @@ pub(crate) fn outgrow(edits: &[(Range<usize>, String)], room: usize) -> bool {
 }
 
 /// Applies a transaction, or takes it back, from its last change to its first so that offsets stay right.
-fn run(text: &mut Text, transaction: &Transaction, forward: bool) -> Vec<LineEdit> {
+fn run(text: &mut Text, transaction: &mut Transaction, forward: bool) -> Vec<LineEdit> {
     if !transaction.packed.is_empty() {
         return transaction.packed.run(text, forward);
     }
@@ -1044,10 +1110,10 @@ fn normalized(mut selections: Vec<Selection>) -> Vec<Selection> {
 
 impl Stretch {
     /// What `find` finds around a place in it, a start and an end; nothing when it may go on outside.
-    pub(crate) fn whole(&self, at: usize, find: impl Fn(&str, usize) -> (usize, usize)) -> Option<(usize, usize)> {
+    pub(crate) fn whole(&self, at: usize, find: impl Fn(&str, usize) -> (usize, usize)) -> Option<Range<usize>> {
         let (start, end) = find(&self.text, at);
         let whole = (start > 0 || self.starts) && (end < self.text.len() || self.ends);
-        whole.then_some((self.start + start, self.start + end))
+        whole.then_some(self.start + start..self.start + end)
     }
 }
 
@@ -1116,11 +1182,61 @@ fn word_after(line: &str, at: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::packed::MAX_TOLD;
 
     #[test]
     fn selections_land_on_whole_characters_of_the_text() {
         let mut doc = Document::open("aé".as_bytes()).unwrap();
         doc.land(vec![Selection { anchor: 2, head: 9 }], 0, false);
         assert_eq!(doc.selections(), [Selection { anchor: 1, head: 3 }]);
+    }
+
+    #[test]
+    fn very_many_replacements_are_told_together() {
+        for (count, told) in [(MAX_TOLD, MAX_TOLD..=MAX_TOLD), (MAX_TOLD + 1, 1..=MAX_TOLD / 100)] {
+            let mut doc = Document::open(&b"a\n".repeat(count)).unwrap();
+            let edits = doc.change_places("a", "b", (0..count).map(|i| i * 2).collect(), |_, _| false, 0, 0).unwrap();
+            for edits in [edits, doc.undo(), doc.redo()] {
+                assert!(told.contains(&edits.len()), "{} edits", edits.len());
+            }
+        }
+    }
+
+    /// Many changes are made a few at a time, and yet each is told as if it were made alone.
+    #[test]
+    fn changes_told_one_by_one_and_all_at_once_are_the_same() {
+        let mut seed = 7u32;
+        let mut below = |limit: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as usize % limit
+        };
+        for _ in 0..500 {
+            let pieces = ["a", "é", "\n", "\r\n", "\n\n", "words ", "a line\nand more\n"];
+            let mut source = String::new();
+            let mut changes: Vec<Change> = Vec::new();
+            for _ in 0..below(40) {
+                let kept = if below(9) == 0 { 300 } else { below(3) };
+                (0..kept).for_each(|_| source.push_str(pieces[below(pieces.len())]));
+                let mut some = |most: usize| (0..below(most)).map(|_| pieces[below(pieces.len())]).collect::<String>();
+                let (at, removed, inserted) = (source.len(), some(3), some(if kept == 300 { 5000 } else { 4 }));
+                source.push_str(&removed);
+                changes.push(Change { at, removed, inserted });
+            }
+            source.push_str(pieces[below(pieces.len())]);
+            let mut packed = Packed::default();
+            changes.retain(|c| c.removed != c.inserted);
+            for change in &changes {
+                packed.put(change.at, &change.removed, |out| out.push_str(&change.inserted));
+            }
+            let mut packed = packed.tell_each();
+            let (before, after) = (Cursors::default(), Cursors::default());
+            let mut each = Transaction { changes, packed: Packed::default(), exact: false, before, after };
+            let mut texts = [(); 2].map(|()| Text::new(&source));
+            for forward in [true, false, true, false] {
+                let alone = run(&mut texts[0], &mut each, forward);
+                assert_eq!(packed.run(&mut texts[1], forward), alone);
+                assert_eq!(texts[0].slice(0..texts[0].len()), texts[1].slice(0..texts[1].len()));
+            }
+        }
     }
 }

@@ -1,7 +1,7 @@
 //! Finds a name in the text of a file that is not open, in one pass over it.
 
-use super::words::{Words, soften_all};
-use super::{Symbol, SymbolKind, is_name, reader::OutlineReader};
+use super::words::{Words, follow};
+use super::{Symbol, SymbolKind, is_name, is_same, last_of, may_ignore_case, names_ignore_case, reader::OutlineReader};
 use crate::syntax::{Language, Lexer, Shape, State, Token};
 use std::ops::Range;
 
@@ -25,7 +25,7 @@ const PATIENCE: usize = 1024 * 1024;
 /// [`super::uses`] finds in a document, with what the outline says of them.
 pub fn scan(text: &str, language: &'static Language, name: &str, from: usize, most: usize) -> Vec<Found> {
     let mut found: Vec<Found> = Vec::new();
-    let Some(last) = text.rfind(name).filter(|_| !name.is_empty()) else { return found };
+    let Some(last) = last_of(may_ignore_case(language), text, name).filter(|_| !name.is_empty()) else { return found };
     let has_outline = language.shape != Shape::None;
     let lexer = Lexer::new(language);
     let (mut words, mut tokens) = (has_outline.then(|| Words::over(text)), Vec::new());
@@ -36,17 +36,17 @@ pub fn scan(text: &str, language: &'static Language, name: &str, from: usize, mo
             break;
         }
         let line = without_break(whole);
-        let holds = found.len() < most && start + line.len() > from && line.contains(name);
+        let own = lexer.language_of(line, state);
+        let holds = found.len() < most && start + line.len() > from && super::holds(names_ignore_case(own), line, name);
         if holds || words.is_some() {
-            state = lexer.follow(line, state, Some(&mut tokens));
-            soften_all(language, line, &mut tokens);
+            state = follow(&lexer, line, state, &mut tokens);
         } else {
             state = lexer.follow(line, state, None);
         }
         if holds {
             let is_use = |t: &&Token| {
                 let (at, end) = (t.start as usize, t.end as usize);
-                start + at >= from && is_name(t.kind) && &line[at..end] == name
+                start + at >= from && is_name(t.kind) && is_same(own, &line[at..end], name)
             };
             found.extend(tokens.iter().filter(is_use).take(most - found.len()).map(|t| Found {
                 start: start + t.start as usize,
@@ -65,23 +65,23 @@ pub fn scan(text: &str, language: &'static Language, name: &str, from: usize, mo
         }
     }
     if has_outline && !found.is_empty() {
-        let words = words.unwrap_or_else(|| words_of(text, language, &lexer));
+        let words = words.unwrap_or_else(|| words_of(text, &lexer));
         let symbols = OutlineReader::declared(language, words);
         for place in &mut found {
             let declared = symbols.binary_search_by_key(&place.start, |s: &Symbol| s.start);
-            place.declares = declared.ok().map(|i| symbols[i].kind);
+            // A rule is declared by all of its selector, not by the name it starts with.
+            place.declares = declared.ok().filter(|&i| symbols[i].end == place.end).map(|i| symbols[i].kind);
         }
     }
     found
 }
 
 /// The words of all of a text.
-fn words_of(text: &str, language: &'static Language, lexer: &Lexer) -> Words {
+fn words_of(text: &str, lexer: &Lexer) -> Words {
     let (mut words, mut tokens, mut state) = (Words::over(text), Vec::new(), State::default());
     for whole in text.split_inclusive('\n') {
         let line = without_break(whole);
-        state = lexer.follow(line, state, Some(&mut tokens));
-        soften_all(language, line, &mut tokens);
+        state = follow(lexer, line, state, &mut tokens);
         words.take_line(whole, &tokens);
     }
     words
