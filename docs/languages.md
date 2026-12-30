@@ -142,10 +142,16 @@ described in the [architecture](architecture.md#syntax).
 - Names are the same in any case. What stands behind a dot ends before a dash, so `$a.Count-1` calculates. A bare
   argument such as `a.b-c` is split there too.
 
+## Mermaid, PlantUML and Gherkin
+
+- Only the first word of a line is a keyword, for the rest may be running text, and a comment starts at the start of a
+  line. So `B` in `A -> B` and `class` in `abstract class A` are names.
+
 ## Properties
 
 - The property files of Java are read by its rules: `#` and `!` open a comment only at the start of a line, and quotes
-  mean nothing. Every word of a key and of a value is a name of its own, so `uses` finds the `port` of `server.port`.
+  mean nothing. `MANIFEST.MF` is read so too, but where a value goes on behind a blank, its first word there has the
+  color of a key. Every word of a key and of a value is a name of its own, so `uses` finds the `port` of `server.port`.
 
 ## Python
 

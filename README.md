@@ -82,8 +82,8 @@ What it does not do is listed under [Limits](docs/architecture.md#limits) and, f
 - **Colors and declarations:** Batch, C, C++, C#, CSS, Dart, Elixir, Fish, GLSL, Go, Groovy, Haskell, Java, JavaScript,
   Kotlin, Lua, Perl, PHP, PowerShell, Protobuf, Python, R, Ruby, Rust, SCSS (also Less), Shell, Sigil, SQL, Swift,
   Terraform, TypeScript and Zig.
-- **Colors:** CMake, Diff, Dockerfile, HTML (also Vue and Svelte), INI, JSON, JSON Lines, Makefile, Markdown, Meson,
-  Nix, Properties, TOML, XML and YAML.
+- **Colors:** CMake, CODEOWNERS, Diff, Dockerfile, Gherkin, HTML (also Vue and Svelte), INI, JSON, JSON Lines,
+  Makefile, Markdown, Mermaid, Meson, Nix, PlantUML, Properties, TOML, XML, YAML, and lists such as `.gitignore`.
 
 The uses of a name are found in both kinds, as far as a format has names. The engine goes by the name of the file. When
 that says nothing, it goes by the interpreter that a script names in its first line, or by the start of XML or HTML;

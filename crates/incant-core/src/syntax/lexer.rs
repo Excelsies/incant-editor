@@ -856,6 +856,7 @@ impl Lexer {
         }
         let rest = &line[at..];
         let spaced = at == 0 || self.class(line, at - 1) == Class::Blank || matches!(line[at - 1], b';' | b'(' | b')');
+        let first = sink.previous.is_none();
         // `/*` before `//`, and `--[[` before `--`: the longer mark wins.
         if let Some(comment) = self.language.block_comment
             && rest.starts_with(comment.open.as_bytes())
@@ -864,7 +865,8 @@ impl Lexer {
             return Some(self.in_comment(line, at, at + comment.open.len(), 1, state, sink));
         }
         for mark in self.language.line_comments {
-            if rest.starts_with(mark.as_bytes()) && (spaced || !self.language.spaced_comments) {
+            let may_start = (spaced || !self.language.spaced_comments) && (first || !self.language.by_lines);
+            if rest.starts_with(mark.as_bytes()) && may_start {
                 if self.language.attributes && rest.starts_with(b"#[") {
                     continue;
                 }
@@ -946,7 +948,7 @@ impl Lexer {
         let called = self.language.dialect != Dialect::Haskell && is_called(line, end);
         let kind = match self.word(name) {
             // `x.type` and `map.get` are members, whatever the word means elsewhere.
-            Some(kind) if !after_dot => kind,
+            Some(kind) if !after_dot && (sink.previous.is_none() || !self.language.by_lines) => kind,
             _ if called => Kind::Function,
             _ => self.capital(name).unwrap_or(if after_dot { Kind::Property } else { Kind::Name }),
         };

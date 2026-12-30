@@ -3873,3 +3873,119 @@ c* d
 Constant **some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and end**
 Annotation *some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and b
 Annotation c*
+
+=== .gitignore a comment starts in front of everything else
+# a 'b
+a#b/*.c #d
+!e.txt
+---
+Comment # a 'b
+Name a
+Name b
+Property c
+Name d
+Name e
+Property txt
+
+=== CODEOWNERS a comment behind a name
+/a.b/ @c/d # e
+---
+Name a
+Property b
+Annotation @c
+Name d
+Comment # e
+
+=== Makefile.in rules
+a: b # c
+---
+Name a
+Name b
+Comment # c
+
+=== a.feature steps are running text behind their first word
+@a
+Scenario Outline: it's a rule #1
+  Given "b c" and <d> # e
+  # When f
+  """
+  Given g
+  """
+  Then | 1 |
+---
+Annotation @a
+Keyword Scenario
+Name Outline
+Name it
+Name s
+Name a
+Name rule
+Number 1
+Keyword Given
+String "b c"
+Name and
+Name d
+Name e
+Comment # When f
+String """
+String   Given g
+String   """
+Keyword Then
+Number 1
+
+=== a.puml words and comments at the start of a line
+@startuml
+' it's a class
+class A /' b
+c '/ {
+A -> B : start the class, don't
+@enduml
+---
+Annotation @startuml
+Comment ' it's a class
+Keyword class
+Name A
+Comment /' b
+Comment c '/
+Name A
+Name B
+Name start
+Name the
+Name class
+Name don
+Name t
+Annotation @enduml
+
+=== a.md diagrams in code blocks
+```mermaid
+%% a
+graph TD
+  A["b c"] --> end1 %% d
+```
+```gherkin
+Given a
+```
+```plantuml
+actor A
+```
+---
+Directive ```
+Annotation mermaid
+Comment %% a
+Keyword graph
+Name TD
+Name A
+String "b c"
+Name end1
+Name d
+Directive ```
+Directive ```
+Annotation gherkin
+Keyword Given
+Name a
+Directive ```
+Directive ```
+Annotation plantuml
+Keyword actor
+Name A
+Directive ```

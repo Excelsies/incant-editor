@@ -167,6 +167,9 @@ pub struct Language {
     pub escapes: bool,
     /// A line comment starts only after a blank, a bracket or a semicolon.
     pub spaced_comments: bool,
+    /// Only the first word of a line is a keyword, and a comment starts in front of everything else on its line. What
+    /// follows may be running text.
+    pub by_lines: bool,
     pub block_comment: Option<&'static Comment>,
     /// A longer mark comes before a shorter one it starts with.
     pub quotes: &'static [Quote],
@@ -247,6 +250,7 @@ const BASE: Language = Language {
     attributes: false,
     escapes: false,
     spaced_comments: false,
+    by_lines: false,
     block_comment: None,
     quotes: &[],
     prefixes: "",
@@ -943,10 +947,63 @@ static LANGUAGES: &[Language] = &[
     Language {
         name: "Properties",
         dialect: Dialect::Properties,
-        extensions: "properties",
+        // A manifest has the form of one, too.
+        extensions: "properties mf bnd",
         quotes: &[],
         constants: "true false",
         name_marks: "-",
+        ..HASH
+    },
+    Language {
+        name: "Ignore list",
+        by_lines: true,
+        extensions: "gitignore dockerignore npmignore gitattributes eslintignore prettierignore helmignore",
+        quotes: &[],
+        ..HASH
+    },
+    Language {
+        name: "CODEOWNERS",
+        spaced_comments: true,
+        annotations: true,
+        file_names: "codeowners",
+        quotes: &[],
+        ..HASH
+    },
+    Language {
+        name: "Gherkin",
+        by_lines: true,
+        annotations: true,
+        extensions: "feature",
+        quotes: &[block("\"\"\""), block("```"), quote("\"")],
+        keywords: "Feature Background Rule Scenario Scenarios Example Examples Given When Then And But",
+        ..HASH
+    },
+    Language {
+        name: "Mermaid",
+        by_lines: true,
+        extensions: "mmd",
+        line_comments: &["%%"],
+        quotes: &[quote("\"")],
+        keywords: "accDescr accTitle activate actor alt and autonumber axisFormat box branch break checkout class \
+            classDef classDiagram click commit create critical dateFormat deactivate destroy direction else end \
+            erDiagram flowchart gantt gitGraph graph journey linkStyle loop merge mindmap namespace note Note opt option \
+            par participant pie quadrantChart rect requirementDiagram section sequenceDiagram state stateDiagram style \
+            subgraph timeline title",
+        ..HASH
+    },
+    Language {
+        name: "PlantUML",
+        by_lines: true,
+        annotations: true,
+        extensions: "puml plantuml iuml",
+        line_comments: &["'"],
+        block_comment: Some(&Comment { open: "/'", close: "'/", nests: false }),
+        quotes: &[quote("\"")],
+        keywords: "abstract activate actor alt annotation artifact autonumber boundary box break case class cloud \
+            collections component control create critical database deactivate destroy detach else elseif end endif \
+            endlegend endswitch endwhile entity enum folder footer fork frame group header hide if interface kill left \
+            legend loop map namespace newpage node note object opt package par participant partition queue rectangle ref \
+            repeat return right scale show skinparam split start state static stop switch title together usecase while",
         ..HASH
     },
     Language {
@@ -961,8 +1018,8 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Makefile",
-        extensions: "mk mak",
-        file_names: "makefile gnumakefile justfile",
+        extensions: "mk mak am",
+        file_names: "makefile makefile.in gnumakefile justfile",
         keywords: "define else endef endif export ifdef ifeq ifndef ifneq include override unexport",
         ..HASH
     },
