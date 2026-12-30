@@ -13,12 +13,20 @@ pub fn for_content(name: &str, content: &[u8]) -> &'static Language {
     if is_header(name) {
         return headers::language(content);
     }
-    by_name(name).or_else(|| by_interpreter(content)).or_else(|| by_markup(content)).unwrap_or_else(|| for_file(""))
+    by_name(name)
+        .or_else(|| by_interpreter(content))
+        .or_else(|| by_markup(name, content))
+        .unwrap_or_else(|| for_file(""))
 }
 
 /// Of a file whose content says what its name leaves open, a short name that leaves open the same.
 pub fn open_name(name: &str) -> Option<&'static str> {
-    if is_header(name) { Some("a.h") } else { by_name(name).is_none().then_some("") }
+    match () {
+        () if is_header(name) => Some("a.h"),
+        () if by_name(name).is_some() => None,
+        () if is_settings(name) => Some("a.config"),
+        () => Some(""),
+    }
 }
 
 /// Whether the name leaves open if the file is C or C++. `.H` is C++.
@@ -26,7 +34,12 @@ fn is_header(name: &str) -> bool {
     name.ends_with(".h")
 }
 
-fn by_markup(content: &[u8]) -> Option<&'static Language> {
+/// Whether the name is that of the settings of a .NET program, which other files have as well.
+fn is_settings(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("config"))
+}
+
+fn by_markup(name: &str, content: &[u8]) -> Option<&'static Language> {
     let content = &content[..content.len().min(JUDGED)];
     let content = content.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(content).trim_ascii_start();
     let starts = |sign: &[u8]| {
@@ -35,6 +48,7 @@ fn by_markup(content: &[u8]) -> Option<&'static Language> {
     };
     match () {
         () if starts(b"<?xml") && content.starts_with(b"<?xml") => by_name("a.xml"),
+        () if is_settings(name) && starts(b"<configuration") => by_name("a.xml"),
         () if starts(b"<!doctype html") || starts(b"<html") => by_name("a.html"),
         () => None,
     }

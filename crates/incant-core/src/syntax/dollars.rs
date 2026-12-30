@@ -57,6 +57,21 @@ pub(super) fn end_of(line: &[u8], at: usize, frame: (u8, u8)) -> Option<Range<us
     None
 }
 
+/// Whether [`Lexer::dollar`] has something to read at `at` or to note, which is not so in most places.
+#[inline(always)]
+pub(super) fn is_near(line: &[u8], at: usize, state: &State) -> bool {
+    let is_word = |second: u8| {
+        line.get(at + 1).is_some_and(|b| b | 0x20 == second) && !line.get(at + 2).is_some_and(|&b| is_word(b))
+    };
+    let starts = match line[at] {
+        b'$' => true,
+        b'a' | b'A' => is_word(b's'),
+        b'd' | b'D' => is_word(b'o'),
+        _ => false,
+    };
+    starts || state.top().is_some_and(|frame| frame.0 == EXPECTED)
+}
+
 /// Where a name ends that is followed by marks: `end$$`.
 pub(super) fn name_end(line: &[u8], end: usize, state: &State) -> usize {
     let dollars = line[..end].iter().rev().take_while(|&&b| b == b'$').count();
@@ -69,10 +84,11 @@ fn has_delimiter(state: &State) -> bool {
 
 /// What a line that changes the delimiter of a client makes it, as `delimiter $$` does.
 fn delimiter(line: &[u8]) -> Option<&[u8]> {
-    let line = line.trim_ascii();
-    let (word, rest) = line.split_at_checked(b"delimiter".len())?;
-    let name = rest.trim_ascii_start();
-    (name.len() < rest.len() && word.eq_ignore_ascii_case(b"delimiter")).then_some(name)
+    let start = line.iter().position(|b| !b.is_ascii_whitespace()).filter(|&at| line[at] | 0x20 == b'd')?;
+    let (word, rest) = line[start..].split_at_checked(b"delimiter".len())?;
+    let name = rest.trim_ascii();
+    (word.eq_ignore_ascii_case(b"delimiter") && rest.first().is_some_and(u8::is_ascii_whitespace) && !name.is_empty())
+        .then_some(name)
 }
 
 impl Lexer {

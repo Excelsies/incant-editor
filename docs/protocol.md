@@ -86,10 +86,11 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 
 `open` takes a document number that is not in use, and chooses the language by the file's name or extension. When those
 say nothing, the first line does, if it names an interpreter, as `#!/usr/bin/env python3`, and so does a text that
-starts with `<?xml`, `<!doctype html` or `<html`. A `.h` file is C or C++ by what is in it. `scan` and `rewrite` go by
-the same rules. The language stays as chosen until the document is closed, but `reload` looks again at a file whose name
-leaves it open, and so do `undo` and `redo` once a reload changed the language: a host that wants another one, as after
-a rename, opens the text again. Only UTF-8 opens this way, and no text with a zero byte in it.
+starts with `<?xml`, `<!doctype html` or `<html`, and in a `.config` file with `<configuration`. A `.h` file is C or C++
+by what is in it. `scan` and `rewrite` go by the same rules. The language stays as chosen until the document is closed,
+but `reload` looks again at a file whose name leaves it open, and so do `undo` and `redo` once a reload changed the
+language: a host that wants another one, as after a rename, opens the text again. Only UTF-8 opens this way, and no text
+with a zero byte in it.
 
 `view` sets the lines that every later reply of rows holds, at most 2,000; before the first one, replies hold none.
 After `save`, the host writes the content and sends `saved`; edits made meanwhile stay unsaved.

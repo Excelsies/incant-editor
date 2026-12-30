@@ -1,6 +1,7 @@
 use incant_core::document::{Document, LineEdit, Selection, Unit};
 use incant_core::syntax::{
-    Grammar, Highlighter, JUDGED, Kind, Lexer, Shape, State, Token, fenced, for_content, for_fence, for_file, languages,
+    Grammar, Highlighter, JUDGED, Kind, Lexer, Shape, State, Token, fenced, for_content, for_fence, for_file,
+    languages, open_name,
 };
 use incant_core::text::Text;
 
@@ -135,7 +136,6 @@ fn file_names_choose_the_language() {
         ("prod.auto.tfvars", "Terraform"),
         (".terraform.lock.hcl", "Terraform"),
         ("a.proto", "Protobuf"),
-        ("web.config", "XML"),
         ("a.exe.manifest", "XML"),
         (".classpath", "XML"),
         ("a.dtd", "XML"),
@@ -304,6 +304,20 @@ fn markup_is_known_by_its_first_characters() {
         assert_eq!([of("a.txt", start), of("a.php", start)], ["Plain Text", "PHP"]);
     }
     assert_eq!(of("a.html", "<?xml version='1.0'?>"), "HTML");
+    // Settings of .NET, whose name other files have as well.
+    for (start, language) in [
+        ("<?xml version='1.0'?>", "XML"),
+        ("\u{feff}\n<configuration>", "XML"),
+        ("<configuration a='b'>", "XML"),
+        ("<configurations>", "Plain Text"),
+        ("CONFIG_X=y", "Plain Text"),
+    ] {
+        for name in ["web.config", "b/App.CONFIG"] {
+            assert_eq!(of(name, start), language, "{start:?}");
+            assert_eq!(of(open_name(name).unwrap(), start), language, "{start:?} again");
+        }
+    }
+    assert_eq!(of("config", "<configuration>"), "Plain Text");
     let behind = |blanks: usize| of("a", &(" ".repeat(blanks) + "<html>"));
     assert_eq!([behind(JUDGED - 6), behind(JUDGED - 5)], ["HTML", "Plain Text"]);
 }
