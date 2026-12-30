@@ -103,6 +103,7 @@ described in the [architecture](architecture.md#syntax).
   elements in the code of a template string inside an element, and in the script of a page those with one more element
   with code around them.
 - Of `type Row = { a: 1 } | { b: 2 }` only the first members are declared, and members named in quotes are not.
+- Members of a type with braces are not declared in `class A<T extends { b: 1 }>` and `function f(): { b: 1 } {`.
 - `//` toggles comments in the text of an element too, where it is no comment.
 
 ## Kotlin
