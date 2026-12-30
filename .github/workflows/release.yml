@@ -1,0 +1,140 @@
+name: Release builds
+
+# Builds the program for every system, runs the tests with it, and puts it into the release of a version tag. A release
+# that is not there yet is made as a draft, for somebody to write its notes and publish it.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: A version tag, such as v0.1.0, whose release has no builds yet
+        required: true
+  # A change of the build itself is tried, and nothing is published.
+  pull_request:
+    paths: [.github/workflows/release.yml, tools/package.sh, "licenses/**", crates/incant-engine/build.rs]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.tag || github.ref_name }}
+
+defaults:
+  run:
+    # On Windows too, so that a step ends at the first command that fails.
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  # One version, so that every system gets the same compiler.
+  RUST: 1.101.0
+  # almalinux:8, for Intel and ARM.
+  OLD_LINUX: almalinux@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342
+  # The tag, or nothing when a pull request tries the build.
+  TAG: ${{ github.event_name != 'pull_request' && (inputs.tag || github.ref_name) || '' }}
+
+jobs:
+  build:
+    name: Build for ${{ matrix.target }}
+    strategy:
+      # What fails on one system says nothing about the others.
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-apple-darwin, os: macos-15-intel }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      # The way to build comes from the branch, so that a tag that is older than it gets builds too.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG && format('refs/tags/{0}', env.TAG) || github.sha }}
+          path: source
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --no-self-update
+          rustup default "$RUST"
+          rustc -vV
+          [ "$(rustc -vV | sed -n 's/^host: //p')" = '${{ matrix.target }}' ]
+      # A program runs on systems as new as the one it was linked on, and newer: this one has glibc 2.28.
+      - name: Build and test on an old Linux
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:/work" -v "$(rustc --print sysroot):/rust:ro" \
+            -e CARGO_TERM_COLOR -e TAG -w /work/source "$OLD_LINUX" \
+            bash -c 'dnf install -y -q gcc && PATH="/rust/bin:$PATH" ../tools/package.sh /work/packages'
+      - name: Build and test
+        if: runner.os != 'Linux'
+        run: |
+          packages=$PWD/packages
+          cd source
+          ../tools/package.sh "$packages"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: packages/*
+          if-no-files-found: error
+
+  # Only when every system is done, so that a release has the packages of all of them.
+  publish:
+    name: Add to the release
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      # For the signed proof of where the files were built.
+      id-token: write
+      attestations: write
+    steps:
+      # What runs with these rights is held to one commit each.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Sums
+        run: |
+          cd packages
+          files=(incant-engine-*)
+          [ "${#files[@]}" = 5 ]
+          sha256sum "${files[@]}" | tee ../SHA256SUMS
+          mv ../SHA256SUMS .
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: packages/*
+      - name: Add to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if ! problem=$(gh release view "$TAG" 2>&1 > /dev/null); then
+            [[ $problem == *"release not found"* ]] || { echo "$problem" >&2; exit 1; }
+            kind=()
+            [[ $TAG != *-* ]] || kind=(--prerelease)
+            gh release create "$TAG" --draft --verify-tag "${kind[@]}" \
+              --title "Incant Editor ${TAG#v}" --notes "The notes are missing."
+          fi
+          # A run that was cut off here goes on when its failed job is started again. What is there is never replaced.
+          there=$(gh release view "$TAG" --json assets --jq '.assets[] | "\(.name) \(.digest)"')
+          missing=()
+          for file in packages/*; do
+            name=${file#packages/}
+            sum=$(sha256sum "$file" | cut -d ' ' -f 1)
+            if ! grep -q "^$name " <<< "$there"; then
+              missing+=("$file")
+            elif ! grep -qxF "$name sha256:$sum" <<< "$there"; then
+              echo "The release has another $name" >&2
+              exit 1
+            fi
+          done
+          if [ "${#missing[@]}" != 0 ]; then gh release upload "$TAG" "${missing[@]}"; fi
