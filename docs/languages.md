@@ -75,6 +75,9 @@ described in the [architecture](architecture.md#syntax).
 
 - HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text,
   and so is the Java in a page of JSP.
+- `<title>`, `<textarea>`, `<xmp>`, `<noembed>` and `<plaintext>` hold no tags, but in a page of JSP they do. `<listing>`
+  and `<pre>` hold tags, as in the standard.
+- `<!--` and `-->` open a comment in a script where they start a line of it, and not behind other code.
 - In the code blocks of Markdown and the scripts of HTML, quotes get partners by the rules of the document around them.
   So a new line there is not indented further behind the `:` of Python.
 - A `.` alone completes no classes when the `<style>` starts on the same line.

@@ -1180,7 +1180,7 @@ pub(super) fn regex_end(line: &[u8], at: usize, sink: &mut Sink) -> Option<usize
 
 #[cfg(test)]
 mod tests {
-    use super::super::{languages, literals, spans};
+    use super::super::{documents, languages, literals, spans};
     use super::*;
 
     /// A frame with a number that means two things would be read as the wrong one.
@@ -1191,6 +1191,7 @@ mod tests {
                 tag < JOINED_QUOTES,
                 tag == GOES_ON,
                 tag == PROPERTY,
+                tag == documents::RAW_TEXT,
                 elements::is_element(tag) || elements::parted((tag, 0)).is_some(),
                 is_text(tag),
                 joined(tag).is_some(),

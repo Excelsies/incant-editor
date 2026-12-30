@@ -150,6 +150,8 @@ pub struct Language {
     pub dialect: Dialect,
     /// Scripts and style sheets stand in it as they are.
     pub embeds: bool,
+    /// The elements that hold text and no tags are known, such as `<title>`.
+    pub raw_text: bool,
     /// Separated by spaces, lowercase.
     pub extensions: &'static str,
     /// Whole file names, separated by spaces, lowercase.
@@ -235,6 +237,7 @@ const BASE: Language = Language {
     grammar: Grammar::Code,
     dialect: Dialect::None,
     embeds: false,
+    raw_text: false,
     extensions: "txt text log",
     file_names: "license readme authors",
     line_comments: &[],
@@ -299,6 +302,8 @@ const MARKUP: Language = Language {
     name_marks: "-:.",
     ..BASE
 };
+
+const HTML: Language = Language { name: "HTML", name_leads: &["#"], embeds: true, ..MARKUP };
 
 const STYLE: Language = Language {
     name: "CSS",
@@ -971,13 +976,9 @@ static LANGUAGES: &[Language] = &[
         constants: "true false",
         ..HASH
     },
-    Language {
-        name: "HTML",
-        name_leads: &["#"],
-        extensions: "html htm xhtml shtml xht jsp jspf tag tagf vue svelte",
-        embeds: true,
-        ..MARKUP
-    },
+    Language { extensions: "html htm xhtml shtml xht vue svelte", raw_text: true, ..HTML },
+    // The tags of a page of JSP are read before those of HTML, also in a title.
+    Language { extensions: "jsp jspf tag tagf", ..HTML },
     Language {
         name: "XML",
         extensions: "xml svg xsd xsl xslt wsdl plist pom csproj props targets resx xaml ui qrc jrxml kml rss iml application \

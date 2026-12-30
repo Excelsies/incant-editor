@@ -24,7 +24,7 @@ impl Random {
 
 /// What opens, closes and goes on in some language, one behind a blank each.
 const PIECES: &str = r##"" ' ` """ ''' /* */ // # -- --[[ ]] ${ { } \ R"x( )x" r#" "# f' f"{ $$ $a$ @" / /[ ]/ <?php ?> $a #[ é 日
-word Type if class 12.5e-3 ( ) 'a @x = < </a <a <script> </script> <style> </style> <style > <!-- --> &amp; ``` ```js [a](b)
+word Type if class 12.5e-3 ( ) 'a @x = < </a <a <script> </script> <style> </style> <style > <!-- --> <title> </title> <xmp> </xmp> <script><!-- &amp; ``` ```js [a](b)
 ** * _a_ + - \\ \" \' \` ~r/ ~S( ? : #{ %{ $( $ qw( s{ m, <<A <<~'A' A =pod =cut __END__ @' '@ r'--( )--' [a| |] {- -}
 {-# . , ; <a> <A.b /> </a> => r#a format!( {a :>b$} \( `a` #" "${ $a->b {$a [ ] | a: b= ! as as do $b$ language delimiter
 %a% %%i ^ & && ( ) set for in if a:{b = /a \/ $/ /$ $a.b $$ "a= /a > rem """" ''''' $" $@" @$" $$""" """" {{ }} {{{"##;

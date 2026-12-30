@@ -15,10 +15,16 @@ const BLOCK: u8 = 249; // YAML text; value: the indent its lines go beyond
 // Behind a line of YAML that ends in a text without quotes, which may go on; value: the least indent of its lines. The
 // tag stands with those of quotes, of which no language has so many.
 pub(super) const GOES_ON: u8 = JOINED_QUOTES;
+// In an element of HTML that holds text and no tags; value: what followed its tag. The tag stands there as well.
+pub(super) const RAW_TEXT: u8 = GOES_ON + 2;
 
 const SCRIPT: u8 = 0;
 const STYLE: u8 = 1;
 const NO_CODE: u8 = 255;
+/// Elements that hold text and no tags, in the order of the numbers behind [`STYLE`]. Those from [`PLAIN`] on hold no
+/// character references, and nothing ends the last one.
+const TEXTS: [&[u8]; 5] = [b"title", b"textarea", b"xmp", b"noembed", b"plaintext"];
+const PLAIN: usize = 2;
 /// What ends a script and a style sheet, whatever it stands in.
 const CLOSES: [&[u8]; 2] = [b"</script", b"</style"];
 
@@ -93,7 +99,14 @@ impl Lexer {
             return state;
         };
         sink.outer = depth;
-        let inner = sink.parts.inner.take().unwrap_or_else(|| lexer.at_start(&text[at..], state.above(depth)));
+        let mut at = at;
+        let inner = sink.parts.inner.take().unwrap_or_else(|| {
+            let inner = lexer.at_start(&text[at..], state.above(depth));
+            if state.frame(0).0 == EMBED && inner.depth() == 0 {
+                at = html_comment(text.as_bytes(), at, state.frame(0).1, sink);
+            }
+            inner
+        });
         sink.parts.around = Some(state);
         let inner = lexer.read_code(text, at, inner, sink);
         sink.parts.around = None;
@@ -157,6 +170,7 @@ impl Lexer {
             at = match state.top() {
                 None => self.markup_text(line, at, &mut state, sink),
                 Some((TAG, follows)) => self.markup_tag(line, at, follows, &mut state, sink),
+                Some((RAW_TEXT, element)) => raw_text(line, at, usize::from(element - STYLE - 1), &mut state, sink),
                 Some((tag, value)) => self.in_open(line, at, tag, value, &mut state, sink),
             };
         }
@@ -186,7 +200,8 @@ impl Lexer {
         } else if is(b"style") {
             STYLE
         } else {
-            NO_CODE
+            let text = TEXTS.iter().position(|tag| self.language.raw_text && is(tag));
+            text.map_or(NO_CODE, |element| STYLE + 1 + element as u8)
         };
         sink.add(line, at, name, Kind::Punctuation);
         sink.add(line, name, end, Kind::Keyword);
@@ -201,7 +216,7 @@ impl Lexer {
             b'>' => {
                 state.pop();
                 if follows != NO_CODE && at.checked_sub(1).is_none_or(|i| line[i] != b'/') {
-                    state.push(EMBED, follows);
+                    state.push(if follows > STYLE { RAW_TEXT } else { EMBED }, follows);
                 }
                 sink.add(line, at, at + 1, Kind::Punctuation);
                 at + 1
@@ -577,6 +592,44 @@ impl Lexer {
             || (!is_blank(line, colon + 1) && line[near].trim_ascii_end().ends_with(b","));
         if selects && before != Some(&b'(') { None } else { add(end, Kind::Property, sink) }
     }
+}
+
+/// Reads `<!--` and `-->` at the start of a line of a script or style sheet. In a script they open a comment, and in a
+/// style sheet they mean nothing. Gives where the code goes on.
+fn html_comment(line: &[u8], at: usize, code: u8, sink: &mut Sink) -> usize {
+    let start = at + blanks(&line[at..]);
+    let Some(mark) = [&b"<!--"[..], b"-->"].into_iter().find(|mark| line[start..].starts_with(mark)) else {
+        return at;
+    };
+    let end = if code == STYLE { start + mark.len() } else { line.len() };
+    sink.add(line, start, end, Kind::Comment);
+    end
+}
+
+/// Reads the text of an element up to its end tag, or up to the character reference that comes first.
+fn raw_text(line: &[u8], at: usize, element: usize, state: &mut State, sink: &mut Sink) -> usize {
+    let name = TEXTS[element];
+    if element == TEXTS.len() - 1 {
+        return line.len();
+    }
+    for next in at..line.len() {
+        if line[next] == b'&'
+            && element < PLAIN
+            && let Some(end) = entity(line, next)
+        {
+            sink.add(line, next, end, Kind::Escape);
+            return end;
+        }
+        let end = next + 2 + name.len();
+        let ends = line[next..].starts_with(b"</")
+            && line.get(next + 2..end).is_some_and(|word| word.eq_ignore_ascii_case(name))
+            && line.get(end).is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/'));
+        if ends {
+            state.pop();
+            return next;
+        }
+    }
+    line.len()
 }
 
 /// Where a plain YAML word ends: before `: `, before ` #`, and in brackets before a comma or bracket.

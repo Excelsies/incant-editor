@@ -3527,3 +3527,92 @@ String ?.l"
 String "
 Name a
 String .b"
+
+=== a.html marks of comments around a script and a style sheet
+<script><!-- it's
+let a = 1; // <!-- b
+  <!-- it's
+/* c
+<!-- d */ if (a <!--b) e;
+--> it's
+</script>
+<script>--> it's </script><b>
+<style>
+<!--
+.c { color: red }
+--> .d {}
+</style>
+<style><!-- .e {} </style>
+---
+Keyword script
+Comment <!-- it's
+Keyword let
+Name a
+Number 1
+Comment // <!-- b
+Comment <!-- it's
+Comment /* c
+Comment <!-- d */
+Keyword if
+Name a
+Name b
+Name e
+Comment --> it's
+Keyword script
+Keyword script
+Comment --> it's 
+Keyword script
+Keyword b
+Keyword style
+Comment <!--
+Type .c
+Property color
+Name red
+Comment -->
+Type .d
+Keyword style
+Keyword style
+Comment <!--
+Type .e
+Keyword style
+
+=== a.html elements that hold text and no tags
+<title>a <b> &amp; <!-- c</TITLE ><b>
+<textarea d="e"><i>
+"f" </textareas> &lt; </textarea
+><xmp>&amp;<u></xmp><noembed><u></noembed><title/><b>
+<plaintext><b></plaintext>
+<b>
+---
+Keyword title
+Escape &amp;
+Keyword TITLE
+Keyword b
+Keyword textarea
+Property d
+String "e"
+Escape &lt;
+Keyword textarea
+Keyword xmp
+Keyword xmp
+Keyword noembed
+Keyword noembed
+Keyword title
+Keyword b
+Keyword plaintext
+
+=== a.jsp tags in a title are read
+<title><c:out value="a"/></title>
+---
+Keyword title
+Keyword c:out
+Property value
+String "a"
+Keyword title
+
+=== a.xml a title is an element like others
+<title><b/></title>
+---
+Keyword title
+Keyword b
+Keyword title

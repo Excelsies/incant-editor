@@ -372,6 +372,8 @@ fn every_language_covers_any_text() {
         ">",
         "<!--",
         "-->",
+        "<title>",
+        "</title>",
         "&amp;",
         "```",
         "```js",
