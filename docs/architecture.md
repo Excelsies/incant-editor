@@ -113,9 +113,9 @@ most eight, before the state of the next line says that one goes on, and an edit
 again. The tokens of a line go by the start of the next one as well. Front matter and the rows of a table are a state
 too, in which nothing goes on.
 
-`scripts.rs` finds the language of a file whose name says nothing by the interpreter in its first 256 bytes, and
-`headers.rs` tells C from C++ in a `.h` file by its first 64 KiB, which takes up to 2 ms. Neither looks again while the
-text is edited. The lexers of the languages in a Markdown or HTML file are made when a line first needs them.
+`scripts.rs` finds the language of a file whose name says nothing by the interpreter in its first 256 bytes, or by the
+start of XML or HTML behind any blanks. `headers.rs` tells C from C++ in a `.h` file by its first 64 KiB, which takes up
+to 2 ms. Neither looks again while the text is edited. The lexers of the languages in a Markdown or HTML file are made when a line first needs them.
 
 ## Rows of a set width
 

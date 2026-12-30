@@ -13,7 +13,7 @@ mod spans;
 pub use headers::JUDGED;
 pub use languages::{Comment as BlockComment, Grammar, Language, Shape, all as languages, fenced, for_fence, for_file};
 pub use lexer::{Lexer, State};
-pub use scripts::{for_content, is_header};
+pub use scripts::{for_content, open_name};
 pub(crate) use spans::is_columns;
 
 use crate::document::LineEdit;

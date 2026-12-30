@@ -63,6 +63,15 @@ fn a_script_is_read_in_the_language_of_its_first_line() {
     assert_eq!(places(&scan("total", &[("bin/run", script)])[0]), [(1, 2)]);
 }
 
+#[test]
+fn markup_is_searched_as_what_it_starts_with() {
+    let of = |name: &str, content: &str| scan("total", &[(name, content.as_bytes())]).remove(0);
+    let page = "<html><script>let total = 1 // total\n</script>";
+    assert_eq!([places(&of("a.old", page)), places(&of("a", &page[6..]))], [vec![(0, 255)], vec![(0, 255); 2]]);
+    let xml = "<?xml version='1.0'?><total a='total'/><!-- total -->";
+    assert_eq!(places(&of("a.old", xml)), places(&of("a.xml", xml)));
+}
+
 /// A byte order mark is not a part of the line, of which only so much is looked at.
 #[test]
 fn a_mark_does_not_change_the_language() {

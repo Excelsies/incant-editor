@@ -85,8 +85,9 @@ What it does not do is listed under [Limits](docs/architecture.md#limits) and, f
 - **Colors:** CMake, Diff, Dockerfile, HTML (also Vue and Svelte), INI, JSON, JSON Lines, Makefile, Markdown, Meson,
   Nix, TOML, XML and YAML.
 
-The uses of a name are found in both kinds, as far as a format has names. The engine goes by the name of the file, or by
-the interpreter that a script names in its first line; anything else is plain text.
+The uses of a name are found in both kinds, as far as a format has names. The engine goes by the name of the file. When
+that says nothing, it goes by the interpreter that a script names in its first line, or by the start of XML or HTML;
+anything else is plain text.
 
 ## Light on resources
 

@@ -51,7 +51,8 @@ described in the [architecture](architecture.md#syntax).
 
 ## HTML
 
-- HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text.
+- HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text,
+  and so is the Java in a page of JSP.
 - In the code blocks of Markdown and the scripts of HTML, quotes get partners by the rules of the document around them.
   So a new line there is not indented further behind the `:` of Python.
 - A `.` alone completes no classes when the `<style>` starts on the same line.

@@ -135,6 +135,13 @@ fn file_names_choose_the_language() {
         ("prod.auto.tfvars", "Terraform"),
         (".terraform.lock.hcl", "Terraform"),
         ("a.proto", "Protobuf"),
+        ("web.config", "XML"),
+        ("a.exe.manifest", "XML"),
+        (".classpath", "XML"),
+        ("a.dtd", "XML"),
+        ("a.jspx", "XML"),
+        ("a.jsp", "HTML"),
+        ("a.tag", "HTML"),
     ] {
         assert_eq!(for_file(file).name, language, "{file}");
     }
@@ -267,6 +274,35 @@ fn a_script_is_known_by_its_interpreter() {
     {
         assert_eq!(for_content(file, shell).name, language, "{file}");
     }
+}
+
+#[test]
+fn markup_is_known_by_its_first_characters() {
+    let of = |name: &str, start: &str| for_content(name, start.as_bytes()).name;
+    for (start, language) in [
+        ("<?xml version='1.0'?>", "XML"),
+        ("<?xml\nversion='1.0'?><!DOCTYPE html>", "XML"),
+        ("\u{feff} \r\n\t<?xml version='1.0'?>", "XML"),
+        ("<!doctype html>", "HTML"),
+        ("<!DOCTYPE HTML PUBLIC '-//W3C//DTD HTML 4.01//EN'>", "HTML"),
+        ("\n<HTML lang='en'>", "HTML"),
+        ("<html>", "HTML"),
+        ("<?xml", "Plain Text"),
+        ("<?xml-stylesheet href='a'?>", "Plain Text"),
+        ("<?XML version='1.0'?>", "Plain Text"),
+        ("<!doctype htmlx>", "Plain Text"),
+        ("<!doctype svg>", "Plain Text"),
+        ("<html5>", "Plain Text"),
+        ("<a>", "Plain Text"),
+        ("a <?xml version='1.0'?>", "Plain Text"),
+        ("#!/bin/sh\n<html>", "Shell"),
+    ] {
+        assert_eq!(of("a.unknown", start), language, "{start:?}");
+        assert_eq!([of("a.txt", start), of("a.php", start)], ["Plain Text", "PHP"]);
+    }
+    assert_eq!(of("a.html", "<?xml version='1.0'?>"), "HTML");
+    let behind = |blanks: usize| of("a", &(" ".repeat(blanks) + "<html>"));
+    assert_eq!([behind(JUDGED - 6), behind(JUDGED - 5)], ["HTML", "Plain Text"]);
 }
 
 #[test]
