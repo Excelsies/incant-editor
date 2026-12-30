@@ -2,17 +2,18 @@
 
 use incant_core::complete::complete;
 use incant_core::config::Style;
-use incant_core::document::{Document, Selection, Unit};
+use incant_core::document::{Document, LineEdit, Selection, Unit};
 use incant_core::layout::Layout;
 use incant_core::lines::LineAction;
 use incant_core::motion::Motion;
+use incant_core::replace::Search;
 use incant_core::syntax::{Highlighter, for_file};
 use incant_core::wrap::Wrap;
 
 #[path = "support/clock.rs"]
 mod clock;
 
-use clock::grows;
+use clock::{grows, within};
 
 fn open(text: &str) -> Document {
     Document::open(text.as_bytes()).unwrap()
@@ -239,6 +240,25 @@ fn moving_by_rows() {
     }
 }
 
+/// Lines below which something is shown do not go through all of the edits each.
+#[test]
+fn following_many_edits() {
+    let search = |pattern| Search { pattern, match_case: true, whole_words: false, regex: true };
+    // Edits on one line and one that joins the next line to it, and edits that each join two lines.
+    for (name, unit, pattern, with) in [("one line", "ab ", r"a|\n", "b"), ("joined lines", "ab\n", "b\n", " \n\n")] {
+        let ready = |n: usize| {
+            let mut doc = open(&(unit.repeat(n) + "\nlast"));
+            let lines = doc.text().line_count();
+            let below: Vec<_> = (0..1000).map(|i| i * lines / 1000).collect();
+            let layout = Layout::new(Wrap::new(80, 4).unwrap(), lines, &[], &below, None);
+            (doc.replace_matches(search(pattern), with, false, usize::MAX, 0).unwrap(), layout)
+        };
+        let follow = |(edits, layout): &mut (Vec<LineEdit>, Layout)| layout.edited(edits);
+        within(&format!("edits on {name}"), 50, || ready(200_000), follow);
+        grows(&format!("edits on {name}"), 100_000, ready, follow);
+    }
+}
+
 /// A word, a character or a line is read once for all cursors in it.
 #[test]
 fn stepping_in_long_words_and_characters() {
@@ -279,12 +299,22 @@ fn stepping_in_long_words_and_characters() {
         selected(&line, (0..500).map(|i| (i * 4, i * 4)))
     };
     grows("many words at once", 20 * N, words, |doc| doc.move_heads(true, Motion::Word, 30, false));
-    grows("up and down", N, |n| cursors("é", n), |doc| (0..2).for_each(|_| steps(Motion::Line)(doc)));
-    let two = |n: usize| {
-        let line = "é".repeat(8 * n);
-        selected(&format!("{line}\n{line}"), (0..n).map(|i| (i * 16, i * 16)))
-    };
-    grows("down and up again", N, two, steps(Motion::Line));
+    for unit in ["é", "\u{301}"] {
+        let twice = |doc: &mut Document| (0..2).for_each(|_| steps(Motion::Line)(doc));
+        grows(&format!("up and down in {unit:?}"), N, |n| cursors(unit, n), twice);
+    }
+    // Characters of two bytes, or one that is as long as the line.
+    for unit in ["é", "\u{301}"] {
+        let two = |n: usize| {
+            let line = unit.repeat(8 * n);
+            selected(&format!("{line}\n{line}"), (0..n).map(|i| (i * 16, i * 16)))
+        };
+        grows(&format!("down and up again in {unit:?}"), N, two, steps(Motion::Line));
+        for forward in [true, false] {
+            let what = format!("a line of {unit:?}, forward {forward}");
+            grows(&what, N, two, |doc| doc.move_heads(forward, Motion::Line, 1, false));
+        }
+    }
     grows(
         "the start of a blank line",
         N,

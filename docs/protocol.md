@@ -142,7 +142,9 @@ be more or less than the text.
 one is there the document stays as it is, and any request for it may come in between. One that changes it ends the
 reload, also when it is undone: the next part gets an error with reason 2, and the host begins again. A part that is
 refused ends it too, and so does `end reload`, which is no error when there is none. Another `reload in parts` takes the
-place of one that is not complete. A document that was reloaded in parts may grow like one that was opened in parts.
+place of one that is not complete. The last part is answered once the file is compared and the text changed, and every
+other request waits for that: 5 to 20 seconds for 250 MiB with 2 million lines that all changed, and longer with a
+selection than without. A document that was reloaded in parts may grow like one that was opened in parts.
 
 What the file has in common with the text up to the first difference is not held, so a log that grew takes a few times
 as much as it grew by. From there on the rest of the file is held beside the document until it is compared. When more
@@ -210,7 +212,9 @@ document larger than what the way it was opened allows. One request adds at most
 takes away; what does not fit is refused, and so is text with a zero byte. `replace` with very many matches is also
 refused when there is more than 512 MiB of text between them. `reload` takes files of the same size as `open` and
 `reload in parts` as `open in parts`, and `undo` and `redo` bring back every text in the history whatever its size; the
-history takes 8 MiB, and besides that only its last step. `follow` and `outline` refuse a file over 32 MiB.
+history takes 8 MiB, and besides that only its last step. What was undone keeps the text it had put in until the next
+edit, so it and the document take no more than the document and the history did before. `follow` and `outline` refuse a
+file over 32 MiB.
 
 ### Searching a project
 
@@ -378,7 +382,8 @@ what lies past the last line is ignored, and line 0 is never hidden. For each li
 the number of the first row below it, in the order the host gave them, for whatever it shows between two lines; a line
 past the last counts as the last. The engine moves these lines and the hidden ones along with edits. An edit inside a
 run of hidden lines, or one that joins a line to it, shows that whole run; a host that wants it hidden lays out again.
-At most 1,000 lines and 100,000 hidden ranges are taken.
+What `format`, `tidy`, `replace all` and a reload change near each other counts as one edit with the lines between, and
+so does a replacement of more than 100,000 places. At most 1,000 lines and 100,000 hidden ranges are taken.
 
 **Where a row ends.** At the last of these places that fits: after a blank, and beside a character of two cells, but not
 before a closing mark or after an opening one. Without such a place, after the last character that fits. A blank is a

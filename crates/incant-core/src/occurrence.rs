@@ -35,10 +35,13 @@ impl Document {
         let mut any = false;
         for s in all.iter_mut().filter(|s| s.is_empty()) {
             let is_known = [false, true].iter().any(|&forward| near.long.knows(s.head, forward, Unit::Word));
-            let word = (!is_known)
-                .then(|| self.look_near(&mut near, s.head, |near, local| near.whole(local, word_touching)))
-                .flatten()
-                .unwrap_or_else(|| near.long.word_touching(self.text(), s.head));
+            let look = |near: &Stretch, local| {
+                // Whether a word ends at the cursor shows only when the characters in front of it are all here.
+                near.whole(local, |text, at| (run_before(text, at).0, at))?;
+                near.whole(local, word_touching)
+            };
+            let word = (!is_known).then(|| self.look_near(&mut near, s.head, look)).flatten();
+            let word = word.unwrap_or_else(|| near.long.word_touching(self.text(), s.head));
             if word.is_empty() {
                 continue;
             }

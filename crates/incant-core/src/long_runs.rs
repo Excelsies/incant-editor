@@ -208,3 +208,39 @@ impl LongRuns {
         marks_at(&mut self.joined, text, at, joins)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whatever was asked before, each place gets the answer that it gets alone.
+    #[test]
+    fn what_is_known_changes_no_answer() {
+        const PIECES: [&str; 9] = ["a", " ", "=", "\n", "\u{301}", "\u{301}\u{302}", "\u{200D}", "🇫", "é"];
+        type Ask = fn(&mut LongRuns, &Text, usize) -> Range<usize>;
+        let asks: [Ask; 8] = [
+            |runs, text, at| runs.word_at(text, at),
+            |runs, text, at| runs.word_touching(text, at),
+            |runs, text, at| runs.word_before(text, at)..at,
+            |runs, text, at| at..runs.word_after(text, at),
+            |runs, text, at| at..runs.word_end(text, at, Class::Word),
+            |runs, text, at| at..runs.word_end(text, at, Class::Blank),
+            |runs, text, at| runs.character_before(text, at)..at,
+            |runs, text, at| at..runs.character_after(text, at),
+        ];
+        let mut seed = 3u32;
+        let mut below = |limit: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as usize % limit
+        };
+        for _ in 0..3000 {
+            let text = Text::new(&(0..12).map(|_| PIECES[below(PIECES.len())]).collect::<String>());
+            let mut runs = LongRuns::default();
+            for _ in 0..12 {
+                let (at, ask) = (text.clamp(below(text.len() + 1)), asks[below(asks.len())]);
+                let alone = ask(&mut LongRuns::default(), &text, at);
+                assert_eq!(ask(&mut runs, &text, at), alone, "at {at} of {:?}", text.to_string());
+            }
+        }
+    }
+}

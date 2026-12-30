@@ -57,28 +57,35 @@ struct Columns {
     line: Option<usize>,
     start: usize,
     text: String,
-    // A place in the line, and the characters in front of it.
+    // A place in the line, the characters in front of it, and where the last one of these starts.
     at: usize,
     column: usize,
+    last: usize,
 }
 
 impl Columns {
     fn go_to(&mut self, text: &Text, line: usize) {
         if self.line != Some(line) {
-            *self = Self { line: Some(line), start: text.line_start(line), text: text.line(line), at: 0, column: 0 };
+            let (start, text) = (text.line_start(line), text.line(line));
+            *self = Self { line: Some(line), start, text, ..Self::default() };
         }
     }
 
     fn step(&mut self) {
+        self.last = self.at;
         self.at = cluster::next(&self.text, self.at);
         self.column += 1;
     }
 
-    /// Characters in front of `at`, a place in the text.
+    fn start_over(&mut self) {
+        (self.at, self.column, self.last) = (0, 0, 0);
+    }
+
+    /// Characters in front of `at`, a place in the text, with the one it is inside of.
     fn column_of(&mut self, at: usize) -> usize {
         let at = (at - self.start).min(self.text.len());
-        if at < self.at {
-            (self.at, self.column) = (0, 0);
+        if at <= self.last {
+            self.start_over();
         }
         while self.at < at {
             self.step();
@@ -89,7 +96,7 @@ impl Columns {
     /// Where character `column` starts, or the end of the line.
     fn place_of(&mut self, column: usize) -> usize {
         if column < self.column {
-            (self.at, self.column) = (0, 0);
+            self.start_over();
         }
         while self.column < column && self.at < self.text.len() {
             self.step();
@@ -251,5 +258,9 @@ mod tests {
             assert_eq!(columns.column_of(places[i]), i);
         }
         assert_eq!((columns.place_of(9), columns.column_of(100)), (15, 4));
+        // A place inside a character is behind it, whatever was asked before.
+        for places in [[7, 8, 6], [8, 7, 9], [9, 8, 7], [15, 7, 7], [6, 7, 6]] {
+            assert_eq!(places.map(|at| columns.column_of(at)), places.map(|at| [0, 1, 1, 1, 4][(at - 6).min(4)]));
+        }
     }
 }

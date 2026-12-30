@@ -149,7 +149,7 @@ parts. `pairing.rs` decides which lines are the same: those that are but for the
 taken for one of another level when the indentation changes. Of the ways to pair as many lines, one that leaves more of
 them equal is better, and brackets and blank lines alone do not part a change. Where only blanks differ, only those are
 stored. `journey.rs` finds the cursors again. `packed.rs` holds the changes of both in one undo step, 12 bytes each
-besides their text, and makes those near each other in one edit.
+besides the text that the document does not have, and makes those near each other in one edit.
 
 Formatting takes 6 to 40 ms for 1 MB and 0.6 to 1.2 s for 32 MB, and about three times as long for a style sheet that is
 all short rules on one line. Replacing the whole text and reloading take 15 to 20 ms for 1 MB when one line changed and
@@ -187,8 +187,8 @@ layout takes 1 byte more per line, and as much again while the next one is count
 as UTF-8, where most letters beyond ASCII take 2 or 3 bytes. Opening at once takes twice the file for a moment, as the
 request holds it too; opening and saving in parts takes a few MiB more than the document. A reload in parts takes the
 rest of the file from the first difference on, and the lines that differ about five times while they change, of which
-the texts before and after stay as the undo step. The blocks of a screen of Markdown take about 100 KiB while they are
-read, and those of a whole document two to seven times the file, the reply included.
+the text before stays as the undo step. The blocks of a screen of Markdown take about 100 KiB while they are read, and
+those of a whole document two to seven times the file, the reply included.
 
 A reload or `replace all` with very many selections takes much more for a moment: up to about 160 MiB for a file of 7
 MiB with 100,000 of them when all of its lines change. A third to almost half of that is for keeping text from elsewhere
@@ -196,13 +196,14 @@ out of what is selected.
 
 Compiled patterns, matches and folds are not kept either. A regular expression takes a few KiB while it runs and about 1
 MiB at its limits, plus a copy of the file when it matches line breaks. A replacement keeps the text from its first
-match to its last twice in undo when matches are close to each other.
+match to its last in undo when matches are close to each other.
 
 Formatting needs no copy of the file. It takes 12 bytes and the blanks for each place that changes, which stay as the
 undo step: nothing for a formatted file, a third of its size to all of it when most lines change. `replace all` holds
-the request and 16 bytes per line while it compares, and keeps the blanks or lines that differ. As the last undo step is
-always kept, and holds the text before and after, replacing a large file by an unrelated one takes three times its size
-until the next edit. So does pasting over all of it, and a deleted text stays as long. A paste of 256 MiB over 256 MiB
+the request and 16 bytes per line while it compares, and keeps the blanks or lines that differ. An undo step of such an
+edit, or of any over 1 MiB, holds only the text that the document has not: the one before the edit, and once it is
+undone the one after it. As the last step is always kept, replacing a large file by an unrelated one, or pasting over
+all of it, takes twice its size until the next edit, and a deleted text stays as long. A paste of 256 MiB over 256 MiB
 takes up to 1.9 GiB for a moment.
 
 A plain text needs no state for its lines, so a log of 1 GB takes little more than its size. Texts are in pieces of a

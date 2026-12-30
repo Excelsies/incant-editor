@@ -490,6 +490,22 @@ fn a_part_that_is_refused_leaves_the_document() {
     assert!(!doc.is_as_before(&coming), "the bytes would be read in another one");
 }
 
+/// What a file has in common with the text is not held, and yet is part of its length.
+#[test]
+fn the_length_of_a_file_that_comes_in_parts_is_known() {
+    let old = "some words\n".repeat(50_000);
+    let mut doc = Document::open(old.as_bytes()).unwrap();
+    let file = old.clone() + "more\n";
+    let mut coming = doc.begin_reload();
+    assert!(coming.is_empty());
+    for (number, part) in file.as_bytes().chunks(100_000).enumerate() {
+        let so_far = number * 100_000 + part.len();
+        doc.reload_part(&mut coming, part, so_far == file.len()).unwrap();
+        assert_eq!(coming.len(), so_far);
+    }
+    assert_eq!(doc.finish_reload(coming, file.len() - 1, 0), Ok(None));
+}
+
 /// One byte beyond ASCII may be anything, so what comes next is waited for.
 #[test]
 fn the_encoding_does_not_go_by_the_first_part_alone() {

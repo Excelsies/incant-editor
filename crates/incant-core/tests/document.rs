@@ -1,6 +1,7 @@
 use incant_core::cluster;
 use incant_core::document::{Document, HISTORY_BYTES, OpenError, Selection, Unit};
 use incant_core::motion::{Motion, Pick};
+use incant_core::replace::Search;
 use incant_core::search::find;
 use incant_core::text::Text;
 
@@ -233,14 +234,62 @@ fn undo_forgets_the_oldest_steps_past_its_limit_but_never_the_last() {
     for step in 0..3 {
         doc.insert(&large, step * 5000);
     }
+    // What was put in is the text of the document, and what was taken out is held.
+    let all = |doc: &Document| Selection { anchor: 0, head: doc.text().len() };
+    for step in 3..6 {
+        doc.select(&[all(&doc)]);
+        doc.insert(&large[..large.len() - step as usize], step * 5000);
+    }
     doc.undo();
-    assert_eq!(doc.text().len(), large.len() * 2);
+    assert_eq!(doc.text().len(), large.len() - 4);
     assert!(doc.undo().is_empty());
-    let whole = Selection { anchor: 0, head: doc.text().len() };
-    doc.select(&[whole]);
+    doc.redo();
+    assert_eq!(doc.text().len(), large.len() - 5);
+    doc.select(&[all(&doc)]);
     doc.erase_backward(Unit::Character, 90_000);
     doc.undo();
-    assert_eq!(doc.text().len(), large.len() * 2);
+    assert_eq!(doc.text().len(), large.len() - 5);
+}
+
+#[test]
+fn a_large_text_that_was_put_in_does_not_make_undo_forget() {
+    let mut doc = Document::open(b"").unwrap();
+    let large = "x".repeat(HISTORY_BYTES * 2 / 3);
+    (0..3).for_each(|step| _ = doc.insert(&large, step * 5000));
+    for count in [2, 1, 0] {
+        doc.undo();
+        assert_eq!(doc.text().len(), large.len() * count);
+    }
+    (0..3).for_each(|_| _ = doc.redo());
+    assert_eq!(doc.text().len(), large.len() * 3);
+}
+
+/// A change takes 12 bytes in the history besides the text it took out.
+#[test]
+fn very_many_small_changes_make_undo_forget() {
+    let count = 100_000;
+    let mut doc = Document::open(&b"a ".repeat(count)).unwrap();
+    for step in 0..10 {
+        let (pattern, with) = if step % 2 == 0 { ("a", "b") } else { ("b", "a") };
+        let search = Search { pattern, match_case: true, whole_words: false, regex: false };
+        doc.replace_matches(search, with, false, usize::MAX, step * 5000).unwrap();
+    }
+    let undone = (0..10).take_while(|_| !doc.undo().is_empty()).count();
+    assert_eq!(undone, HISTORY_BYTES / (count * 13 + 1000));
+}
+
+#[test]
+fn typing_with_very_many_cursors_is_undone_key_by_key() {
+    // A step larger than 1 MiB takes in no more, also when less is left of it.
+    for (count, left) in [(100, 0), (15_000, 15_000)] {
+        let mut doc = Document::open(" ".repeat(count).as_bytes()).unwrap();
+        doc.select(&(0..count).map(Selection::cursor).collect::<Vec<_>>());
+        (0..2).for_each(|time| _ = doc.insert("x", time));
+        doc.undo();
+        assert_eq!(doc.text().len(), count + left);
+        doc.undo();
+        assert_eq!(whole(&doc), " ".repeat(count));
+    }
 }
 
 type Run = &'static dyn Fn(&mut Document, u64);
@@ -565,6 +614,26 @@ fn a_word_is_picked_whole_however_long_it_is() {
     for (at, wanted) in [(5000, 4..10_004), (1, 0..3), (10_004, 10_004..10_005), (line.len(), 10_006..line.len())] {
         doc.pick(at, Pick::Word, false, false);
         assert_eq!(doc.selections()[0].range(), wanted);
+    }
+}
+
+/// The word at a cursor is found as well when its nearest letter is far away.
+#[test]
+fn the_word_at_a_cursor_may_end_in_many_marks() {
+    let marks = "\u{301}".repeat(3000);
+    for (line, at, wanted) in [
+        (format!("one ab{marks}"), 6006, 4..6006),
+        (format!("one ab{marks} two"), 6006, 4..6006),
+        (format!("one ab{marks}cd two"), 6006, 4..6008),
+        (format!("one ab{marks}"), 3006, 4..6006),
+        (format!("{marks} two"), 6000, 6000..6000),
+        (format!("one={marks} two"), 6004, 6004..6004),
+        (format!("one{}", " ".repeat(3000)), 2003, 2003..2003),
+    ] {
+        let mut doc = Document::open(line.as_bytes()).unwrap();
+        doc.select(&[Selection::cursor(at)]);
+        doc.add_occurrence(false);
+        assert_eq!(doc.selections()[0].range(), wanted, "{at} of {}", line.len());
     }
 }
 

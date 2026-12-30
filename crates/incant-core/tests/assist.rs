@@ -412,7 +412,9 @@ fn many_replacements_come_out_as_in_a_plain_string() {
         doc.select(&[Selection { anchor: at, head: at + 4 }]);
         let search = Search { pattern: "w(or)d", match_case: true, whole_words: false, regex: true };
         let edits = doc.replace_matches(search, "$1$1\n!", false, usize::MAX, 0).unwrap();
-        assert!(edits.len() <= 2000, "{} edits", edits.len());
+        // Each is told, unless there are very many.
+        let told = if count > 100_000 { 1..=2000 } else { count..=count };
+        assert!(told.contains(&edits.len()), "{} edits", edits.len());
         assert!(written(&doc) == source.replace("word", "oror\n!"), "{gap} apart");
         let before = at / (gap + 5) * 2;
         assert_eq!(doc.selections(), [Selection { anchor: at + before, head: at + before + 6 }]);

@@ -516,6 +516,39 @@ fn a_replaced_text_gives_its_memory_back() {
     gives_back(&engine, open - 35 * 1024, "a text that was replaced");
 }
 
+/// The text before stays as the undo step, and the one after is that of the document.
+#[test]
+fn a_replaced_text_is_kept_once() {
+    if !GIVES_BACK {
+        return;
+    }
+    let mib = 1024 * 1024;
+    let old = b"some words in a line\n".repeat(40 * mib / 21);
+    let new = b"and others in another one\n".repeat(40 * mib / 26);
+    let all = [1, 0, old.len() as u32].map(u32::to_le_bytes).concat();
+    for (operation, name) in [(23, "replace all"), (36, "reload"), (5, "paste")] {
+        let mut engine = Engine::start();
+        engine.open(1, "a.txt", &old);
+        engine.ask(4, 1, &all);
+        let open = engine.memory("RssAnon");
+        engine.ask(operation, 1, &string(&new));
+        gives_back(&engine, open + 48 * 1024, name);
+        for _ in 0..2 {
+            engine.ask(8, 1, &[]);
+            gives_back(&engine, open + 48 * 1024, "undo");
+            engine.ask(9, 1, &[]);
+            gives_back(&engine, open + 48 * 1024, "redo");
+        }
+        assert!(engine.ask(21, 1, &[])[13..] == new[..], "{name}");
+    }
+    // What was pasted between other text is only there.
+    let mut engine = Engine::start();
+    engine.open(1, "a.txt", b"short");
+    let open = engine.memory("RssAnon");
+    engine.ask(5, 1, &string(&new));
+    gives_back(&engine, open + 48 * 1024, "a text that was put in");
+}
+
 /// Once the memory went back, the engine sleeps until it is asked something.
 #[test]
 fn an_engine_with_nothing_to_do_does_not_wake_up() {

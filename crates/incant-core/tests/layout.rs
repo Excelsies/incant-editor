@@ -1,5 +1,6 @@
 use incant_core::document::{Document, LineEdit, Selection, Unit};
 use incant_core::layout::{LONG, Layout, Purpose};
+use incant_core::replace::Search;
 use incant_core::text::Text;
 use incant_core::wrap::Wrap;
 
@@ -183,7 +184,9 @@ fn edits_leave_what_a_count_from_the_start_gives() {
             let mut edits = Vec::new();
             // Another change may come before the first is counted.
             for _ in 0..1 + usize::from(step % 4 == 0) {
-                let change = edit(&mut random, &mut doc);
+                let mut change = edit(&mut random, &mut doc);
+                // An undo step may hold several.
+                (0..random.below(3)).for_each(|_| change.extend(edit(&mut random, &mut doc)));
                 layout.edited(&change);
                 // A line that is joined to another one is that one from then on.
                 let moved = |line: usize| change.iter().fold((line, 0), |place, edit| edit.moved(place)).0;
@@ -214,6 +217,41 @@ fn edits_leave_what_a_count_from_the_start_gives() {
         let mut anew = counted(wrap, doc.text(), &hidden, &[0], None);
         assert_eq!(anew.len(), again.len(), "round {round}");
         check(&mut anew, doc.text(), &[0], 7);
+    }
+}
+
+/// However many changes are made, undone and made again at once, lines between them stay hidden, and what is shown
+/// below a line stays there.
+#[test]
+fn many_changes_at_once_leave_the_lines_between_them_alone() {
+    type Change = fn(&mut Document) -> Vec<LineEdit>;
+    let pasted = |doc: &mut Document| doc.insert(&("y".repeat(69) + "\n").repeat(160), 0);
+    let typed = |doc: &mut Document| doc.insert("x", 0);
+    let replaced = |doc: &mut Document| {
+        let search = Search { pattern: "word", match_case: true, whole_words: false, regex: false };
+        doc.replace_matches(search, "other\n", false, usize::MAX, 0).unwrap()
+    };
+    let wrap = Wrap::new(80, 4).unwrap();
+    for (count, change) in [(100, pasted as Change), (15_000, typed), (300, replaced), (15_000, replaced)] {
+        // Every third line is hidden, and so are some of those behind the changes.
+        let source = "word\nab\nab\n".repeat(count) + &"ab\n".repeat(20);
+        let mut doc = Document::open(source.as_bytes()).unwrap();
+        doc.select(&(0..count).map(|i| Selection::cursor(i * 11)).collect::<Vec<_>>());
+        let hidden: Vec<_> = (0..count + 3).map(|i| (i * 3 + 1, i * 3 + 1)).collect();
+        let lines: Vec<_> = (0..count).step_by(count / 100).map(|i| i * 3 + 2).collect();
+        let mut layout = counted(wrap, doc.text(), &hidden, &lines, None);
+        let before = doc.text().line_count();
+        let steps: [Change; 4] = [change, |doc| doc.undo(), |doc| doc.redo(), |doc| doc.undo()];
+        for (step, make) in steps.into_iter().enumerate() {
+            layout.edited(&make(&mut doc));
+            layout.advance(doc.text(), usize::MAX);
+            let added = (doc.text().line_count() - before) / count;
+            let moved = |line: usize| line + added * (line / 3 + 1).min(count);
+            let still: Vec<_> = (0..doc.text().line_count()).filter(|&line| layout.is_hidden(line)).collect();
+            assert_eq!(still, hidden.iter().map(|&(line, _)| moved(line)).collect::<Vec<_>>(), "{count}, step {step}");
+            let first_below = |line: usize| moved(line) + 1 - (line / 3 + 1);
+            assert_eq!(layout.rows_below(), lines.iter().map(|&line| first_below(line)).collect::<Vec<_>>());
+        }
     }
 }
 
