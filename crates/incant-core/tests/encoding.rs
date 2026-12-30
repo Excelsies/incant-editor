@@ -351,6 +351,7 @@ fn a_file_of_ascii_alone_is_in_what_it_names() {
         ("<?xml version='1.0' encoding='Shift_JIS'?>", "Shift_JIS"),
         ("<?xml version='1.0' encoding='UTF-8'?>", "UTF-8"),
         ("<?xml version='1.0' encoding='UTF-16'?>", "UTF-8"),
+        ("<?xml version='1.0' encoding='UTF-16LE'?>", "UTF-8"),
         ("# coding: nothing\n", "UTF-8"),
         ("a", "UTF-8"),
     ] {

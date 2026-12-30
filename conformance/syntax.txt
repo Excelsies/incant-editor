@@ -222,6 +222,23 @@ Name a
 Property do
 String $$it's$$
 
+=== a.sql code comes at once behind as, or nowhere
+select 1 as b, $$select$$; select 2 as
+  -- c
+  d, $$ do $$
+---
+Keyword select
+Number 1
+Keyword as
+Name b
+String $$select$$
+Keyword select
+Number 2
+Keyword as
+Comment -- c
+Name d
+String $$ do $$
+
 === a.sql the first mark ends the code, also in a quote and a comment
 do $$ select 'a$$; select 1; do $$ -- b $$; select 2; do $$ /* c
 d $$; select 3; do $a$ select $b$ e $a$; select 4
