@@ -180,6 +180,7 @@ described in the [architecture](architecture.md#syntax).
 ## Formatting
 
 - Formatting checks brackets, quotes and tags, not all of a language: an unknown property or a repeated attribute
-  passes. JSON5's own syntax and JSON Lines are refused, as are XML files with several outermost elements.
+  passes. JSON5's own syntax and JSON Lines are refused.
 - Formatting does not join lines, wrap long ones or line up values, and leaves HTML alone.
-- XML elements that hold only elements are laid out even if a document type declares their blanks to matter.
+- XML elements that hold only elements are laid out even if a document type declares their blanks to matter. Several
+  outermost elements each get lines of their own, but a declaration such as `<?xml` or `<!DOCTYPE` belongs before them.
