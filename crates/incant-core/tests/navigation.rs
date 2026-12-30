@@ -264,6 +264,104 @@ fn keywords_that_lead_a_statement_are_no_names() {
     }
 }
 
+/// Every form that declares something in one of the languages, with a word in the place of the name.
+const FORMS: [&str; 29] = [
+    "int W = 1;",
+    "Row W;",
+    "Row? W = 1;",
+    "x = LIMIT ? W : 1;",
+    "x = a ? W : b;",
+    "def W = 1",
+    "val W = 1",
+    "let W = 1;",
+    "let (W, a) = b;",
+    "const W = 1, b = 2;",
+    "var a = 1, W = 2;",
+    "W = 1",
+    "W := 1",
+    "W <- 1",
+    "W, a = 1, 2",
+    "f(int a, Row W) { }",
+    "class A { Row W; int W() { } }",
+    "fn f(W: u8) { }",
+    "fun f(W: Int) { }",
+    "func f(W int) { }",
+    "def f(W): pass",
+    "function f(W) { }",
+    "class W { }",
+    "enum A { b, W }",
+    "for (W in a) { }",
+    "for (Row W : a) { }",
+    "x = W => 1;",
+    "x = (W, b) -> 1;",
+    "a { W -> 1 }",
+];
+
+#[test]
+fn a_word_that_cannot_be_a_name_is_never_declared() {
+    let never = [
+        ("a.java", "null true false int long void class if new return"),
+        ("a.kt", "null true false class if return"),
+        ("a.groovy", "null true false int void class if new"),
+        ("a.cs", "null true false int string object void class if"),
+        ("a.c", "int void struct if"),
+        ("a.cpp", "nullptr true false int bool void class wchar_t if"),
+        ("a.js", "null true false if class"),
+        ("a.ts", "null true false if class"),
+        ("a.py", "None True False if class"),
+        ("a.go", "nil true false if func"),
+        ("a.rs", "true false Self if fn"),
+        ("a.sg", "yea nay null Self This"),
+        ("a.php", "null true false if"),
+        ("a.swift", "nil true false if"),
+        ("a.dart", "null true false void if"),
+        ("a.lua", "nil true false if"),
+        ("a.rb", "nil true false if"),
+        ("a.R", "NULL TRUE NA if"),
+        ("a.ex", "nil true false"),
+        ("a.zig", "if const"),
+        ("a.sql", "null table"),
+    ];
+    let declared = |file: &str, form: &str, word: &str| {
+        let head = if file == "a.php" { "<?php " } else { "" };
+        let source = format!("{head}{}", form.replace('W', word));
+        let (doc, highlighter) = open(file, &source);
+        let outline = Outline::read(doc.text(), &highlighter);
+        outline.symbols().iter().any(|s| &source[s.start..s.end] == word)
+    };
+    let mut wrong = Vec::new();
+    for (file, words) in never {
+        let tried = words.split(' ').flat_map(|word| FORMS.map(|form| (form, word)));
+        // What belongs to a type may have any name in some languages.
+        let has_free_members = matches!(file, "a.js" | "a.ts" | "a.php");
+        let tried = tried.filter(|(form, _)| !has_free_members || !form.contains(" A {"));
+        let taken = tried.filter(|(form, word)| declared(file, form, word));
+        wrong.extend(taken.map(|(form, word)| format!("{file}: {form:?} declares {word}")));
+        // The forms are those of the language.
+        let own = FORMS.iter().filter(|form| declared(file, form, "size")).count();
+        assert!(own >= if file == "a.sql" { 0 } else { 2 }, "{file}: {own} forms");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let names = [
+        ("a.kt", "for (W in a) { }", "it"),
+        ("a.kt", "a { W -> 1 }", "it"),
+        ("a.groovy", "for (W in a) { }", "it"),
+        ("a.ts", "const W = 1", "string"),
+        ("a.ts", "interface A { W: string }", "null"),
+        ("a.js", "const a = { W: 1 }", "true"),
+        ("a.py", "W = 1", "list"),
+        ("a.go", "W := 1", "string"),
+        ("a.c", "typedef enum { true, W } bool;", "false"),
+        ("a.c", "typedef unsigned W;", "size_t"),
+        ("a.zig", "const A = enum { a, W };", "null"),
+        ("a.php", "class A { function W() {} }", "null"),
+        ("a.proto", "message A { string W = 1; }", "string"),
+    ];
+    for (file, form, word) in names {
+        assert!(declared(file, form, word), "{file}: {form:?} does not declare {word}");
+    }
+}
+
 /// The names an outline shows, indented by how deep they are.
 fn shown(outline: &Outline, source: &str) -> String {
     let shown = outline.symbols().iter().filter(|s| s.kind != SymbolKind::Parameter);

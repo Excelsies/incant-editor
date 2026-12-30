@@ -2,6 +2,7 @@
 //! the same name in different classes are all found.
 
 mod reader;
+mod reserved;
 mod scan;
 mod words;
 
@@ -11,6 +12,7 @@ pub use scan::{Found, scan};
 use crate::syntax::{Grammar, Highlighter, Kind, Language, Shape};
 use crate::text::Text;
 use reader::{Scope, ScopeKind};
+pub(crate) use reserved::is_reserved;
 use std::ops::Range;
 pub(crate) use words::{name_in, tokens_of};
 

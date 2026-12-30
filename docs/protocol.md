@@ -275,7 +275,8 @@ name of more than 1,000 bytes none do. A name is made of letters, marks, digits 
 has in one, such as `$` or `-`; a dash or a quotation mark ends it. Words of comments, strings and running text, in
 Markdown also those of headings, links and emphasis, are given only when the position is in one. Case matters. The
 search looks at most 1 MiB each way and ends sooner when about 10 ms are up, so far names may be missing. Keywords are
-not names; an application that offers them has a list of its own. `put name` takes the chosen one: at every cursor it
+not names, and neither are words such as `null` and Java's `int`, which no program can declare; an application that
+offers them has a list of its own. `put name` takes the chosen one: at every cursor it
 replaces the part of a name before it, if `complete` would give one, and what is selected, as one undo step. What stands
 behind a cursor stays.
 

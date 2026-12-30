@@ -1,7 +1,7 @@
 //! Names of the document that start like the one at the cursor, and putting one of them there.
 
 use crate::document::{Document, Kind as Step, LineEdit, is_word, outgrows};
-use crate::navigation::{is_name, name_in, tokens_of};
+use crate::navigation::{is_name, is_reserved, name_in, tokens_of};
 use crate::syntax::{Grammar, Highlighter, Kind, Language, Token};
 use crate::text::{MAX_CHAR, Text, ceil_char_boundary, floor_char_boundary};
 use crate::typing::is_in_words;
@@ -193,6 +193,8 @@ struct Found {
     // The characters that ended the name where it was seen, as those do so everywhere. A name may have marks in it, so
     // the letters alone do not tell where it ends.
     ends: String,
+    // It is a word such as `null`, which is only kept so that its places are not read again.
+    is_reserved: bool,
 }
 
 /// Looks for names from a position outward.
@@ -218,6 +220,11 @@ impl Search<'_> {
 
     /// Takes the name at `range` of a line that starts at `start`.
     fn take(&mut self, line: &str, range: Range<usize>, start: usize, kind: Kind) {
+        self.take_word(line, range, start, kind, false);
+    }
+
+    /// The same of a word that may be no name.
+    fn take_word(&mut self, line: &str, range: Range<usize>, start: usize, kind: Kind, is_reserved: bool) {
         let name = &line[range.clone()];
         if name.len() > MAX_NAME || !name.starts_with(self.part.as_str()) {
             return;
@@ -233,11 +240,12 @@ impl Search<'_> {
             if !known.ends.contains(next) {
                 known.ends.push(next);
             }
-            if far < known.far {
+            if far < known.far || (known.is_reserved && !is_reserved) {
                 (known.far, known.kind) = (far, kind);
             }
+            known.is_reserved &= is_reserved;
         } else {
-            self.found.insert(name.to_owned(), Found { far, kind, ends: next.to_string() });
+            self.found.insert(name.to_owned(), Found { far, kind, ends: next.to_string(), is_reserved });
         }
         // Not at every name, as a line may have many.
         if self.found.len() > 2 * MAX_NAMES {
@@ -253,8 +261,8 @@ impl Search<'_> {
 
     /// Keeps the nearest names only.
     fn forget_far_ones(&mut self) {
-        if self.found.len() >= MAX_NAMES {
-            let mut all: Vec<_> = self.found.values().map(|name| name.far).collect();
+        let mut all: Vec<_> = self.found.values().filter(|name| !name.is_reserved).map(|name| name.far).collect();
+        if all.len() >= MAX_NAMES {
             self.limit = *all.select_nth_unstable(MAX_NAMES - 1).1 + 1;
             self.found.retain(|_, name| name.far < self.limit);
         }
@@ -269,7 +277,10 @@ impl Search<'_> {
         let next = rest[end..].chars().next().unwrap_or('\n');
         let far = self.distance(start + at, start + at + end);
         far < self.limit
-            && self.found.get(&rest[..end]).is_none_or(|known| known.far > far || !known.ends.contains(next))
+            && self
+                .found
+                .get(&rest[..end])
+                .is_none_or(|known| known.far > far || !known.ends.contains(next) || (known.is_reserved && self.words))
     }
 
     /// Whether a line may hold a name to take. Finding that out costs less than reading tokens.
@@ -324,7 +335,10 @@ impl Search<'_> {
             let is_sentence = name.as_ref().is_some_and(|name| is_sentence(line, name));
             if let Some(range) = name.filter(|_| !is_sentence) {
                 for name in names_in(&line[range.clone()]) {
-                    self.take(line, range.start + name.start..range.start + name.end, start, token.kind);
+                    let name = range.start + name.start..range.start + name.end;
+                    let is_own = matches!(token.kind, Kind::Type | Kind::Constant);
+                    let is_reserved = is_own && is_reserved(language, &line[name.clone()], false);
+                    self.take_word(line, name, start, token.kind, is_reserved);
                 }
                 // PHP declares a property as `$name`, and with it a variable where it is a parameter as well.
                 if self.part.starts_with('$') && line[..range.start].ends_with('$') {
@@ -417,7 +431,8 @@ pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion
             below += 1;
         }
     }
-    let mut names: Vec<_> = search.found.into_iter().map(|(name, at)| (at.far, name, at.kind)).collect();
+    let names = search.found.into_iter().filter(|(_, at)| !at.is_reserved);
+    let mut names: Vec<_> = names.map(|(name, at)| (at.far, name, at.kind)).collect();
     names.sort_unstable_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
     names.truncate(MAX_NAMES);
     Completion { part: from..at, names: names.into_iter().map(|(_, name, kind)| (name, kind)).collect() }

@@ -953,6 +953,39 @@ fn starts(name: &str) -> impl Iterator<Item = &str> {
     name.char_indices().skip(1).map(|(at, _)| &name[..at])
 }
 
+#[test]
+fn words_that_no_program_can_declare_are_not_offered() {
+    let cases = [
+        (
+            "a.java",
+            "int a; long b; Object c = null; // null\nboolean d = false;",
+            "null false int long boolean",
+            "Object",
+        ),
+        ("a.kt", "val a: Int = null; b { it }", "null", "Int it"),
+        ("a.cs", "string a = null; dynamic b;", "string null", "dynamic"),
+        ("a.ts", "let a: string = null; let b = undefined;", "null", "string undefined"),
+        ("a.py", "a: list = None", "None", "list"),
+        ("a.go", "var a string = nil", "nil", "string"),
+        ("a.groovy", "int a = null\nit.b", "int null", "it b"),
+        ("a.c", "int a = NULL; size_t b;", "int", "NULL size_t"),
+        ("a.md", "```java\nint a = null;\n```\n```ts\nlet b: int;\n```\n```java\n", "null", "int"),
+        ("a.html", "<p>null</p>\n<p>", "", "null"),
+    ];
+    for (file, text, never, always) in cases {
+        for word in never.split_whitespace().chain(always.split(' ')) {
+            for typed in ["", &word[..1]] {
+                let (offered, _) = completed(for_file(file), &format!("{text}\n{typed}"), "", "x");
+                let is_offered = offered.iter().any(|name| name == word);
+                assert_eq!(is_offered, always.split(' ').any(|name| name == word), "{file} {word}: {offered:?}");
+            }
+        }
+    }
+    // In a comment every word counts, also one that is nearer as code.
+    let (offered, _) = completed(for_file("a.java"), "// null and int\nint a = null;\n// ", "", "x");
+    assert!(["null", "int"].iter().all(|word| offered.iter().any(|name| name == word)), "{offered:?}");
+}
+
 /// Documents that hold code of a language: their own language, what stands before the code and before each of its lines.
 fn documents_of(language: &'static Language) -> Vec<(&'static Language, String, &'static str)> {
     let mut all = vec![(language, String::new(), "")];

@@ -181,6 +181,8 @@ those of the class around it after `this` or `self`. Imports count only when not
 members in languages that reach them through a dot only. `uses` finds a name in code, not in comments and strings,
 except for code inside strings such as `"$name"`. A token in the text of Markdown may cover a sentence, so none there
 counts as a name. An annotation such as `@Name` keeps its color, and counts as the name behind the mark.
+Words that only look like names, such as `null` and, where types are keywords, `int`, are kept in one place
+(`navigation/reserved.rs`): the outline never declares them and `complete` never offers them.
 
 `scan` finds the uses of a name in a file that is not open. Most files of a project do not hold the name, so the text is
 searched for it before anything else is done; for a name in ASCII and a file without zero bytes, even before it is known

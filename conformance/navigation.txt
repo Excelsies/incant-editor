@@ -866,3 +866,17 @@ class ⟦1⟧A {
     run { Row ⟦4⟧c, int ⟦5⟧d -> ⟦?4⟧c + ⟦?5⟧d }
   }
 }
+
+=== B.java values chosen by a condition
+class ⟦1⟧A {
+  Row ⟦2⟧f(Row ⟦3⟧a, Row ⟦4⟧b) {
+    Row ⟦5⟧c = ⟦?3⟧a == null ? null : ⟦?3⟧a, ⟦6⟧d = ⟦?3⟧a != null ? ⟦?3⟧a : ⟦?4⟧b;
+    return x == MAX ? ⟦?5⟧c : y < MAX ? ⟦?4⟧b : ⟦?6⟧d;
+  }
+}
+
+=== B.cs types that may be null, and values chosen by a condition
+class ⟦1⟧A {
+  Row? ⟦2⟧row; List<int>? ⟦3⟧all; int[]? ⟦4⟧some;
+  Row? ⟦5⟧F(Row? ⟦6⟧a, Row ⟦7⟧b) { return x == MAX ? ⟦?6⟧a : ⟦?7⟧b; }
+}

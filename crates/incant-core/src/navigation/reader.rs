@@ -4,6 +4,7 @@ mod bodies;
 mod groovy;
 mod unnamed;
 
+use super::reserved::is_reserved;
 use super::words::Words;
 use super::{Outline, Symbol, SymbolKind, hash, is_name};
 use crate::syntax::{Highlighter, Kind, Language, Shape};
@@ -95,6 +96,8 @@ pub struct OutlineReader {
     r: bool,
     zig: bool,
     c_like: bool,
+    /// `Row?` is a type.
+    has_optional_types: bool,
     indented: bool,
     step: Step,
     /// The word, symbol or scope the current step goes on with.
@@ -159,6 +162,7 @@ impl OutlineReader {
             r: is(&["R"]),
             zig: is(&["Zig"]),
             c_like: is(&["C", "C++", "GLSL"]),
+            has_optional_types: is(&["C#", "Dart"]),
             indented: language.shape == Shape::Indented,
             step: if language.shape == Shape::None { Step::Done } else { step },
             at: 0,
@@ -329,7 +333,21 @@ impl OutlineReader {
         self.pending.last().is_some_and(|&(_, depth)| depth == self.brackets)
     }
 
+    /// Every name that a word is comes here, so nothing is declared by a word that cannot be a name.
     fn add(&mut self, at: usize, kind: SymbolKind, scope: u32) {
+        let is_word = match self.words.kind(at) {
+            // Blocks of Terraform are named by keywords.
+            Some(Kind::Keyword) => self.language.shape != Shape::Blocks,
+            Some(Kind::Type | Kind::Constant | Kind::Property) => {
+                let owner = self.scopes[scope as usize].kind;
+                let is_member = matches!(owner, ScopeKind::Type | ScopeKind::Enum | ScopeKind::Object);
+                is_reserved(self.language, self.words.text(at), is_member)
+            }
+            _ => false,
+        };
+        if is_word {
+            return;
+        }
         self.add_range(self.words.start(at)..self.words.end(at), kind, scope);
     }
 
@@ -1301,9 +1319,10 @@ impl OutlineReader {
                 && !self.words.is_pair(at + 1, "::")
                 && (outside || matches!(self.language.name, "Kotlin" | "Swift")))
             || matches!(self.words.text(at + 1), "in" | "of" | "∈" | "if");
-        // `let LIMIT = 3` has nothing else to mean, and in some languages `object` is a type and a common name.
+        // `let LIMIT = 3` has nothing else to mean, and in some languages `object` or `it` has a color and is a name.
         let word = self.words.text(at);
-        let lower = self.words.kind(at) == Some(Kind::Type) && word.starts_with(char::is_lowercase) && !self.rust;
+        let colored = matches!(self.words.kind(at), Some(Kind::Type | Kind::Constant));
+        let lower = colored && word.starts_with(char::is_lowercase) && !self.rust;
         let plain = self.is_plain(at) || lower || (alone && outside && matches!(next, b':' | b'='));
         let member = self.mark_before(at) == b'.' && !(at > 1 && self.mark(at - 2) == b'.');
         ends && plain && word != "_" && !member && !self.is_after_path(at)
@@ -1987,16 +2006,22 @@ impl OutlineReader {
         match self.mark(at) {
             b'>' => (typed || matches!(before, b'>' | b'?' | b']' | b'*')) && self.before_angles(at) < at,
             b']' => before == b'[',
-            b'?' => typed,
+            // `Row? a`, but not `LIMIT ? a : b`.
+            b'?' if self.has_optional_types && self.words.touch(at.wrapping_sub(1)) => {
+                typed || (matches!(before, b'>' | b']') && self.is_type_end(at - 1))
+            }
+            b'?' => false,
             b'*' | b'&' => self.is_pointer(at),
             _ if self.keyword(at) == "restrict" => before == b'*' && self.is_pointer(at - 1),
             // `list.remove x` in Groovy calls.
-            _ => {
-                self.is_name(at)
-                    && self.words.kind(at) != Some(Kind::Property)
-                    && !matches!(self.words.text(at), "null" | "true" | "false" | "NULL" | "nullptr")
-            }
+            _ => self.is_name(at) && self.words.kind(at) != Some(Kind::Property) && !self.is_literal(at),
         }
+    }
+
+    /// Whether a word is `null`, `true` or another value of the language's own.
+    fn is_literal(&self, at: usize) -> bool {
+        let is_own = |own: &str| own == self.words.text(at);
+        self.words.kind(at) == Some(Kind::Constant) && self.language.constants.split_ascii_whitespace().any(is_own)
     }
 
     /// Whether the marks up to `last` belong to a type. `point *p` does at the start of a statement, and `Point *p`
