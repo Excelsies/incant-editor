@@ -20,7 +20,7 @@ described in the [architecture](architecture.md#syntax).
 - On one line, regular expressions in slashes are looked for until 32,000 bytes were searched in vain. Behind that, a
   slash divides.
 - Names declared by macros are not declared.
-- Markup, build files, Nix and formats for data have no outline.
+- Makefiles, Dockerfiles, CMake, Meson, Nix, JSON, YAML, TOML, INI files, Markdown and diffs have no outline.
 - A regular expression is colored when it ends within 2,000 bytes.
 
 ## Batch
@@ -68,6 +68,31 @@ described in the [architecture](architecture.md#syntax).
 - In the code blocks of Markdown and the scripts of HTML, quotes get partners by the rules of the document around them.
   So a new line there is not indented further behind the `:` of Python.
 - A `.` alone completes no classes when the `<style>` starts on the same line.
+
+## HTML and XML
+
+- An element is listed by its `id` or else its `name`, or `xml:id`; in XML also by `Id`, `ID`, `x:Name`, `x:Key`,
+  `fx:id`, `wsu:Id`, `rdf:ID`, `android:id` and `android:name`, a template of XSLT without a name by what it matches,
+  and the parts of a schema by `name` even when they have an `id`. `meta` and `param` in HTML are not, nor is `name` of
+  `call-template`, `with-param`, `include` and `exclude` in XML. Headings of HTML are listed by their text, besides an
+  `id` that they have, and so are `artifactId` and the `id` of a profile and an execution in Maven. Of a text over
+  several lines, only the first one is the name.
+- The name is what stands in the file: `a&amp;b` is not `a&b`. It has to stand on one line with its attribute. Blanks
+  around it are left out.
+- These attributes refer to an element, by the whole value: `for`, `ref`, `refid`, `idref`, `href="#name"`,
+  `xlink:href`, `usemap`, `data-target`, `data-bs-target`, the `aria-` attributes that take one or more ids, and `url(#name)` in any
+  attribute; in HTML also `form`, `list`, `headers`, `itemref`, `popovertarget` and `commandfor`; in XML also `type`,
+  `base`, `itemType`, `memberTypes`, `refer`, `substitutionGroup`, `element`, `message` and `binding` in schemas and
+  descriptions of services, `depends`, `default` and `target` of Ant, `bean`, `parent` and `depends-on` of Spring, and
+  `@id/name` as in Android. In schemas the prefix is no part of the name, and what is in `xs:` or `xsd:` is no name.
+  Those that refer in some elements only, such as `type`, count in every one whose name stands on a line above.
+- `${name}`, expressions of XPath, `page.html#name` and names that are the text of an element refer to nothing. `follow`
+  gives all elements of the name, wherever they stand.
+- In HTML, names of attributes are names too, as scripts use them: the uses of an `id` called `content` have the
+  attribute `content` among them. In XML they are none.
+- Scripts and style sheets in HTML declare nothing: `follow` gives the uses of a name there, also of one that an element
+  has. `.card` and `#card` in a style sheet are other names than `card` in a `class` or an `id`.
+- An element of HTML that needs no end tag, such as `<li>` and `<p>`, ends where the next one starts.
 
 ## JavaScript and TypeScript
 

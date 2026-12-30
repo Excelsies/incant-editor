@@ -1,6 +1,7 @@
 //! Where a name is declared and where it is used in one file. It goes by names and scopes, not by types: members of
 //! the same name in different classes are all found.
 
+mod markup;
 mod reader;
 mod scan;
 mod words;
@@ -12,6 +13,7 @@ use crate::syntax::{Grammar, Highlighter, Kind, Language, Shape};
 use crate::text::Text;
 use reader::{Scope, ScopeKind};
 use std::ops::Range;
+use words::names_of;
 pub(crate) use words::tokens_of;
 
 /// Bytes of a line that show whether it is in a quote of Markdown.
@@ -82,6 +84,9 @@ impl Outline {
     /// The declarations the name at `word` may refer to, as indexes into [`Self::symbols`]: the nearest one around it,
     /// or every member of that name after a dot. Empty when this file does not declare it.
     pub fn definitions(&self, text: &Text, word: &Range<usize>) -> Vec<usize> {
+        if self.language.shape == Shape::Elements {
+            return self.elements(text, word);
+        }
         let name = text.slice(word.clone());
         let (owner_start, owner) = owner_before(text, word.start, self.language).unzip();
         let hash = hash(&name);
@@ -240,7 +245,7 @@ pub fn name_at(text: &Text, highlighter: &Highlighter, at: usize) -> Option<Rang
     let start = text.line_start(line);
     let mut tokens = Vec::new();
     let content = text.line(line);
-    tokens_of(highlighter, line, &content, &mut tokens);
+    names_of(highlighter, line, &content, &mut tokens);
     let local = (at - start) as u32;
     let is_php = highlighter.language_of(line, &content).name == "PHP";
     let is_before_property = is_php && content.as_bytes().get(at - start) == Some(&b'$');
@@ -298,7 +303,7 @@ pub fn uses(text: &Text, highlighter: &Highlighter, name: &str) -> Vec<Use> {
         let language = highlighter.language_of(number, &line);
         // Most lines do not hold the name, and looking for it costs less than reading tokens.
         if holds(names_ignore_case(language), &line, name) {
-            tokens_of(highlighter, number, &line, &mut tokens);
+            names_of(highlighter, number, &line, &mut tokens);
             for t in &tokens {
                 let (from, to) = (t.start as usize, t.end as usize);
                 if is_name(t.kind) && is_same(language, &line[from..to], name) {

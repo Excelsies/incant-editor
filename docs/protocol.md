@@ -95,11 +95,13 @@ a rename, opens the text again. Only UTF-8 opens this way, and no text with a ze
 After `save`, the host writes the content and sends `saved`; edits made meanwhile stay unsaved.
 
 `follow` answers with the declarations of the name at the position, or with its uses when it is a declaration itself or
-is declared elsewhere. Uses are places in code: a name in a comment or in the text of a string is none, and neither is
+is declared elsewhere. Uses are places in code: a name in a comment or in the text of a string is none, unless it is the
+value of an attribute in [HTML or XML](languages.md#html-and-xml) that names an element or refers to one, and neither is
 a word in the text of Markdown, or one in code that has no colors, or those of a string, by the
 [limits](languages.md#all-languages). Where code in strings is nested too deep to be read, words in quotes are among
 them as well, so a host that renames shows the list before it changes anything. `find` gives the other places of the
-name. `outline` gives every declaration but parameters and imports.
+name. `outline` gives every declaration but parameters and imports. In HTML and XML these are the elements that have a
+name, and headings: a heading has the kind of a module, an element that of a variable unless its own name says more.
 
 ### Files of any kind, size and encoding
 

@@ -71,6 +71,8 @@ const PIECES: &[&str] = &[
     "<a>{", "a={`${", "`}", "}</a>)",
     "as $a$ ", "do $$ ", "$a$", "declare foo int;", "delimiter $$\n",
     "%foo%", "%%~nxf", "\nset foo=", "goto foo", "\n:foo\n", "if a==b (\n", "^", "<?xml version='1.0'?>", "<html>",
+    "<p id=foo>", "<h1>foo</h1>", " id='foo'", "<a href=\"#foo\">", " for=\"a foo\"", "url(#foo)", "<script>", "</script>",
+    "<li><td>", "</p>", "@id/foo",
     "\n```bat\nset Foo=", "\n```ps1\nFoo ", "\n> ```ps1\n> Foo ", "\n```js\nthis.#",
 ];
 #[rustfmt::skip]

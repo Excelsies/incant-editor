@@ -730,3 +730,78 @@ read -r ⟦1⟧first _ ⟦2⟧second < file
 while IFS= read -r -p "a b" ⟦3⟧line; do echo "$⟦?3⟧line $⟦?1⟧first"; done
 read $⟦?⟧other; cat list | read ⟦4⟧last; echo read ⟦?⟧nothing "$⟦?4⟧last $⟦?2⟧second"
 mapfile -t ⟦5⟧rows < <(sort $file); echo "${⟦?5⟧rows[0]}"
+
+=== a.html elements and what refers to them
+<!DOCTYPE html>
+<style>
+#main { color: red } .main { top: 0 }
+</style>
+<main id="⟦1⟧main" class="main">
+  <a href="#⟦?2⟧size">main</a> <a href='#⟦?1⟧main'>size</a> <a href="a.html#main">main</a> <a href=#⟦?3⟧last>
+  <label for="⟦?2⟧size" id=⟦4⟧label>size</label>
+  <INPUT ID="⟦2⟧size" name="⟦?⟧count" LIST="⟦?5⟧sizes" aria-labelledby="⟦?4⟧label ⟦?1⟧main	⟦?⟧other">
+  <datalist id="⟦5⟧sizes"></datalist> <!-- <p id="other"> -->
+  <h2>total</h2> <output for="⟦?⟧total ⟦?2⟧size"></output>
+  <input type="text" ⟦?⟧size="3" value='a' ⟦?⟧main>
+  <a name="⟦3⟧last"></a> <p id="Size" title="size">
+  <img usemap="#⟦?6⟧areas"> <map name="⟦6⟧areas">
+  <svg><path id="⟦7⟧edge"/><use xlink:href="#⟦?7⟧edge" fill="url(#⟦?7⟧edge)"/></svg>
+</main>
+<script>
+let ⟦?⟧size = ⟦?⟧main; f(⟦?⟧last);
+</script><p id="⟦8⟧end"><a href="#⟦?8⟧end">
+
+=== a.svg references in a drawing
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns:xlink="http://www.w3.org/1999/xlink">
+  <defs>
+    <linearGradient id="⟦1⟧red"/><linearGradient id='⟦2⟧blue' xlink:href="#⟦?1⟧red"/>
+    <clipPath
+       id="⟦3⟧cut"><path d="M 0,0" id="⟦4⟧path"/></clipPath>
+  </defs>
+  <g style="fill:url(#⟦?1⟧red);stroke: url('#⟦?2⟧blue')" clip-path="url(#⟦?3⟧cut)" title="red" color="#red"/>
+</svg>
+
+=== a.xsd parts of a schema
+<xs:schema xmlns:t="urn:t">
+  <xs:element name="⟦1⟧order" type="t:⟦?2⟧order" id="⟦?⟧first"/>
+  <xs:complexType name="⟦2⟧order">
+    <xs:sequence>
+      <xs:element ref="t:⟦?3⟧item"/>
+      <xs:element name="⟦4⟧total" type="xs:decimal"/>
+    </xs:sequence>
+    <xs:attributeGroup ref="t:⟦?5⟧common"/>
+  </xs:complexType>
+  <xs:element name="⟦3⟧item" substitutionGroup="t:⟦?1⟧order"/>
+  <xs:attributeGroup name="⟦5⟧common"><xs:attribute name="⟦6⟧code" type="⟦?7⟧code"/></xs:attributeGroup>
+  <xs:simpleType name="⟦7⟧code"><xs:restriction base="xs:string"/></xs:simpleType>
+  <xs:simpleType name="⟦8⟧codes"><xs:union memberTypes="t:⟦?7⟧code xs:date t:⟦?2⟧order"/></xs:simpleType>
+</xs:schema>
+
+=== a.wsdl a service
+<definitions name="⟦1⟧Orders">
+  <message name="⟦2⟧Get"><part name="⟦3⟧key" element="t:⟦?⟧Key"/></message>
+  <portType name="⟦4⟧Port"><operation name="⟦5⟧Find"><input message="t:⟦?2⟧Get"/></operation></portType>
+  <binding name="⟦6⟧Soap" type="t:⟦?4⟧Port"/>
+  <service name="⟦7⟧Service"><port name="⟦8⟧Main" binding="t:⟦?6⟧Soap"/></service>
+</definitions>
+
+=== build.xml targets and paths
+<project name="⟦1⟧app" default="⟦?2⟧build all">
+  <property name="⟦3⟧out" value="out"/>
+  <path id="⟦4⟧lib"><fileset dir="lib"><include name="⟦?3⟧out"/></fileset></path>
+  <target name="⟦5⟧clean"/>
+  <target name="⟦2⟧build all" depends="⟦?5⟧clean, ⟦?6⟧init"><javac><classpath refid="⟦?4⟧lib"/></javac></target>
+  <target name="⟦6⟧init"><antcall target="⟦?5⟧clean"/></target>
+</project>
+
+=== a.xsl templates
+<xsl:stylesheet>
+  <xsl:template match="⟦1⟧/order"><xsl:call-template name="⟦?2⟧line"><xsl:with-param name="⟦?3⟧size"/></xsl:call-template></xsl:template>
+  <xsl:template name="⟦2⟧line"><xsl:param name="⟦3⟧size"/></xsl:template>
+</xsl:stylesheet>
+
+=== layout.xml resources of Android
+<LinearLayout android:id="@+id/⟦1⟧all">
+  <Button android:id="@+id/⟦2⟧send" android:layout_below="@id/⟦?1⟧all" android:text="@string/⟦?⟧send_it" style="@style/⟦?⟧Big"/>
+</LinearLayout>

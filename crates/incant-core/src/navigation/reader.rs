@@ -1,5 +1,6 @@
 //! Finds the declarations of a file from its words, in one pass that can stop anywhere and go on later.
 
+mod markup;
 mod unnamed;
 
 use super::words::Words;
@@ -110,6 +111,7 @@ pub struct OutlineReader {
     group: Option<(SymbolKind, u32, usize)>,
     // In SQL, whether statements declare names, between `declare` and `begin` in code between dollar quotes.
     declaring: bool,
+    elements: markup::Elements,
     indent: u32,
     line: usize,
 }
@@ -166,6 +168,7 @@ impl OutlineReader {
             loops: 0,
             group: None,
             declaring: false,
+            elements: markup::Elements::default(),
             indent: 0,
             line: 0,
         }
@@ -203,6 +206,11 @@ impl OutlineReader {
         let stop = self.at.saturating_add(amount).min(self.words.len());
         while self.at < stop {
             let at = self.at;
+            if self.language.shape == Shape::Elements {
+                self.markup(at);
+                self.at += 1;
+                continue;
+            }
             if self.words.is_first(at) {
                 if !self.indented {
                     self.new_line(at);
