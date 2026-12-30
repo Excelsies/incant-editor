@@ -218,8 +218,9 @@ comments and strings and before a word, another opening mark or a quote; an apos
 Around a selection the two marks are put. Typing the closing mark steps over a partner that typing added, as long as the
 cursor has not left the pair, and `erase` of one character takes both marks of such a pair when it is empty. A line
 break after an opening bracket indents one step and puts the closing one on a line of its own, and one after a colon at
-the end of a line of Python or YAML indents as well; a closing bracket on a blank line takes the indentation of the line
-of its opening one. All of it is undone like other typing.
+the end of a line of Python or YAML indents as well, in Python also with a comment behind the colon. Behind `return`,
+`pass`, `break`, `continue` or `raise` in Python the next line goes a step back. A closing bracket on a blank line takes
+the indentation of the line of its opening one. All of it is undone like other typing.
 
 Backward, `erase` of one character takes a letter with its accents, a kana with its voice mark and an emoji of any parts
 at once. Of a letter with marks that are typed by themselves, as in Thai, Hindi, Hebrew or Arabic, it takes the last

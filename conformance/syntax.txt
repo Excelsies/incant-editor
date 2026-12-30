@@ -2171,3 +2171,126 @@ Name f
 String }"
 String '$g'
 Name h
+
+=== a.sh strings behind a dollar
+a=$'it\'s' b="$'c'" d=$'e
+f\'' g='$'h # i'
+---
+Name a
+String $'it
+Escape \'
+String s'
+Name b
+String "$'c'"
+Name d
+String $'e
+String f
+Escape \'
+String '
+Name g
+String '$'
+Name h
+Comment # i'
+
+=== a.nix marks that stand for themselves in long strings
+a = ''b ''$c ''${d} ''' "e ''\n ${f}'' + g; h = '''' + i; j = "k" ''l'';
+---
+Name a
+String ''b 
+Escape ''$
+String c 
+Escape ''$
+String {d} 
+Escape '''
+String  "e 
+Escape ''\n
+String  
+Name f
+String ''
+Name g
+Name h
+String ''''
+Name i
+Name j
+String "k"
+String ''l''
+
+=== a.rb what is appended, characters and the end of the code
+list <<item + "a"
+puts <<end
+it's
+end
+x = ?\" + ?a; case y when /a "
+ b/x then c
+__DATA__
+__END__
+it's
+---
+Name list
+Name item
+String "a"
+Name puts
+String <<end
+String it's
+String end
+Name x
+String ?\"
+Name a
+Keyword case
+Name y
+Keyword when
+String /a "
+String  b/x
+Keyword then
+Name c
+Name __DATA__
+Directive __END__
+Comment it's
+
+=== a.pl names in patterns and strings
+$a =~ s/$b "/$c->{d}$/g; qq{it's $e{"f"} $ @g} . q{$h}; m'$i'; tr/$j/$k/; $l =~ m{^$m$}; s{$n}
+ {$o}; qw($p)
+---
+Name a
+String s/
+Name b
+String  "/
+Name c
+String ->{d}$/g
+String qq{it's 
+Name e
+String {"f"} $ @g}
+String q{$h}
+String m'$i'
+String tr/$j/$k/
+Name l
+String m{^
+Name m
+String $}
+String s{
+Name n
+String }
+Name o
+String qw($p)
+
+=== a.ps1 numbers in front of a dash
+$a = 10-5 - 1.5-$b; 3-eq 2; c-1 1e-5
+---
+Name a
+Number 10
+Number 5
+Number 1.5
+Name b
+Number 3
+Keyword -eq
+Number 2
+Name c-1
+Number 1e-5
+
+=== a.tf numbers in front of a dash
+a = 10-5 - b-1
+---
+Name a
+Number 10
+Number 5
+Name b-1

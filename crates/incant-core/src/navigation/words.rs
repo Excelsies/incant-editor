@@ -237,6 +237,11 @@ impl Words {
         self.all[start..end].lines().next().map_or(end, |line| start + line.trim_ascii_end().len())
     }
 
+    /// The rest of the line behind a word.
+    pub(super) fn rest_of_line(&self, at: usize) -> &str {
+        self.all[self.end(at)..].lines().next().unwrap_or("")
+    }
+
     /// Whether a string or a number is right before a word, which is not among the words.
     pub(super) fn follows_literal(&self, at: usize) -> bool {
         self.list.get(at).is_some_and(|w| w.literal)
@@ -290,14 +295,59 @@ fn soften(language: &str, line: &str, tokens: &mut [Token], at: usize) {
     let is_dot = |t: &Token| &line[t.start as usize..t.end as usize] == ".";
     let name = match tokens[at].kind {
         Kind::Keyword => (Neighbors { line, tokens, at }).show_a_name(language),
-        // `...rest` is a name after dots, not a member.
         Kind::String if language == "Terraform" => return soften_label(line, tokens, at),
+        // `@limit` names a value, `@doc` does not.
+        Kind::Annotation if language == "Elixir" => {
+            let name = &line[tokens[at].start as usize + 1..tokens[at].end as usize];
+            !RESERVED.contains(&name)
+        }
+        Kind::Name if language == "PHP" && is_property(line, tokens, at) => {
+            tokens[at].start += 1;
+            return;
+        }
+        // `...rest` is a name after dots, not a member.
         Kind::Property => at > 1 && is_dot(&tokens[at - 1]) && is_dot(&tokens[at - 2]),
         _ => false,
     };
     if name {
         tokens[at].kind = Kind::Name;
     }
+}
+
+/// Attributes that mean something to Elixir itself.
+#[rustfmt::skip]
+const RESERVED: &[&str] = &[
+    "after_compile", "before_compile", "behaviour", "callback", "compile", "deprecated", "derive", "dialyzer", "doc",
+    "enforce_keys", "external_resource", "impl", "macrocallback", "moduledoc", "on_definition", "on_load", "opaque",
+    "optional_callbacks", "spec", "type", "typedoc", "typep", "vsn",
+];
+
+/// How far in front of a property in PHP a word such as `private` is looked for.
+const NEAR: usize = 12;
+
+/// Whether `$name` is a property where it is declared, as in `private int $name`, or behind `::`. It is `name` then, as
+/// it is behind `->`.
+fn is_property(line: &str, tokens: &[Token], at: usize) -> bool {
+    let text = |at: usize| tokens.get(at).map_or("", |t| &line[t.start as usize..t.end as usize]);
+    if at == 0 || !text(at).starts_with('$') || text(at).len() < 2 {
+        return false;
+    }
+    if at > 1 && text(at - 1) == ":" && text(at - 2) == ":" {
+        return true;
+    }
+    // In `private $a, $b;` the word leads both, but not in `(private $a, $b)`. Far into a line it is not known.
+    let (mut lists, mut leads) = (false, false);
+    for before in (at.saturating_sub(NEAR)..at).rev() {
+        match text(before) {
+            "function" => return false,
+            ";" | "{" | "}" => return leads,
+            "," => lists = true,
+            "public" | "private" | "protected" | "readonly" | "var" if !lists => return true,
+            "public" | "private" | "protected" | "readonly" | "var" => leads = true,
+            _ => {}
+        }
+    }
+    leads && at <= NEAR
 }
 
 /// Makes a name of the last label of a block: `web` in `resource "aws_instance" "web" {`.

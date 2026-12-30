@@ -965,7 +965,7 @@ fn scan(request: usize, name: &str, file: &str, content: &[u8], from: From) -> R
     let older;
     let text = match std::str::from_utf8(content) {
         Ok(text) if !content.contains(&0) => text.strip_prefix('\u{FEFF}').unwrap_or(text),
-        _ if name.is_empty() || (is_ascii_text(content, name) && !holds(content, name.as_bytes())) => "",
+        _ if name.is_empty() || (is_ascii_text(content, name) && !holds(file, content, name)) => "",
         _ => {
             older = decoded(content)?;
             &older[..]
@@ -995,8 +995,12 @@ fn is_ascii_text(content: &[u8], name: &str) -> bool {
     name.is_ascii() && !content.contains(&0)
 }
 
-fn holds(content: &[u8], name: &[u8]) -> bool {
-    content.windows(name.len()).any(|bytes| bytes == name)
+fn holds(file: &str, content: &[u8], name: &str) -> bool {
+    let mut places = content.windows(name.len());
+    if navigation::names_ignore_case(for_content(file, b"")) {
+        return places.any(|bytes| bytes.eq_ignore_ascii_case(name.as_bytes()));
+    }
+    places.any(|bytes| bytes == name.as_bytes())
 }
 
 /// The text of a file that is not in UTF-8, as it opens in parts.

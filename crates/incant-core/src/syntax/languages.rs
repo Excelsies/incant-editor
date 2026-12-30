@@ -55,6 +55,7 @@ pub enum Dialect {
     Docker,
     Haskell,
     Kotlin,
+    Nix,
     Perl,
     Php,
     PowerShell,
@@ -71,7 +72,7 @@ impl Dialect {
     /// The first bytes of what is its own.
     pub(super) fn opens(self) -> &'static [u8] {
         match self {
-            Self::None => b"",
+            Self::None | Self::Nix => b"",
             Self::Elixir => b":?~",
             Self::Haskell => b"-'{[#",
             Self::Perl => b"$@%&*<=/",
@@ -618,7 +619,8 @@ static LANGUAGES: &[Language] = &[
         escapes: true,
         extensions: "sh bash zsh ksh",
         file_names: ".bashrc .bash_profile .profile .zshrc pkgbuild",
-        quotes: &[with(block("\""), Interpolation::Shell), literal("'")],
+        // In `$'...'` a backslash takes the quote with it.
+        quotes: &[with(block("\""), Interpolation::Shell), literal("'"), Quote { open: "$'", ..block("'") }],
         keywords: "break case continue do done elif else esac eval exec exit export fi for function if in local \
             readonly return select set shift source then trap unset until while declare typeset",
         constants: "true false",
@@ -822,6 +824,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Nix",
+        dialect: Dialect::Nix,
         extensions: "nix",
         block_comment: Some(&SLASH),
         quotes: &[with(literal("''"), Interpolation::DollarBraces), with(block("\""), Interpolation::DollarBraces)],

@@ -9,11 +9,13 @@ use super::lexer::{Class, Lexer, PARENS, Sink, State, hash, is_called, regex_end
 const DELIMITED: u8 = PARENS - 1; // `q{...}` and `~w(...)`; value: the mark in DELIMITERS, with the depth of brackets
 const SIGIL: u8 = PARENS - 2; // the same with `#{code}` inside
 const FIRST: u8 = PARENS - 3; // the first of the two parts of `s/.../.../`
+const NAMED: u8 = PARENS - 4; // the same as DELIMITED with `$name` inside
 const HERE: u8 = PARENS - 5; // PowerShell's `@"`; value: its quote
 const RAW: u8 = PARENS - 6; // R's `r"---(`; value: dashes, with bits for the bracket and the quote
 const QUASI: u8 = PARENS - 7; // Haskell's `[name|...|]`
 pub(super) const POD: u8 = PARENS - 8; // documentation between `=word` and `=cut`, or `=begin` and `=end`
 pub(super) const END: u8 = PARENS - 9; // what follows `__END__`
+pub(super) const NAMED_FIRST: u8 = PARENS - 10; // the same as FIRST with `$name` inside, before a NAMED
 // Lines up to one with a word on it. The tags from here on hold a part of the word's hash, whose rest is the value, and:
 const TEXT: u8 = 64;
 const INDENTED: u8 = 64; // blanks may stand before the word
@@ -73,7 +75,7 @@ fn blanks(line: &[u8]) -> usize {
 }
 
 /// The end of the character at `at`.
-fn after_character(line: &[u8], at: usize) -> usize {
+pub(super) fn after_character(line: &[u8], at: usize) -> usize {
     at + 1 + line[at + 1..].iter().take_while(|&&b| b & 0xC0 == 0x80).count()
 }
 
@@ -100,7 +102,7 @@ impl Lexer {
     pub(super) fn literal(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
         let byte = line[at];
         match self.language.dialect {
-            Dialect::None => None,
+            Dialect::None | Dialect::Nix => None,
             Dialect::Haskell => self.haskell(line, at, state, sink),
             // `is empty` between two of them is one name.
             Dialect::Kotlin | Dialect::Swift if byte == b'`' => {
@@ -151,7 +153,7 @@ impl Lexer {
         match self.language.dialect {
             Dialect::Elixir => *end = tail(line, *end),
             Dialect::R if matches!(line[at..*end], [b'r' | b'R']) => return raw(line, at, *end, state, sink),
-            Dialect::Perl if at == 0 && matches!(line.trim_ascii_end(), b"__END__" | b"__DATA__") => {
+            Dialect::Perl | Dialect::Ruby if at == 0 && ends_code(line, self.language.dialect) => {
                 sink.after.push(END, 0);
                 return add(line, at, *end, Kind::Directive, sink);
             }
@@ -321,7 +323,7 @@ impl Lexer {
     fn in_delimited(
         &self,
         line: &[u8],
-        from: usize,
+        mut from: usize,
         mut at: usize,
         mut tag: u8,
         mut value: u8,
@@ -338,19 +340,19 @@ impl Lexer {
             } else if byte == close && value >= DEPTH_STEP {
                 value -= DEPTH_STEP;
                 at += 1;
-            } else if byte == close && tag == FIRST && open == close {
-                tag = DELIMITED;
+            } else if byte == close && matches!(tag, FIRST | NAMED_FIRST) && open == close {
+                tag = second_of(tag);
                 at += 1;
             } else if byte == close {
                 at += 1;
                 state.pop();
-                if tag == FIRST {
+                if matches!(tag, FIRST | NAMED_FIRST) {
                     // `s{...} {...}`: the second part has marks of its own.
                     let next = at + blanks(&line[at..]);
                     if let Some(second) = line.get(next).and_then(|&b| delimiter(b))
-                        && state.push(DELIMITED, second)
+                        && state.push(second_of(tag), second)
                     {
-                        (tag, value, at) = (DELIMITED, second, next + 1);
+                        (tag, value, at) = (second_of(tag), second, next + 1);
                         continue;
                     }
                 }
@@ -367,6 +369,12 @@ impl Lexer {
                     return end;
                 }
                 at += 1;
+            } else if byte == b'$'
+                && open != b'\''
+                && matches!(tag, NAMED | NAMED_FIRST)
+                && let Some((end, _)) = self.interpolated(Interpolation::Names, false, line, from, at, state, sink)
+            {
+                (from, at) = (end, end);
             } else {
                 at += 1;
             }
@@ -468,8 +476,9 @@ impl Lexer {
             }
             b'$' => b"/\"'`\\,;.!&+-<>:?@~=*$".contains(&next).then(|| add(line, at, at + 2, Kind::Name, sink))?,
             b'?' => {
-                let opens = starts_value(sink.previous) && b"\"'`/%#<".contains(&next);
-                opens.then(|| add(line, at, at + 2, Kind::String, sink))?
+                let opens = starts_value(sink.previous) && b"\"'`/%#<\\".contains(&next);
+                let last = at + 1 + usize::from(next == b'\\' && at + 2 < line.len());
+                opens.then(|| add(line, at, after_character(line, last), Kind::String, sink))?
             }
             _ => {
                 // `puts <<EOS`, `puts /a/`: behind a name, only blanks on one side tell it from `a << b` and `a / b`.
@@ -479,6 +488,10 @@ impl Lexer {
                     return None;
                 }
                 match byte {
+                    // `list <<item` appends more often than it opens a text, whose word has capitals.
+                    b'<' if argument && line.get(at + 2).is_some_and(u8::is_ascii_lowercase) && !prints(line, at) => {
+                        None
+                    }
                     b'<' => ruby_text(line, at, sink),
                     b'%' => {
                         let letter = b"wWiIqQrxs".contains(&next);
@@ -490,7 +503,11 @@ impl Lexer {
                     }
                     // One that goes over several lines looks like a division behind some words.
                     b'/' if regex_end(line, at, sink).is_some() && !(argument && next == b'=')
-                        || matches!(sink.previous, Some((Kind::Operator | Kind::Punctuation, _))) =>
+                        || matches!(sink.previous, Some((Kind::Operator | Kind::Punctuation, _)))
+                        || matches!(
+                            word_before(line, at),
+                            b"when" | b"if" | b"unless" | b"and" | b"or" | b"not" | b"in"
+                        ) =>
                     {
                         self.open_delimited(line, at, at, SIGIL, state, sink)
                     }
@@ -578,8 +595,10 @@ impl Lexer {
     /// `q(...)`, `qw/.../`, `m{...}x`, `s/.../.../g` and the like.
     fn perl_string(&self, line: &[u8], at: usize, end: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
         let tag = match &line[at..end] {
-            b"q" | b"qq" | b"qw" | b"qx" | b"qr" | b"m" => DELIMITED,
-            b"s" | b"tr" | b"y" => FIRST,
+            b"q" | b"qw" => DELIMITED,
+            b"qq" | b"qx" | b"qr" | b"m" => NAMED,
+            b"s" => NAMED_FIRST,
+            b"tr" | b"y" => FIRST,
             _ => return None,
         };
         // `$h{y}`, `$x->s(1)`, `Foo::s(1)`, `-s $file` and `sub s {` have names.
@@ -652,6 +671,28 @@ impl Lexer {
             _ => None,
         }
     }
+}
+
+/// Whether a line says that no code follows.
+fn ends_code(line: &[u8], dialect: Dialect) -> bool {
+    let line = line.trim_ascii_end();
+    line == b"__END__" || (line == b"__DATA__" && dialect == Dialect::Perl)
+}
+
+/// The tag of the second part of `s/.../.../`.
+fn second_of(first: u8) -> u8 {
+    if first == NAMED_FIRST { NAMED } else { DELIMITED }
+}
+
+/// The word in front of `at`, past blanks.
+fn word_before(line: &[u8], at: usize) -> &[u8] {
+    let before = line[..at].trim_ascii_end();
+    &before[before.len() - before.iter().rev().take_while(|&&b| is_word(b)).count()..]
+}
+
+/// Whether the method in front of `at` is one that is given texts.
+fn prints(line: &[u8], at: usize) -> bool {
+    matches!(word_before(line, at), b"puts" | b"print" | b"p" | b"raise" | b"warn" | b"eval")
 }
 
 fn add(line: &[u8], start: usize, end: usize, kind: Kind, sink: &mut Sink) -> Option<usize> {

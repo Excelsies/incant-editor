@@ -31,14 +31,10 @@ described in the [architecture](architecture.md#syntax).
 - A rule is declared by its whole selector, so `.a` finds `.a {` and `.a, .b {`, but not `.a:hover {`. Custom
   properties and variables declare nothing.
 
-## Dart
-
-- Closures in braces declare no parameters.
-
 ## Elixir
 
-- Names bound by `case`, `with`, `for` and `receive` are not declared, nor are module attributes. `#{}` in a sigil is
-  code only in those with a small letter, and brackets inside a sigil end it as they do in Elixir.
+- What a clause, `with` or `for` binds is known up to the end of the function around it. `#{}` in a sigil is code only
+  in those with a small letter, and brackets inside a sigil end it as they do in Elixir.
 
 ## Haskell
 
@@ -74,45 +70,37 @@ described in the [architecture](architecture.md#syntax).
   no colors, and other code has them in the first 4,000 bytes of a line.
 - Headings underlined with `=` or `-` make no section, and folds do not follow brackets.
 
-## Nix
-
-- `''$` and `'''` are read as quotes.
-
 ## Perl
 
 - A slash after a name divides, also after a function without brackets that is not known to take a pattern. Code in
-  strings and texts, `@{[ ... ]}`, and names in patterns and `qq` have no colors. Formats are read as code. A second
-  part of `s{...}` on a line of its own is read as code. Brackets in a string count up to seven deep.
+  strings and texts, `@{[ ... ]}`, and `@name` in them have no colors, and neither has `$name` in a pattern without `m`,
+  as in `/$name/`. Formats are read as code. A second part of `s{...}` on a line of its own is read as code. Brackets in
+  a string count up to seven deep.
 
 ## PHP
 
-- `uses` of a PHP property finds `$name` or `->name`, not both.
-
-## PowerShell
-
-- Names are looked for with their letters as written, though the language ignores case. `10-5` is one number.
+- A property is found as `name`, where it is declared and behind `->` and `::`, and so are a method and a function of
+  that name. One that is a parameter of the constructor too is found from `$name` there, but `uses` of the one leaves
+  out the other.
 
 ## Python
 
 - Names in a comprehension belong to the function around it.
-- A line break after `return` or `pass` does not go a step back, and a comment behind a colon hides it.
 
 ## R
 
-- `assign`, `setClass` and functions written as `\(x)` declare nothing.
+- `assign` and `setClass` declare nothing.
 
 ## Ruby
 
-- `list <<item` opens a text, `list /2/` a pattern and `list %w[a]` words, as they do behind the name of a method, also
-  when `list` is a variable. A pattern in slashes that goes over several lines is read as code behind a word such as
-  `when`, and so is what follows `__END__`. `%|it's|` and `%!it's!` without a letter are not read as strings, and
-  neither is the character `?\"`, so the quotes in them open one.
+- `list <<Item` opens a text, `list /2/` a pattern and `list %w[a]` words, as they do behind the name of a method, also
+  when `list` is a variable. `<<item` in small letters opens one only behind `puts` and the like, and where a value is
+  due. A pattern in slashes that goes over several lines is read as code behind a name. `%|it's|` and `%!it's!` without
+  a letter are not read as strings, so the quotes in them open one.
 
 ## Shells
 
-- `$'...'` ignores escaped quotes, and a `<<` opens a text in a calculation that goes over several lines or started more
-  than 200 bytes before it.
-- `read name` declares nothing.
+- A `<<` opens a text in a calculation that goes over several lines or started more than 200 bytes before it.
 
 ## Rust
 
@@ -143,10 +131,6 @@ described in the [architecture](architecture.md#syntax).
 
 - `tidy` leaves the blanks of an empty line alone that stands behind a text in YAML, as its color is that of the text.
 - Folds do not follow brackets.
-
-## Zig
-
-- In a function that returns `error{A}!T`, parameters are not found.
 
 ## Formatting
 

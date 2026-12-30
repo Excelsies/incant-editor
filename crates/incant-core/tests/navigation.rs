@@ -135,6 +135,30 @@ fn uses_leave_out_comments_strings_and_longer_names() {
 }
 
 #[test]
+fn uses_go_by_what_the_language_takes_for_the_same_name() {
+    let php = "<?php class A { private int $a = 1; function b($a) { return $this->a + $a + self::$a; } }";
+    let ps = "function Get-A { }\nget-a; $b = 'Get-A' # GET-A\nGET-A $B";
+    let ex = "defmodule A do\n  @doc \"a\"\n  @a 1\n  def b(a), do: a + @a\nend\n";
+    let cases: [(&str, &str, &str, &[usize]); 9] = [
+        ("a.php", php, "a", &[29, 67, 83]),
+        ("a.php", php, "$a", &[47, 71]),
+        ("a.php", "<?php class A { public $a { get { $b = 1; return $b; } } }", "$b", &[34, 49]),
+        ("a.ps1", ps, "Get-A", &[9, 19, 47]),
+        ("a.ps1", ps, "b", &[27, 54]),
+        ("a.ex", ex, "@a", &[28, 53]),
+        ("a.ex", ex, "a", &[41, 49]),
+        ("a.ex", ex, "@doc", &[]),
+        ("a.sql", "select a from A", "a", &[7]),
+    ];
+    for (file, source, name, expected) in cases {
+        let (doc, highlighter) = open(file, source);
+        let found: Vec<_> = uses(doc.text(), &highlighter, name).iter().map(|u| u.start).collect();
+        assert_eq!(found, expected, "{name} in {file}: {source}");
+        assert_eq!(scan(source, for_file(file), name, 0, usize::MAX), found_when_open(file, source, name));
+    }
+}
+
+#[test]
 fn a_name_is_found_at_both_of_its_ends_and_not_in_a_comment() {
     let (doc, highlighter) = open("a.ts", "ab(cd) // ef");
     let name = |at| name_at(doc.text(), &highlighter, at);
@@ -188,6 +212,7 @@ fn an_outline_shows_kinds_and_depths() {
     let tf = "locals {\n  a = { b = 1 }\n}\nterraform {\n  backend \"c\" {}\n  required_providers { d = {} }\n}\nresource \"e\" \"f\" {\n  lifecycle { }\n  provisioner \"g\" { h = 1 }\n}\nvariable \"i j\" {}\nk = { l = 1 }\n\"m\" {}\nn = \"o\" { }\noutput \"\" { }\n";
     let hs = "infixl 5 +++\na :: Int\na = 1\n{-# INLINE a #-}\nb x\n  | x = c\n  where c = 1\ndata D = E\nb = 2\nx +++ y = x\nf <$> g\nh == i = j\nk (l) [m] = \"\"\nn 1 'a' = 2\no @p q = 1\ntype r :~: s = t\nu\nv w = 1\npattern P x = y\nclass F where\n  z :: Eq a => G\ntype H = Eq a => I\ndata J\nk :: Eq a => K\n";
     let more = [
+        ("a.R", "a <- \\(x) x\nb <- function(y) y\nc <- 1\n", "Function a\nFunction b\nVariable c\n"),
         (
             "a.css",
             css,
@@ -269,12 +294,41 @@ fn time_grows_with_the_input_and_not_with_its_square() {
         ("a.hs", "a ("),
         ("a.hs", "a,"),
         ("a.hs", "\na b"),
+        ("a.ex", "a ->"),
+        ("a.ex", "a ->\n"),
+        ("a.ex", "with a <- "),
+        ("a.ex", "case a do\n"),
+        ("a.ex", "\n@a a"),
+        ("a.php", "<?php private $a,"),
+        ("a.ps1", "$a = A;"),
+        ("a.R", "\\(a)"),
+        ("a.dart", "f((a) {"),
+        ("a.dart", "((int a) {}"),
+        ("a.zig", "error{a}"),
+        ("a.sh", "read a "),
+        ("a.fish", "set -a "),
     ];
     for (file, piece) in pieces {
         let read = |(doc, highlighter): &mut (Document, Highlighter)| drop(Outline::read(doc.text(), highlighter));
         clock::grows(&format!("{file}: {piece:?}"), 16_000, |n| open(file, &piece.repeat(n)), read);
         let look = |source: &mut String| drop(scan(source, for_file(file), "a", 0, usize::MAX));
         clock::grows(&format!("{file}: a in {piece:?}"), 16_000, |n| piece.repeat(n), look);
+    }
+}
+
+#[test]
+fn looking_for_a_long_name_among_short_lines_does_not_take_long() {
+    let source = |n: usize| (";\n".repeat(n) + &"a".repeat(n), "a".repeat(n));
+    for file in ["a.go", "a.ps1"] {
+        let opened = |n: usize| (open(file, &source(n).0), source(n).1);
+        let look = |((doc, highlighter), name): &mut ((Document, Highlighter), String)| {
+            assert_eq!(uses(doc.text(), highlighter, name).len(), 1);
+        };
+        clock::grows(&format!("{file}: uses"), 16_000, opened, look);
+        let look = |(source, name): &mut (String, String)| {
+            assert_eq!(scan(source, for_file(file), name, 0, usize::MAX).len(), 1);
+        };
+        clock::grows(&format!("{file}: scan"), 16_000, source, look);
     }
 }
 

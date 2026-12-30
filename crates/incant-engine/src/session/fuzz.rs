@@ -63,7 +63,10 @@ const PIECES: &[&str] = &[
     "]]>", "```", "- ", "> ", "1. ", "|", "**", "_", "~~", "![", "](", "&amp;", "r#\"", "R\"x(", "=>", "->", "::", "?>",
     "<?php ", "@media", "url(", "\u{1}", "İ", "ß", "\u{200d}", "🇫🇷",
     "=<a b='", "return <A.b>", "/>", "</A.b>", "{<i>", "#a", "it's ", "print!(\"{a}", "{a:b$}", "\\(",
-    ".foo, a{", "@media a{", "%foo", "#{", "resource \"a\" \"foo\" {", "locals {", "foo ::", "\nfoo a = ", "\ndata Foo ",
+    ".foo, a{", "@media a{", "%foo", "#{", "resource \"a\" \"foo\" {", "locals {", "foo ::", "\nfoo a = ",
+    "\ndata Foo ",
+    "$'", "''$", "'''", "qq{$foo ", "s/$foo/", "private $foo", "\n@foo 1", "foo ->\n", "{foo} <- ", "\\(foo)",
+    "error{foo}!", "(foo) {", "read foo ", "\nset foo ", "__END__\n", "    return foo", "# foo",
 ];
 #[rustfmt::skip]
 const PATTERNS: &[&str] = &[

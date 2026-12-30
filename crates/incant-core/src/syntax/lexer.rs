@@ -1,7 +1,7 @@
 //! One lexer for every language described by a table.
 
 use super::languages::{Dialect, Grammar, Interpolation, Language, fenced};
-use super::literals::{END, POD, is_text, is_word};
+use super::literals::{END, NAMED_FIRST, POD, after_character, is_text, is_word};
 use super::{Kind, LONG_LINE, Token, elements};
 use crate::text::floor_char_boundary;
 use std::sync::OnceLock;
@@ -393,7 +393,7 @@ impl Lexer {
             COMMENT => self.in_comment(line, at, at, value, state, sink),
             RAW => in_raw(line, at, at, value, state, sink),
             tag if elements::is_element(tag) => self.in_element(line, at, tag, value, state, sink),
-            tag if is_text(tag) || (END..=PARENS).contains(&tag) => {
+            tag if is_text(tag) || (NAMED_FIRST..=PARENS).contains(&tag) => {
                 self.in_literal(line, at, at, tag, value, state, sink)
             }
             _ => self.in_quote(line, at, at, tag, value, state, sink),
@@ -491,6 +491,17 @@ impl Lexer {
             {
                 if quote.doubles && rest[close.len()..].starts_with(close) {
                     at += close.len() * 2;
+                    continue;
+                }
+                // `''$` and `'''` in Nix stand for what is behind the first quotes, or for these.
+                if self.language.dialect == Dialect::Nix
+                    && close.len() == 2
+                    && matches!(rest.get(2), Some(b'$' | b'\'' | b'\\'))
+                {
+                    let end = after_character(line, at + 2 + usize::from(rest[2] == b'\\' && rest.len() > 3));
+                    sink.add(line, from, at, Kind::String);
+                    sink.add(line, at, end, Kind::Escape);
+                    (at, from) = (end, end);
                     continue;
                 }
                 at += close.len() + hashes;
@@ -832,13 +843,17 @@ impl Lexer {
     }
 
     pub(super) fn number(&self, line: &[u8], at: usize, sink: &mut Sink) -> usize {
+        let calculates = matches!(self.language.dialect, Dialect::PowerShell | Dialect::Terraform);
         let mut end = at + 1;
         while end < line.len() {
             let (byte, next) = (line[end], self.class(line, end + 1));
             let sign = matches!(byte, b'+' | b'-') && matches!(line[end - 1], b'e' | b'E') && next == Class::Digit;
             let hex = line[at..].starts_with(b"0x") || line[at..].starts_with(b"0X");
             let joined = matches!(byte, b'.' | b'\'') && next == Class::Digit;
-            let inside = matches!(self.classes[byte as usize], Class::Digit | Class::Name) && byte < 0x80;
+            // A dash may be part of a name, but `10-5` calculates.
+            let inside = matches!(self.classes[byte as usize], Class::Digit | Class::Name)
+                && byte < 0x80
+                && !(byte == b'-' && calculates);
             if !(inside || joined || (sign && !hex)) {
                 break;
             }
