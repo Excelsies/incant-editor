@@ -164,6 +164,7 @@ described in the [architecture](architecture.md#syntax).
 
 ## Shells
 
+- Backticks in a string hold code when the second one stands on the same line.
 - A `<<` opens a text in a calculation that goes over several lines or started more than 200 bytes before it.
 - `read` declares the names behind its options, also behind `IFS=,`. `set` in Fish declares a name that is written out,
   not one that a variable holds.

@@ -3,7 +3,9 @@
 use super::batch::BATCH;
 use super::documents::GOES_ON;
 use super::languages::{Dialect, Grammar, Interpolation, Language, fenced};
-use super::literals::{END, NAMED_FIRST, POD, after_character, is_text, is_word, opens_groovy, slash_escape};
+use super::literals::{
+    END, NAMED_FIRST, POD, TICKS, after_character, is_text, is_word, next_tick, opens_groovy, slash_escape,
+};
 use super::parts::{Near, Parts};
 use super::properties::{PROPERTY, end_property};
 use super::spans::Spans;
@@ -52,6 +54,18 @@ impl State {
     /// It is in lines that go on up to one with a word on it, or in code between them.
     pub fn in_text(&self) -> bool {
         self.frames[..self.len as usize].iter().any(|frame| is_text(frame.0))
+    }
+
+    /// It is in a command between backticks, or in a string there.
+    fn in_ticks(&self) -> bool {
+        self.frames[..self.len as usize].iter().any(|frame| frame.0 == TICKS)
+    }
+
+    /// Goes back to the string that a command in backticks is in. They end it whatever is open there.
+    fn close_ticks(&mut self) {
+        while self.in_ticks() {
+            self.pop();
+        }
     }
 
     pub(super) fn depth(&self) -> usize {
@@ -431,9 +445,18 @@ impl Lexer {
         let line = text.as_bytes();
         // Every pass moves `at` forward, or changes the state in a way that makes the next one do so.
         while sink.goes_on(line, at, state) {
+            let ticks = self.language.dialect == Dialect::Shell && state.in_ticks();
+            let text = if ticks { &text[..next_tick(line, at, sink)] } else { text };
+            if text.len() == at {
+                state.close_ticks();
+                sink.add(line, at, at + 1, Kind::Operator);
+                at += 1;
+                continue;
+            }
+            let line = text.as_bytes();
             at = match state.top() {
                 None if self.language.tagged => in_markup(line, at, state, sink),
-                Some((tag, value)) if state.code().is_none() && !leads_code(tag) => {
+                Some((tag, value)) if state.code().is_none() && !leads_code(tag) && tag != TICKS => {
                     self.in_open(line, at, tag, value, state, sink)
                 }
                 _ => self.in_code(text, at, state, sink),
@@ -635,6 +658,9 @@ impl Lexer {
             sink.add(line, from, at, Kind::String);
             sink.add(line, at, at + 3, Kind::Escape);
             return Some((at + 3, false));
+        }
+        if style == Interpolation::Shell && rest[0] == b'`' {
+            return self.open_ticks(line, from, at, state, sink);
         }
         if style == Interpolation::Format {
             return Some((self.placeholder(line, from, at, sink)?, false));
@@ -1192,6 +1218,7 @@ mod tests {
                 tag == GOES_ON,
                 tag == PROPERTY,
                 tag == documents::RAW_TEXT,
+                tag == TICKS,
                 elements::is_element(tag) || elements::parted((tag, 0)).is_some(),
                 is_text(tag),
                 joined(tag).is_some(),

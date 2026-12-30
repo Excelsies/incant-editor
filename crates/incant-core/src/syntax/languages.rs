@@ -23,7 +23,7 @@ pub enum Interpolation {
     Parens,
     /// `${code}` and `%{code}`, but not `$${` and `%%{`
     Template,
-    /// `${code}`, `$(code)` and `$name`
+    /// `${code}`, `$(code)`, `` `code` `` and `$name`
     Shell,
     /// `$name`, and never code: a quote inside of brackets ends the string all the same.
     Names,
@@ -38,7 +38,8 @@ impl Interpolation {
     pub(super) fn leads(self) -> [u8; 2] {
         match self {
             Self::None => [0; 2],
-            Self::DollarBraces | Self::Dollar | Self::Parens | Self::Shell | Self::Names => [b'$'; 2],
+            Self::DollarBraces | Self::Dollar | Self::Parens | Self::Names => [b'$'; 2],
+            Self::Shell => *b"$`",
             Self::Braces | Self::PrefixedBraces | Self::Format => [b'{'; 2],
             Self::Backslash => [b'\\'; 2],
             Self::Hash => [b'#'; 2],

@@ -4,6 +4,7 @@
 use super::Kind;
 use super::documents::entity;
 use super::lexer::{Class, JOINED_QUOTES, Lexer, Sink, State};
+use super::literals::TICKS;
 
 // Frame tags, above every index of a quote and below those of `literals.rs`; value: how many elements are open.
 const TEXT: u8 = 11; // between two tags
@@ -16,7 +17,7 @@ const LAST: u8 = PAIR - 1;
 // Two frames of code in one, below the frame on top; the four low bits and the value hold six bits of each.
 const PAIR: u8 = 48;
 pub(super) const LAST_PAIR: u8 = 63;
-const _: () = assert!(JOINED_QUOTES <= TEXT);
+const _: () = assert!(JOINED_QUOTES <= TICKS && TICKS < TEXT);
 /// Braces inside each other that are counted.
 const MAX_BRACES: u8 = (LAST - CODE - 1) / 2;
 /// Frames that an element leaves for the code in it: a string, the code in that and a string there.

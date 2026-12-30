@@ -112,6 +112,7 @@ pub(super) struct Near {
     pub(super) brace: Next,
     pub(super) end_tag: Next,
     pub(super) quote: Next,
+    pub(super) tick: Next,
 }
 
 /// Up to where none was found. Every range that is searched starts behind the one before it, and whether one is at a

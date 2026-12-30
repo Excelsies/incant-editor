@@ -2,10 +2,13 @@
 //! would color the rest of a file as a string, so where a mark may mean two things, it opens nothing.
 
 use super::Kind;
+use super::documents::RAW_TEXT;
 use super::dollars;
 use super::elements::LAST_PAIR;
 use super::languages::{Dialect, Interpolation};
-use super::lexer::{Class, JOINED, Lexer, PARENS, Sink, State, WITH_CODE, hash, is_called, regex_end, starts_value};
+use super::lexer::{
+    Class, DEPTH, JOINED, Lexer, PARENS, Sink, State, WITH_CODE, hash, is_called, regex_end, starts_value,
+};
 
 // Frame tags, below those of `lexer.rs` and above every index of a quote.
 const DELIMITED: u8 = PARENS - 1; // `q{...}` and `~w(...)`; value: the mark in DELIMITERS, with the depth of brackets
@@ -19,6 +22,7 @@ pub(super) const POD: u8 = PARENS - 8; // documentation between `=word` and `=cu
 pub(super) const END: u8 = PARENS - 9; // what follows `__END__`
 pub(super) const NAMED_FIRST: u8 = PARENS - 10; // the same as FIRST with `$name` inside, before a NAMED
 pub(super) const LOWEST: u8 = NAMED_FIRST; // of those above
+pub(super) const TICKS: u8 = RAW_TEXT + 1; // a command of a shell in backticks inside a string
 // Lines up to one with a word on it. The tags from here on hold a part of the word's hash, whose rest is the value, and:
 const TEXT: u8 = 64;
 const INDENTED: u8 = 64; // blanks may stand before the word
@@ -262,6 +266,29 @@ impl Lexer {
         }
         sink.add(line, from, line.len(), Kind::String);
         line.len()
+    }
+
+    /// Opens the command in backticks at `at` in a string whose text before it starts at `from`.
+    #[inline(never)]
+    pub(super) fn open_ticks(
+        &self,
+        line: &[u8],
+        from: usize,
+        at: usize,
+        state: &mut State,
+        sink: &mut Sink,
+    ) -> Option<(usize, bool)> {
+        if self.language.dialect != Dialect::Shell || next_tick(line, at + 1, sink) == line.len() {
+            return None;
+        }
+        // A string in it takes a place too.
+        if sink.outer + state.depth() + 2 > DEPTH || !state.push(TICKS, 0) {
+            sink.deep.get_or_insert(at + 1);
+            return None;
+        }
+        sink.add(line, from, at, Kind::String);
+        sink.add(line, at, at + 1, Kind::Operator);
+        Some((at + 1, true))
     }
 
     /// Reads on in what is open; what came before on this line starts at `from`.
@@ -807,6 +834,12 @@ pub(super) fn slash_escape(line: &[u8], from: usize, at: usize, sink: &mut Sink)
     sink.add(line, from, at - 1, Kind::String);
     sink.add(line, at - 1, at + 1, Kind::Escape);
     Some(at + 1)
+}
+
+/// Where the next backtick stands that no backslash takes away, or the end of the line.
+pub(super) fn next_tick(line: &[u8], at: usize, sink: &mut Sink) -> usize {
+    let is_free = |at: usize| line[..at].iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 0;
+    sink.near.tick.find(at..line.len(), |at| line[at] == b'`' && is_free(at))
 }
 
 /// `empty?` and `read!` are names; `a!=b` is none.

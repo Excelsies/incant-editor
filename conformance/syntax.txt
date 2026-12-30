@@ -3616,3 +3616,66 @@ Keyword title
 Keyword title
 Keyword b
 Keyword title
+
+=== a.sh backticks in strings hold code
+a="b `c "$d" 'e"' | f` g"; h="it`s"
+i="\`j` k" # l
+m="`n "o` p" 'q'
+r "`s # t` u"; v "$(r "`s`")" `t "u"`
+cat <<X
+ it's `v "w"` y`
+X
+---
+Name a
+String "b 
+Name c
+String "
+Name d
+String "
+String 'e"'
+Name f
+String  g"
+Name h
+String "it`s"
+Name i
+String "
+Escape \`
+String j` k"
+Comment # l
+Name m
+String "
+Name n
+String "o
+String  p"
+String 'q'
+Name r
+String "
+Name s
+Comment # t
+String  u"
+Name v
+String "
+Name r
+String "
+Name s
+String "
+String "
+Name t
+String "u"
+Name cat
+String <<X
+String  it's 
+Name v
+String "w"
+String  y`
+String X
+
+=== a.dockerfile backticks in a text are a part of it
+RUN <<X
+echo "`a`"
+X
+---
+Keyword RUN
+String <<X
+String echo "`a`"
+String X
