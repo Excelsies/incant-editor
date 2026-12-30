@@ -969,6 +969,7 @@ fn words_that_no_program_can_declare_are_not_offered() {
         ("a.go", "var a string = nil", "nil", "string"),
         ("a.groovy", "int a = null\nit.b", "int null", "it b"),
         ("a.c", "int a = NULL; size_t b;", "int", "NULL size_t"),
+        ("a.sql", "select Null, NULL, nodes from nodes;", "Null NULL", "nodes"),
         ("a.md", "```java\nint a = null;\n```\n```ts\nlet b: int;\n```\n```java\n", "null", "int"),
         ("a.html", "<p>null</p>\n<p>", "", "null"),
     ];
