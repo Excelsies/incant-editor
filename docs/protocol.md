@@ -81,9 +81,12 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 53 encodings | | encodings |
 | 54 reload in parts | length of the file in bytes, its first part | done, or rows |
 | 55 end reload | | done |
-| 56 give file | file name, content as a string, encoding or nothing | done |
+| 56 give file | file name, content as a string, encoding or nothing, a stamp of 8 bytes or nothing | done |
 | 57 take file back | | done |
 | 58 empty the index | | done |
+| 59 save index | | parts of a file |
+| 60 load index in parts | length in bytes, its first part | done, or files of the index |
+| 61 index part | the next part | done, or files of the index |
 
 ### Opening, viewing and saving
 
@@ -294,6 +297,22 @@ A declaration that the index does not know gets an error, as after its file was 
 again. A variable, a parameter and what a type in a function declares always get it, as their uses are in their own file
 only: the host asks for the uses there by name. What is sure is right but for the [limits](architecture.md#types); a
 host that renames shows which places are not sure.
+
+**Between two starts.** A host may store the index, so that it gives only those files anew that changed since. With each
+file it gives a stamp, 8 bytes that mean nothing to the engine, such as the time and size of the file on the disk.
+`save index` answers with the bytes of the index in parts, with save number 4294967295. Unlike those of a document,
+other replies may come between them. `load index in parts` and `index part` take these bytes back, cut anywhere; parts
+of 1 to 4 MiB let other requests in between. They replace what was in the index, which is empty until the last part is
+there. The answer to that part names each file by its number, with its stamp. The host then compares the stamps with the
+files on the disk, gives those that changed or are new, and takes back those that are gone.
+
+- The engine keeps no paths. The host stores its list of numbers and paths together with the index in one file, and
+  writes that anew as a whole before it takes the place of the old one, so that the two always belong together.
+- A text that is not saved yet is given without a stamp, or its file would seem to be known at the next start.
+- The bytes are for the same engine only. Those of another version, also of one that merely reads files in another way,
+  and those that are damaged get an error with reason 6. The index is empty then, and the host gives all files.
+- A request that changes or saves the index before the last part is there gives up the loading, and what came is
+  forgotten. `empty the index` does it on purpose.
 
 If the engine fails on a file or a question, the index is empty afterwards, and the error says so.
 
@@ -529,7 +548,7 @@ guess are sent again once they are known, and a layout that takes long to count 
 
 | Kind | Fields |
 |---|---|
-| 0 error | message, reason `u8` (0: refused, 1: the engine failed on this document, 2: the text changed, 3: a later request took its place, 4: the document was closed, 5: the encoding lacks a character); with reason 5, its position |
+| 0 error | message, reason `u8` (0: refused, 1: the engine failed on this document, 2: the text changed, 3: a later request took its place, 4: the document was closed, 5: the encoding lacks a character, 6: the stored index does not fit); with reason 5, its position |
 | 1 opened | language name, line break `u8` (0 LF, 1 CRLF) |
 | 2 rows | document, line count, modified `u8`, list of anchor and head, caret line, caret column, first line, list of rows |
 | 3 places | what `u8` (0 declarations, 1 uses, 2 outline, 3 matches), name, list of places |
@@ -553,6 +572,7 @@ guess are sent again once they are known, and a layout that takes long to count 
 | 21 identity | what `u8` (0 text, 1 picture, 2 PDF, 3 sound, 4 video, 5 archive, 6 font, 7 office document, 8 anything else), media type, width and height of a picture in pixels (0 not known), list of the encodings a text is likely to be in, the likeliest first |
 | 22 encodings | list of names |
 | 23 places by type | name, what `u8` (0 not known, 1 known, 2 declared outside of the files), list of: file number, start, end, line, kind `u8`, sure `u8`; whether there are more `u8`, list of other names |
+| 24 files of the index | list of file number and stamp of 8 bytes |
 
 When the engine failed on the other document that a request names, the message says so and the reason is 0, as 1 always
 means the document the request is for.

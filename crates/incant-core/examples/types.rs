@@ -54,7 +54,7 @@ fn main() {
         while !reader.advance(text, usize::MAX) {}
         read += start.elapsed().as_secs_f64();
         let start = Instant::now();
-        other.put(number as u32, reader);
+        other.put(number as u32, reader, [0; 8]);
         put += start.elapsed().as_secs_f64();
     }
     println!("reading {read:.2} s, taking in {put:.2} s");

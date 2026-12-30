@@ -115,7 +115,7 @@ fn a_file_is_read_in_steps_to_the_same_end() {
         give(&mut whole, 1, name, &text);
         let mut reader = TypeReader::new(name, for_file(name), &text).expect("a file");
         while !reader.advance(&text, 1) {}
-        stepped.put(1, reader);
+        stepped.put(1, reader, [0; 8]);
         assert_eq!(whole.sizes(), stepped.sizes(), "{piece:?}");
     }
 }

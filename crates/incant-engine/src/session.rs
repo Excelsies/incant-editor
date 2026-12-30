@@ -31,12 +31,12 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
-use typed::{Declared, Question, Types, declared, write_found};
+use typed::{DAMAGED, Declared, OTHER_VERSION, Question, Types, declared, write_found};
 
 /// Every operation there is.
-const OPERATIONS: [u8; 57] = [
+const OPERATIONS: [u8; 60] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32,
-    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58,
+    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
 ];
 const MAX_ROW: usize = 20_000;
 const MAX_ROWS: usize = 2_000;
@@ -60,6 +60,8 @@ const CLOSED: &str = "the document was closed";
 const REASONS: [&str; 4] = [BROKEN, CHANGED, REPLACED, CLOSED];
 /// The reason that comes with a place in the text.
 const LACKS: u8 = 5;
+/// The reason for the bytes of an index that this engine did not write, or that are damaged.
+const NOT_OURS: u8 = 6;
 /// The number of a save that is none, so that a rescued text never counts as saved.
 const NO_SAVE: usize = u32::MAX as usize;
 const NO_LINES: &str = "no such lines";
@@ -213,7 +215,7 @@ impl Session {
         let mut fields = Fields(frame);
         let (request, operation, number) = (fields.number()?, fields.byte()?, fields.number()?);
         let now = self.started.elapsed().as_millis() as u64;
-        if matches!(operation, 56..=58) {
+        if matches!(operation, 56..=61) {
             return Ok(self.ask_types(request, |types| types.take(request, operation, number as u32, &mut fields)));
         }
         if operation == 20 {
@@ -917,7 +919,8 @@ fn lines(fields: &mut Fields) -> Result<Range<usize>, String> {
 fn error(request: usize, message: &str) -> Frame {
     let mut frame = Frame::new(request, 0);
     frame.text(message);
-    frame.byte(REASONS.iter().position(|reason| *reason == message).map_or(0, |i| i as u8 + 1));
+    let reason = REASONS.iter().position(|reason| *reason == message).map_or(0, |i| i as u8 + 1);
+    frame.byte(if matches!(message, OTHER_VERSION | DAMAGED) { NOT_OURS } else { reason });
     frame
 }
 

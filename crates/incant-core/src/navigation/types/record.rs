@@ -20,7 +20,8 @@ const TYPES: usize = 2;
 const IMPORTS: usize = 3;
 const SUPERS: usize = 4;
 const EXTRAS: usize = 5;
-const HEAD: usize = 6;
+const STAMP: usize = 6;
+const HEAD: usize = 8;
 const TYPE: usize = 6;
 const IMPORT: usize = 2;
 const EXTRA: usize = 2;
@@ -128,11 +129,64 @@ pub(super) struct Import {
     pub(super) is_static: bool,
 }
 
+#[derive(Clone)]
 pub(super) struct Record(Box<[u32]>);
 
 impl Record {
     pub(super) fn bytes(&self) -> usize {
         size_of_val(&*self.0) + size_of::<(u32, Self)>()
+    }
+
+    pub(super) fn words(&self) -> &[u32] {
+        &self.0
+    }
+
+    /// Takes words that may be anything: every number that leads somewhere is held to what is there. `names` is how many
+    /// names there are.
+    pub(super) fn from_words(words: Box<[u32]>, names: usize) -> Option<Self> {
+        let count = |what: usize, size: usize| (*words.get(what)? as usize).checked_mul(size);
+        let types = count(TYPES, TYPE)?;
+        let rest = [count(IMPORTS, IMPORT)?, count(SUPERS, 1)?, count(EXTRAS, EXTRA)?];
+        let before = rest.iter().try_fold(HEAD.checked_add(types)?, |all, &one| all.checked_add(one))?;
+        let members = words.len().checked_sub(before)?;
+        let record = Self(words);
+        let is_name = |name: Name| name as usize <= names;
+        let (words, extras) = (&record.0, record.size(EXTRAS));
+        // Those of a type are up to those of the next one.
+        let (mut last, mut last_supers) = (0, 0);
+        let has_order = record.types().enumerate().all(|(at, t)| {
+            let is_next = t.members >= last && t.supers >= last_supers && (at > 0 || t.members + t.supers == 0);
+            (last, last_supers) = (t.members, t.supers);
+            is_next && is_name(t.name) && t.outer <= at
+        });
+        let has_types = record.type_count() > 0 || members + record.size(SUPERS) == 0;
+        let fits = (words[LANGUAGE] as usize) < TONGUES.len()
+            && members % MEMBER == 0
+            && has_order
+            && has_types
+            && last <= members / MEMBER
+            && last_supers <= record.size(SUPERS)
+            && is_name(words[PACKAGE]);
+        let is_known = |name: Name, is_extra: bool| if is_extra { (name as usize) < extras } else { is_name(name) };
+        let imports = words[record.imports_at()..record.supers_at()].as_chunks::<IMPORT>().0;
+        let has_names = imports.iter().all(|w| is_name(w[0] & NAME) && is_known(w[1], w[0] & SECOND_MARK != 0))
+            && words[record.supers_at()..record.extras_at()].iter().all(|w| is_name(w & NAME))
+            && words[record.extras_at()..record.members_at()].iter().all(|&name| is_name(name));
+        let members = words[record.members_at()..].as_chunks::<MEMBER>().0;
+        let has_members = members.iter().all(|w| is_name(w[0]) && is_known(w[1], w[2] >> (PLACE_BITS + 6) & 1 != 0));
+        (fits && has_names && has_members).then_some(record)
+    }
+
+    /// Eight bytes of the host's own, to know the file again by.
+    pub(super) fn stamp(&self) -> [u8; 8] {
+        let (first, second) = (self.0[STAMP].to_le_bytes(), self.0[STAMP + 1].to_le_bytes());
+        std::array::from_fn(|at| if at < 4 { first[at] } else { second[at - 4] })
+    }
+
+    pub(super) fn set_stamp(&mut self, stamp: [u8; 8]) {
+        for (word, bytes) in self.0[STAMP..HEAD].iter_mut().zip(stamp.as_chunks().0) {
+            *word = u32::from_le_bytes(*bytes);
+        }
     }
 
     fn size(&self, what: usize) -> usize {
@@ -279,7 +333,7 @@ impl Record {
     }
 
     /// Gives every name the number that `change` says.
-    fn map_names(&mut self, mut change: impl FnMut(Name) -> Name) {
+    pub(super) fn map_names(&mut self, mut change: impl FnMut(Name) -> Name) {
         let (imports, supers) = (self.imports_at(), self.supers_at());
         let (extras, members) = (self.extras_at(), self.members_at());
         self.0[PACKAGE] = change(self.0[PACKAGE]);
@@ -415,6 +469,7 @@ impl Draft {
         let mut words = Vec::with_capacity(HEAD + sizes[0] * TYPE + rest);
         words.extend([self.tongue as u32, self.package]);
         words.extend(sizes.map(|size| size as u32));
+        words.extend([0; HEAD - STAMP]);
         for (at, t) in self.types.iter().enumerate() {
             let kind = TYPE_KINDS.iter().position(|&k| k == t.kind).unwrap_or(0) as u32;
             let first = self.members.partition_point(|m| m.0 < at);

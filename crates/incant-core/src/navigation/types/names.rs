@@ -7,6 +7,8 @@ pub(super) type Name = u32;
 
 /// Longer names and paths are not taken.
 pub(super) const MAX_NAME: usize = 1000;
+/// Places in the text are numbers of 32 bits.
+const MAX_TEXT: usize = u32::MAX as usize;
 /// Bytes in front of a name in the text, which hold its length.
 const LENGTH: usize = 2;
 /// Bytes of names that nobody uses, besides a quarter of the text, before it is written anew.
@@ -83,7 +85,7 @@ impl Names {
 
     /// Counts one more use of a name; 0 for one that is too long.
     pub(super) fn hold(&mut self, name: &str) -> Name {
-        if name.is_empty() || name.len() > MAX_NAME {
+        if name.is_empty() || name.len() > MAX_NAME || self.text.len() > MAX_TEXT {
             return 0;
         }
         if (self.count + 1) * 8 > self.slots.len() * 7 {
@@ -110,6 +112,30 @@ impl Names {
         self.slots[slot] = own;
         self.count += 1;
         own
+    }
+
+    /// The same for a name that has a number, or for none.
+    pub(super) fn hold_again(&mut self, name: Name) -> Name {
+        self.entries[name as usize].uses += u32::from(name != 0);
+        name
+    }
+
+    /// Counts one use of every name less; false when one is not used by then. All numbers have to be taken.
+    pub(super) fn let_go_once(&mut self) -> bool {
+        self.entries.iter_mut().skip(1).all(|entry| {
+            entry.uses -= 1;
+            entry.uses > 0
+        })
+    }
+
+    /// For every number the one it gets when those that are free are left out, for which it is 0.
+    pub(super) fn numbers(&self) -> Vec<Name> {
+        let mut last = 0;
+        let number = |entry: &Entry| {
+            last += u32::from(entry.uses > 0);
+            if entry.uses > 0 { last } else { 0 }
+        };
+        std::iter::once(0).chain(self.entries.iter().skip(1).map(number)).collect()
     }
 
     /// Counts one use less, and forgets a name with the last one.

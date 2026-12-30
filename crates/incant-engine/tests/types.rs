@@ -162,6 +162,52 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// The bytes of the index, and in how many parts they came.
+    fn written(&mut self) -> (Vec<u8>, usize) {
+        self.send(9, 59, 0, &[]);
+        let (mut bytes, mut count) = (Vec::new(), 0);
+        loop {
+            let reply = self.receive();
+            assert_eq!(reply[..9], [9, 0, 0, 0, 19, 255, 255, 255, 255]);
+            let mut fields = Fields(&reply[9..]);
+            let more = fields.byte();
+            assert!(fields.number() as usize == fields.0.len() && fields.0.len() < 1_100_000);
+            bytes.extend(fields.0);
+            count += 1;
+            if more == 0 {
+                return (bytes, count);
+            }
+        }
+    }
+
+    /// Sends the bytes of an index in parts, and gives the last reply.
+    fn read_back(&mut self, bytes: &[u8], size: usize) -> Vec<u8> {
+        let mut parts = bytes.chunks(size);
+        let first = parts.next().unwrap_or_default();
+        let mut reply = self.ask(60, 0, &[numbers(&[bytes.len() as u32]), string(first)].concat());
+        for part in parts {
+            assert_eq!(reply[4..], [5], "{}", String::from_utf8_lossy(&reply));
+            reply = self.ask(61, 0, &string(part));
+        }
+        reply
+    }
+}
+
+/// The files of an index that was read back, each with its stamp.
+fn stamps(reply: &[u8]) -> Vec<(u32, [u8; 8])> {
+    assert_eq!(reply[4], 24, "{}", String::from_utf8_lossy(reply));
+    let mut fields = Fields(&reply[5..]);
+    let stamps = (0..fields.number()).map(|_| (fields.number(), std::array::from_fn(|_| fields.byte()))).collect();
+    assert!(fields.0.is_empty());
+    stamps
+}
+
+/// The message of an error and its reason.
+fn refused(reply: &[u8]) -> (String, u8) {
+    (message(reply), reply[reply.len() - 1])
+}
+
 impl Drop for Engine {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -354,7 +400,7 @@ fn an_older_host_is_told_what_the_engine_can_do() {
     let mut fields = Fields(&reply[5..]);
     fields.text();
     let operations: Vec<u8> = (0..fields.number()).map(|_| fields.byte()).collect();
-    assert!([56, 57, 58].iter().all(|operation| operations.contains(operation)));
+    assert!([56, 57, 58, 59, 60, 61].iter().all(|operation| operations.contains(operation)));
     let languages: Vec<_> = (0..fields.number()).map(|_| (fields.text(), fields.byte())).collect();
     let by_type: Vec<_> = languages.iter().filter(|l| l.1 & 4 != 0).map(|l| &l.0[..]).collect();
     assert_eq!(by_type, ["Java", "Kotlin", "Groovy"]);
@@ -444,4 +490,118 @@ fn a_use_behind_very_many_of_another_type_is_found() {
     let text = format!("class Use {{\n{others}void a(Shelf a) {{ a.size(); }}\n}}");
     let size = (0, SHELF.1.find("size").unwrap() as u32);
     assert_eq!(uses(&engine.scan("Use.java", text.as_bytes(), size, DOCUMENT)), (vec![(11_001, 255, 1)], 0));
+}
+
+#[test]
+fn an_index_is_written_and_read_back_by_another_engine() {
+    let mut engine = Engine::with(&[SHELF]);
+    let fields = [string(CRATE.0.as_bytes()), string(CRATE.1.as_bytes()), string(b""), b"12345678".to_vec()].concat();
+    assert_eq!(engine.ask(56, 9, &fields)[4], 5);
+    let (bytes, count) = engine.written();
+    assert_eq!(count, 1);
+    for size in [1, 100, usize::MAX] {
+        let mut other = Engine::with(&[CRATE, SHELF]);
+        assert_eq!(stamps(&other.read_back(&bytes, size)), [(0, [0; 8]), (9, *b"12345678")]);
+        assert_eq!(other.written().0, bytes);
+        let text = "class Use { int a(Crate a, Shelf b) { return a.size() + b.size(); } }";
+        for engine in [&mut engine, &mut other] {
+            engine.open(1, "Use.java", text);
+            assert_eq!(followed(&engine.follow(text, "size() +", 0)).places, [(9, 2, 2, 1)]);
+            assert_eq!(followed(&engine.follow(text, "size(); }", 0)).places, [(0, 1, 2, 1)]);
+            engine.ask(2, 1, &[]);
+        }
+    }
+    // One without files as well.
+    engine.ask(58, 0, &[]);
+    let (bytes, _) = engine.written();
+    assert_eq!(stamps(&engine.read_back(&bytes, 5)), []);
+}
+
+#[test]
+fn an_index_that_does_not_fit_is_refused_and_none_is_left() {
+    let mut engine = Engine::with(&[SHELF]);
+    let (bytes, _) = engine.written();
+    let line = bytes.iter().position(|&b| b == b'\n').unwrap();
+    let (mut older, mut damaged) = (bytes.clone(), bytes.clone());
+    older[line - 1] ^= 1;
+    damaged[line + 20] ^= 1;
+    let is_empty = |engine: &mut Engine| {
+        stamps(&{
+            let (bytes, _) = engine.written();
+            engine.read_back(&bytes, 1000)
+        })
+        .is_empty()
+    };
+    let other = ("another version of the engine wrote this index".to_owned(), 6);
+    let broken = ("the bytes of the index are damaged".to_owned(), 6);
+    for (bytes, why) in
+        [(&older[..], &other), (&damaged, &broken), (&bytes[..bytes.len() - 1], &broken), (b"", &broken)]
+    {
+        engine.give(0, SHELF.0, SHELF.1.as_bytes());
+        assert_eq!(&refused(&engine.read_back(bytes, usize::MAX)), why);
+        assert_eq!(refused(&engine.ask(61, 0, &string(b"a"))), ("no parts of an index are due".to_owned(), 0));
+        assert!(is_empty(&mut engine));
+    }
+    // One that is given up, by a request of its own or by one that changes the index.
+    let first = [numbers(&[bytes.len() as u32]), string(&bytes[..50])].concat();
+    for give_up in [57, 58, 59] {
+        engine.give(0, SHELF.0, SHELF.1.as_bytes());
+        assert_eq!(engine.ask(60, 0, &first)[4], 5);
+        engine.ask(give_up, 5, &[]);
+        assert_eq!(engine.ask(61, 0, &string(&bytes[50..]))[4], 0);
+        assert!(is_empty(&mut engine));
+    }
+    // While it comes, there is no index.
+    engine.give(0, SHELF.0, SHELF.1.as_bytes());
+    let text = "class Use { int a(Shelf a) { return a.size(); } }";
+    engine.open(1, "Use.java", text);
+    engine.ask(60, 0, &first);
+    assert_eq!(engine.follow(text, "size", 0)[4], 3);
+    assert_eq!(stamps(&engine.ask(61, 0, &string(&bytes[50..]))).len(), 1);
+    assert_eq!(engine.follow(text, "size", 0)[4], 23);
+    engine.ask(60, 0, &first);
+    assert_eq!(refused(&engine.ask(61, 0, &string(&bytes))), ("the parts are longer than the file".to_owned(), 0));
+}
+
+#[test]
+fn no_file_has_the_number_that_means_none() {
+    let mut engine = Engine::start();
+    assert_eq!(message(&engine.give(DOCUMENT, SHELF.0, SHELF.1.as_bytes())), "no file has this number");
+    // A stamp has all of its bytes.
+    let fields = [string(SHELF.0.as_bytes()), string(SHELF.1.as_bytes()), string(b""), vec![1; 7]].concat();
+    assert_eq!(message(&engine.ask(56, 1, &fields)), "the request ends early");
+}
+
+/// A large index comes and goes in slices, with what is asked meanwhile answered between them.
+#[test]
+fn other_requests_are_answered_while_an_index_comes_and_goes() {
+    let members = |file: usize| (0..200).map(|i| format!("int member{file}x{i};")).collect::<String>();
+    let files: Vec<_> = (0..700).map(|i| ("A.java", format!("class A{i} {{ {} }}", members(i)))).collect();
+    let files: Vec<_> = files.iter().map(|(name, text)| (*name, &text[..])).collect();
+    let mut engine = Engine::with(&files);
+    engine.open(1, "a.txt", "text");
+    let view = numbers(&[0, 1]);
+    engine.send(100, 59, 0, &[]);
+    (0..3).for_each(|i| engine.send(200 + i, 3, 1, &view));
+    let (mut bytes, mut order) = (Vec::new(), Vec::new());
+    loop {
+        let reply = engine.receive();
+        order.push(u32::from_le_bytes(reply[..4].try_into().unwrap()));
+        if reply[0] == 100 {
+            bytes.extend(&reply[14..]);
+            if reply[9] == 0 {
+                break;
+            }
+        }
+    }
+    assert!(bytes.len() > 3_000_000 && order[..4].contains(&200), "{order:?} for {} bytes", bytes.len());
+    while !order.contains(&202) {
+        order.push(u32::from(engine.receive()[0]));
+    }
+    // All of it at once.
+    engine.send(100, 60, 0, &[numbers(&[bytes.len() as u32]), string(&bytes)].concat());
+    engine.send(101, 3, 1, &view);
+    let replies = [engine.receive(), engine.receive()];
+    assert_eq!((replies[0][0], replies[1][0]), (101, 100));
+    assert_eq!(stamps(&replies[1]).len(), 700);
 }

@@ -1,6 +1,7 @@
 //! What must hold for the index of types and what is asked by type.
 
 use super::*;
+pub(super) use crate::session::typed::FAILED;
 use incant_core::navigation::{NO_FILE, TypeIndex, has_types};
 use incant_core::syntax::for_content;
 
@@ -23,6 +24,47 @@ pub(super) fn file(random: &mut Random) -> (String, String) {
     let name = *random.of(&["Foo.java", "Bar.java", "Foo.kt", "Bar.kt", "Foo.groovy"]);
     let count = random.below(40);
     (name.to_owned(), (0..count).map(|_| *random.of(CODE)).collect())
+}
+
+/// The last index that was written, and what comes back of it.
+#[derive(Default)]
+pub(super) struct Stored {
+    /// Bytes of the one that is being written.
+    pub(super) written: Vec<u8>,
+    last: Vec<u8>,
+    given: BTreeMap<u32, (String, String)>,
+    /// What is left to send.
+    left: Vec<u8>,
+    /// The bytes that came to the engine, and how many it was told of.
+    sent: Option<(usize, Vec<u8>)>,
+}
+
+impl Stored {
+    pub(super) fn has_more(&mut self, fields: &[u8]) -> Result<bool, String> {
+        let mut fields = Fields(fields);
+        fields.number()?;
+        let more = fields.byte()? != 0;
+        self.written.extend(fields.bytes()?);
+        Ok(more)
+    }
+
+    /// The fields that send the index, or the next part of it. Now and then a byte is another one.
+    pub(super) fn part(&mut self, is_first: bool, random: &mut Random) -> Vec<u8> {
+        let mut fields = Vec::new();
+        if is_first {
+            self.left.clone_from(&self.last);
+            fields.extend(number(self.left.len()));
+            if !self.left.is_empty() && random.one_in(4) {
+                let at = random.below(self.left.len());
+                self.left[at] ^= 1 << random.below(8);
+            }
+        }
+        let most = if random.one_in(2) { self.left.len() } else { random.below(self.left.len() + 1) };
+        let part: Vec<u8> = self.left.drain(..most).collect();
+        fields.extend(number(part.len()));
+        fields.extend(part);
+        fields
+    }
 }
 
 /// A place in a reply to `follow` by type.
@@ -66,7 +108,22 @@ impl Round {
                 }
             }
             57 => _ = self.given.remove(&file),
-            _ => self.given.clear(),
+            58 => self.given.clear(),
+            59 => {
+                self.stored.last = std::mem::take(&mut self.stored.written);
+                self.stored.given.clone_from(&self.given);
+                wanted = 19;
+            }
+            _ => {
+                let length = if operation == 60 { read.number() } else { Ok(0) };
+                let (Ok(length), Ok(part)) = (length, read.bytes()) else {
+                    return if reply.kind == 0 { Ok(()) } else { Err("a part that ends early was taken".to_owned()) };
+                };
+                wanted = self.take_stored(operation == 60, length, part, reply.kind);
+            }
+        }
+        if operation < 60 {
+            self.stored.sent = None;
         }
         if reply.kind != wanted {
             return Err(format!("a request for the index gets {}", reply.kind));
@@ -81,6 +138,27 @@ impl Round {
         };
         let (is, wanted) = (counts(self.session.types.index()), counts(&fresh));
         if is == wanted { Ok(()) } else { Err(format!("the index holds {is:?} and not {wanted:?}")) }
+    }
+
+    /// Notes a part of an index that came, and tells what the answer has to be when it is `kind`.
+    fn take_stored(&mut self, is_first: bool, length: usize, part: &[u8], kind: u8) -> u8 {
+        if is_first {
+            self.given.clear();
+            self.stored.sent = Some((length, Vec::new()));
+        }
+        let Some((length, mut sent)) = self.stored.sent.take() else { return 0 };
+        sent.extend(part);
+        if sent.len() == length && sent == self.stored.last && length > 0 {
+            self.given.clone_from(&self.stored.given);
+            return 24;
+        }
+        // What is wrong in it may only show later.
+        let is_right = self.stored.last.starts_with(&sent);
+        if sent.len() >= length || kind == 0 && !is_right {
+            return 0;
+        }
+        self.stored.sent = Some((length, sent));
+        5
     }
 
     /// Asks by type what a name means, and then for the uses of what that leads to.

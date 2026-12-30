@@ -1,14 +1,14 @@
 //! The index of the types of a project, and what is asked by type: `follow`, `uses` and `scan`.
 
 use super::{
-    Content, From, MAX_EXCERPT, MAX_FILE, MAX_PLACES, Place, SLICE, TOO_LARGE_FILE, error, given_encoding, readable,
-    symbol_number, write_places,
+    Content, From, MAX_EXCERPT, MAX_FILE, MAX_PLACES, NO_SAVE, PART, Place, SLICE, TOO_LARGE_FILE, TOO_LONG, error,
+    given_encoding, readable, symbol_number, write_places,
 };
 use crate::wire::{Fields, Frame};
 use incant_core::encoding::Encoding;
 use incant_core::navigation::{
-    self, CodeReader, Family, FamilyReader, Found, Knowledge, MAX_TYPED_FILE, TypeIndex, TypeReader, TypedAnswer,
-    TypedPlace, Use, Verdict, has_types, name_at,
+    self, CodeReader, Family, FamilyReader, Found, IndexReader, IndexWriter, Knowledge, MAX_TYPED_FILE, NO_FILE,
+    StoreError, TypeIndex, TypeReader, TypedAnswer, TypedPlace, Use, Verdict, has_types, name_at,
 };
 use incant_core::syntax::{Highlighter, Language, for_content};
 use incant_core::text::{Text, floor_char_boundary};
@@ -29,7 +29,13 @@ const MAX_STEPS: usize = 20_000_000;
 const MAX_FOUND: usize = 10 * MAX_PLACES;
 const NO_DECLARATION: &str = "the index knows of no declaration there";
 const NO_TYPES: &str = "the index does not read files of this language";
-const FAILED: &str = "the engine failed on this; the index is empty now";
+const NO_PARTS: &str = "no parts of an index are due";
+pub(super) const OTHER_VERSION: &str = "another version of the engine wrote this index";
+pub(super) const DAMAGED: &str = "the bytes of the index are damaged";
+const NO_NUMBER: &str = "no file has this number";
+/// Bytes of an index that are read in one slice, some milliseconds.
+const BYTES: usize = 1024 * 1024;
+pub(super) const FAILED: &str = "the engine failed on this; the index is empty now";
 
 /// The declaration whose uses are asked for, and the number of the file that is looked through.
 #[derive(Clone, Copy)]
@@ -63,12 +69,20 @@ enum Task {
         name: String,
         text: String,
         reader: Option<Box<TypeReader>>,
+        stamp: [u8; 8],
     },
     Forget(u32),
     ForgetAll,
     /// A file that is refused. What was known of it is not true any more.
     Refuse(u32, String),
     Scan(Box<Scan>),
+    Write(Option<IndexWriter>),
+    /// A part of the bytes of an index; with the first one comes how many there are in all.
+    Read {
+        length: Option<usize>,
+        part: Option<Vec<u8>>,
+        size: usize,
+    },
 }
 
 /// Looks for the uses of a declaration in a file that is not open.
@@ -118,6 +132,8 @@ pub(super) struct Types {
     waiting: usize,
     // That of the last declaration asked for, whose uses are looked for in many files.
     family: Option<Rc<Family>>,
+    /// An index that comes in parts. There are no files while it does.
+    coming: Option<IndexReader>,
 }
 
 impl Judging {
@@ -268,6 +284,7 @@ impl Types {
             56 => {
                 let (name, content) = (fields.text()?, fields.bytes()?);
                 let encoding = given_encoding(fields);
+                let stamp = if fields.is_empty() { [0; 8] } else { fields.eight()? };
                 let text = if content.len() < MAX_TYPED_FILE {
                     encoding.and_then(|encoding| readable(name, (content, encoding), &[""; 0]))
                 } else {
@@ -275,12 +292,21 @@ impl Types {
                 };
                 let start = text.as_ref().map_or(content, |text| text.as_bytes());
                 match text {
+                    _ if file == NO_FILE => return Err(NO_NUMBER.to_owned()),
                     _ if !has_types(for_content(name, start)) => Task::Refuse(file, NO_TYPES.to_owned()),
-                    Ok(text) => Task::Give { file, name: name.to_owned(), text: text.into_owned(), reader: None },
+                    Ok(text) => {
+                        Task::Give { file, name: name.to_owned(), text: text.into_owned(), reader: None, stamp }
+                    }
                     Err(message) => Task::Refuse(file, message),
                 }
             }
             57 => Task::Forget(file),
+            59 => Task::Write(None),
+            60 | 61 => {
+                let length = if operation == 60 { Some(fields.number()?) } else { None };
+                let part = fields.bytes()?.to_vec();
+                Task::Read { length, size: part.len(), part: Some(part) }
+            }
             _ => Task::ForgetAll,
         };
         Ok(self.add(request, task))
@@ -334,8 +360,11 @@ impl Types {
 
     fn advance(&mut self, lines: usize) -> Option<Frame> {
         let (request, mut task) = self.tasks.pop_front()?;
+        if !matches!(task, Task::Scan(_) | Task::Read { .. }) {
+            self.coming = None;
+        }
         let done = match &mut task {
-            Task::Give { file, name, text, reader } => {
+            Task::Give { file, name, text, reader, stamp } => {
                 let own = reader
                     .take()
                     .or_else(|| TypeReader::new(name, for_content(name, text.as_bytes()), text).map(Box::new));
@@ -349,7 +378,7 @@ impl Types {
                         Ok(false)
                     }
                     Some((true, own)) => {
-                        self.index.put(*file, *own);
+                        self.index.put(*file, *own, *stamp);
                         Ok(true)
                     }
                 }
@@ -367,6 +396,22 @@ impl Types {
                 Err(std::mem::take(message))
             }
             Task::Scan(scan) => scan.step(self, lines),
+            Task::Write(writer) => {
+                let writer = writer.get_or_insert_with(|| IndexWriter::new(&self.index));
+                let mut bytes = Vec::with_capacity(PART + PART / 16);
+                let is_last = writer.write(&self.index, PART, &mut bytes);
+                if !is_last {
+                    self.tasks.push_front((request, task));
+                }
+                return Some(part_of_index(request, !is_last, &bytes));
+            }
+            Task::Read { length, part, .. } => {
+                let done = self.read(*length, part.take());
+                if done.is_err() {
+                    self.coming = None;
+                }
+                done.map_err(str::to_owned)
+            }
         };
         if done == Ok(false) {
             self.tasks.push_front((request, task));
@@ -376,8 +421,32 @@ impl Types {
         Some(match (done, task) {
             (Err(message), _) => error(request, &message),
             (_, Task::Scan(scan)) => scan.answer(request),
+            (_, Task::Read { .. }) if self.coming.is_none() => stamps(request, &self.index),
             _ => Frame::new(request, 5),
         })
+    }
+
+    /// Takes a part of an index and reads some of the bytes that came; the first one comes with the length of all. True
+    /// when it needs more of them, or when these were the last: then the index is the one that came.
+    fn read(&mut self, length: Option<usize>, part: Option<Vec<u8>>) -> Result<bool, &'static str> {
+        if let (Some(length), Some(_)) = (length, &part) {
+            self.index.clear();
+            self.family = None;
+            self.coming = Some(IndexReader::new(length));
+        }
+        let coming = self.coming.as_mut().ok_or(NO_PARTS)?;
+        if part.is_some_and(|part| !coming.push(&part)) {
+            return Err(TOO_LONG);
+        }
+        let is_read = coming.advance(BYTES).map_err(|why| match why {
+            StoreError::OtherVersion => OTHER_VERSION,
+            StoreError::Damaged => DAMAGED,
+        })?;
+        if is_read && coming.is_whole() {
+            let index = self.coming.take().and_then(IndexReader::finish).ok_or(DAMAGED)?;
+            self.index.replace(index);
+        }
+        Ok(is_read)
     }
 
     /// Starts anew after a failure, which may have left the index in any state, and answers what waits for it.
@@ -396,6 +465,7 @@ impl Task {
         match self {
             Self::Give { text, .. } => text.len(),
             Self::Scan(scan) => scan.size,
+            Self::Read { size, .. } => *size,
             _ => 0,
         }
     }
@@ -521,6 +591,26 @@ impl Uses {
         write_sure(&mut frame, kept.iter().take(MAX_PLACES).map(|kept| kept.1));
         Ok(Some(frame))
     }
+}
+
+fn part_of_index(request: usize, has_more: bool, bytes: &[u8]) -> Frame {
+    let mut frame = Frame::new(request, 19);
+    frame.number(NO_SAVE);
+    frame.byte(u8::from(has_more));
+    frame.bytes(bytes);
+    frame
+}
+
+/// The files of an index that was read back.
+fn stamps(request: usize, index: &TypeIndex) -> Frame {
+    let mut frame = Frame::new(request, 24);
+    let stamps = index.stamps();
+    frame.number(stamps.len());
+    for (file, stamp) in stamps {
+        frame.number(file as usize);
+        stamp.iter().for_each(|&byte| frame.byte(byte));
+    }
+    frame
 }
 
 /// Writes a place of a file that is not open.

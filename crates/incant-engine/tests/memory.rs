@@ -724,3 +724,45 @@ fn a_large_file_of_types_takes_a_few_times_its_size() {
     assert!(peak < kib * 9, "{peak} KiB at most for a file of {kib}");
     assert!(after < kib * 2 / 3 + 1024, "{after} KiB after a file of {kib}");
 }
+
+#[test]
+fn an_index_comes_and_goes_with_little_beside_it() {
+    let mut engine = Engine::start();
+    for file in 0..20_000 {
+        engine.ask(56, file as u32, &[string(b"Type.java"), string(typed_file(file, 17).as_bytes())].concat());
+    }
+    let measured_from = |engine: &Engine| {
+        std::fs::write(format!("/proc/{}/clear_refs", engine.0.id()), "5").unwrap();
+        engine.memory("VmRSS")
+    };
+    let before = measured_from(&engine);
+    let mut bytes = Vec::new();
+    engine.0.stdin.as_mut().unwrap().write_all(&string(&[&7u32.to_le_bytes()[..], &[59], &[0; 4]].concat())).unwrap();
+    loop {
+        let (mut length, output) = ([0; 4], engine.0.stdout.as_mut().unwrap());
+        output.read_exact(&mut length).unwrap();
+        let mut reply = vec![0; u32::from_le_bytes(length) as usize];
+        output.read_exact(&mut reply).unwrap();
+        bytes.extend(&reply[14..]);
+        if reply[9] == 0 {
+            break;
+        }
+    }
+    let writing = engine.memory("VmHWM") - before;
+    let mut other = Engine::start();
+    other.open(0, "A.java", b"class A { }");
+    let start = measured_from(&other);
+    let mut parts = bytes.chunks(1 << 20);
+    other.ask(60, 0, &[&(bytes.len() as u32).to_le_bytes()[..], &string(parts.next().unwrap())].concat());
+    parts.for_each(|part| _ = other.ask(61, 0, &string(part)));
+    let (peak, after) = (other.memory("VmHWM") - start, other.memory("VmRSS") - start);
+    println!("{} KiB: {writing} KiB more to write, {peak} KiB to read, {after} KiB after", bytes.len() / 1024);
+    assert!(writing < 6 * 1024, "{writing} KiB to write {}", bytes.len() / 1024);
+    assert!(peak < bytes.len() / 1024 * 5 / 4 + 8 * 1024, "{peak} KiB to read {}", bytes.len() / 1024);
+    // Counts and lengths of what does not come take nothing.
+    let line = bytes.iter().position(|&b| b == b'\n').unwrap() + 1;
+    let huge = [&u32::MAX.to_le_bytes()[..], &string(&[&bytes[..line], &[0xFF; 8]].concat())].concat();
+    let before = measured_from(&engine);
+    engine.ask(60, 0, &huge);
+    assert!(engine.memory("VmHWM") < before + 1024, "{} KiB for nothing", engine.memory("VmHWM") - before);
+}

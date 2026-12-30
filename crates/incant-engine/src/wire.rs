@@ -44,6 +44,11 @@ impl<'a> Fields<'a> {
         Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize)
     }
 
+    pub fn eight(&mut self) -> Result<[u8; 8], String> {
+        let bytes = self.take(8)?;
+        Ok(std::array::from_fn(|at| bytes[at]))
+    }
+
     /// Whether nothing is left, as when a host leaves out what it does not know of.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()

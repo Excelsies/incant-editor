@@ -12,10 +12,12 @@ mod outside;
 mod read;
 mod record;
 mod scope;
+mod store;
 #[cfg(test)]
 mod tests;
 
 pub use family::{Family, FamilyReader, Verdict};
+pub use store::{IndexReader, IndexWriter, StoreError};
 
 use super::SymbolKind;
 use super::words::{Words, follow};
@@ -174,13 +176,14 @@ impl TypeIndex {
         self.forget(file);
         let Some(mut reader) = TypeReader::new(name, language, text) else { return false };
         while !reader.advance(text, usize::MAX) {}
-        self.put(file, reader);
+        self.put(file, reader, [0; 8]);
         true
     }
 
-    /// Takes in a file that is read, in place of what was known of it.
-    pub fn put(&mut self, file: u32, reader: TypeReader) {
-        let record = reader.reader.draft.into_record(&mut self.names);
+    /// Takes in a file that is read, in place of what was known of it. The stamp is kept with it.
+    pub fn put(&mut self, file: u32, reader: TypeReader, stamp: [u8; 8]) {
+        let mut record = reader.reader.draft.into_record(&mut self.names);
+        record.set_stamp(stamp);
         self.version += 1;
         if let Some(old) = self.swap(file, Some(record)) {
             old.let_go(&mut self.names);
@@ -200,6 +203,16 @@ impl TypeIndex {
     /// Forgets all files.
     pub fn clear(&mut self) {
         *self = Self { version: self.version + 1, ..Self::new() };
+    }
+
+    /// Takes all that another index holds in place of its own.
+    pub fn replace(&mut self, other: Self) {
+        *self = Self { version: self.version + 1, ..other };
+    }
+
+    /// The numbers of its files, from the lowest on, and their stamps.
+    pub fn stamps(&self) -> impl ExactSizeIterator<Item = (u32, [u8; 8])> {
+        self.files.iter().map(|(&file, record)| (file, record.stamp()))
     }
 
     /// Puts a record in the place of the one that a file has.

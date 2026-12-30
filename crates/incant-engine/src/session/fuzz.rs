@@ -84,7 +84,7 @@ const ASKED: &[u8] = &[
     3, 4, 4, 5, 5, 6, 7, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 22, 23, 24, 25, 26, 27, 27,
     27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 41, 41, 42,
     43, 43, 39, 39, 40, 40, 44, 44, 45, 46, 46, 46, 47, 47, 48, 51, 51, 52, 52, 53,
-    54, 54, 50, 50, 50, 50, 55, 56, 56, 57, 58,
+    54, 54, 50, 50, 50, 50, 55, 56, 56, 57, 58, 59, 59, 60, 60, 61, 61, 61,
 ];
 /// Those that change nothing. Some are sent before others are done, so that they wait or go by guessed colors.
 const READING: &[u8] = &[3, 3, 10, 10, 11, 11, 12, 12, 17, 18, 18, 18, 24, 25, 26, 32, 33, 34, 35, 39, 39, 47];
@@ -354,6 +354,7 @@ struct Round {
     coming: [Option<Again>; 2],
     /// The files that the index of types knows, with their names.
     given: BTreeMap<u32, (String, String)>,
+    stored: typed::Stored,
 }
 
 impl Round {
@@ -400,6 +401,7 @@ impl Round {
             laid_out: BTreeSet::new(),
             coming: [None, None],
             given: BTreeMap::new(),
+            stored: typed::Stored::default(),
         }
     }
 
@@ -473,6 +475,7 @@ impl Round {
         // The parts of a save come at once and become one answer.
         let mut count = 0;
         self.saved.clear();
+        self.stored.written.clear();
         while let Some(next) = if count == 0 && operation == 51 { frames.pop() } else { self.session.next_part() } {
             let mut whole = Vec::new();
             next.send(&mut whole).unwrap();
@@ -591,7 +594,7 @@ impl Round {
             let mut fields = Fields(&bytes[4..]);
             let (request, kind) = (fields.number()?, fields.byte()?);
             let fields = fields.0.to_vec();
-            if kind == 0 && Fields(&fields).text()? == BROKEN {
+            if kind == 0 && matches!(Fields(&fields).text()?, BROKEN | typed::FAILED) {
                 return Err("the engine failed; the message above says where".to_owned());
             }
             // Rows may come again on their own.
@@ -601,6 +604,10 @@ impl Round {
             let Some(at) = self.waiting.iter().position(|&waits| waits == request) else {
                 return Err(format!("an answer too many, of kind {kind} to request {request}"));
             };
+            // An index is written while others are answered.
+            if kind == 19 && self.stored.has_more(&fields)? {
+                continue;
+            }
             self.waiting.remove(at);
             if request == wanted {
                 answer = Some(Reply { kind, fields });
@@ -668,7 +675,7 @@ impl Round {
                 self.check_places(operation, &fields, &reply)?;
                 self.check_scan(&fields, &reply)?;
             }
-            56..=58 => self.check_index(operation, own, &fields, &reply)?,
+            56..=61 => self.check_index(operation, own, &fields, &reply)?,
             39 if reply.kind != 0 => {
                 self.check_names(&before.0, &fields, &reply.fields)?;
                 if self.random.one_in(2) {
@@ -980,6 +987,7 @@ impl Round {
                     out.extend(text(random.of::<&str>(&["", "UTF-8", "no-such"])));
                 }
             }
+            60 | 61 => out = self.stored.part(operation == 60, random),
             // Mostly one goes on, and without one a part is not due.
             50 => {
                 let part = match &mut self.coming[self.own] {

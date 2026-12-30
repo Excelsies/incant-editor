@@ -124,6 +124,8 @@ project of 20,600 files with 112 MiB of code, in Java, Kotlin and Groovy:
 | Building the index, with one engine | 2.1 s |
 | Giving it one file again, after a save | 0.1 ms, and 10 ms for the largest files |
 | Its memory | 17 MiB |
+| Storing it for the next start, in 13 MB | 0.05 s |
+| Reading it back instead of building it | 0.15 s, and as long to look at all files for changes |
 | Where a name is declared | less than 1 ms for half of the files, 6 ms for 99 of 100, reading the file included |
 | Calls of the project's own methods for which that is known | 98 of 100 in Java, 88 of 100 in Kotlin |
 

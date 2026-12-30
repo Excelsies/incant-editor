@@ -209,6 +209,12 @@ and one that is not known makes the rest so: a parameter of a lambda, a type par
 one package that differ. `outside.rs` has the members of the runtime's types that most code uses, such as those of
 `Object`, as a type above may be one that nobody gave.
 
+`store.rs` writes the index as bytes and reads it back, a file at a time, for a host that keeps them between two starts.
+A line in front has the version and a number that `build.rs` makes of all sources of `incant-core`, so any change of how
+files are read makes older bytes unfit, without anybody having to think of it. A sum shows damage. Bytes with a sum that
+fits are not trusted either: each number in them is held to what is there, and memory is taken for what came, not for
+what is said to come.
+
 For the uses of a declaration, `family.rs` collects the types above and below its own once, and then compares what each
 use means: the declaration itself, one that may stand in for it when the code runs, or another one.
 
@@ -230,8 +236,8 @@ out of what is selected.
 The index of types takes 16 bytes for each member, 24 for a type, 8 for an import, about 100 for a file, and for each
 different name its own length and about 16. For a project of 20,600 files with 112 MiB of code, which declare 27,000
 types and 352,000 members with 177,000 names, that is 17 MiB, and 1 MiB more after all files were given again. A file is
-read from its text without a copy of it as a document; one of 32 MiB takes up to seven times its size meanwhile. An
-engine without an index keeps nothing for it.
+read from its text without a copy of it as a document; one of 32 MiB takes up to seven times its size meanwhile. The
+index of that project is stored in 13 MB. An engine without an index keeps nothing for it.
 
 Compiled patterns, matches and folds are not kept either. A regular expression takes a few KiB while it runs and about 1
 MiB at its limits, plus a copy of the file when it matches line breaks. A replacement keeps the text from its first

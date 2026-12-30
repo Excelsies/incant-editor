@@ -2,7 +2,7 @@ use super::*;
 use crate::syntax::for_file;
 
 /// The name that starts at `at`, with its quotes.
-fn name_from(text: &str, at: usize) -> Range<usize> {
+pub(super) fn name_from(text: &str, at: usize) -> Range<usize> {
     let rest = &text[at..];
     let end = match rest.strip_prefix('`') {
         Some(rest) => rest.find('`').map_or(text.len() - at, |end| end + 2),
@@ -764,8 +764,16 @@ fn a_type_from_outside_above_leaves_uses_open() {
     );
 }
 
+pub(super) fn numbers(seed: u64) -> impl FnMut(usize) -> usize {
+    let mut state = seed;
+    move |below| {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as usize % below
+    }
+}
+
 /// A small made-up file; what is in it goes by the numbers.
-fn made(random: &mut impl FnMut(usize) -> usize) -> (String, String) {
+pub(super) fn made(random: &mut impl FnMut(usize) -> usize) -> (String, String) {
     let (own, package) = (random(12), random(3));
     let (base, other) = (random(12), random(12));
     match random(3) {
@@ -796,7 +804,7 @@ fn made(random: &mut impl FnMut(usize) -> usize) -> (String, String) {
 }
 
 /// All that an index knows, without the numbers of its names.
-fn told(index: &TypeIndex) -> Vec<String> {
+pub(super) fn told(index: &TypeIndex) -> Vec<String> {
     let text = |name| index.names.text(name);
     let mut all = Vec::new();
     for (file, r) in &index.files {
@@ -830,11 +838,7 @@ fn told(index: &TypeIndex) -> Vec<String> {
 
 #[test]
 fn after_any_changes_the_index_is_as_a_new_one() {
-    let mut state = 11u64;
-    let mut random = |below: usize| {
-        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-        (state >> 33) as usize % below
-    };
+    let mut random = numbers(11);
     let mut index = TypeIndex::new();
     let mut files: BTreeMap<u32, (String, String)> = BTreeMap::new();
     for round in 0..600 {
