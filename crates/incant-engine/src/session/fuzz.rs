@@ -66,7 +66,7 @@ const PIECES: &[&str] = &[
 #[rustfmt::skip]
 const PATTERNS: &[&str] = &[
     "a*", "(a|b)*c", "\\b", "^", "$", "\\n", "(?:a?){5}", "[^a-z]+", "(\\w+)\\s(\\w+)", "", "x{2,3}?", "\\s*$",
-    "(|a)+", "(a*)*", "é|\\u00e9", "[\\]-a]", "^\\s*\\n", "((a)|(b))+?", "\\B.", "[İß]", "(",
+    "(?<x>\\w)(?<y>.)?", "(|a)+", "(a*)*", "é|\\u00e9", "[\\]-a]", "^\\s*\\n", "((a)|(b))+?", "\\B.", "[İß]", "(",
 ];
 const KEYS: &[&str] = &["(", ")", "[", "]", "{", "}", "\"", "'", "`", "\n", "a", "é", ":"];
 /// Every operation but open and close; what edits stands more than once.
@@ -833,7 +833,7 @@ impl Round {
                 out = text(random.of::<&str>(if options & 4 != 0 { PATTERNS } else { PIECES }));
                 out.push(options);
                 if operation == 28 {
-                    out.extend(text(random.of::<&str>(&["", "x", "$1", "$0$0", "\n", "$$\r\n"])));
+                    out.extend(text(random.of::<&str>(&["", "x", "$1", "$0$0", "${y}${x}", "\n", "$$\r\n"])));
                     out.push(random.below(2) as u8);
                 }
             }

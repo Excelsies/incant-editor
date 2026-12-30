@@ -83,6 +83,9 @@ fn grow(random: &mut Random, depth: usize, groups: &mut usize, written: &mut Str
                     *groups += 1;
                     let number = *groups;
                     written.push('(');
+                    if random.below(3) == 0 {
+                        written.push_str(&format!("?<g{number}>"));
+                    }
                     let inner = grow(random, depth - 1, groups, written);
                     written.push(')');
                     Node::Group(number, inner)
@@ -170,11 +173,16 @@ fn repeat(
 
 #[test]
 fn patterns_match_as_a_search_that_tries_everything() {
-    let (mut matches, mut held) = (0, 0);
+    let (mut matches, mut held, mut far) = (0, 0, 0);
     for seed in 1..=6000 {
         let mut random = Random(u64::wrapping_mul(seed, 0x9E37_79B9_7F4A_7C15));
-        let (mut groups, mut written) = (0, String::new());
-        let tree = grow(&mut random, 2, &mut groups, &mut written);
+        // Some patterns start with groups of nothing, so that those behind them have no digit.
+        let mut groups = if seed % 3 == 0 { 9 } else { 0 };
+        let mut written = "()".repeat(groups);
+        let mut tree = grow(&mut random, 2, &mut groups, &mut written);
+        if seed % 3 == 0 {
+            tree[0].splice(0..0, (1..=9).map(|n| Node::Group(n, vec![Vec::new()])));
+        }
         let chars: Vec<char> = (0..random.below(9)).map(|_| ['a', 'b', 'é', ' '][random.below(4)]).collect();
         let text: String = chars.iter().collect();
         let byte = |i: usize| chars[..i].iter().map(|c| c.len_utf8()).sum::<usize>();
@@ -189,15 +197,41 @@ fn patterns_match_as_a_search_that_tries_everything() {
         }
         let pattern = Pattern::new(&written, true, false).unwrap_or_else(|e| panic!("{written}: {e:?}"));
         assert_eq!(pattern.groups(), groups);
+        let is_named = |n: usize| written.contains(&format!("?<g{n}>"));
+        assert!((1..=groups).all(|n| pattern.named(&format!("g{n}")) == is_named(n).then_some(n)));
         let mut matcher = Matcher::new(Rc::new(pattern), groups + 1, text.len());
         let found = matcher.search(&text, 0, text.len()).unwrap();
+        // Any of the groups may be kept, in any order.
+        let mut pattern = Pattern::new(&written, true, false).unwrap();
+        let mut kept: Vec<usize> = (0..=groups).filter(|&n| n < 10 || is_named(n)).collect();
+        let last = kept.len() - 1;
+        (0..last).for_each(|i| kept.swap(i + 1, 1 + random.below(last)));
+        kept.truncate(1 + random.below(10));
+        pattern.keep(&kept);
+        let mut chosen = Matcher::new(Rc::new(pattern), kept.len(), text.len());
+        chosen.search(&text, 0, text.len()).unwrap();
+        let all = expected.as_deref().unwrap_or(&[]);
+        assert!(kept.iter().enumerate().all(|(i, &n)| chosen.group(i) == all.get(n).cloned().flatten()), "{written}");
+        far += usize::from(kept.iter().any(|&n| all.get(n).is_some_and(|g| n > 9 && g.is_some())));
         let expected = expected.map(|groups| groups.into_iter().take(10).collect::<Vec<_>>());
         let found = found.map(|_| (0..(groups + 1).min(10)).map(|n| matcher.group(n)).collect::<Vec<_>>());
         assert_eq!(found, expected, "{written} in {text:?} (seed {seed})");
         matches += usize::from(found.is_some());
-        held += usize::from(found.is_some_and(|f| f[1..].iter().any(Option::is_some)));
+        held += usize::from(seed % 3 > 0 && found.is_some_and(|f| f[1..].iter().any(Option::is_some)));
     }
-    assert!(matches > 2000 && held > 500, "only {matches} matched, {held} with groups");
+    assert!(matches > 2000 && held > 400 && far > 20, "only {matches} matched, {held} with groups, {far} past nine");
+}
+
+#[test]
+fn names_are_looked_up_quickly() {
+    // As many names as a pattern holds, and a new text full of them, of what looks like one and of ends that miss.
+    let pattern: String = (0..900).map(|i| format!("(?<a{i:03}>)")).collect();
+    let search = Search { pattern: &pattern, match_case: true, whole_words: false, regex: true };
+    for new in ["${a899}", "${b", "${", "${a899", "${a899}$"] {
+        let new = new.repeat((8 << 20) / new.len());
+        let ready = || Document::open(b"x").unwrap();
+        clock::within("replace", 1500, ready, |doc| _ = doc.replace_matches(search, &new, false, usize::MAX, 0));
+    }
 }
 
 #[test]
@@ -251,11 +285,17 @@ fn undo_takes_back_every_keystroke_and_replacement() {
             let edits = match random.below(12) {
                 0 => doc.erase_backward(Unit::Character, now),
                 1 => {
-                    let pattern = random.pick(&["a|b", "^", "$", r"\(", "(a)(b)?", r"\n"]);
+                    let pattern = random.pick(&["a|b", "^", "$", r"\(", "(a)(?<b>b)?", r"\n"]);
                     let search = Search { pattern, match_case: false, whole_words: false, regex: true };
                     let inside = random.below(2) == 0 && doc.selections().iter().any(|s| !s.is_empty());
-                    doc.replace_matches(search, random.pick(&["", "a", "$1b", "x\ny"]), inside, usize::MAX, now)
-                        .unwrap()
+                    doc.replace_matches(
+                        search,
+                        random.pick(&["", "a", "$1b", "${b}$1", "x\ny"]),
+                        inside,
+                        usize::MAX,
+                        now,
+                    )
+                    .unwrap()
                 }
                 _ => doc.type_text(random.pick(&keys), &highlighter, usize::MAX, now).unwrap(),
             };

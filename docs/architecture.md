@@ -60,8 +60,9 @@ specification; as its tests ask, a set with a slash in it is plain text, `[a-z]`
 no folder.
 
 `regex.rs` turns a pattern into a program of at most 4,000 instructions and follows all ways to match side by side, so
-the time is at most the text times the program. A search that takes more than 50 million steps and 16 for each byte of
-the file ends with an error.
+the time is at most the text times the program. Of the groups, it follows only those that the new text of a replacement
+asks for, at most nine. A search that takes more than 50 million steps and 16 for each byte of the file ends with an
+error.
 
 `brackets.rs` finds partners line by line, and colors only lines that hold the bracket. `folds.rs` reads the folds in
 one pass with the colors, without keeping either.
@@ -323,7 +324,7 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
 ### Names and search
 
 - Navigation goes by names, not types: members of the same name in different classes are all offered.
-- A pattern has no lookaround, no references back and no names for groups. `\d` is 0 to 9.
+- A pattern has no lookaround and no references back. `\d` is 0 to 9.
 - `find` with whole words, and `occurrence` after a plain cursor, end a word before a mark that is a character of its
   own: `cafe` is also found in `cafe` followed by a combining accent, and a Thai letter before its vowel.
 - To `complete`, words in a script without blanks between them, such as Chinese and Japanese, are one name up to the

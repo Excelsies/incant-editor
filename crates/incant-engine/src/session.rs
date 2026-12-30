@@ -1409,6 +1409,7 @@ fn refusal(error: ReplaceError) -> String {
     match error {
         ReplaceError::Pattern(e) => format!("the pattern is wrong at byte {}: {}", e.at, e.message),
         ReplaceError::TooLong => "this pattern takes too long on this text".to_owned(),
+        ReplaceError::TooManyGroups => "the new text asks for more than nine groups".to_owned(),
         ReplaceError::TooLarge => "the new text would be too large".to_owned(),
         ReplaceError::TooFar => "there is too much text between the matches to replace all at once".to_owned(),
         ReplaceError::NothingSelected => "nothing is selected".to_owned(),

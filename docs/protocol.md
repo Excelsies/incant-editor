@@ -227,8 +227,9 @@ line break when the cursor is there.
 
 `replace` is one undo step, and the selections stay on their text; a place inside a match is as far from the start of
 the new text, at most at its end. What a match of no text, as of `^` or `$`, puts in at either end of a selection is in
-the selection. In the new text of a regular expression, `$1` to `$9` are its groups, `$0` is the match and `$$` a
-dollar.
+the selection. In the new text of a regular expression, `$1` to `$9` are its groups, `${name}` is the group of that
+name, `$0` the match and `$$` a dollar. What names no group stays as it is, such as `$4` after three groups or `${home}`
+where none is called so. One new text may ask for nine different groups.
 
 `change places` puts the new text in place of the old one at every start given, as for renaming. The starts may come in
 any order, such as from `uses` and `scan`. Unless each of them holds the old text, byte for byte, and no two places
@@ -416,12 +417,13 @@ go by lines, as without a layout.
 
 ### Regular expressions
 
-`.`, `[a-z]`, `[^a-z]`, `\d`, `\w`, `\s` and their capitals; `(...)`, `(?:...)` and `|`; `*`, `+`, `?`, `{2}`, `{2,}`
-and `{2,5}`, each with `?` behind it for as few as possible; `^` and `$` for the edges of a line; `\b` and `\B`; `\n`,
-`\r`, `\t`, `\f`, `\v`, `\xHH`, `\uHHHH` and `\x{H}`. A backslash makes any mark plain. Only `\n` matches a line break,
-of either kind. The first alternative that matches wins. A pattern has at most 10,000 bytes, a repetition counts to
-1,000 at most, and a pattern with its repetitions written out has at most about 4,000 characters. A search that takes
-too long ends with an error. A pattern that is wrong gets the error `the pattern is wrong at byte N: ` and the reason.
+`.`, `[a-z]`, `[^a-z]`, `\d`, `\w`, `\s` and their capitals; `(...)`, `(?<name>...)`, `(?:...)` and `|`; `*`, `+`, `?`,
+`{2}`, `{2,}` and `{2,5}`, each with `?` behind it for as few as possible; `^` and `$` for the edges of a line; `\b` and
+`\B`; `\n`, `\r`, `\t`, `\f`, `\v`, `\xHH`, `\uHHHH` and `\x{H}`. A backslash makes any mark plain. Only `\n` matches a
+line break, of either kind. The first alternative that matches wins. A name has letters, digits and `_`, does not start
+with a digit and stands for one group; case matters. A pattern has at most 10,000 bytes, a repetition counts to 1,000 at
+most, and a pattern with its repetitions written out has at most about 4,000 characters. A search that takes too long
+ends with an error. A pattern that is wrong gets the error `the pattern is wrong at byte N: ` and the reason.
 
 ## Replies
 
