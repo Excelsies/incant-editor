@@ -516,3 +516,49 @@ fn a_header_keeps_its_language_while_it_is_edited() {
     let changed = "the text changed".to_owned();
     assert_eq!(got, [(11, 2, String::new()), (10, 0, changed)]);
 }
+
+#[test]
+fn a_bracket_far_from_its_partner_is_answered_late_when_asked() {
+    let mut host = Host::start();
+    let content = format!("{{\n{}}}\n(", "f({a: [1]});\n".repeat(600_000));
+    host.open(1, "a.js", &content);
+    let far = |at: usize| [&number(at)[..], &[1]].concat();
+    let last = content.len() - 3;
+    let mut ask = |fields: &[u8]| {
+        let (kind, fields) = host.ask(25, 1, fields);
+        let number = |at: usize| u32::from_le_bytes(fields[at..at + 4].try_into().unwrap()) as usize;
+        (kind, fields[0], number(1), number(5))
+    };
+    // One that does not ask for more is answered at once.
+    assert_eq!(ask(&number(0)), (8, 3, 0, 0));
+    assert_eq!(ask(&far(0)), (8, 1, 0, last));
+    assert_eq!(ask(&far(last)), (8, 1, last, 0));
+    assert_eq!(ask(&far(content.len())), (8, 2, content.len() - 1, 0));
+    // Other requests go first, the next move of the caret takes its place, and an edit ends it.
+    let (rows, bracket) = (2, 8);
+    let got = ask_all(
+        &mut host,
+        &[
+            (10, 25, 1, far(0)),
+            (11, 4, 1, numbers(&[1, 5, 5])),
+            (12, 25, 1, far(last)),
+            (13, 25, 1, number(3).to_vec()),
+            (14, 25, 1, far(0)),
+            (15, 5, 1, text("x")),
+        ],
+    );
+    let replaced = || "a later request took its place".to_owned();
+    let mut kinds: Vec<_> = got.iter().map(|r| (r.0, r.1, r.2.clone())).collect();
+    kinds.sort();
+    let wanted = [
+        (10, 0, replaced()),
+        (11, rows, String::new()),
+        (12, 0, replaced()),
+        (13, bracket, String::new()),
+        (14, 0, "the text changed".to_owned()),
+        (15, rows, String::new()),
+    ];
+    assert_eq!(kinds, wanted);
+    let place = |request: usize| got.iter().position(|r| r.0 == request).unwrap();
+    assert!(place(11) < place(10), "{got:?}");
+}

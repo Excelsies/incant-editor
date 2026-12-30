@@ -62,8 +62,8 @@ described in the [architecture](architecture.md#syntax).
 
 ## Groovy
 
-- A slash behind a value divides, and so does one behind a name, as in `println /a/`, which Groovy reads in the same way.
-  One that nothing on its line closes opens a string where a value has to follow and no blank stands behind it.
+- A slash behind a value divides, and so does one behind a name, as in `println /a/`, which Groovy reads in the same
+  way. One that nothing on its line closes opens a string where a value has to follow and no blank stands behind it.
 
 ## Haskell
 
@@ -75,8 +75,8 @@ described in the [architecture](architecture.md#syntax).
 
 - HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text,
   and so is the Java in a page of JSP.
-- `<title>`, `<textarea>`, `<xmp>`, `<noembed>` and `<plaintext>` hold no tags, but in a page of JSP they do. `<listing>`
-  and `<pre>` hold tags, as in the standard.
+- `<title>`, `<textarea>`, `<xmp>`, `<noembed>` and `<plaintext>` hold no tags, but in a page of JSP they do.
+  `<listing>` and `<pre>` hold tags, as in the standard.
 - `<!--` and `-->` open a comment in a script where they start a line of it, and not behind other code.
 - In the code blocks of Markdown and the scripts of HTML, quotes get partners by the rules of the document around them.
   So a new line there is not indented further behind the `:` of Python.

@@ -51,7 +51,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 22 format | | rows |
 | 23 replace all | text | rows |
 | 24 blocks | first line, line count, options `u8` (bit 0: footnotes, alerts, titles and more colors in code) | blocks |
-| 25 bracket | position | bracket |
+| 25 bracket | position; optional: options `u8` (1: look far) | bracket |
 | 26 folds | | folds |
 | 27 type | text of one keystroke | rows |
 | 28 replace | text, options `u8` as in find, new text, scope `u8` (0 everywhere, 1 the selections) | rows |
@@ -200,11 +200,11 @@ read them.
 
 A host reads replies while it sends: the engine takes no more requests while an answer waits to be read.
 
-Answers come in the order of the requests, except those of `follow`, `uses`, `outline` and `find`: the first three need
-the whole file read, and a search may take long. Both are done in slices while other requests are answered, so a host
-tells answers apart by their numbers. An edit of the document ends them with the error `the text changed`, and a later
-request of the same kind with `a later request took its place`. A `find` that is done within about 10 ms, as most are,
-is answered in its turn.
+Answers come in the order of the requests, except those of `follow`, `uses`, `outline`, `find` and a `bracket` that
+looks far: the first three need the whole file read, and a search may take long. All are done in slices while other
+requests are answered, so a host tells answers apart by their numbers. An edit of the document ends them with the error
+`the text changed`, and a later request of the same kind with `a later request took its place`. A `find` that is done
+within about 10 ms, as most are, is answered in its turn, and so is a `bracket` whose partner is near.
 
 A position inside a code point or a line break counts as the one before it. One between the code points of a character,
 such as a letter and its accent, is taken as it is; from there, a step leads to the edge of that character. One past the
@@ -233,8 +233,8 @@ a name in ASCII: then it has no uses, as every file has none of an empty name. T
 starts a second engine, so that typing does not wait, and sends it the files, a few at a time. The host ends that engine
 to cancel. It may leave out a file that does not hold the bytes of the name when that file is UTF-8, or when the name is
 ASCII and the file has no zero byte. In others, such as one in UTF-16, the name has other bytes. In a file of Batch,
-PowerShell and SQL, or a code block of them in Markdown, ASCII letters count in any case: `scan` for `Get-Size` finds `get-size`
-too. A host that cannot tell the language compares so in every file, and sends a few more.
+PowerShell and SQL, or a code block of them in Markdown, ASCII letters count in any case: `scan` for `Get-Size` finds
+`get-size` too. A host that cannot tell the language compares so in every file, and sends a few more.
 
 ### Typing and changing text
 
@@ -261,10 +261,10 @@ where none is called so. One new text may ask for nine different groups.
 
 `change places` puts the new text in place of the old one at every start given, as for renaming. The starts may come in
 any order, such as from `uses` and `scan`. Unless each of them holds the old text, byte for byte, and no two places
-share text, the request gets an error and nothing changes. In Batch, PowerShell and SQL, whose names ignore case, also in a
-code block of Markdown, ASCII letters may have another one than in the old text. An empty old text is refused. It is one
-undo step, and the selections and marks stay on their text, as a mark around the old text is around the new one. A
-cursor inside of it goes as with `replace`. `rewrite` does the same to a file that is not open and answers with all of
+share text, the request gets an error and nothing changes. In Batch, PowerShell and SQL, whose names ignore case, also
+in a code block of Markdown, ASCII letters may have another one than in the old text. An empty old text is refused. It
+is one undo step, and the selections and marks stay on their text, as a mark around the old text is around the new one.
+A cursor inside of it goes as with `replace`. `rewrite` does the same to a file that is not open and answers with all of
 it, with save number 0; its document number means nothing, and without a file name case matters in every file. Every
 byte beside the places stays, and starts count from behind a byte order mark, as those of `scan` do. New line breaks are
 those most lines of the file have. It takes UTF-8 only; a file in another encoding is opened in parts, changed with
@@ -279,15 +279,18 @@ nearest first and 50 at most, each with what it is at its nearest place. The nam
 but one that is the same elsewhere does. With nothing before the position all names fit, and in a number or behind a
 name of more than 1,000 bytes none do. A name is made of letters, marks, digits and `_`, and of what else the language
 has in one, such as `$` or `-`; a dash or a quotation mark ends it. Words of comments, strings and running text, in
-Markdown also those of headings, links and emphasis, are given only when the position is in one. Case matters, but
-not in Batch, PowerShell and SQL, where a name comes once, as it is written at its nearest place. The search looks at most 1 MiB each way and ends sooner when about 10 ms are up, so far names may be missing. Keywords are
-not names; an application that offers them has a list of its own. `put name` takes the chosen one: at every cursor it
-replaces the part of a name before it, if `complete` would give one, and what is selected, as one undo step. What stands
-behind a cursor stays.
+Markdown also those of headings, links and emphasis, are given only when the position is in one. Case matters, but not
+in Batch, PowerShell and SQL, where a name comes once, as it is written at its nearest place. The search looks at most 1
+MiB each way and ends sooner when about 10 ms are up, so far names may be missing. Keywords are not names; an
+application that offers them has a list of its own. `put name` takes the chosen one: at every cursor it replaces the
+part of a name before it, if `complete` would give one, and what is selected, as one undo step. What stands behind a
+cursor stays.
 
 `bracket` is meant for every move of the caret: it finds the bracket at the position, else the one just before it, and
-its partner, looking no further than about 32 KiB of colored lines. `folds` reads the whole text, so a host asks some
-time after typing stops.
+its partner, looking no further than about 32 KiB of colored lines; what is further away is not within reach. With
+option 1 the search goes on from there through the whole text, and the answer comes late. Then a partner is out of reach
+only where one of the two stands behind the first 1 MiB of a line, which have the colors. `folds` reads the whole text,
+so a host asks some time after typing stops.
 
 ### Formatting and project settings
 

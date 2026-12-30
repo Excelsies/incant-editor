@@ -1,4 +1,4 @@
-use incant_core::brackets::{Partner, REACH, bracket_at};
+use incant_core::brackets::{FAR_REACH, Pairing, Partner, REACH, bracket_at};
 use incant_core::complete::complete;
 use incant_core::document::{Document, LineEdit, Selection, Unit};
 use incant_core::folds::folds;
@@ -7,7 +7,7 @@ use incant_core::navigation::name_at;
 use incant_core::regex::{Matcher, Pattern};
 use incant_core::replace::{ReplaceError, Search, find_pattern};
 use incant_core::search::{Finding, find};
-use incant_core::syntax::{Highlighter, Language, fenced, for_file, languages};
+use incant_core::syntax::{COLORED, Highlighter, Language, fenced, for_file, languages};
 use incant_core::text::Text;
 use std::rc::Rc;
 
@@ -388,6 +388,48 @@ fn brackets_agree_with_a_plain_count() {
                 assert_eq!(bracket_at(&text, &highlighter, end), Some((end, Partner::At(at))), "{source:?}");
             }
         }
+    }
+}
+
+#[test]
+fn a_partner_is_found_at_any_distance() {
+    let word = "[a] \"}\" /* { */ b ";
+    let fill = |bytes: usize, size: usize| {
+        let line = word.repeat(size.div_ceil(word.len())) + "\n";
+        line.repeat(bytes / line.len())
+    };
+    let first = "{a} ".repeat(REACH);
+    let (short, long, one) = (fill(3 * FAR_REACH, 20), fill(3 * FAR_REACH, 20_000), word.repeat(20_000));
+    let blank = "\n".repeat(FAR_REACH);
+    for between in [&*short, &long, &one, &blank, &first, &format!("{short}{one}{blank}{long}{short}")] {
+        for end in ["}", ""] {
+            let source = format!("({{{between}\r\n é{end} [c]");
+            let text = Text::new(&source);
+            let mut colors = Highlighter::new(for_file("a.js"), &text);
+            let last = source.len() - 5;
+            for (at, partner) in [(1, last), (last, 1)] {
+                let found = |partner| if end.is_empty() { Partner::None } else { Partner::At(partner) };
+                let expected = (at == 1 || !end.is_empty()).then_some((at, found(partner)));
+                let mut pairing = Pairing::new(at);
+                let mut parts = 0;
+                let given = loop {
+                    if let Some(given) = pairing.advance(&text, &mut colors) {
+                        break given;
+                    }
+                    parts += 1;
+                    assert!(parts < 200, "{} bytes from {at}", source.len());
+                };
+                assert_eq!(given, expected, "{} bytes from {at}", source.len());
+            }
+        }
+    }
+    // Behind the last colors of a line nothing is known.
+    let text = Text::new(&format!("{{\n[{}", "a ".repeat(COLORED)));
+    let mut colors = Highlighter::new(for_file("a.js"), &text);
+    for at in [0, 2, COLORED + 10] {
+        let mut pairing = Pairing::new(at);
+        let given = (0..200).find_map(|_| pairing.advance(&text, &mut colors)).unwrap();
+        assert_eq!(given, (at < 3).then_some((at, Partner::Unknown)));
     }
 }
 

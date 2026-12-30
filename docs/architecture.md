@@ -68,7 +68,8 @@ the time is at most the text times the program. Of the groups, it follows only t
 asks for, at most nine. A search that takes more than 50 million steps and 16 for each byte of the file ends with an
 error.
 
-`brackets.rs` finds partners line by line, and colors only lines that hold the bracket. `folds.rs` reads the folds in
+`brackets.rs` finds partners line by line, and colors only lines that hold the bracket. Nearby this is done at once, and
+further away in parts of 64 KiB: `Pairing` keeps the place and the depth between them. `folds.rs` reads the folds in
 one pass with the colors, without keeping either.
 
 ## Encodings
@@ -184,8 +185,9 @@ reads the tokens and joins each bracket to its partner; `reader.rs` then goes ov
 of lines, as the highlighter does, so a frontend spreads a large file over several frames; `Outline::read` does it all
 at once. A language's `Shape` says whether the type or a keyword comes before a name. Words such as `type`, `match` and
 `data` are names where the tokens around them show that they are not keywords, and so is the last label of a block in
-Terraform. Rows have the same view of keywords, but not in lines over 8 KiB, where the tokens around may be missing. `reader/unnamed.rs` declares what no word leads to: rules of style sheets, blocks of Terraform and equations
-of Haskell, which are known in the whole file.
+Terraform. Rows have the same view of keywords, but not in lines over 8 KiB, where the tokens around may be missing.
+`reader/unnamed.rs` declares what no word leads to: rules of style sheets, blocks of Terraform and equations of Haskell,
+which are known in the whole file.
 
 Functions, types and modules are scopes, and so are lambdas, up to where their expression ends, and objects written out
 in JavaScript, which have members as types do. Names in `namespace {` and `extern "C" {` belong to what is around them.

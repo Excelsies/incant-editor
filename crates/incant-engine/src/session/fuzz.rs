@@ -8,6 +8,7 @@ mod laid_out;
 mod rows;
 
 use super::*;
+use incant_core::brackets::REACH;
 use incant_core::document::HISTORY_BYTES;
 use incant_core::layout::LONG;
 use incant_core::syntax::{Language, Token, for_file};
@@ -721,6 +722,7 @@ impl Round {
                     return Err(format!("the rewritten file is {given:?}"));
                 }
             }
+            25 if reply.kind != 0 && !odd => self.check_bracket(&fields, &reply)?,
             22 if reply.kind != 0 => self.check_format(&before.0, &after.0)?,
             51 if !odd && !fields.is_empty() => {
                 let wanted = if fields[0] == 1 { Some(before.0.clone().into_bytes()) } else { self.file() };
@@ -857,7 +859,7 @@ impl Round {
         match operation {
             3 => 8,
             4 | 33 => 4 + 8 * count(0),
-            10 | 11 => 4,
+            10 | 11 | 25 => 4,
             12 => 0,
             16 => 6,
             24 => 8,
@@ -931,7 +933,10 @@ impl Round {
             }
             5 => out = text(&random.mixture(sources)),
             7 => out = vec![random.below(2) as u8, random.below(3) as u8],
-            25 => out.extend(number(random.below(past))),
+            25 => {
+                out.extend(number(random.below(past)));
+                out.extend(random.one_in(2).then_some(1));
+            }
             10..=12 => {
                 if operation != 12 {
                     out.extend(number(random.below(past)));
@@ -1157,6 +1162,48 @@ impl Round {
             return Err(format!("wrong names for {part:?} at {start}: {given:?}"));
         }
         Ok(())
+    }
+
+    /// The partner is the one that a count of all brackets gives. Only a search nearby may say that it does not know.
+    fn check_bracket(&self, asked: &[u8], reply: &Reply) -> Result<(), String> {
+        let (content, far) = (self.document().text(), asked.get(4).is_some_and(|options| options & 1 != 0));
+        let mut colors = Highlighter::new(self.session.documents[&EDITED[self.own]].highlighter.language(), content);
+        colors.advance(content, usize::MAX);
+        let (mut found, mut tokens) = (Vec::new(), Vec::new());
+        for i in 0..content.line_count() {
+            let line = content.line(i);
+            colors.read(&line, colors.start(i), &mut tokens);
+            tokens.retain(|t| matches!(t.kind, Kind::Comment | Kind::String | Kind::Escape));
+            for (at, byte) in line.bytes().enumerate().filter(|(_, b)| b"()[]{}".contains(b)) {
+                if !tokens.iter().any(|t| (t.start as usize..t.end as usize).contains(&at)) {
+                    found.push((content.line_start(i) + at, byte));
+                }
+            }
+        }
+        let at = content.clamp(Fields(asked).number()?);
+        let own = [Some(at), at.checked_sub(1)].into_iter().flatten();
+        let own = own.filter_map(|at| found.iter().position(|b| b.0 == at)).next();
+        let wanted = own.map(|own| {
+            let (at, byte) = found[own];
+            let pair = [b"()", b"[]", b"{}"].into_iter().find(|pair| pair.contains(&byte)).unwrap();
+            let mut depth = 0;
+            let mut ends = |b: &&(usize, u8)| {
+                depth += i32::from(b.1 == pair[0]) - i32::from(b.1 == pair[1]);
+                depth == 0
+            };
+            let partner = if byte == pair[0] {
+                found[own..].iter().find(&mut ends)
+            } else {
+                found[..=own].iter().rfind(&mut ends)
+            };
+            (if partner.is_some() { 1 } else { 2 }, at, partner.map_or(0, |b| b.0))
+        });
+        let mut fields = Fields(&reply.fields);
+        let given = (fields.byte()?, fields.number()?, fields.number()?);
+        if given == wanted.unwrap_or((0, 0, 0)) || !far && given.0 == 3 && content.len() > REACH / 32 {
+            return Ok(());
+        }
+        Err(format!("the bracket is {given:?} and not {wanted:?}"))
     }
 
     /// Any of the names given stands in place of the part before the caret once it is taken.
