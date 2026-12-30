@@ -2,6 +2,7 @@
 
 use incant_core::document::{Document, LineEdit, OpenError, Selection};
 use incant_core::encoding::{Decoder, Encoder, Encoding, by_content, likely};
+use incant_core::files::identify;
 use incant_core::marks::Mark;
 use incant_core::opening::Opening;
 
@@ -237,6 +238,142 @@ fn an_encoding_is_found_where_the_first_letters_beyond_ascii_are() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// The name of the encoding that a file is opened in, which `identify` has to give first.
+fn found(file: &[u8]) -> &'static str {
+    let doc = open(None, file, 700, &mut Random(3)).unwrap();
+    assert_eq!(saved(&doc, 100).as_deref(), Ok(file));
+    let name = doc.encoding().name();
+    assert_eq!(identify(file, true).encodings[0].name(), name, "{}", file.escape_ascii());
+    assert_eq!(by_content(file, true).unwrap().0.name(), name);
+    name
+}
+
+#[test]
+fn a_file_says_what_it_is_in() {
+    // Text that is guessed as another one than any here.
+    let text = b"\xE4\xF6 \xE4\xDF";
+    let guess = found(text);
+    assert_eq!(guess, "windows-1252");
+    let greek = "ISO-8859-7";
+    for (start, name) in [
+        ("<?xml version='1.0' encoding='ISO-8859-7'?>", greek),
+        ("<?xml version = \"1.0\"\n  ENCODING = \"iso_8859-7\" standalone='yes' ?><a>", greek),
+        ("<?xml version='1.0' encoding='KOI8-R'?><meta charset='ISO-8859-7'>", "KOI8-R"),
+        ("<?xml version='1.0'?><html><meta charset='ISO-8859-7'>", greek),
+        ("<meta charset=iso-8859-7>", greek),
+        ("<meta charset=ISO-8859-7 charset=KOI8-R>", greek),
+        (" \n<!doctype html><html lang=el><META\n CharSet = \"ISO-8859-7\" />", greek),
+        ("<html><meta http-equiv=\"Content-Type\" content=\"text/html; charset=ISO-8859-7\">", greek),
+        ("<html><meta content='text/html;charset = \"ISO-8859-7\"; a=b' http-equiv=content-type>", greek),
+        ("<a title='a > <meta charset=KOI8-R>'><!-- <meta charset=KOI8-R> --><meta charset=ISO-8859-7>", greek),
+        ("<meta name=charset content='KOI8-R'><meta charset=nothing><meta charset=ISO-8859-7>", greek),
+        ("@charset \"ISO-8859-7\";\na {}", greek),
+        ("# -*- coding: iso-8859-7 -*-\n", greek),
+        ("#!/usr/bin/python\n# vim: set fileencoding=iso-8859-7 :\n", greek),
+        ("\t# This is the coding of it, encoding: iso-8859-7\n", greek),
+        (";; -*- mode: lisp; coding: iso-8859-7-unix; -*-\n", greek),
+        ("<?php /* -*- coding: iso-8859-7 -*- */\n", greek),
+        // Other names, which are those of browsers.
+        ("# coding: latin-1\n", "windows-1252"),
+        ("# coding: us-ascii\n", "windows-1252"),
+        ("<?xml version='1.0' encoding='ISO-8859-1'?>", "windows-1252"),
+        ("# coding: cp1251\n", "windows-1251"),
+        ("# coding: cp437\n", "IBM437"),
+        ("# coding: x-mac-roman\n", "macintosh"),
+        ("# coding: gb2312\n", "GB18030"),
+        // Those that say nothing, nothing that is known, or what is not true.
+        ("<?xml version='1.0'?>", guess),
+        ("<?xml version='1.0' encoding='ISO-8859-7", guess),
+        ("<?xmlish encoding='ISO-8859-7'?>", guess),
+        ("<!-- encoding='ISO-8859-7' --> <?xml encoding='ISO-8859-7'?>", guess),
+        ("<?xml version='1.0' encoding='UTF-8'?>", guess),
+        ("<?xml version='1.0' encoding='UTF-16'?>", guess),
+        ("<?xml version='1.0' encoding=''?>", guess),
+        ("<?xml version='1.0' encoding='x-user-defined'?>", guess),
+        ("# coding: shift_jis\n\u{A0}", guess),
+        ("<meta name=a content='text/html; charset=ISO-8859-7'>", guess),
+        ("<metal charset=ISO-8859-7>", guess),
+        ("a <meta charset=ISO-8859-7>", guess),
+        (" @charset \"ISO-8859-7\";", guess),
+        ("coding: iso-8859-7\n", guess),
+        ("\n\n# coding: iso-8859-7\n", guess),
+        ("# the coding is iso-8859-7\n", guess),
+    ] {
+        let start: Vec<u8> = start.chars().map(|c| c as u8).collect();
+        assert_eq!(found(&[&start[..], text].concat()), name, "{}", start.escape_ascii());
+    }
+    for (name, text, bytes) in cases() {
+        let head = format!("<meta charset='{name}'>");
+        let file = [head.as_bytes(), &bytes].concat();
+        // UTF-16 and UTF-32 do not start with one byte for each letter.
+        if Encoding::named(name).unwrap().is_older() {
+            let doc = open(None, &file, 100, &mut Random(3)).unwrap();
+            assert_eq!(doc.text().to_string(), head + &text, "{name}");
+            assert_eq!(doc.encoding().name(), if name == "ISO-8859-1" { "windows-1252" } else { name });
+        }
+    }
+}
+
+#[test]
+fn a_name_counts_wherever_the_letters_are() {
+    let head = b"<meta charset=KOI8-R>\n";
+    for before in [0, 5000, 70_000, 200_000] {
+        assert_eq!(found(&[&head[..], &b"plain text\n".repeat(before / 11), b"\xE4\xF6"].concat()), "KOI8-R");
+    }
+    // It has to be in the first 1,024 bytes with all of it.
+    let at = |before: usize| found(&[&b" ".repeat(before), &b"<meta charset=KOI8-R>\xE4\xF6"[..]].concat());
+    assert_eq!([at(1003), at(1004)], ["KOI8-R", "windows-1252"]);
+    let at = |before: usize| found(&[&b"#"[..], &b" ".repeat(before), &b"coding:iso-8859-15\n\xE4\xF6"[..]].concat());
+    assert_eq!([at(1004), at(1005)], ["ISO-8859-15", "windows-1252"]);
+    // What is UTF-8, or has a mark, is that whatever it says.
+    let ascii = Document::open(b"<meta charset=KOI8-R>a").unwrap();
+    assert_eq!(ascii.encoding().name(), "UTF-8");
+    assert_eq!(found("<meta charset=KOI8-R>\u{E4}".as_bytes()), "UTF-8");
+    assert_eq!(found(b"\xFF\xFE<\0a\0"), "UTF-16LE");
+    // A host may say another one.
+    let doc = open(Some("ISO-8859-5"), b"<meta charset=KOI8-R>\xE4", 9, &mut Random(3)).unwrap();
+    assert_eq!(doc.encoding().name(), "ISO-8859-5");
+}
+
+#[test]
+fn no_start_of_a_file_makes_it_fail() {
+    let mut random = Random(11);
+    let pieces = [
+        "<?xml ",
+        "encoding",
+        "=",
+        "\"",
+        "'",
+        "?>",
+        "<meta",
+        " charset",
+        "content",
+        "http-equiv",
+        "content-type",
+        ">",
+        "/",
+        "<!--",
+        "-->",
+        "<",
+        "#",
+        "coding",
+        ":",
+        "-*-",
+        "\n",
+        "koi8-r",
+        "latin1",
+        "@charset \"",
+        ";",
+        " ",
+        "\u{E4}",
+    ];
+    for _ in 0..200_000 {
+        let text: String = (0..random.below(16)).map(|_| pieces[random.below(pieces.len())]).collect();
+        let bytes: Vec<u8> = text.chars().map(|c| c as u8).chain([0xE4]).collect();
+        assert!(by_content(&bytes, true).is_some(), "{text}");
+    }
 }
 
 #[test]

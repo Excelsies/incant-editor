@@ -424,6 +424,8 @@ fn a_host_asks_what_a_file_is() {
     assert_eq!(ask(&["a", &"é".repeat(1 << 19)].concat().into_bytes()).4, "UTF-8");
     let likely = ask(b"Der M\xFCller k\xE4me gern").4;
     assert!(likely.starts_with("windows-1252 "), "{likely}");
+    let named = ask(b"<?xml version='1.0' encoding='KOI8-R'?><a>Der M\xFCller k\xE4me gern</a>").4;
+    assert!(named.starts_with("KOI8-R windows-1252 "), "{named}");
     // Every name in the list is one that a file opens in.
     let (kind, reply) = host.ask(53, 0, &[]);
     let all = Fields(&reply).texts();

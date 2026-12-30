@@ -1,6 +1,7 @@
-//! Which older encoding some bytes are likely to be in. None of them says so itself, and most bytes are text in many.
+//! Which encoding some bytes are likely to be in. Most bytes are text in many of the older ones, and only some files name
+//! their own.
 
-use super::{Decoder, Encoding, Next, UTF_8};
+use super::{Decoder, Encoding, Next, UTF_8, by_name};
 use crate::files::before_end_signs;
 use std::borrow::Cow;
 
@@ -221,20 +222,26 @@ fn is_in(encoding: Encoding, sample: &[u8], is_whole: bool) -> bool {
     true
 }
 
-/// The older encodings that the bytes may be in, the likeliest first, at most `MOST`. Of those that read them as the
-/// same text, only the first in the order of `Encoding::all`. The last character may be cut when that is not the whole.
-pub fn likely(sample: &[u8], is_whole: bool) -> Vec<Encoding> {
+/// The older encodings that the first bytes of a file may be in, the likeliest first, at most `MOST`. The one that they
+/// name goes before all others. Of those that read them as the same text, only the first in the order of
+/// `Encoding::all`. The last character may be cut when that is not the whole.
+pub fn likely(start: &[u8], is_whole: bool) -> Vec<Encoding> {
+    likely_beside(by_name(start), start, is_whole)
+}
+
+/// The same for bytes from anywhere in a file, with the encoding that its start names.
+fn likely_beside(named: Option<Encoding>, sample: &[u8], is_whole: bool) -> Vec<Encoding> {
     let mut found: Vec<(Encoding, String, Score)> = Vec::new();
     let (words, ends) = telling(sample, is_whole);
-    for encoding in Encoding::all().filter(|encoding| encoding.is_older()) {
+    for encoding in named.into_iter().chain(Encoding::all()).filter(|encoding| encoding.is_older()) {
         if let Some((text, score)) = read(encoding, &words, ends)
             && !found.iter().any(|(_, own, _)| *own == text)
             && (words.len() == sample.len() || is_in(encoding, sample, is_whole))
         {
-            found.push((encoding, text, score));
+            found.push((encoding, text, if named == Some(encoding) { Score::MAX } else { score }));
         }
     }
-    found.sort_by_key(|&(.., score)| -score);
+    found.sort_by_key(|&(.., score)| std::cmp::Reverse(score));
     found.truncate(MOST);
     found.into_iter().map(|(encoding, ..)| encoding).collect()
 }
@@ -296,20 +303,25 @@ pub(crate) fn of_unicode(sample: &[u8], is_whole: bool) -> Option<(Encoding, usi
 
 /// What a text is in by its first bytes, and the length of the byte order mark it starts with. `is_whole` says that
 /// these are all. Nothing when they are not text.
-pub fn by_content(sample: &[u8], is_whole: bool) -> Option<(Encoding, usize)> {
-    let found = of_unicode(sample, is_whole);
-    if found.is_some() || sample.contains(&0) {
+pub fn by_content(start: &[u8], is_whole: bool) -> Option<(Encoding, usize)> {
+    let found = of_unicode(start, is_whole);
+    if found.is_some() || start.contains(&0) {
         return found;
     }
+    by_bytes(by_name(start), start, is_whole).map(|encoding| (encoding, 0))
+}
+
+/// What a text without a mark and zeros is in by bytes from anywhere in it, and by the encoding that its start names.
+pub(crate) fn by_bytes(named: Option<Encoding>, sample: &[u8], is_whole: bool) -> Option<Encoding> {
     let is_utf8 = match std::str::from_utf8(sample) {
         Ok(_) => true,
         Err(e) => e.error_len().is_none() && !is_whole,
     };
     if is_utf8 {
-        return Some((UTF_8, 0));
+        return Some(UTF_8);
     }
     if has_controls(sample) {
         return None;
     }
-    likely(sample, is_whole).first().map(|&encoding| (encoding, 0))
+    likely_beside(named, sample, is_whole).first().copied()
 }

@@ -113,10 +113,13 @@ reply says what was opened. Until then the number is taken, and `close` gives it
 shorter. When a part is refused, so is the file, and its number is free again. An empty file has one empty part.
 
 With an encoding given, the file is read in it. Without one it is told by a byte order mark, by the zeros of UTF-16 and
-UTF-32, or, when the first 64 KiB from the first letter beyond ASCII on are not UTF-8, by how well they read. That is a
-guess, right for most texts of a sentence or more: a host shows the encoding, and to read the file in another one, such
-as those that `identify` lists, it closes the document and opens the file again. `encodings` lists all there are. Their
-names count in any case.
+UTF-32, or, when the first 64 KiB from the first letter beyond ASCII on are not UTF-8, by the name that the file gives
+itself, as in `<?xml version="1.0" encoding="ISO-8859-2"?>`, `<meta charset="koi8-r">`, `@charset "koi8-r";` or
+`# coding: koi8-r`. The name counts when it is within the first 1,024 bytes and those 64 KiB are text in that encoding.
+`iso-8859-1` and `us-ascii` are then `windows-1252`, as in browsers. Without a name that counts, it goes by how well the
+text reads. That is a guess, right for most texts of a sentence or more: a host shows the encoding, and to read the file
+in another one, such as those that `identify` lists, it closes the document and opens the file again. `encodings` lists
+all there are. Their names count in any case.
 
 A document stays in its encoding: `save` and `save in parts` write it, `reload` and `reload in parts` read it, and
 `rescue` gives UTF-8 always. Another program may have written the file anew in UTF-8, which UTF-16 and most of the older
@@ -482,7 +485,7 @@ guess are sent again once they are known, and a layout that takes long to count 
 | 18 opened in parts | language name, line break `u8` as in opened, encoding, byte order mark `u8` |
 | 19 part of a file | save number, whether more follow `u8`, the part |
 | 20 encoding | its name, byte order mark `u8`, modified `u8` |
-| 21 identity | what `u8` (0 text, 1 picture, 2 PDF, 3 sound, 4 video, 5 archive, 6 font, 7 office document, 8 anything else), media type, width and height of a picture in pixels (0 not known), list of the encodings a text is likely to be in, the likeliest first |
+| 21 identity | what `u8` (0 text, 1 picture, 2 PDF, 3 sound, 4 video, 5 archive, 6 font, 7 office document, 8 anything else), media type, width and height of a picture in pixels (0 not known), list of the encodings a text is likely to be in, the one it names itself or else the likeliest first |
 | 22 encodings | list of names |
 
 When the engine failed on the other document that a request names, the message says so and the reason is 0, as 1 always

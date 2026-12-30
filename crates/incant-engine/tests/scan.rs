@@ -123,6 +123,10 @@ fn older_texts_are_searched_as_they_open() {
     // A name that is not ASCII has other bytes in each encoding.
     let names = b"gr\xF6\xDFe = 1 # Stra\xDFe und Gr\xF6\xDFe f\xFCr alle\n";
     assert_eq!(places(&scan("größe", &[("a.py", names)])[0]), [(0, 3)]);
+    // Those of the encoding that a file names are its own, whatever they look like.
+    let names = b"# coding: koi8-r\ngr\xF6\xDFe = 1 # Stra\xDFe und Gr\xF6\xDFe f\xFCr alle\n";
+    let found = scan("größe", &[("a.py", names)]).remove(0);
+    assert_eq!((places(&found), places(&scan("grЖъe", &[("a.py", names)])[0])), (vec![], vec![(1, 3)]));
 }
 
 /// The start and kind of each place in a reply, and what follows them.

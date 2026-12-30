@@ -67,7 +67,8 @@ The changes of a session with a note between the lines, and a merge request side
   back or over.
 - **Markdown** as formatted blocks that an application draws natively, without a web view.
 - **Files of any size and encoding:** up to 1 GiB, and besides UTF-8 also UTF-16, UTF-32 and 40 older encodings, such as
-  windows-1252, KOI8-R and Shift_JIS. The encoding is found by the text, can be changed, and is kept when saving.
+  windows-1252, KOI8-R and Shift_JIS. The encoding is the one that a file names itself, or is found by the text. It can
+  be changed, and is kept when saving.
 - **What a file is:** the engine tells pictures, PDFs, sounds, archives and more from text by their first bytes, so an
   application can show each in its own way.
 - **Marks:** an application or its plugins can tie notes or findings to a range of text. They follow it through edits,

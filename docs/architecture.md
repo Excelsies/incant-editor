@@ -80,6 +80,11 @@ from the mappings that come with Python; EUC-JP has the characters that Windows 
 several rows of bytes for a few characters; a file that holds one that would be written as another is refused, as saving
 it would change it.
 
+Text that is not UTF-8 is in the encoding that it names itself in its first 1,024 bytes, as long as it can be read in
+that. `named.rs` looks for the name in the first line of XML, in a `<meta>` of HTML, in the `@charset` of a style sheet
+and in a comment of the first two lines with `coding:`, as Python, Ruby and Emacs know it. As in browsers, ISO-8859-1
+and ASCII are windows-1252 there.
+
 `guess.rs` finds the encoding of text that does not say it. Of those in which the bytes are text at all, it takes the
 one that reads best: letters that go together as those of one language, no capitals or signs inside of words, and in
 East Asian text the characters in daily use. It judges by 8 KiB of words that are not all ASCII. Texts of a few lines are
@@ -336,6 +341,12 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
 - A change anywhere in a Markdown document means going through its lines again from the start, and a long table or block
   of code is sent whole when any line of it is asked for.
 - A key gets no partner past the first 20,000 bytes of a line, and none at cursors after the first 32 KiB of lines read.
+
+### Encodings
+
+- A file of ASCII characters alone is UTF-8, whatever it says of itself, and so is what is typed in it.
+- `set encoding` leaves the name that a file gives itself as it is. Characters of windows-1252 that ISO-8859-1 has not,
+  such as `€`, are written into a file that names ISO-8859-1 as well: browsers read them, strict readers of XML do not.
 
 ### Names and search
 
