@@ -196,13 +196,14 @@ match to its last twice in undo when matches are close to each other.
 Formatting needs no copy of the file. It takes 12 bytes and the blanks for each place that changes, which stay as the
 undo step: nothing for a formatted file, a third of its size to all of it when most lines change. `replace all` holds
 the request and 16 bytes per line while it compares, and keeps the blanks or lines that differ. As the last undo step is
-always kept, replacing a large file by an unrelated one keeps both until the next edit. So does deleting or pasting over
-all of a large file: a paste of 256 MiB over 256 MiB takes up to 1.9 GiB for a moment.
+always kept, and holds the text before and after, replacing a large file by an unrelated one takes three times its size
+until the next edit. So does pasting over all of it, and a deleted text stays as long. A paste of 256 MiB over 256 MiB
+takes up to 1.9 GiB for a moment.
 
-A plain text needs no state for its lines, so a log of 1 GB takes little more than its size. The memory of a closed
-document can go back to the system only up to the last thing behind it that is still in use, so room is kept free in
-front of a large text, a tenth of its size and up to 16 MiB. When other documents take more than that, the engine may
-keep its memory for later ones until it ends.
+A plain text needs no state for its lines, so a log of 1 GB takes little more than its size. Texts are in pieces of a
+few KiB, which the allocator keeps when they are freed. So when nothing was asked for a second, the engine once has it
+give back every page that nothing is on, whatever was freed: a closed document, a replaced text, undo steps, what a
+search needed. This is one call of glibc and the only one that the compiler cannot check; `incant-core` has none.
 
 ## Comparing and marks
 

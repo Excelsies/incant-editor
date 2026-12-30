@@ -1,6 +1,7 @@
 //! Reads requests from standard input and answers on standard output; see docs/protocol.md.
 
 mod blocks;
+mod memory;
 mod session;
 mod wire;
 
@@ -8,7 +9,11 @@ use session::Session;
 use std::io::{self, BufReader, Write};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::sync::mpsc::{TryRecvError, sync_channel};
+use std::sync::mpsc::{RecvTimeoutError, TryRecvError, sync_channel};
+use std::time::Duration;
+
+/// How long nothing is asked before memory goes back: not between two keys, and once for many documents that close.
+const PAUSE: Duration = Duration::from_secs(1);
 
 fn main() -> ExitCode {
     // The usual message may hold text of a document, and a host that does not read this output would stop the engine
@@ -50,6 +55,7 @@ fn serve() -> io::Result<()> {
     let mut output = io::stdout().lock();
     let mut session = Session::new();
     let mut busy = false;
+    let mut gave_back = false;
     loop {
         let frame = if busy {
             match receive.try_recv() {
@@ -58,11 +64,22 @@ fn serve() -> io::Result<()> {
                 Err(TryRecvError::Disconnected) => return Ok(()),
             }
         } else {
-            match receive.recv() {
+            let next = if gave_back {
+                receive.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            } else {
+                receive.recv_timeout(PAUSE)
+            };
+            match next {
                 Ok(frame) => Some(frame),
-                Err(_) => return Ok(()),
+                Err(RecvTimeoutError::Timeout) => {
+                    memory::give_back();
+                    gave_back = true;
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
         };
+        gave_back = false;
         match frame {
             Some(frame) => {
                 let Some(frame) = frame? else {

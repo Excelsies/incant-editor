@@ -9,7 +9,9 @@ this in its environment, so that large pieces of memory go back to the system as
 
     GLIBC_TUNABLES=glibc.malloc.mmap_threshold=131072:glibc.malloc.trim_threshold=131072:glibc.malloc.arena_max=1
 
-Texts are held in small pieces, which may stay with the engine after a document closes, for later ones, until it ends.
+What the engine no longer needs, such as a closed document, goes back when nothing was asked for a second, so a host
+does not ask for anything at short intervals. On other systems than Linux with glibc, some of it may stay with the
+engine for later documents.
 
 A frame is its length, then that many bytes. Numbers are 32-bit little-endian unless marked `u8`. A string is its length
 in bytes, then UTF-8. A list is its count, then its items. Positions are byte offsets in the text after any byte order
