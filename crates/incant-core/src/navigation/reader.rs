@@ -555,7 +555,7 @@ impl OutlineReader {
                 let inline = (self.go && kind == ScopeKind::Type && owner == Some(ScopeKind::Function))
                     // `fn f() error{A}!T {`
                     || (self.zig && self.is_keyword_before(at) && self.is(at - 1, "error"))
-                    || (self.script && self.is_type_due(at));
+                    || (self.script && self.is_type_due(at, owner));
                 let pending = if self.is_pending_here() && !inline { self.pending.pop() } else { None };
                 // The body of a class without a name belongs to the lambda it is in.
                 if pending.is_some_and(|p| self.scopes[p.0 as usize].parent != self.scope()) {
@@ -608,32 +608,38 @@ impl OutlineReader {
 
     /// Whether the brace at `at` opens a type in the head of a class or a function, as in `<T = {}>` and `(a): { b: 1 } {`,
     /// and not the body.
-    fn is_type_due(&self, at: usize) -> bool {
+    fn is_type_due(&self, at: usize, owner: Option<ScopeKind>) -> bool {
         let Some(before) = at.checked_sub(1) else { return false };
-        matches!(self.mark(before), b':' | b',' | b'<' | b'|' | b'&' | b'(' | b'?')
-            // `type A<T = {}> = {`
-            || (self.mark(before) == b'=' && self.is_default_type(before))
+        if owner != Some(ScopeKind::Function) || self.mark(before) == b'=' {
+            return self.is_in_head(at);
+        }
+        // `(a): "b" | "c" {` has its body there.
+        if self.words.follows_literal(at) {
+            return false;
+        }
+        matches!(self.mark(before), b':' | b',' | b'<' | b'|' | b'&' | b'?')
             || (before > 0 && self.words.is_pair(before - 1, "=>"))
             || matches!(self.keyword(before), "extends" | "is" | "keyof" | "readonly")
     }
 
-    /// Whether the `=` at `equals` is inside of the angle brackets of a head.
-    fn is_default_type(&self, equals: usize) -> bool {
-        let (mut at, mut depth) = (equals, 0u32);
+    /// Whether `at` is inside of the angle brackets of a head, and not behind the `=` of `type A<T> = B<{ c: 1 }>`.
+    fn is_in_head(&self, at: usize) -> bool {
+        let (mut at, mut depth, mut is_inside) = (at, 0u32, false);
         for _ in 0..REACH {
-            let Some(before) = at.checked_sub(1) else { return false };
+            let Some(before) = at.checked_sub(1) else { break };
             at = before;
             match self.mark(at) {
-                b'<' if depth == 0 => return true,
+                b'<' if depth == 0 => is_inside = true,
                 b'<' => depth -= 1,
                 b'>' if self.mark_before(at) != b'=' => depth += 1,
+                b'=' if depth == 0 && self.mark(at + 1) != b'>' => is_inside = false,
                 b')' | b']' | b'}' => at = self.words.partner(at).unwrap_or(at),
-                b';' | b'{' | b'(' => return false,
-                0 if declares(self.keyword(at)).is_some() => return false,
+                b';' | b'{' | b'(' => break,
+                0 if declares(self.keyword(at)).is_some() => break,
                 _ => {}
             }
         }
-        false
+        is_inside
     }
 
     /// What a brace opens when no declaration waits for its body.
@@ -1500,9 +1506,7 @@ impl OutlineReader {
 
     /// Declares the names between `let` and `=`.
     fn pattern(&mut self, from: usize) {
-        // Each word of a row of them comes here by itself.
-        let leads = matches!(self.keyword(from), "mut" | "ref" | "const" | "val" | "var" | "let" | "vary" | "Δ");
-        let mut at = from + usize::from(leads);
+        let mut at = from;
         let keyword = self.words.text(from - 1);
         let is_for = matches!(keyword, "for" | "∀" | "each");
         let next = self.mark(at + 1);

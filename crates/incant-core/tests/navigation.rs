@@ -180,7 +180,7 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
     let kotlin = "fun get(i: Int) = 1\nval x: Int get() = 1\n get() = get(1)\n get(): Int { return get(2) }\n";
     let accessors = "class A {\n var a = 1\n  set(v) { }\n var b = 1\n  private set\n var c = 1\n  @B set(v: Int) = f(v)\n  internal inline get() = 1 }";
     let java = "@interface Old {}\n@Old class A { @b.Old @Oldest int old; } // @Old\n";
-    let cases: [(&str, &str, &str, &[usize]); 47] = [
+    let cases: [(&str, &str, &str, &[usize]); 49] = [
         ("a.groovy", "class A { def \"b c\"() { 'b c'; b c } }", "b c", &[15]),
         ("a.java", java, "Old", &[11, 19, 36]),
         ("a.java", java, "@Old", &[]),
@@ -219,6 +219,8 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
         ("a.cs", "@ string a;", "string", &[2]),
         ("a.kt", "get(1) { get() }\n", "get", &[0, 9]),
         ("a.kt", "@A get.b(); c = get", "get", &[3, 16]),
+        ("a.kt", "fun <T> get(): T {", "get", &[8]),
+        ("a.kt", "val a: List<B> get() = 1", "get", &[]),
         ("a.kt", "a(b ||\n get() == c)", "get", &[8]),
         ("a.swift", "protocol A { var a: B { get set }; var c: D { get }; func get(); func set() }", "get", &[58]),
         ("a.swift", "protocol A { var a: B { get set }; var c: D { get }; func get(); func set() }", "set", &[70]),
@@ -467,6 +469,7 @@ fn only_declarations_are_in_the_outline() {
         ("a.swift", "struct §A { init(§b: Int) { super.init(c: b) } }"),
         // Braces in the head of a class or a function are types.
         ("a.ts", "class §A<T = {}> { §m() {} }\nclass §B<T extends { a: 1 }> extends C<{ b: 1 }> { §n() {} }"),
+        ("a.ts", "type §A =\n | { §a: 1 }\n | { b: 2 }\nconst §c = { §d: 1 }\ntype §B<T = { §a: 1 }> = C<{ §b: 1 }>"),
         ("a.ts", "function §f(§a): { b: 1 } { let §c = a; }\nclass §H { §x(§a): A | { b: 1 } { let §y = a } }"),
     ];
     let mut wrong = Vec::new();

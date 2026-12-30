@@ -1064,6 +1064,7 @@ class ⟦1⟧A {
 
 === c.ts types with braces in the heads of functions and classes
 function ⟦1⟧f<T = { a: 1 }>(⟦2⟧a: T): { b: number } { let ⟦3⟧c = ⟦?2⟧a; return ⟦?3⟧c; }
+function ⟦12⟧h(⟦13⟧a): "b" | "c" | 1 { return ⟦?13⟧a; }
 function ⟦10⟧g(⟦11⟧a): (b: number) => { b: number } { return ⟦?11⟧a; }
 class ⟦4⟧A<T extends { a: 1 } = {}> extends B<{ c: 1 }> {
   ⟦5⟧get(⟦6⟧a: T): Row | { b: { c: number } } { return this.⟦?7⟧set(⟦?6⟧a); }

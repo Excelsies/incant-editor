@@ -570,7 +570,7 @@ impl<'a> Neighbors<'a> {
     fn show_an_accessor(&self, language: &str) -> bool {
         let (word, next, before) = (self.token(self.at), self.token(self.at + 1), self.before(1));
         // `(name)`, `(name: Type)`
-        let close = (self.at + 2..self.at + 2 + NEAR).find(|&at| self.token(at) == ")").unwrap_or(self.at + 2);
+        let close = (self.at + 2..self.at + 2 + NEAR).find(|&at| self.token(at) == ")").unwrap_or(self.at);
         let fits = match word {
             "get" => close == self.at + 2,
             // `set(LIMIT) { 1 }` calls.
@@ -586,7 +586,10 @@ impl<'a> Neighbors<'a> {
                 let marks = ["private", "protected", "internal", "public", "inline", "external"];
                 let is_marked = marks.contains(&before) || self.kind(self.at.wrapping_sub(1)) == Some(Kind::Annotation);
                 if next == "(" {
-                    fits && (starts || is_marked || self.after_value()) && (opens || body.0 == ":")
+                    // `fun <T> get()` declares.
+                    let near = &self.tokens[self.at.saturating_sub(NEAR)..self.at];
+                    let is_function = || near.iter().any(|t| &self.line[t.start as usize..t.end as usize] == "fun");
+                    fits && (starts || is_marked || (self.after_value() && !is_function())) && (opens || body.0 == ":")
                 } else {
                     is_marked && matches!(next, "" | ";" | "}")
                 }
