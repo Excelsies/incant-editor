@@ -240,6 +240,33 @@ over 8 MiB, and no line over 4,096 bytes, on either side.
 Many selections may have their ends on one long line or around the same lines. So where a long line ends and how far
 blank and new lines go is only looked for once, by `Runs` in `reader.rs`.
 
+What cannot always be told after such an edit:
+
+- An edit that brings a `\r` and a `\n` together moves a mark that starts or ends between them to before the `\r`, and
+  undo leaves it there.
+- When a block gets another one around it, a cursor on a bracket alone on its line may go to one beside it: which of
+  several such lines is new cannot be told.
+- When lines are indented anew and joined in one edit, a cursor on a line that is repeated often, such as `></script>`
+  in HTML, may go to another one like it. When much is deleted around a line that stayed, that line is in rare cases not
+  found, and a cursor on it goes beside what is left.
+- When lines are split, joined or emptied and most of their words replaced, all in one edit, a cursor may end up beside
+  another word near its place.
+- `take` compares lines with those in their place first. When a word at the end of a selection goes on to the next line
+  and the one behind it was blank, the selection may end before that word.
+- A line from outside that comes into a selection and is changed in the same edit counts as new text, and is selected
+  then, unless it has a word that the text had once and has once now, and no letters in common with the line it takes
+  the place of. So does one of signs only, and one that was there several times. A copy of a line that was there once
+  does not, but it does when it is changed as well, or starts or ends as the line it takes the place of.
+- A selected line is followed to its new place when only its blanks changed, and it was there once and is there once.
+  One that is changed in the same edit is only found by the words that stayed together, so the selection may become a
+  cursor. Selected lines that change their order among themselves keep only a part selected. So may one that a formatter
+  splits, when one of the new lines, such as `);` or `} else {`, is like a line that was there once elsewhere: that one
+  counts as not selected.
+- When a word on a changed line starts as one that comes in front of it does, `replace all` cannot tell which of the two
+  has the letters they share: in `one three` that becomes `one two three`, a selected `three` has `two` in it as well.
+- When `replace` puts text in at more than 500,000 places, those near each other count as one change, and marks between
+  them are looked for by their text.
+
 ## Slow requests
 
 An outline and what needs one are read in slices of about 500 lines between other requests, after the colors of what is
@@ -272,54 +299,42 @@ the characters of those with one byte for each, and `pairs.txt` sums of those of
 
 ## Limits
 
+The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of files and requests, and
+[Languages](languages.md) what is not read in each language.
+
+### Size and time
+
 - What a line opens after its first 100,000 bytes, such as a comment, is not seen by the lines below it.
-- A link, emphasis or tag in Markdown is colored when it ends within 1,000 bytes, a regular expression within 2,000.
-  Brackets in a link count up to 32 deep, and a tag with a `<` in it is no tag.
-- Navigation goes by names, not types: members of the same name in different classes are all offered.
-- `.h` files are read as C++, so C names such as `new` and `class` are keywords in them. Raw names (`r#type` in Rust,
-  names in backticks in Kotlin) and `#private` members in JavaScript are not declared: the lexer splits them.
-- Columns in SQL, `read name` in shells and names declared by macros are not declared. Names in a Python comprehension
-  belong to the function around it.
-- In C and C++, `a * b;` alone on a line reads as a pointer named `b`, as only the types could tell.
-- `find` with whole words, and `occurrence` after a plain cursor, end a word before a mark that is a character of its
-  own: `cafe` is also found in `cafe` followed by a combining accent, and a Thai letter before its vowel.
-- Whatever stands behind a zero width joiner belongs to the character before it, also a blank or a comma: the caret
-  passes over both at once, and erasing backward takes them together.
-- `uses` of a PHP property finds `$name` or `->name`, not both.
-- With tabs whose width does not divide the step of an indent, every step is tabs and blanks of its own: two steps are
-  not made one run of tabs. Of `.editorconfig`, `charset` and `spelling_language` are not used.
 - Names to complete with may be missing where a search is cut short: far away in a file with many long lines, and past
   the first 100,000 bytes of a line. Names over 1,000 bytes are not offered.
-- To `complete`, words in a script without blanks between them, such as Chinese and Japanese, are one name up to the
-  next mark. Emoji end a name, also where a language allows them in one. `complete` and `put name` may take different
-  parts for a name while colors are a guess.
-- An edit that brings a `\r` and a `\n` together moves a mark that starts or ends between them to before the `\r`, and
-  undo leaves it there.
-- When a block gets another one around it, a cursor on a bracket alone on its line may go to one beside it: which of
-  several such lines is new cannot be told.
-- When lines are indented anew and joined in one edit, a cursor on a line that is repeated often, such as `></script>`
-  in HTML, may go to another one like it. When much is deleted around a line that stayed, that line is in rare cases
-  not found, and a cursor on it goes beside what is left.
-- When lines are split, joined or emptied and most of their words replaced, all in one edit, a cursor may end up beside
-  another word near its place.
-- `take` compares lines with those in their place first. When a word at the end of a selection goes on to the next line
-  and the one behind it was blank, the selection may end before that word.
-- A line from outside that comes into a selection and is changed in the same edit counts as new text, and is selected
-  then, unless it has a word that the text had once and has once now, and no letters in common with the line it takes
-  the place of. So does one of signs only, and one that was there several times. A copy of a line that was there once
-  does not, but it does when it is changed as well, or starts or ends as the line it takes the place of.
-- A selected line is followed to its new place when only its blanks changed, and it was there once and is there once.
-  One that is changed in the same edit is only found by the words that stayed together, so the selection may become a
-  cursor. Selected lines that change their order among themselves keep only a part selected. So may one that a formatter
-  splits, when one of the new lines, such as `);` or `} else {`, is like a line that was there once elsewhere: that one
-  counts as not selected.
-- When a word on a changed line starts as one that comes in front of it does, `replace all` cannot tell which of the two
-  has the letters they share: in `one three` that becomes `one two three`, a selected `three` has `two` in it as well.
-- When `replace` puts text in at more than 500,000 places, those near each other count as one change, and marks between
-  them are looked for by their text.
 - `tidy` on a large file that was just opened and `take` of many thousand lines in a document with many marks hold up
   other requests in proportion to their size.
 - Outline steps are short except on one very long line: its tokens are read at once, 15 to 30 ms for 1 MB.
+- An edit that touches most of a large laid out text counts it again in its own turn, about as long as a layout takes.
+- What goes by every cursor, hidden range or line is done in one go, and other documents wait for it: 100,000 cursors
+  that move by rows, as many hidden ranges, or an edit that adds lines to millions of others. Cursors inside of one
+  character of very many marks each read all of it: 1,000 cursors in 1 MB of marks take 5 to 20 s for a step. In the
+  same way, a step by words reads the whole word for each cursor: 1,000 cursors in one word of 18 KB take about 1 s, and
+  16,000 in one of 280 KB up to 40 s.
+- A change anywhere in a Markdown document means going through its lines again from the start, and a long table or block
+  of code is sent whole when any line of it is asked for.
+- A key gets no partner past the first 20,000 bytes of a line, and none at cursors after the first 32 KiB of lines read.
+
+### Names and search
+
+- Navigation goes by names, not types: members of the same name in different classes are all offered.
+- A pattern has no lookaround, no references back and no names for groups. `\d` is 0 to 9.
+- `find` with whole words, and `occurrence` after a plain cursor, end a word before a mark that is a character of its
+  own: `cafe` is also found in `cafe` followed by a combining accent, and a Thai letter before its vowel.
+- To `complete`, words in a script without blanks between them, such as Chinese and Japanese, are one name up to the
+  next mark. Emoji end a name, also where a language allows them in one. `complete` and `put name` may take different
+  parts for a name while colors are a guess.
+
+### Text and caret
+
+- A character is a letter with its marks, a flag or a joined emoji; Indic conjuncts count as several.
+- Whatever stands behind a zero width joiner belongs to the character before it, also a blank or a comma: the caret
+  passes over both at once, and erasing backward takes them together.
 - Without a layout, up and down keep the column in characters, so a tab or a wide character counts as one, and rows are
   cut at 20,000 bytes, so the rest of a longer line is not shown. With one, only the colors end there.
 - Rows end after blanks and beside wide characters, not after hyphens or slashes, and not by the rules of Thai or other
@@ -328,63 +343,5 @@ the characters of those with one byte for each, and `pairs.txt` sums of those of
   start of the next row, unless the host asks for carets at the ends of rows.
 - A character's cells are those of Unicode. Those whose width it calls ambiguous take one, and a font may draw others
   wider or narrower; the host draws each in its cells.
-- An edit that touches most of a large laid out text counts it again in its own turn, about as long as a layout takes.
-- What goes by every cursor, hidden range or line is done in one go, and other documents wait for it: 100,000 cursors
-  that move by rows, as many hidden ranges, or an edit that adds lines to millions of others. Cursors inside of one
-  character of very many marks each read all of it: 1,000 cursors in 1 MB of marks take 5 to 20 s for a step. In the same
-  way, a step by words reads the whole word for each cursor: 1,000 cursors in one word of 18 KB take about 1 s, and
-  16,000 in one of 280 KB up to 40 s.
-- HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text.
-- Emphasis, links and code in Markdown are found within one line, and blocks made by indentation are read as text.
-- The rendered view of Markdown differs from CommonMark and GitHub in these ways: footnotes, alerts, math and emoji
-  names stay text, titles of links are left out, and Markdown inside HTML blocks is not read. Of the named characters,
-  those of HTML 4 and some punctuation are known.
-- In the rendered view, quotes and items are at most 32 deep, a paragraph over 4 MiB is plain text, code in Markdown has
-  no colors, and other code has them in the first 4,000 bytes of a line.
-- A change anywhere in a Markdown document means going through its lines again from the start, and a long table or block
-  of code is sent whole when any line of it is asked for.
-- In shells, `$'...'` ignores escaped quotes, and a `<<` opens a text in a calculation that goes over several lines or
-  started more than 200 bytes before it. Nix `''$` and `'''` are read as quotes.
-- In Ruby, `list <<item` opens a text, `list /2/` a pattern and `list %w[a]` words, as they do behind the name of a
-  method, also when `list` is a variable. A pattern in slashes that goes over several lines is read as code behind a
-  word such as `when`, and so is what follows `__END__`. `%|it's|` and `%!it's!` without a letter are not read as
-  strings, and neither is the character `?\"`, so the quotes in them open one.
-- JSX text is read as code.
-- Haskell and Terraform have no outline: a function has no word before its name in one, and names are strings in the
-  other. Markup, style sheets, build files and formats for data have none either.
-- A text up to a word, as `<<EOF` opens one, is known by 13 bits of the word's hash, so one in 8,000 other words alone
-  on a line ends it early. Code in it, as `$(...)`, ends with its line, but not in Terraform. A text whose end is
-  missing goes on to the end of the file.
-- Code in strings is read in five strings around each other, in four in the script of a page and in three in a code
-  block of Markdown. Kinds that have more to remember, such as raw strings and texts up to a word, are read in two, and
-  in one in a code block of Markdown. From where deeper code starts, every word of the line counts as a name, also in
-  quotes and comments, so that `uses` and `scan` miss none of them. The rest of that code, and the lines after the first
-  that it goes over, have the color of the string.
-- On one line, regular expressions in slashes are looked for until 32,000 bytes were searched in vain. Behind that, a
-  slash divides.
-- Names in strings as `\(name)` in Swift, `"$name"` in Fish and `{name}` in Rust have the color of the string, and
-  `uses` does not see them.
-- `tidy` leaves the blanks of an empty line alone that stands behind a text in YAML, as its color is that of the text.
-- Dart: closures in braces declare no parameters. Zig: in a function that returns `error{A}!T`, parameters are not
-  found.
-- Elixir: names bound by `case`, `with`, `for` and `receive` are not declared, nor are module attributes. `#{}` in a
-  sigil is code only in those with a small letter, and brackets inside a sigil end it as they do in Elixir.
-- Haskell: `[name|` opens a quotation unless a `]` without a bar follows on its line. Template Haskell's quotes are
-  marks.
-- Perl: a slash after a name divides, also after a function without brackets that is not known to take a pattern. Code
-  in strings and texts, `@{[ ... ]}`, and names in patterns and `qq` have no colors. Formats are read as code. A second
-  part of `s{...}` on a line of its own is read as code. Brackets in a string count up to seven deep.
-- PowerShell: names are looked for with their letters as written, though the language ignores case. `10-5` is one
-  number.
-- R: `assign`, `setClass` and functions written as `\(x)` declare nothing.
-- Formatting checks brackets, quotes and tags, not all of a language: an unknown property or a repeated attribute
-  passes. JSON5's own syntax and JSON Lines are refused, as are XML files with several outermost elements.
-- Formatting does not join lines, wrap long ones or line up values, and leaves HTML alone.
-- XML elements that hold only elements are laid out even if a document type declares their blanks to matter.
-- Sigil words that are special in one place only, such as `send` and `body`, are colored as names.
-- A pattern has no lookaround, no references back and no names for groups. `\d` is 0 to 9.
-- Folds of YAML and Markdown do not follow brackets. Markdown headings underlined with `=` or `-` make no section.
-- In the code blocks of Markdown and the scripts of HTML, quotes get partners by the rules of the document around them.
-- A key gets no partner past the first 20,000 bytes of a line, and none at cursors after the first 32 KiB of lines read.
-- In Python, a line break after `return` or `pass` does not go a step back, and a comment behind a colon hides it.
-- A character is a letter with its marks, a flag or a joined emoji; Indic conjuncts count as several.
+- With tabs whose width does not divide the step of an indent, every step is tabs and blanks of its own: two steps are
+  not made one run of tabs. Of `.editorconfig`, `charset` and `spelling_language` are not used.

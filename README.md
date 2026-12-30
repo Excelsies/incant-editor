@@ -73,8 +73,8 @@ The changes of a session with a note between the lines, and a merge request side
 - **Marks:** an application or its plugins can tie notes or findings to a range of text. They follow it through edits,
   moved lines and reloads.
 
-What it does not do is listed under [Limits](docs/architecture.md#limits). It reads names, not types: it is not a
-language server.
+What it does not do is listed under [Limits](docs/architecture.md#limits) and, for each language, in
+[Languages](docs/languages.md). It reads names, not types: it is not a language server.
 
 ### Languages
 
@@ -224,7 +224,8 @@ A request that takes far too long is a failure too. A failure prints the texts, 
 round; with that seed, the same commit fails at once.
 Every week, GitHub does this for ten minutes from a new seed.
 
-[docs/architecture.md](docs/architecture.md) explains how the engine works inside.
+[docs/architecture.md](docs/architecture.md) explains how the engine works inside, and
+[docs/languages.md](docs/languages.md) what it does not read in each language.
 
 ## License
 

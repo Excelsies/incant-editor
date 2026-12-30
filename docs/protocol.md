@@ -92,8 +92,8 @@ After `save`, the host writes the content and sends `saved`; edits made meanwhil
 
 `follow` answers with the declarations of the name at the position, or with its uses when it is a declaration itself or
 is declared elsewhere. Uses are places in code: a name in a comment or in the text of a string is none, and neither is
-one in code that has no colors, or those of a string, by the [limits](architecture.md#limits). Where code in strings is
-nested too deep to be read, words in quotes are among them as well, so a host that renames shows the list before it
+one in code that has no colors, or those of a string, by the [limits](languages.md#all-languages). Where code in strings
+is nested too deep to be read, words in quotes are among them as well, so a host that renames shows the list before it
 changes anything. `find` gives the other places of the name. `outline` gives every declaration but parameters and
 imports.
 
@@ -281,7 +281,7 @@ selection stays selected, up to the first text that was not. When nothing of it 
 else the first one that is left, and with nothing left the selection becomes a cursor. So of lines that change their
 order among themselves, some may not be selected any more. New text between two characters that were selected is
 selected, too. Selections do not come to overlap, and two that touch stay two while each has something. The
-[limits](architecture.md#limits) tell what counts as new and which lines are not followed.
+[architecture](architecture.md#comparing-and-marks) tells what counts as new and which lines are not followed.
 
 `tidy` is for a host that cleans a text before it saves, as one undo step. With bit 0 it takes away the blanks and tabs
 at line ends, but not those of a string or a text such as that behind `<<EOF` that goes on to the next line. With bit 1
