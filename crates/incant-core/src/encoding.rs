@@ -302,6 +302,11 @@ impl Decoder {
         self.holds = rest.len();
     }
 
+    /// The start of a character that was cut, which is no text yet.
+    pub(crate) fn held(&self) -> &[u8] {
+        &self.held[..self.holds]
+    }
+
     /// Bytes it was given.
     pub(crate) fn taken(&self) -> usize {
         self.read + self.holds

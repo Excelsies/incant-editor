@@ -86,10 +86,11 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 
 `open` takes a document number that is not in use, and chooses the language by the file's name or extension. When those
 say nothing, the first line does, if it names an interpreter, as `#!/usr/bin/env python3`, and so does a text that
-starts with `<?xml`, `<!doctype html` or `<html`. A `.h` file is C or C++ by what is in it. `scan` and `rewrite` go by
-the same rules. The language stays as chosen until the document is closed, but `reload` looks again at a file whose name
-leaves it open, and so do `undo` and `redo` once a reload changed the language: a host that wants another one, as after
-a rename, opens the text again. Only UTF-8 opens this way, and no text with a zero byte in it.
+starts with `<?xml`, `<!doctype html` or `<html`, and in a `.config` file with `<configuration`. A `.h` file is C or C++
+by what is in it. `scan` and `rewrite` go by the same rules. The language stays as chosen until the document is closed,
+but `reload` looks again at a file whose name leaves it open, and so do `undo` and `redo` once a reload changed the
+language: a host that wants another one, as after a rename, opens the text again. Only UTF-8 opens this way, and no text
+with a zero byte in it.
 
 `view` sets the lines that every later reply of rows holds, at most 2,000; before the first one, replies hold none. A
 row is the first 20,000 bytes of its line. A host that shows longer ones asks for the part of every line that is in
@@ -109,7 +110,9 @@ name. `outline` gives every declaration but parameters and imports.
 `identify` needs no document and tells what a file is before it is opened, so that a host knows how to show it: as text
 in the editor, or as a picture, a PDF or something else with means of its own, as the engine draws none of these. The
 first 64 KiB are enough for that. The encoding of a text shows in its first letters beyond ASCII, so a host that asks
-for it gives more; no more than 1 MiB is looked at. A drawing in SVG is a text with a media type of its own.
+for it gives more; no more than 1 MiB is looked at. As long as there are none, the first one listed is the one that the
+file names, or UTF-8. That is provisional when these are not all of the bytes, as a letter that comes later may show
+another one. A drawing in SVG is a text with a media type of its own.
 
 `open in parts` and `part` open a file of up to 1 GiB, one part after another, each at most 256 MiB; parts of 1 to 4 MiB
 let other requests in between. The file may be cut anywhere. The last part is the one that completes the length, and its
@@ -117,24 +120,33 @@ reply says what was opened. Until then the number is taken, and `close` gives it
 shorter. When a part is refused, so is the file, and its number is free again. An empty file has one empty part.
 
 With an encoding given, the file is read in it. Without one it is told by a byte order mark, by the zeros of UTF-16 and
-UTF-32, or, when the first 64 KiB from the first letter beyond ASCII on are not UTF-8, by the name that the file gives
-itself, as in `<?xml version="1.0" encoding="ISO-8859-2"?>`, `<meta charset="koi8-r">`, `@charset "koi8-r";` or
-`# coding: koi8-r`. The name counts when it is within the first 1,024 bytes and those 64 KiB are text in that encoding.
-`iso-8859-1` and `us-ascii` are then `windows-1252`, as in browsers. Without a name that counts, it goes by how well the
-text reads. That is a guess, right for most texts of a sentence or more: a host shows the encoding, and to read the file
-in another one, such as those that `identify` lists, it closes the document and opens the file again. `encodings` lists
-all there are. Their names count in any case.
+UTF-32, or, when the first 64 KiB from the first letter beyond ASCII on are not UTF-8 or there is no such letter at all,
+by the name that the file gives itself, as in `<?xml version="1.0" encoding="ISO-8859-2"?>`, `<meta charset="koi8-r">`,
+`@charset "koi8-r";` or `# coding: koi8-r`. The name counts when it is within the first 1,024 bytes and is that of an
+older encoding in which those 64 KiB are text. Where bytes behind them are not, the file is read again as if it had no
+name, up to 4 MiB of text; one with more is refused. `iso-8859-1` and `us-ascii` are then `windows-1252`, as in
+browsers. Without a name that counts, it goes by how well the text reads. A file of ASCII alone that names UTF-8, UTF-16
+or nothing is UTF-8. In one that names another encoding, what is typed is saved in that, as other programs read it so;
+it is known only with the last part. `open` takes such a file as UTF-8. How a text reads is a guess, right for most
+texts of a sentence or more: a host shows the encoding, and to read the file in another one, such as those that
+`identify` lists, it closes the document and opens the file again. `encodings` lists all there are. Their names count in
+any case.
 
-A document stays in its encoding: `save` and `save in parts` write it, `reload` and `reload in parts` read it, and
-`rescue` gives UTF-8 always. Another program may have written the file anew in UTF-8, which UTF-16 and most of the older
-encodings can read as other characters without an error. So before a host reloads a document that is not in UTF-8, it
-asks `identify`, and opens the file again when that says another one of UTF-8, UTF-16 and UTF-32. A file whose bytes
-would not all be written back as they were does not open. When the text has a character that the encoding lacks, a save
-gets an error with reason 5 and the place of the first one, and nothing is saved. `set encoding` then chooses another,
-for the text as it is; with an empty name it changes nothing and says what is set. This is an undo step, and so is a
-`reload` that changes the encoding, so a host that shows the encoding or the byte order mark asks again after `undo`,
-`redo` and `reload`. The byte order mark counts only in UTF-8, UTF-16 and UTF-32. A text near the limits may make a file
-in UTF-16 or UTF-32 that is too large to be opened again, so a host may refuse to save one over 1 GiB.
+`save` and `save in parts` write a document in its encoding, and `rescue` gives UTF-8 always. `reload` and `reload in
+parts` read the file in that encoding, too, once it is settled. It is when the host gave it, with `open in parts` or
+with `set encoding`, where it may be the one that is set already; when the bytes of the file showed it, by a byte order
+mark or by more than ASCII; and when `saved` says that more than ASCII was written in it. A text from `open` is settled
+as UTF-8. Any other encoding is only presumed, and a reload finds it anew as `open in parts` does.
+
+Another program may have written the file anew in UTF-8, which UTF-16 and most of the older encodings can read as other
+characters without an error. So before a host reloads a document that is not in UTF-8, it asks `identify`, and opens the
+file again when that says another one of UTF-8, UTF-16 and UTF-32. A file whose bytes would not all be written back as
+they were does not open. When the text has a character that the encoding lacks, a save gets an error with reason 5 and
+the place of the first one, and nothing is saved. `set encoding` then chooses another, for the text as it is; with an
+empty name it changes nothing and says what is set. This is an undo step, and so is a `reload` that changes the
+encoding, so a host that shows the encoding or the byte order mark asks again after `undo`, `redo` and `reload`. The
+byte order mark counts only in UTF-8, UTF-16 and UTF-32. A text near the limits may make a file in UTF-16 or UTF-32 that
+is too large to be opened again, so a host may refuse to save one over 1 GiB.
 
 The parts of a save come one right after another, with the number of the request and at most about 1 MiB in each, and no
 other request is taken before the last one, for up to about 10 seconds at 1 GiB. The host writes them to a new file, and
@@ -148,11 +160,12 @@ be more or less than the text.
 
 `reload in parts` does what `reload` does with a file of up to 1 GiB, whose other parts follow as `part`. Until the last
 one is there the document stays as it is, and any request for it may come in between. One that changes it ends the
-reload, also when it is undone: the next part gets an error with reason 2, and the host begins again. A part that is
-refused ends it too, and so does `end reload`, which is no error when there is none. Another `reload in parts` takes the
-place of one that is not complete. The last part is answered once the file is compared and the text changed, and every
-other request waits for that: 5 to 20 seconds for 250 MiB with 2 million lines that all changed, and longer with a
-selection than without. A document that was reloaded in parts may grow like one that was opened in parts.
+reload, also when it is undone, and so does one that settles its encoding, as `saved` or `set encoding` may: the next
+part gets an error with reason 2, and the host begins again. A part that is refused ends it too, and so does `end
+reload`, which is no error when there is none. Another `reload in parts` takes the place of one that is not complete.
+The last part is answered once the file is compared and the text changed, and every other request waits for that: 5 to
+20 seconds for 250 MiB with 2 million lines that all changed, and longer with a selection than without. A document that
+was reloaded in parts may grow like one that was opened in parts.
 
 What the file has in common with the text up to the first difference is not held, so a log that grew takes a few times
 as much as it grew by. From there on the rest of the file is held beside the document until it is compared. When more
@@ -267,8 +280,9 @@ undo step, and the selections and marks stay on their text, as a mark around the
 cursor inside of it goes as with `replace`. `rewrite` does the same to a file that is not open and answers with all of
 it, with save number 0; its document number means nothing, and without a file name case matters in every file. Every
 byte beside the places stays, and starts count from behind a byte order mark, as those of `scan` do. New line breaks are
-those most lines of the file have. It takes UTF-8 only; a file in another encoding is opened in parts, changed with
-`change places` and saved.
+those most lines of the file have. It takes UTF-8 only: a file that is not gets an error with reason 6, and so does one
+of ASCII alone that names an older encoding when the new text is not ASCII. The host opens that one in parts, changes it
+with `change places` and saves it.
 
 A mark that belongs to a name, as in `#size` of JavaScript, `@limit` of Elixir, `r#type` of Rust or in backticks, is in
 the places of `follow`, `uses` and `scan`, so it is part of the old text, and a host puts it in the new one. In PHP,
@@ -468,7 +482,7 @@ guess are sent again once they are known, and a layout that takes long to count 
 
 | Kind | Fields |
 |---|---|
-| 0 error | message, reason `u8` (0: refused, 1: the engine failed on this document, 2: the text changed, 3: a later request took its place, 4: the document was closed, 5: the encoding lacks a character); with reason 5, its position |
+| 0 error | message, reason `u8` (0: refused, 1: the engine failed on this document, 2: the text changed, 3: a later request took its place, 4: the document was closed, 5: the encoding lacks a character, 6: the file to `rewrite` has to be opened in parts); with reason 5, its position |
 | 1 opened | language name, line break `u8` (0 LF, 1 CRLF) |
 | 2 rows | document, line count, modified `u8`, list of anchor and head, caret line, caret column, first line, list of rows |
 | 3 places | what `u8` (0 declarations, 1 uses, 2 outline, 3 matches), name, list of places |

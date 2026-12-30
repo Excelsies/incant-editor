@@ -770,6 +770,7 @@ impl Lexer {
             return at + 2;
         }
         if self.language.dialect == Dialect::Sql
+            && dollars::is_near(line, at, state)
             && let Some(end) = self.dollar(text, at, state, sink)
         {
             return end;
@@ -793,7 +794,7 @@ impl Lexer {
 
     /// Reads a comment or string that starts at `at`, if one does.
     pub(super) fn opening(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
-        if self.language.dialect != Dialect::None
+        if !matches!(self.language.dialect, Dialect::None | Dialect::Sql)
             && let Some(end) = self.literal(line, at, state, sink)
         {
             return Some(end);
@@ -868,10 +869,10 @@ impl Lexer {
     fn name(&self, text: &str, at: usize, state: &mut State, sink: &mut Sink) -> usize {
         let line = text.as_bytes();
         let mut end = self.name_end(line, at);
-        if self.language.dialect == Dialect::Sql {
+        if line[end - 1] == b'$' && self.language.dialect == Dialect::Sql {
             end = dollars::name_end(line, end, state);
         }
-        if self.language.dialect != Dialect::None
+        if !matches!(self.language.dialect, Dialect::None | Dialect::Sql)
             && let Some(end) = self.literal_after(line, at, &mut end, state, sink)
         {
             return end;

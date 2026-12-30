@@ -948,7 +948,7 @@ static LANGUAGES: &[Language] = &[
     Language {
         name: "XML",
         extensions: "xml svg xsd xsl xslt wsdl plist pom csproj props targets resx xaml ui qrc jrxml kml rss iml application \
-                     atom axml classpath config drawio dtd fsproj fxml gpx ipr iws jaxb jnlp jspx launch manifest nuspec \
+                     atom axml classpath drawio dtd fsproj fxml gpx ipr iws jaxb jnlp jspx launch manifest nuspec \
                      opml proj project rdf rng storyboard tagx tld tmlanguage uxf vbproj vcxproj wadl wxi wxl wxs xib \
                      xjb xlf xliff xmi",
         ..MARKUP

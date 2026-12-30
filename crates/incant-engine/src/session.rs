@@ -10,8 +10,8 @@ use incant_core::brackets::{Partner, bracket_at};
 use incant_core::changes::{Change, ChangeKind, changed_words, changes};
 use incant_core::complete::complete;
 use incant_core::config::{LineBreak, MAX_FILES, Style, TooMuch};
-use incant_core::document::{Document, LineEdit, LinesError, OpenError, Selection, StateId, Unit};
-use incant_core::encoding::{Encoder, Encoding, UTF_8};
+use incant_core::document::{Document, LineEdit, LinesError, OpenError, SavePoint, Selection, Unit};
+use incant_core::encoding::{Encoder, Encoding, UTF_8, by_content};
 use incant_core::files::{Class, identify};
 use incant_core::folds::{FoldKind, folds};
 use incant_core::format::has_formatter;
@@ -63,6 +63,8 @@ const CLOSED: &str = "the document was closed";
 const REASONS: [&str; 4] = [BROKEN, CHANGED, REPLACED, CLOSED];
 /// The reason that comes with a place in the text.
 const LACKS: u8 = 5;
+/// That of a file that is to be opened in parts, as its text would not be written in its encoding.
+const NOT_UTF_8: u8 = 6;
 /// The number of a save that is none, so that a rescued text never counts as saved.
 const NO_SAVE: usize = u32::MAX as usize;
 const NO_LINES: &str = "no such lines";
@@ -100,7 +102,7 @@ struct Open {
     guessed: bool,
     // Most documents have no layout.
     laid_out: Option<Box<LaidOut>>,
-    saves: Vec<StateId>,
+    saves: Vec<SavePoint>,
     // The file as it is now, on its way.
     reload: Reload,
     // Requests that are answered once enough was read, the first one first.
@@ -540,8 +542,8 @@ impl Session {
                 return Ok(frame);
             }
             14 => {
-                let state = *open.saves.get(fields.number()?).ok_or("no such save")?;
-                open.doc.saved(state);
+                let point = *open.saves.get(fields.number()?).ok_or("no such save")?;
+                open.doc.saved(point);
                 return Ok(Frame::new(request, 5));
             }
             15 => {
@@ -860,10 +862,13 @@ impl Session {
         let Some(open) = next.map(|(&number, _)| number).and_then(|number| self.documents.get_mut(&number)) else {
             return (Vec::new(), false);
         };
+        // All that waited before are answered, also the one that the step took out.
+        let waiting: Vec<_> = open.jobs.iter().map(|job| job.request).collect();
         let done = catch_unwind(AssertUnwindSafe(|| open.step()));
         let replies = done.map(|reply| reply.into_iter().collect()).unwrap_or_else(|_| {
             open.fail();
-            open.dropped.drain(..).map(|(request, why)| error(request, why)).collect()
+            open.dropped.clear();
+            waiting.into_iter().map(|request| error(request, BROKEN)).collect()
         });
         (replies, true)
     }
@@ -906,9 +911,13 @@ fn lines(fields: &mut Fields) -> Result<Range<usize>, String> {
 }
 
 fn error(request: usize, message: &str) -> Frame {
+    error_with(request, message, REASONS.iter().position(|reason| *reason == message).map_or(0, |i| i as u8 + 1))
+}
+
+fn error_with(request: usize, message: &str, reason: u8) -> Frame {
     let mut frame = Frame::new(request, 0);
     frame.text(message);
-    frame.byte(REASONS.iter().position(|reason| *reason == message).map_or(0, |i| i as u8 + 1));
+    frame.byte(reason);
     frame
 }
 
@@ -937,10 +946,9 @@ fn named(encoding: &str) -> Result<Encoding, String> {
 fn lacks(request: usize, doc: &Document, encoding: Encoding, at: usize) -> Frame {
     let (line, start) = doc.text().line_at(at);
     let c = doc.text().slice(at..doc.text().clamp(at + 4)).chars().next().unwrap_or_default();
-    let mut frame = Frame::new(request, 0);
-    let code = u32::from(c);
-    frame.text(&format!("{} has no character U+{code:04X} (line {}, byte {})", encoding.name(), line + 1, at - start));
-    frame.byte(LACKS);
+    let (name, code, line) = (encoding.name(), u32::from(c), line + 1);
+    let message = format!("{name} has no character U+{code:04X} (line {line}, byte {})", at - start);
+    let mut frame = error_with(request, &message, LACKS);
     frame.number(at);
     frame
 }
@@ -1136,11 +1144,26 @@ fn room(doc: &Document, most: usize) -> usize {
 /// Changes places in a file that is not open, and gives all of it.
 fn rewrite(request: usize, fields: &mut Fields) -> Result<Frame, String> {
     let change = PlaceChange::read(fields)?;
-    let mut doc = read(fields.bytes()?)?;
+    let bytes = fields.bytes()?;
+    if bytes.len() > MAX_FILE {
+        return Err(TOO_LARGE_FILE.to_owned());
+    }
+    let mut doc = match Document::open(bytes) {
+        Err(error @ OpenError::NotUtf8(_)) => return Ok(error_with(request, &not_text(error), NOT_UTF_8)),
+        doc => doc.map_err(not_text)?,
+    };
     let file = if fields.is_empty() { "" } else { fields.text()? };
     let language = if file.is_empty() { for_file("") } else { language(file, doc.text()) };
     let mut colors = Highlighter::new(language, doc.text());
     change.make(&mut doc, &mut colors, MAX_FILE, 0)?;
+    // ASCII is the same in the encoding that the file names, but what is written now is not.
+    if bytes.is_ascii()
+        && let Some((encoding, _)) = by_content(bytes, true).filter(|(encoding, _)| encoding.is_older())
+        && !doc.text().chunks().all(str::is_ascii)
+    {
+        let message = format!("the file says that it is in {}: it has to be opened in parts", encoding.name());
+        return Ok(error_with(request, &message, NOT_UTF_8));
+    }
     content(request, 0, &doc, UTF_8)
 }
 

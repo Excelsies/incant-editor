@@ -67,8 +67,8 @@ The changes of a session with a note between the lines, and a merge request side
   back or over.
 - **Markdown** as formatted blocks that an application draws natively, without a web view.
 - **Files of any size and encoding:** up to 1 GiB, and besides UTF-8 also UTF-16, UTF-32 and 40 older encodings, such as
-  windows-1252, KOI8-R and Shift_JIS. The encoding is the one that a file names itself, or is found by the text. It can
-  be changed, and is kept when saving.
+  windows-1252, KOI8-R and Shift_JIS. The encoding is found by the bytes and by the name that a file gives itself, or
+  else by how the text reads. It can be changed, and is kept when saving.
 - **What a file is:** the engine tells pictures, PDFs, sounds, archives and more from text by their first bytes, so an
   application can show each in its own way.
 - **Marks:** an application or its plugins can tie notes or findings to a range of text. They follow it through edits,
@@ -93,7 +93,7 @@ anything else is plain text.
 
 | | |
 |---|---|
-| The program | 1.9 MB, needs only the system's C runtime |
+| The program | 2.1 MB, needs only the system's C runtime |
 | Memory with a 1 MB source file open | about 4.5 MB, of which 2.5 MB is its own and the rest shared program code |
 | Memory with a 32 MB source file open | about 45 MB |
 | Memory with a 1 GB log open | about its size, and 5 s to open |
