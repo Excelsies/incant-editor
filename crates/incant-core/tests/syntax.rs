@@ -439,6 +439,21 @@ fn every_language_covers_any_text() {
         "if ",
         "for ",
         "goto ",
+        "set /",
+        "if /",
+        "%~",
+        "set /é=",
+        "set /😀 a=",
+        "if /日",
+        "if /é defined ",
+        "%~é%",
+        "%%~日",
+        "!😀!",
+        "^é",
+        "$é$",
+        "$日",
+        "😀",
+        "…",
     ];
     let mut random = Random(77);
     for language in languages() {

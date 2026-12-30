@@ -10,13 +10,13 @@ use super::spans::SPAN;
 pub(super) const BATCH: u8 = SPAN + 1;
 const _: () = assert!(BATCH < LOWEST);
 
-const BLOCK: u8 = 8;
-const MAX_BLOCKS: u8 = u8::MAX / BLOCK;
+const BLOCK: u8 = MODES.len() as u8;
+const MAX_BLOCKS: u8 = u8::MAX / BLOCK - 1;
 
 /// Bytes that a variable takes at most, with what it is changed by.
 const MAX_VARIABLE: usize = 200;
 
-/// What comes next.
+/// What comes next, also in the next line when a caret joins it to this one.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Command,
@@ -28,9 +28,30 @@ enum Mode {
     For,
     /// What stands in its brackets.
     List,
+    /// What `if` asks for.
+    Condition,
+    /// What stands between two values.
+    Comparison,
+    /// The last value of a condition.
+    Value,
+    /// The name that `set` sets.
+    Set,
+    /// What `set /a` calculates.
+    Calculation,
 }
 
-const MODES: [Mode; 5] = [Mode::Command, Mode::Arguments, Mode::Text, Mode::For, Mode::List];
+const MODES: [Mode; 10] = [
+    Mode::Command,
+    Mode::Arguments,
+    Mode::Text,
+    Mode::For,
+    Mode::List,
+    Mode::Condition,
+    Mode::Comparison,
+    Mode::Value,
+    Mode::Set,
+    Mode::Calculation,
+];
 
 /// A variable from where it is looked at to `end`. What is in front of its name are marks, what is behind it says how it
 /// is changed, up to a mark at the end.
@@ -63,7 +84,15 @@ impl Lexer {
         let mode = MODES[usize::from(open % BLOCK)];
         let mut reader = Reader { lexer: self, line, at, mode, blocks: open / BLOCK, goes_on: false, sink };
         while reader.at < line.len() {
-            if reader.mode == Mode::Command { reader.command() } else { reader.part() }
+            match reader.mode {
+                // A caret here says that what comes next stands in the next line.
+                _ if &line[reader.at..] == b"^" => reader.part(),
+                Mode::Command => reader.command(),
+                Mode::Condition | Mode::Comparison | Mode::Value => reader.condition(),
+                Mode::Set => reader.set(),
+                Mode::Calculation => reader.calculation(),
+                Mode::Arguments | Mode::Text | Mode::For | Mode::List => reader.part(),
+            }
         }
         if !reader.goes_on && reader.mode != Mode::List {
             reader.mode = Mode::Command;
@@ -194,10 +223,10 @@ impl Reader<'_, '_, '_> {
         }
         self.add(end, Kind::Keyword);
         match &word[..] {
-            "if" => self.condition(),
+            "if" => self.mode = Mode::Condition,
             "else" => self.mode = Mode::Command,
             "for" => self.mode = Mode::For,
-            "set" => self.set(),
+            "set" => self.mode = Mode::Set,
             "goto" => {
                 self.skip_blanks();
                 self.label();
@@ -234,49 +263,59 @@ impl Reader<'_, '_, '_> {
         self.add(self.at + length, Kind::Function);
     }
 
-    /// Reads what follows `if` up to the command.
+    /// Reads `/a`, and gives its letter.
+    fn option(&mut self) -> Option<u8> {
+        let letter = self.line.get(self.at + 1).filter(|byte| self.byte() == b'/' && byte.is_ascii_alphabetic());
+        let letter = letter.map(u8::to_ascii_lowercase)?;
+        self.at += 2;
+        Some(letter)
+    }
+
+    /// Reads the next step of what follows `if` up to the command.
     fn condition(&mut self) {
-        self.mode = Mode::Command;
-        loop {
-            self.skip_blanks();
-            if self.byte() == b'/' {
-                self.at = (self.at + 2).min(self.line.len());
-                continue;
-            }
-            let end = self.name_end();
-            let word = self.word(end).1;
-            match &word[..] {
+        if self.byte().is_ascii_whitespace() {
+            return self.skip_blanks();
+        }
+        let end = self.name_end();
+        let word = self.word(end).1;
+        match self.mode {
+            Mode::Condition => match &word[..] {
+                _ if self.option().is_some() => {}
                 "not" => self.add(end, Kind::Keyword),
                 "exist" | "errorlevel" | "cmdextversion" => {
                     self.add(end, Kind::Keyword);
-                    break;
+                    self.mode = Mode::Value;
                 }
                 "defined" => {
                     self.add(end, Kind::Keyword);
                     self.skip_blanks();
                     let length = self.line[self.at..].iter().take_while(|&&byte| !ends_word(byte)).count();
-                    if self.line[self.at..self.at + length].iter().any(|byte| b"%!".contains(byte)) {
-                        break;
+                    self.mode = Mode::Value;
+                    if length > 0 && !self.line[self.at..self.at + length].iter().any(|byte| b"%!^".contains(byte)) {
+                        self.add(self.at + length, Kind::Name);
+                        self.mode = Mode::Command;
                     }
-                    return self.add(self.at + length, Kind::Name);
                 }
                 _ => {
                     self.operand();
-                    self.skip_blanks();
-                    let end = self.name_end();
-                    if self.line[self.at..].starts_with(b"==") {
-                        self.add(self.at + 2, Kind::Operator);
-                    } else if matches!(&self.word(end).1[..], "equ" | "neq" | "lss" | "leq" | "gtr" | "geq") {
-                        self.add(end, Kind::Keyword);
-                    } else {
-                        return;
-                    }
-                    break;
+                    self.mode = Mode::Comparison;
+                }
+            },
+            Mode::Comparison => {
+                self.mode = Mode::Value;
+                if self.line[self.at..].starts_with(b"==") {
+                    self.add(self.at + 2, Kind::Operator);
+                } else if matches!(&word[..], "equ" | "neq" | "lss" | "leq" | "gtr" | "geq") {
+                    self.add(end, Kind::Keyword);
+                } else {
+                    self.mode = Mode::Command;
                 }
             }
+            _ => {
+                self.operand();
+                self.mode = Mode::Command;
+            }
         }
-        self.skip_blanks();
-        self.operand();
     }
 
     /// Reads one word with the strings and variables in it, also `(%1)`.
@@ -296,13 +335,14 @@ impl Reader<'_, '_, '_> {
 
     fn set(&mut self) {
         self.skip_blanks();
-        let option = self.line.get(self.at + 1).filter(|_| self.byte() == b'/').map(u8::to_ascii_lowercase);
-        if option.is_some() {
-            self.at += 2;
-            self.skip_blanks();
-        }
+        let option = self.option();
+        self.skip_blanks();
         if option == Some(b'a') {
-            return self.calculation();
+            self.mode = Mode::Calculation;
+        }
+        // What is set stands in the next line.
+        if option == Some(b'a') || &self.line[self.at..] == b"^" {
+            return;
         }
         let is_quoted = self.byte() == b'"';
         let from = self.at + usize::from(is_quoted);
@@ -350,7 +390,12 @@ impl Reader<'_, '_, '_> {
                 }
                 b'&' | b'|' | b'<' | b'>' if !is_quoted => break,
                 b')' if open == 0 && !is_quoted => break,
-                b'^' if !is_quoted => self.part(),
+                b'^' if !is_quoted => {
+                    self.part();
+                    if self.goes_on {
+                        return;
+                    }
+                }
                 b'(' | b')' => {
                     open = if byte == b'(' { open + 1 } else { open.saturating_sub(1) };
                     self.add(self.at + 1, Kind::Punctuation);

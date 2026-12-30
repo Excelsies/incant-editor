@@ -70,7 +70,9 @@ const PIECES: &[&str] = &[
     "\nclass foo {\n", "this.#foo", "r#foo", "`foo`", "@\"foo\"", "self::$foo", "$this->foo", "\"$a->foo", "Foo", ".foo ",
     "<a>{", "a={`${", "`}", "}</a>)",
     "as $a$ ", "do $$ ", "$a$", "declare foo int;", "delimiter $$\n",
-    "%foo%", "%%~nxf", "\nset foo=", "goto foo", "\n:foo\n", "if a==b (\n", "^", "<?xml version='1.0'?>", "<html>",
+    "%foo%", "%%~nxf", "\nset foo=", "goto foo", "\n:foo\n", "if a==b (\n", "^", "^\n",
+    "set /", "set /é=", "if /", "if /日 ", "set /a ", "%~", "%%~", "!",
+    "$", "€", "😀", "<?xml version='1.0'?>", "<html>",
     "\n```bat\nset Foo=", "\n```ps1\nFoo ", "\n> ```ps1\n> Foo ", "\n```js\nthis.#",
 ];
 #[rustfmt::skip]

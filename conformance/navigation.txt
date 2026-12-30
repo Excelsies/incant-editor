@@ -133,6 +133,16 @@ echo total "%⟦?3⟧my.dir%" & goto :⟦?7⟧End
 goto :eof
 if %⟦?⟧errorlevel% equ 0 copy set in & ⟦?⟧tool.exe
 
+=== a.bat commands that go on behind a caret
+if "%1"=="x" ^
+goto ⟦?1⟧stop
+echo a && ^
+set ⟦2⟧mode=2 & set ^
+⟦3⟧last=%⟦?2⟧mode% & set /a ⟦4⟧n=1, ^
+⟦5⟧m=⟦?4⟧n
+:⟦1⟧stop
+echo %⟦?5⟧m%
+
 === a.sh functions and variables
 ⟦1⟧root=/tmp
 ⟦2⟧build() { local ⟦3⟧out=$⟦?1⟧root; echo "$out"; }

@@ -3051,6 +3051,7 @@ Escape ^&
 Escape ^"
 Keyword if
 Escape ^
+Keyword echo
 
 === a.md a fence of Batch, whose blocks end with it
 ```cmd
@@ -3070,3 +3071,71 @@ Directive ```
 Directive ```
 Annotation bat
 Keyword echo
+
+=== a.bat a caret at the end keeps the place in a command
+if "%1"=="x" ^
+goto a
+b && ^
+set c=2
+if ^
+not ^
+exist ^
+d ^
+goto e
+if /i %f% ^
+equ g if defined ^
+h set ^
+i=1 & set /a j=1,^
+k=2 & for %%l in (m) ^
+do ^
+echo n ^
+if & if /é==b set /日 o=1
+---
+Keyword if
+String "
+Constant %1
+String "
+String "x"
+Escape ^
+Keyword goto
+Function a
+Function b
+Escape ^
+Keyword set
+Name c
+Keyword if
+Escape ^
+Keyword not
+Escape ^
+Keyword exist
+Escape ^
+Escape ^
+Keyword goto
+Function e
+Keyword if
+Name f
+Escape ^
+Keyword equ
+Keyword if
+Keyword defined
+Escape ^
+Keyword set
+Escape ^
+Name i
+Keyword set
+Name j
+Number 1
+Escape ^
+Name k
+Number 2
+Keyword for
+Name l
+Keyword in
+Escape ^
+Keyword do
+Escape ^
+Keyword echo
+Escape ^
+Keyword if
+Keyword set
+Name /日 o

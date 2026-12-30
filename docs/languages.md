@@ -29,11 +29,12 @@ described in the [architecture](architecture.md#syntax).
   is started has the color of a label.
 - `set` and `for %%i in` declare names for the whole file, at each place where they stand. The further variables of
   `for /f`, such as `%%j`, are not declared. `!name!` is a variable also without `enabledelayedexpansion`.
-- Names are the same in any case, also those of `for`, which are not in fact.
+- Names are the same in any case, also those of `for`, which are not in fact. `%%i` and `%i%` count as one name.
 - `toggle comment` puts `rem ` in front, as `::` is no comment between brackets, and takes only that away. Where a line
   ends in `^`, the next one needs a `rem` of its own.
 - In `%name%` a name with a blank is not read. Brackets count as they do for the program that runs the file: in a block,
-  the `)` of `echo (a)` ends it. Blocks are counted up to 31 deep.
+  the `)` of `echo (a)` ends it. Blocks are counted up to 24 deep. A label that stands alone in the line behind `goto ^`
+  is not known to be one, and `call ^` before `:name` makes it a label of its own.
 
 ## C and C++
 
