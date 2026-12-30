@@ -466,6 +466,19 @@ fn a_table_is_no_heading() {
 }
 
 #[test]
+fn the_mark_of_an_item_alone_is_no_heading() {
+    assert_eq!(sections("# Todo\n\n-\n-\n-\ntext\n"), [(0, 5)]);
+    for mark in ["-", "*", "+", "1.", "12)"] {
+        assert_eq!(sections(&format!("{mark}\n===\nz")), [], "{mark}");
+        assert_eq!(sections(&format!("a\n\n{mark}\n---\nz")), [], "{mark}");
+    }
+    for text in ["--", "1", "a.", "1.)", "1234567890."] {
+        assert_eq!(sections(&format!("{text}\n===\nz")), [(0, 2)], "{text}");
+    }
+    assert_eq!(sections("a\n-\nz"), [(0, 2)]);
+}
+
+#[test]
 fn a_heading_may_stand_around_html_and_links() {
     let found = [(1, 3)];
     for before in ["<!-- x -->", "  <!-- x --> y", "<?x?>", "<!X y>", "<pre>x</pre>", "[a]: b", "[a]: <b c> 'd'"] {

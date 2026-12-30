@@ -133,6 +133,15 @@ pub fn folds(text: &Text, highlighter: &Highlighter) -> Vec<Fold> {
     reader.finish(line - 1)
 }
 
+/// Whether a line is the mark of a list's item and nothing else.
+fn is_item(text: &str) -> bool {
+    let number = text.trim_end_matches(['.', ')']);
+    matches!(text, "-" | "*" | "+")
+        || (number.len() + 1 == text.len()
+            && matches!(number.len(), 1..=9)
+            && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn hash(name: &str, fold: bool) -> u64 {
     let start = 0xCBF2_9CE4_8422_2325;
     let hash = name.bytes().fold(start, |h: u64, b| {
@@ -208,6 +217,7 @@ impl Reader {
             (_, _, Some(Kind::Punctuation), _) => Lines::Other,
             (_, _, Some(Kind::Directive), _) => Lines::Nothing,
             _ if heading => Lines::Nothing,
+            (Lines::Nothing, ..) if is_item(text) => Lines::Other,
             (Lines::Nothing, _, _, _) if blanks == 0 => Lines::Paragraph(line, self.last),
             (Lines::Nothing, _, _, _) => Lines::Other,
             (text, _, _, _) => text,

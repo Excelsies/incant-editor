@@ -171,8 +171,8 @@ in JavaScript, which have members as types do. Names in `namespace {` and `exter
 `definitions` looks outward through the scopes around a name; after a dot it gives every member of that name, or only
 those of the class around it after `this` or `self`. Imports count only when nothing else declares the name, and so do
 members in languages that reach them through a dot only. `uses` finds a name in code, not in comments and strings,
-except for code inside strings such as `"$name"`. A token in the text of Markdown may cover a sentence, so `tokens_of`,
-which all that looks for names goes through, leaves none there that counts as a name.
+except for code inside strings such as `"$name"`. A token in the text of Markdown may cover a sentence, so none there
+counts as a name.
 
 `scan` finds the uses of a name in a file that is not open. Most files of a project do not hold the name, so the text is
 searched for it before anything else is done; for a name in ASCII and a file without zero bytes, even before it is known

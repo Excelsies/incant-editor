@@ -63,9 +63,9 @@ described in the [architecture](architecture.md#syntax).
   are looked at, a mark that ends emphasis does not stand before a letter, and emphasis with another one of its own
   kind or with code over a line end in it stays within its line. The target of a link stands on the line that its text
   ends on. Blocks made by indentation, and text inside HTML, are read as text of a paragraph.
-- In front matter and in the rows of a table they end with the line. A table lasts up to a blank line. Front matter has
-  the colors of text; when a file starts with `---` and a line of text, and no `---` or `...` ends that, all of it is
-  read as front matter.
+- In front matter and in the rows of a table they end with the line. A table lasts up to a blank line, and a rule of
+  columns that no table stands above counts as one. Front matter has the colors of text; when a file starts with `---`
+  and a line of text, and no `---` or `...` ends that, all of it is read as front matter.
 - Words of running text are no names, whatever color they have: `follow` and `uses` find those of code blocks only. For
   `complete`, `_` around a word with a color is no part of it, unless the part to complete starts with one.
 - The rendered view of Markdown differs from CommonMark and GitHub in these ways: math and emoji names stay text, and
