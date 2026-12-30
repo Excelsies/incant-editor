@@ -82,6 +82,9 @@ fn check(colors: &mut Highlighter, text: &Text, language: &'static Language, ran
         let body = text.line(number);
         assert_eq!(colors.start(number), state, "{} line {number}", language.name);
         state = lexer.line(&body, state, &mut whole);
+        if body.len() <= 8_192 {
+            colors.colors(number, &body, &mut whole);
+        }
         // The first place is somewhere behind 8 KiB, where reading goes on.
         let boundary = |at: usize| floor_char_boundary(&body, at);
         let near = (8_192..8_216).map(|at| boundary(at)..boundary(at + 20));

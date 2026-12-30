@@ -2,7 +2,10 @@
 
 use super::inline::Inline;
 use super::{Align, CodeLine, Content, Span, Targets};
-use crate::syntax::{COLORED as COLORED_LINE, Grammar, Language, Lexer, State, fenced, for_fence, for_file, languages};
+use crate::navigation::show_names;
+use crate::syntax::{
+    COLORED as COLORED_LINE, Grammar, LONG_LINE, Language, Lexer, State, fenced, for_fence, for_file, languages,
+};
 use crate::text::floor_char_boundary;
 use std::ops::Range;
 
@@ -60,7 +63,12 @@ pub(super) fn read_code(source: &str, extras: bool, lexers: &mut Vec<Lexer>, out
     for line in source.split_terminator('\n') {
         let first = out.tokens.len();
         if let Some(lexer) = lexer {
-            state = lexers[lexer].line(&line[..floor_char_boundary(line, colored)], state, &mut tokens);
+            let start = &line[..floor_char_boundary(line, colored)];
+            let next = lexers[lexer].line(start, state, &mut tokens);
+            if line.len() <= LONG_LINE {
+                show_names(&lexers[lexer], start, state, &mut tokens);
+            }
+            state = next;
             out.tokens.extend_from_slice(&tokens);
         }
         let text = out.add_text(line);

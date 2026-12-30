@@ -316,6 +316,21 @@ pub(super) fn follow(lexer: &Lexer, line: &str, state: State, tokens: &mut Vec<T
     next
 }
 
+/// Makes names of the keywords of a line that stand for one, so that it has the colors of what `uses` finds.
+pub(crate) fn show_names(lexer: &Lexer, line: &str, state: State, tokens: &mut [Token]) {
+    if lexer.is_text(line, state) {
+        return;
+    }
+    let language = lexer.language_of(line, state).name;
+    let tokens = behind_quotes(lexer.language(), line, tokens);
+    for at in 0..tokens.len() {
+        if tokens[at].kind == Kind::Keyword && (Neighbors { line, tokens, at }).show_a_name(language) {
+            let is_called = tokens.get(at + 1).is_some_and(|t| line[t.start as usize..].starts_with('('));
+            tokens[at].kind = if is_called { Kind::Function } else { Kind::Name };
+        }
+    }
+}
+
 /// The tokens of a line behind the marks of quotes in Markdown, where a line of code starts.
 fn behind_quotes<'a>(document: &Language, line: &str, tokens: &'a mut [Token]) -> &'a mut [Token] {
     let is_mark = |t: &&Token| line.as_bytes()[t.start as usize..t.end as usize] == *b">";
@@ -474,7 +489,42 @@ impl<'a> Neighbors<'a> {
                 _ => false,
             },
             "JavaScript" | "TypeScript" => self.shows_a_script_name(word, next, kind, ends),
-            "Java" => matches!(word, "record" | "sealed" | "permits" | "with") && !name_follows,
+            "Java" => match word {
+                "var" | "yield" => matches!(next, "=" | "." | "," | ")") || word == "var" && next == ";",
+                _ => matches!(word, "record" | "sealed" | "permits" | "with") && !name_follows,
+            },
+            // The language's own list of words that are names elsewhere.
+            "Dart" => {
+                let is_soft = matches!(
+                    word,
+                    "async"
+                        | "base"
+                        | "covariant"
+                        | "deferred"
+                        | "export"
+                        | "extension"
+                        | "external"
+                        | "factory"
+                        | "get"
+                        | "implements"
+                        | "import"
+                        | "interface"
+                        | "late"
+                        | "library"
+                        | "mixin"
+                        | "on"
+                        | "part"
+                        | "required"
+                        | "sealed"
+                        | "set"
+                        | "static"
+                        | "sync"
+                        | "typedef"
+                        | "when"
+                );
+                let is_arrow = next == "=" && self.token(self.at + 2) == ">";
+                is_soft && !is_arrow && matches!(next, "=" | "." | "," | ")" | "]" | ";" | ":" | "?")
+            }
             "C#" => match word {
                 "value" => true,
                 "get" | "set" | "init" => ends && next != ";" && !(next == "=" && self.token(self.at + 2) == ">"),

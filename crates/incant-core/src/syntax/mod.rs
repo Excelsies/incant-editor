@@ -21,6 +21,7 @@ pub use scripts::{for_content, open_name};
 pub(crate) use spans::is_columns;
 
 use crate::document::LineEdit;
+use crate::navigation::show_names;
 use crate::text::{Text, floor_char_boundary};
 use parts::Long;
 use std::ops::Range;
@@ -266,7 +267,15 @@ impl Highlighter {
         self.lexer.line_with_spans(text, self.states[line], goes_on, out);
     }
 
-    /// Puts the tokens of `line` that touch `range` in `out`, where the first and the last one may go on beyond it.
+    /// The same as a host shows them: a keyword that stands for a name has the kind of one, but not in a long line.
+    pub fn colors(&self, line: usize, text: &str, out: &mut Vec<Token>) {
+        self.tokens(line, text, out);
+        if text.len() <= LONG_LINE {
+            show_names(&self.lexer, text, self.start(line), out);
+        }
+    }
+
+    /// Puts the colors of `line` that touch `range` in `out`, where the first and the last one may go on beyond it.
     /// `body` is the text of the line up to [`COLORED`] bytes. A long line is read on for that by `left` bytes at most,
     /// which are taken from it. Says whether these are the right ones: they may be a guess, or be missing.
     pub fn read_in(
@@ -278,7 +287,7 @@ impl Highlighter {
         out: &mut Vec<Token>,
     ) -> bool {
         if body.len() <= LONG_LINE {
-            self.tokens(line, body, out);
+            self.colors(line, body, out);
             keep_in(range, out);
             return self.is_known(line);
         }

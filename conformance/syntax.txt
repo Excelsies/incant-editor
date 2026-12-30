@@ -1,4 +1,4 @@
-How source text is read. Each case is a file name and a title, the source, a line of three dashes, and the
+How source text is colored. Each case is a file name and a title, the source, a line of three dashes, and the
 expected tokens: a kind, one blank, and the exact text. Punctuation and operators are left out.
 
 === A.java java
@@ -2449,7 +2449,7 @@ Type T
 String 'i'
 Keyword class
 Type J
-Keyword get
+Name get
 Type K
 Name l
 Keyword return
@@ -3679,3 +3679,120 @@ Keyword RUN
 String <<X
 String echo "`a`"
 String X
+
+=== a.kt keywords that are names where they stand
+data class A(val value: Int, open val data: B)
+value = data.actual + open
+internal
+inner open fun f(enum: C) {}
+---
+Keyword data
+Keyword class
+Function A
+Keyword val
+Name value
+Type Int
+Keyword open
+Keyword val
+Name data
+Type B
+Name value
+Name data
+Property actual
+Name open
+Keyword internal
+Keyword inner
+Keyword open
+Keyword fun
+Function f
+Name enum
+Type C
+
+=== a.java keywords that are names where they stand
+sealed interface A permits B {}
+record C(D record, E permits) { var var = record.f; g(var, yield); yield = var; }
+int h = switch (i) { default -> { yield 1; } };
+---
+Keyword sealed
+Keyword interface
+Type A
+Keyword permits
+Type B
+Keyword record
+Function C
+Type D
+Name record
+Type E
+Name permits
+Keyword var
+Name var
+Name record
+Property f
+Function g
+Name var
+Name yield
+Name yield
+Name var
+Type int
+Name h
+Keyword switch
+Name i
+Keyword default
+Keyword yield
+Number 1
+
+=== a.dart keywords that are names where they stand
+late required = 1;
+f(required this.a, set: b) => on.c(part, get);
+d() async { library = e; }
+int get operator => factory;
+---
+Keyword late
+Name required
+Number 1
+Function f
+Keyword required
+Keyword this
+Property a
+Name set
+Name b
+Name on
+Function c
+Name part
+Name get
+Function d
+Keyword async
+Name library
+Name e
+Type int
+Keyword get
+Keyword operator
+Name factory
+
+=== a.html a keyword in a script is a name where it stands for one
+<script>
+from = type.a; import b from "c";
+</script>
+---
+Keyword script
+Name from
+Name type
+Property a
+Keyword import
+Name b
+Keyword from
+String "c"
+Keyword script
+
+=== a.md a keyword in a code block is a name where it stands for one
+# type = a
+> ```ts
+> type = a
+> ```
+---
+Keyword # type = a
+Directive ```
+Annotation ts
+Name type
+Name a
+Directive ```

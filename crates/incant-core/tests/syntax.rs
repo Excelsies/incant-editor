@@ -18,7 +18,7 @@ impl Random {
     }
 }
 
-/// Tokens as `kind:text`, punctuation and operators left out, lines joined.
+/// Tokens as a host shows them, punctuation and operators left out, lines joined.
 fn read(file: &str, source: &str) -> Vec<String> {
     let text = Text::new(source);
     let mut highlighter = Highlighter::new(for_file(file), &text);
@@ -26,7 +26,7 @@ fn read(file: &str, source: &str) -> Vec<String> {
     let (mut tokens, mut out) = (Vec::new(), Vec::new());
     for at in 0..text.line_count() {
         let line = text.line(at);
-        highlighter.tokens(at, &line, &mut tokens);
+        highlighter.read_in(at, &line, 0..line.len(), &mut usize::MAX.clone(), &mut tokens);
         let shown = tokens.iter().filter(|t| !matches!(t.kind, Kind::Punctuation | Kind::Operator));
         out.extend(shown.map(|t| format!("{:?} {}", t.kind, &line[t.start as usize..t.end as usize])));
     }
@@ -37,15 +37,20 @@ fn read(file: &str, source: &str) -> Vec<String> {
 #[test]
 fn conformance() {
     let data = include_str!("../../../conformance/syntax.txt");
-    let mut count = 0;
+    let (mut count, mut wrong) = (0, Vec::new());
     for case in data.split("\n=== ").skip(1) {
         let (head, body) = case.split_once('\n').unwrap();
         let (source, expected) = body.split_once("\n---\n").unwrap();
         let expected: Vec<_> = expected.trim_end_matches('\n').lines().collect();
         let file = head.split(' ').next().unwrap();
-        assert_eq!(read(file, source), expected, "{head}: {source}");
+        let found = read(file, source);
+        if found != expected {
+            let same = found.iter().zip(&expected).take_while(|(found, expected)| found == expected).count();
+            wrong.push(format!("{head}: behind {same} tokens {:?}, not {:?}", &found[same..], &expected[same..]));
+        }
         count += 1;
     }
+    assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
     assert!(count >= 25, "only {count} cases were found");
 }
 

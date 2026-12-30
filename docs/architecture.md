@@ -184,7 +184,7 @@ reads the tokens and joins each bracket to its partner; `reader.rs` then goes ov
 of lines, as the highlighter does, so a frontend spreads a large file over several frames; `Outline::read` does it all
 at once. A language's `Shape` says whether the type or a keyword comes before a name. Words such as `type`, `match` and
 `data` are names where the tokens around them show that they are not keywords, and so is the last label of a block in
-Terraform. `reader/unnamed.rs` declares what no word leads to: rules of style sheets, blocks of Terraform and equations
+Terraform. Rows have the same view of keywords, but not in lines over 8 KiB, where the tokens around may be missing. `reader/unnamed.rs` declares what no word leads to: rules of style sheets, blocks of Terraform and equations
 of Haskell, which are known in the whole file.
 
 Functions, types and modules are scopes, and so are lambdas, up to where their expression ends, and objects written out
