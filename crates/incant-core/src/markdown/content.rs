@@ -43,12 +43,12 @@ fn read_row(row: &str, inline: &mut Inline, targets: &mut Targets, out: &mut Con
 
 /// Adds lines of code with their tokens, and the name of the language: the engine's, or the word itself for one it does
 /// not know. A lexer is made for the first block that needs it.
-pub(super) fn read_code(source: &str, lexers: &mut Vec<Lexer>, out: &mut Content) {
+pub(super) fn read_code(source: &str, extras: bool, lexers: &mut Vec<Lexer>, out: &mut Content) {
     let (word, source) = source.split_once('\n').unwrap_or((source, ""));
     let word = word.trim_start_matches(['{', '.']).split([',', '}']).next().unwrap_or("");
     let language = language(word);
     out.language = out.add_text(language.map_or(word, |l| l.name));
-    let lexer = language.filter(|l| is_colored(l)).map(|language| {
+    let lexer = language.filter(|l| is_colored(l, extras)).map(|language| {
         lexers.iter().position(|l| l.language().name == language.name).unwrap_or_else(|| {
             lexers.push(Lexer::new(language));
             lexers.len() - 1
@@ -80,9 +80,9 @@ fn language(word: &str) -> Option<&'static Language> {
     })
 }
 
-/// Markdown inside a code block stays plain, as it does in the source view.
-fn is_colored(language: &Language) -> bool {
-    language.grammar != Grammar::Markdown && language.name != languages()[0].name
+/// Markdown inside a code block stays plain unless a host asks for more, as it does in the source view.
+fn is_colored(language: &Language, extras: bool) -> bool {
+    (extras || language.grammar != Grammar::Markdown) && language.name != languages()[0].name
 }
 
 /// Where the cells of a table row are. A bar between them may be escaped.

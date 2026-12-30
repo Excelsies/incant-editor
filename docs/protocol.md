@@ -50,7 +50,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 21 rescue | | content |
 | 22 format | | rows |
 | 23 replace all | text | rows |
-| 24 blocks | first line, line count | blocks |
+| 24 blocks | first line, line count, options `u8` (bit 0: footnotes, alerts, titles and colors in Markdown code) | blocks |
 | 25 bracket | position | bracket |
 | 26 folds | | folds |
 | 27 type | text of one keystroke | rows |
@@ -439,7 +439,7 @@ guess are sent again once they are known, and a layout that takes long to count 
 | 4 content | save number, content |
 | 5 done | |
 | 6 copied | whole lines `u8`, text |
-| 7 blocks | list of blocks, list of targets |
+| 7 blocks | list of blocks, list of targets, and with bit 0 of the options a list of titles: number of the target, title |
 | 8 bracket | what `u8` (0 no bracket, 1 a pair, 2 no partner, 3 partner not within reach), position, partner |
 | 9 folds | list of folds |
 | 10 hello | version, list of operations, each `u8`, list of languages: name, abilities `u8` (bit 0: `format`, bit 1: comments to toggle, of either kind) |
@@ -499,9 +499,10 @@ among those asked for, each one whole, together with the quotes and list items a
 shows and asks again when they or the text change; a count of 4294967295 asks for all of them. Other documents, and text
 over 32 MiB, get an error.
 
-A block is its kind `u8`, its depth `u8`, its first and its last source line, then the fields of its kind. Quotes and
-list items come before the blocks they hold, which are one deeper; the next block that is not deeper ends them. The
-lines let a host scroll the source and the view together: blocks come in the order of their first lines.
+A block is its kind `u8`, its depth `u8`, its first and its last source line, then the fields of its kind. Quotes,
+alerts, footnotes and list items come before the blocks they hold, which are one deeper; the next block that is not
+deeper ends them. The lines let a host scroll the source and the view together: blocks come in the order of their first
+lines.
 
 | Kind | Fields |
 |---|---|
@@ -514,6 +515,8 @@ lines let a host scroll the source and the view together: blocks come in the ord
 | 6 rule | |
 | 7 image | text, which is one run that is an image |
 | 8 front matter | as code |
+| 9 footnote | number, name |
+| 10 alert | what `u8` (0 note, 1 tip, 2 important, 3 warning, 4 caution) |
 
 A text is a list of runs. A run is its style `u8`, its string, the number of its link's target when the style has bit 4,
 and the number of its image's target when it has bit 5. Numbers count from 0 in the list of targets, which follows the
@@ -531,6 +534,19 @@ only `<br>` becomes a line break. Targets are data from the document, as it writ
 read, with `mailto:` or `http://` before a plain mail or `www.` address. They may name any scheme, such as `javascript:`
 or `file:`, or any path. The host decides what may be opened, and it loads nothing, images included, unless its user or
 its settings allow that.
+
+**Options.** They may be left out. Kinds 9 and 10, bit 7 of a style and the list of titles are there only with bit 0,
+as footnotes and alerts are text for a host that does not ask for them. An engine that does not know the options ignores
+them, and its reply ends with the targets.
+
+A footnote is a block that starts with `[^name]:` and holds what follows on that line, the rest of its paragraph and all
+that is indented by four columns. It comes at its place in the source, and the host decides where to show it. Footnotes
+are counted from 1 in the order of the document. A run with bit 7 names one: its string is the name as it is written
+there, and behind the numbers of targets come the footnote's number and its first source line, which a host needs when
+the footnote is not among the lines it asked for. Of several with one name, the first is meant, and `[^name]` without a
+footnote is text. An alert is an outermost quote whose first line is `[!NOTE]` or one of the others and nothing else;
+that line is not among its blocks. The title of a link or an image is what stands in quotes behind its target, with a
+line break where the source has one. Titles come in the order of their targets, for those that have one.
 
 ## Failure
 

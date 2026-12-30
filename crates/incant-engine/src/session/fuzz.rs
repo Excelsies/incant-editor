@@ -746,6 +746,7 @@ impl Round {
         let count = |at: usize| Fields(fields.get(at..).unwrap_or_default()).number().unwrap_or_default();
         match operation {
             4 => fields.len() == 4 + 8 * count(0),
+            24 => fields.len() == 8,
             10 | 11 => fields.len() == 4,
             12 => fields.is_empty(),
             16 => fields.len() == 6,
@@ -781,7 +782,13 @@ impl Round {
         let random = &mut self.random;
         let mut out = Vec::new();
         match operation {
-            3 | 24 => (0..2).for_each(|_| out.extend(number(random.below(shown)))),
+            3 | 24 => {
+                (0..2).for_each(|_| out.extend(number(random.below(shown))));
+                // The options of `blocks`, which a host may leave out.
+                if operation == 24 && random.one_in(2) {
+                    out.push(random.below(4) as u8);
+                }
+            }
             4 => {
                 let count = 1 + random.below(4);
                 out.extend(number(count));

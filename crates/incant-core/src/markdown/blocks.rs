@@ -1,15 +1,15 @@
 //! Finds the blocks: which quotes and list items each line goes on, and what starts or ends on it.
 
 use super::content::cells;
-use super::inline::{self, Inline, Label};
-use super::{Block, BlockKind, MAX_DEPTH, Markdown, Span, Targets, Task};
+use super::inline::{self, Inline, Label, Note};
+use super::{Alert, Block, BlockKind, MAX_DEPTH, Markdown, Span, Targets, Task};
 use crate::text::Text;
 use std::ops::Range;
 
-/// An open quote or list item.
+/// An open quote, list item or footnote.
 struct Container {
     block: usize,
-    /// The columns the lines of an item are indented by; nothing for a quote.
+    /// The columns the lines of an item or a footnote are indented by; nothing for a quote.
     indent: Option<usize>,
     /// Nothing is in it yet.
     empty: bool,
@@ -38,10 +38,12 @@ enum Leaf {
 struct Reader {
     blocks: Vec<Block>,
     lines: Range<usize>,
+    extras: bool,
     /// The text of the blocks that stay. Code has the word that names its language on a line before it, and a table
-    /// has all of its lines.
+    /// has all of its lines. A footnote has its name.
     raw: String,
     labels: Vec<Label>,
+    notes: Vec<Note>,
     targets: Targets,
     containers: Vec<Container>,
     /// The mark and number of the item that was the last block at each depth.
@@ -128,12 +130,14 @@ impl<'a> Cursor<'a> {
     }
 }
 
-pub(super) fn read(text: &Text, lines: Range<usize>) -> Markdown {
+pub(super) fn read(text: &Text, lines: Range<usize>, extras: bool) -> Markdown {
     let mut reader = Reader {
         blocks: Vec::new(),
         lines,
+        extras,
         raw: String::new(),
         labels: Vec::new(),
+        notes: Vec::new(),
         targets: Targets::default(),
         containers: Vec::new(),
         siblings: [None; MAX_DEPTH + 2],
@@ -155,11 +159,12 @@ pub(super) fn read(text: &Text, lines: Range<usize>) -> Markdown {
         number += 1;
     }
     reader.close_to(0);
-    let (mut labels, targets) = (reader.labels, reader.targets);
+    let (mut labels, mut notes, targets) = (reader.labels, reader.notes, reader.targets);
     // The first definition of a label counts, so equal ones keep their order.
     labels.sort_by(|a, b| targets.text_of(a.name).cmp(targets.text_of(b.name)));
-    let inline = Inline::new(labels);
-    Markdown { blocks: reader.blocks, targets, source: reader.raw, inline, lexers: Vec::new() }
+    notes.sort_by(|a, b| targets.text_of(a.name).cmp(targets.text_of(b.name)));
+    let inline = Inline::new(labels, notes, extras);
+    Markdown { blocks: reader.blocks, targets, source: reader.raw, extras, inline, lexers: Vec::new() }
 }
 
 impl Reader {
@@ -295,9 +300,11 @@ impl Reader {
 
     /// Takes the link definitions that start the paragraph out of it.
     fn take_definitions(&mut self) {
-        while let Some((name, target, end)) = inline::definition(&self.raw[self.leaf_start..]) {
+        while let Some((name, target, title, end)) = inline::definition(&self.raw[self.leaf_start..]) {
             let (name, target) = (self.targets.add_text(&name), self.targets.add_text(&target));
-            self.labels.push(Label { name, target, number: None });
+            let title = title.filter(|_| self.extras).map(inline::unescape).unwrap_or_default();
+            let title = if title.is_empty() { Span::default() } else { self.targets.add_text(&title) };
+            self.labels.push(Label { name, target, title, number: None });
             let lines = self.raw.as_bytes()[self.leaf_start..][..end].iter().filter(|&&b| b == b'\n').count();
             self.blocks[self.leaf_block].first += lines as u32;
             self.leaf_start += end;
@@ -459,6 +466,17 @@ impl Reader {
                 }
                 return;
             }
+            if self.extras
+                && depth < MAX_DEPTH
+                && let Some((name, width)) = inline::footnote(text)
+            {
+                self.close_to(depth);
+                self.open_footnote(number, name);
+                cursor.pass(width);
+                cursor.skip(cursor.indent());
+                (depth, open) = (depth + 1, false);
+                continue;
+            }
             if let Some(mark) = list_mark(bytes)
                 && depth < MAX_DEPTH
                 && !(open && whole && !mark.interrupts(bytes))
@@ -479,9 +497,34 @@ impl Reader {
             self.add_line(number, cursor.text());
         } else {
             self.close_to(depth);
+            if self.extras && self.starts_alert(number, cursor.text()) {
+                return;
+            }
             self.open(BlockKind::Paragraph, number, Leaf::Paragraph);
             self.add_line(number, cursor.text());
         }
+    }
+
+    fn open_footnote(&mut self, line: usize, name: &str) {
+        let start = self.raw.len();
+        self.raw.push_str(name);
+        let folded = self.targets.add_text(&inline::fold(name));
+        let number = self.notes.len() as u32 + 1;
+        self.notes.push(Note { name: folded, number, line: line as u32 });
+        self.open_container(BlockKind::Footnote(number), line, Some(4));
+        if let Some(block) = self.blocks.last_mut() {
+            block.source = Span::new(start, self.raw.len());
+        }
+    }
+
+    /// Makes an alert of a quote that nothing is around or in yet, when `text` says so.
+    fn starts_alert(&mut self, line: usize, text: &str) -> bool {
+        let [Container { block, indent: None, empty: empty @ true }] = &mut self.containers[..] else { return false };
+        let Some(alert) = alert(text) else { return false };
+        *empty = false;
+        self.blocks[*block].kind = BlockKind::Alert(alert);
+        self.last = line;
+        true
     }
 
     fn open_item(&mut self, line: usize, mark: &ListMark, cursor: &mut Cursor) {
@@ -524,6 +567,14 @@ impl Reader {
         self.add_line(line, text);
         true
     }
+}
+
+/// `[!NOTE]` and nothing else.
+fn alert(text: &str) -> Option<Alert> {
+    let name = text.trim_ascii_end().strip_prefix("[!")?.strip_suffix(']')?;
+    let names = ["note", "tip", "important", "warning", "caution"];
+    let kinds = [Alert::Note, Alert::Tip, Alert::Important, Alert::Warning, Alert::Caution];
+    Some(kinds[names.iter().position(|known| name.eq_ignore_ascii_case(known))?])
 }
 
 /// Dashes, with a colon at the sides the column is aligned to.

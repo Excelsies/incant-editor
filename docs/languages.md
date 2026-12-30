@@ -59,11 +59,10 @@ described in the [architecture](architecture.md#syntax).
 - A link, emphasis or tag is colored when it ends within 1,000 bytes. Brackets in a link count up to 32 deep, and a tag
   with a `<` in it is no tag.
 - Emphasis, links and code are found within one line, and blocks made by indentation are read as text.
-- The rendered view of Markdown differs from CommonMark and GitHub in these ways: footnotes, alerts, math and emoji
-  names stay text, titles of links are left out, and Markdown inside HTML blocks is not read. Of the named characters,
-  those of HTML 4 and some punctuation are known.
-- In the rendered view, quotes and items are at most 32 deep, a paragraph over 4 MiB is plain text, code in Markdown has
-  no colors, and other code has them in the first 4,000 bytes of a line.
+- The rendered view of Markdown differs from CommonMark and GitHub in these ways: math and emoji names stay text, and
+  Markdown inside HTML blocks is not read. Of the named characters, those of HTML 4 and some punctuation are known.
+- In the rendered view, quotes and items are at most 32 deep, a paragraph over 4 MiB is plain text, and code has colors
+  in the first 4,000 bytes of a line.
 - Headings underlined with `=` or `-` make no section, and folds do not follow brackets.
 
 ## Nix

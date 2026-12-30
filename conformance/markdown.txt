@@ -3,7 +3,8 @@ expected blocks. A block is a line: two blanks for each quote or item around it,
 it is, and its text after a bar. A run with a style is written ⟦styles|text⟧, with the targets of links and images
 after the style, and a line break in a run as ⏎. A row of a table and a line of code follow on lines that start with
 a bar and with an angle bracket, and the tokens of a line of code after it as in syntax.txt, without punctuation and
-operators.
+operators. Cases whose title ends with `options 1` are asked for with bit 0 of the options. A footnote is written with
+its number and name, a run that names one with its number and the line it is on, and the title of a target in quotes.
 
 === headings
 # One
@@ -427,3 +428,213 @@ a
 0-0 rule
 2-2 paragraph | a
 4-4 rule
+
+=== without options, footnotes and alerts are text
+> [!NOTE]
+> a[^1]
+
+[^1]: b
+-->
+0-1 quote
+  0-1 paragraph | [!NOTE] a[^1]
+3-3 paragraph | [^1]: b
+
+=== footnotes: options 1
+A[^1] **b[^Long-name]** [^none] [^two words] \[^1]
+[^1]: One *a*
+goes on
+
+    and on
+
+    - [^1]
+[^long-NAME]:
+    ```
+    code
+    ```
+[^1]: again
+
+[^]: x
+[^two words]: y
+-->
+0-0 paragraph | A⟦footnote 1 from 1|1⟧ ⟦strong|b⟧⟦strong footnote 2 from 7|Long-name⟧ [^none] [^two words] [^1]
+1-6 footnote 1 | 1
+  1-2 paragraph | One ⟦emphasis|a⟧ goes on
+  4-4 paragraph | and on
+  6-6 bullet
+    6-6 paragraph | ⟦footnote 1 from 1|1⟧
+7-10 footnote 2 | long-NAME
+  8-10 code from 9 | 
+  > code
+11-11 footnote 3 | 1
+  11-11 paragraph | again
+13-14 paragraph | [^]: x [^two words]: y
+
+=== footnotes may come in any order: options 1
+[^b] [^A] [^c]
+
+[^c]: 1
+[^b]: 2
+[^a]: 3
+-->
+0-0 paragraph | ⟦footnote 2 from 3|b⟧ ⟦footnote 3 from 4|A⟧ ⟦footnote 1 from 2|c⟧
+2-2 footnote 1 | c
+  2-2 paragraph | 1
+3-3 footnote 2 | b
+  3-3 paragraph | 2
+4-4 footnote 3 | a
+  4-4 paragraph | 3
+
+=== a footnote beside links and images: options 1
+[^a](b) [c[^a]](d) ![^a] ![e [^a]](f) [^a][g] [^*a] [^a*b*]
+
+# T[^a]
+
+| h[^a] |
+|---|
+
+[g]: h
+[^a]: i
+[^a*b*]: j
+-->
+0-0 paragraph | ⟦link b|^a⟧ ⟦link d|c⟧⟦link d footnote 1 from 8|a⟧ !⟦footnote 1 from 8|a⟧ ⟦image f|e [^a]⟧ ⟦link h|^a⟧ [^*a] ⟦footnote 2 from 9|a*b*⟧
+2-2 heading 1 | T⟦footnote 1 from 8|a⟧
+4-5 table none
+| h⟦footnote 1 from 8|a⟧
+8-8 footnote 1 | a
+  8-8 paragraph | i
+9-9 footnote 2 | a*b*
+  9-9 paragraph | j
+
+=== where a footnote starts and ends: options 1
+> [^a]:	b
+> c
+
+- [^b]:
+
+  d
+      [^c]: e
+
+[^d]: # f
+
+    g
+   h
+[^e]: 1. i
+    2. j
+[^f]:      k
+
+   l
+-->
+0-1 quote
+  0-1 footnote 1 | a
+    0-1 paragraph | b c
+3-6 bullet
+  3-3 footnote 2 | b
+  5-6 paragraph | d [^c]: e
+8-11 footnote 3 | d
+  8-8 heading 1 | f
+  10-11 paragraph | g h
+12-13 footnote 4 | e
+  12-12 number 1
+    12-12 paragraph | i
+  13-13 number 2
+    13-13 paragraph | j
+14-14 footnote 5 | f
+  14-14 paragraph | k
+16-16 paragraph | l
+
+=== alerts: options 1
+> [!NOTE]
+> a
+>
+> - b
+
+> [!tip]  
+> c | d
+> --|--
+
+>
+> [!Important]
+
+>[!WARNING]
+> # e
+> [!CAUTION]
+f
+
+> [!NOTE]
+> [!TIP]
+-->
+0-3 alert note
+  1-1 paragraph | a
+  3-3 bullet
+    3-3 paragraph | b
+5-7 alert tip
+  6-7 table none none
+  | c | d
+9-10 alert important
+12-15 alert warning
+  13-13 heading 1 | e
+  14-15 paragraph | [!CAUTION] f
+17-18 alert note
+  18-18 paragraph | [!TIP]
+
+=== quotes that are no alerts: options 1
+> [!NOTE] a
+
+> b
+> [!NOTE]
+
+> [!OTHER]
+
+> \[!NOTE]
+
+> > [!NOTE]
+
+- > [!NOTE]
+
+[!NOTE]
+-->
+0-0 quote
+  0-0 paragraph | [!NOTE] a
+2-3 quote
+  2-3 paragraph | b [!NOTE]
+5-5 quote
+  5-5 paragraph | [!OTHER]
+7-7 quote
+  7-7 paragraph | [!NOTE]
+9-9 quote
+  9-9 quote
+    9-9 paragraph | [!NOTE]
+11-11 bullet
+  11-11 quote
+    11-11 paragraph | [!NOTE]
+13-13 paragraph | [!NOTE]
+
+=== titles: options 1
+[a](b "c &amp; \"d\"") ![e](f 'g
+h') [i](j) [k](l "") [m] [M] [n] [a](b (o))
+
+[m]: p
+  'q'
+[n]: r ""
+-->
+0-1 paragraph | ⟦link b "c & "d""|a⟧ ⟦image f "g⏎h"|e⟧ ⟦link j|i⟧ ⟦link l|k⟧ ⟦link p "q"|m⟧ ⟦link p "q"|M⟧ ⟦link r|n⟧ ⟦link b "o"|a⟧
+
+=== Markdown in a block of code: options 1
+~~~md
+# a
+```js
+let b
+```
+~~~
+-->
+0-5 code from 1 | Markdown
+> # a
+Keyword # a
+> ```js
+Directive ```
+Annotation js
+> let b
+Keyword let
+Name b
+> ```
+Directive ```

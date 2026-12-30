@@ -559,7 +559,9 @@ impl Session {
             24 => {
                 let (first, count) = (fields.number()?, fields.number()?);
                 let lines = first..first.saturating_add(count);
-                return blocks(request, open.doc.text(), open.highlighter.language(), lines);
+                // An older host ends the request here.
+                let extras = !fields.is_empty() && fields.byte()? & 1 != 0;
+                return blocks(request, open.doc.text(), open.highlighter.language(), lines, extras);
             }
             25 => return open.bracket(request, fields.number()?),
             26 => {

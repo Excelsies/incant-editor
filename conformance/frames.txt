@@ -1,6 +1,7 @@
 Frames of a host that lays out a document and of the engine that answers, in order, as described in docs/protocol.md. Each
 line holds the bytes of one field in hexadecimal and what they mean, from column 49 on. A host's tests read and write
-these, and the engine's own test sends the requests and expects each reply to the byte. The document is
+these, and the engine's own test sends the requests and expects each reply to the byte. The last ones ask for the blocks
+of a Markdown document. The first document is
 
     /* one two three four */
         x = "日本語 text";
@@ -639,3 +640,79 @@ e6 9c ac e8 aa 9e 20                            `本語 `
 00 00 00 00                                     marks
 01 00 00 00                                     selections at the end of a row
 00 00 00 00                                     the first one
+
+=== request: open Markdown
+38 00 00 00                                     bytes that follow
+0c 00 00 00                                     number of the request
+01                                              operation: open
+02 00 00 00                                     document
+04 00 00 00                                     file name, its length in bytes
+61 2e 6d 64                                     `a.md`
+23 00 00 00                                     content, its length in bytes
+3e 20 5b 21 54 49 50 5d 0a 3e 20 61 5b 5e 62 5d `> [!TIP]\n> a[^b]`
+0a 0a 5b 5e 62 5d 3a 20 5b 63 5d 28 64 20 22 65 `\n\n[^b]: [c](d "e`
+22 29 0a                                        `")\n`
+
+=== reply: opened
+12 00 00 00                                     bytes that follow
+0c 00 00 00                                     number of the request
+01                                              kind: opened
+08 00 00 00                                     language, its length in bytes
+4d 61 72 6b 64 6f 77 6e                         `Markdown`
+00                                              line break: LF
+
+=== request: its blocks, with footnotes and alerts
+12 00 00 00                                     bytes that follow
+0d 00 00 00                                     number of the request
+18                                              operation: blocks
+02 00 00 00                                     document
+00 00 00 00                                     first line
+09 00 00 00                                     lines
+01                                              options
+
+=== reply: blocks
+77 00 00 00                                     bytes that follow
+0d 00 00 00                                     number of the request
+07                                              kind: blocks
+04 00 00 00                                     blocks
+0a                                              an alert
+00                                              depth
+00 00 00 00                                     first line
+01 00 00 00                                     last line
+01                                              what: tip
+00                                              a paragraph
+01                                              depth
+01 00 00 00                                     first line
+01 00 00 00                                     last line
+02 00 00 00                                     runs
+00                                              style: none
+01 00 00 00                                     text, its length in bytes
+61                                              `a`
+80                                              style: names a footnote
+01 00 00 00                                     text, its length in bytes
+62                                              `b`
+01 00 00 00                                     number of the footnote
+03 00 00 00                                     its first line
+09                                              a footnote
+00                                              depth
+03 00 00 00                                     first line
+03 00 00 00                                     last line
+01 00 00 00                                     its number
+01 00 00 00                                     name, its length in bytes
+62                                              `b`
+00                                              a paragraph
+01                                              depth
+03 00 00 00                                     first line
+03 00 00 00                                     last line
+01 00 00 00                                     runs
+10                                              style: a link
+01 00 00 00                                     text, its length in bytes
+63                                              `c`
+00 00 00 00                                     number of its target
+01 00 00 00                                     targets
+01 00 00 00                                     target, its length in bytes
+64                                              `d`
+01 00 00 00                                     titles
+00 00 00 00                                     number of the target
+01 00 00 00                                     title, its length in bytes
+65                                              `e`

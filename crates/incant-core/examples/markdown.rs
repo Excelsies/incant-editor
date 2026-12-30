@@ -23,7 +23,7 @@ fn visit(dir: &Path, found: &mut Vec<PathBuf>) {
 
 /// Reads the blocks with a line in `lines` and what is in each.
 fn read(doc: &Document, lines: std::ops::Range<usize>) -> Option<Markdown> {
-    let mut read = Markdown::read(doc.text(), lines)?;
+    let mut read = Markdown::read(doc.text(), lines, true)?;
     let mut content = Content::default();
     (0..read.blocks.len()).for_each(|i| read.content(i, &mut content));
     Some(read)

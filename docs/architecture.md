@@ -281,9 +281,9 @@ edit build on its result.
 
 `markdown/` reads a Markdown document into a flat list of blocks for a rendered view, on request only. `blocks.rs` goes
 through all lines once and finds which quotes and items each goes on, and what starts or ends on it. A block outside the
-lines asked for is dropped as soon as it ends; only link definitions are kept from it. `inline.rs` and `content.rs` then
-read what is in the blocks that stayed, one at a time, straight into the reply. A block of code gets the lexer of its
-language, made for the first block that needs one. Nothing is kept afterward.
+lines asked for is dropped as soon as it ends; only link definitions and the names of footnotes are kept from it.
+`inline.rs` and `content.rs` then read what is in the blocks that stayed, one at a time, straight into the reply. A
+block of code gets the lexer of its language, made for the first block that needs one. Nothing is kept afterward.
 
 Marks and brackets are matched on stacks, and what was looked for in vain is noted, so the time stays in proportion to
 the text. Link targets are given once and referred to by number, and the empty cells of a table are left out, so the
