@@ -67,6 +67,51 @@ fn every_word_ends_a_text_in_a_script() {
 }
 
 #[test]
+fn every_mark_ends_code_and_text_between_dollars() {
+    for name in (0..300).map(|i| format!("m{i}")).chain([String::new(), "é_1".to_owned()]) {
+        let lines = [
+            format!("do ${name}$"),
+            "select 'a', $o$x$o$ -- $other$ '".to_owned(),
+            format!("/* ${name}$ select $$b$$ is ${name}_$c"),
+            format!("select ${name}$; if ${name}_$"),
+        ];
+        let script = lines.join("\n") + "\n";
+        for (file, source) in [("a.sql", script.clone()), ("a.md", format!("```sql\n{script}```\n"))] {
+            let tokens = read(file, &source);
+            let code: Vec<_> = tokens.iter().skip_while(|token| *token != "Keyword do").take(11).collect();
+            let expected = [
+                "Keyword do",
+                "Keyword select",
+                "String 'a'",
+                "String $o$x$o$",
+                "Comment -- $other$ '",
+                "Comment /* ",
+                "Keyword select",
+                "String $$b$$",
+                "Keyword is",
+                &format!("String ${name}_$c"),
+                &format!("String {}", lines[3]),
+            ];
+            assert_eq!(code, expected, "{file} {source:?}");
+        }
+    }
+}
+
+#[test]
+fn code_between_dollars_is_read_four_deep() {
+    let source = "do $a$ do $b$ do $c$ do $d$ do $e$ select $e$ $d$ $c$ $b$ $a$ select";
+    let tokens = read("a.sql", source);
+    assert_eq!(tokens[tokens.len() - 2..], ["String $e$ select $e$", "Keyword select"], "{tokens:?}");
+    assert_eq!(
+        read("a.sql", &source.replace(' ', "\n"))[5..],
+        ["String $e$", "String select", "String $e$", "Keyword select"]
+    );
+    // In a document there is room for two.
+    let tokens = read("a.md", &format!("```sql\n{source}\n```\n"));
+    assert!(tokens.contains(&"String $c$ do $d$ do $e$ select $e$ $d$ $c$".to_owned()), "{tokens:?}");
+}
+
+#[test]
 fn file_names_choose_the_language() {
     for (file, language) in [
         ("src/Main.KT", "Kotlin"),
@@ -338,6 +383,12 @@ fn every_language_covers_any_text() {
         "\\(",
         "`a`",
         "#\"",
+        "$x$",
+        " as ",
+        " do ",
+        "language ",
+        "delimiter $$",
+        "delimiter ;",
     ];
     let mut random = Random(77);
     for language in languages() {
@@ -520,6 +571,31 @@ fn colors_of_documents_after_edits_equal_colors_from_scratch() {
     );
     // Front matter is told by the first lines, so most edits have to be there.
     edits_in("a.md", &["---\n", "---\n", "...\n", "\n", "*a", "b* ", "x\n", "```\n", "> "], 60);
+    let sql = [
+        "$$",
+        "$$",
+        "$a$",
+        "$b$",
+        " as ",
+        " as\n",
+        "do ",
+        "language ",
+        "x",
+        "/*",
+        "*/",
+        "--",
+        "'",
+        "\"",
+        "\n",
+        "\n",
+        "delimiter $$\n",
+        "\ndelimiter ;\n",
+        "$",
+        "$1",
+        "\r\n",
+    ];
+    edits_in("a.sql", &sql, 100);
+    edits_in("a.md", &["```sql\n", "```\n", "> ", "$$", "$a$", " as ", "do ", "/*", "'", "\n", "\n", "--"], 40);
     edits_in("a.pl", &["<<A;", "\n", "\n", "A\n", "=pod\n", "=cut\n", "q{", "}", "s{", "\"", "$x ", "# "], 20);
     edits_in("a.ps1", &["@\"\n", "\"@\n", "$(", ")", "\"", "\n", "\n", "<#", "#>", "'", "$x "], 20);
     edits_in("a.yaml", &["a: |\n", "  ", "\n", "\n", "b: ", "- ", "\"", "'", "x"], 20);
@@ -674,6 +750,11 @@ fn a_long_line_of_opening_marks_is_read_once() {
         ("a.ps1", "\"$("),
         ("a.ps1", "@\" "),
         ("a.tf", "\"${"),
+        ("a.sql", "do $$"),
+        ("a.sql", "as $a$ $b$ do $c$ "),
+        ("a.sql", "$a"),
+        ("a.sql", "$a$"),
+        ("a.sql", "as "),
     ];
     for (file, piece) in hostile {
         let text = Text::new(&piece.repeat(300_000 / piece.len()));

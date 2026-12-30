@@ -1198,6 +1198,32 @@ ${d␠
 ␠B
 c = 1
 
+=== a.sql blanks between dollar quotes go in code and stay in a string: tidy 1
+|do $$  
+begin  
+  execute $a$ b  
+  c  
+  $a$;  
+end  
+$$;  
+---
+|do $$
+begin
+  execute $a$ b  
+  c  
+  $a$;
+end
+$$;
+
+=== a.sql a comment in code between dollar quotes: lines 2
+do $$
+  sel^ect 1|;
+$$;
+---
+do $$
+  -- sel^ect 1|;
+$$;
+
 === a.sh blank lines of a text that nothing ends stay: tidy 3
 |cat <<A
 b␠

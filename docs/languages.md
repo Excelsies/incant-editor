@@ -149,7 +149,15 @@ described in the [architecture](architecture.md#syntax).
 
 ## SQL
 
-- Columns are not declared.
+- Columns and parameters are not declared. The variables of a `declare` section and of a `for ... in` are, in code
+  between dollar quotes.
+- What stands between `$$` or `$name$` behind `as` or `do` is read as SQL, whatever its language is, so an apostrophe in
+  a comment of Python opens a string there. It ends at the first mark like the one it starts with, as in PostgreSQL. The
+  name of the mark is known by 12 bits of its hash, so one in 4,000 others ends it early. In code of this kind, four such
+  bodies are read inside each other, and two in a code block of Markdown. Deeper ones are strings, as are those that
+  stand elsewhere.
+- After a line `delimiter $$`, as clients of MySQL read it, no `$` opens anything until another such line. In a file
+  that leaves this line out, a `$$` that stands apart opens a string. `$$` right behind a name never does.
 
 ## Swift
 

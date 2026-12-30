@@ -3,11 +3,11 @@
 use super::languages::{Dialect, Grammar, Interpolation, Language, fenced};
 use super::literals::{END, NAMED_FIRST, POD, after_character, is_text, is_word};
 use super::spans::Spans;
-use super::{Kind, LONG_LINE, Token, elements};
+use super::{Kind, LONG_LINE, Token, dollars, elements};
 use crate::text::floor_char_boundary;
 use std::sync::OnceLock;
 
-const DEPTH: usize = 6;
+pub(super) const DEPTH: usize = 6;
 
 /// What a line leaves open for the next one: comments, strings, and code inside strings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -26,8 +26,8 @@ pub(super) const PARENS: u8 = 247; // code inside a string up to a round bracket
 // Code in a string and the string itself in one frame, which leaves room for twice as many; value: open brackets. The
 // tags hold the string's quote, whether it is one with a letter in front that takes code, and whether the code is round.
 pub(super) const JOINED: u8 = 192;
-/// The quotes that fit below the numbers of `literals.rs`. No language has as many. Those of `elements.rs` follow.
-pub(super) const JOINED_QUOTES: u8 = 11;
+/// The quotes that fit below the numbers of `dollars.rs`. No language has more. Those of `elements.rs` follow.
+pub(super) const JOINED_QUOTES: u8 = 6;
 /// Behind those of [`joined`].
 pub(super) const AFTER_JOINED: u8 = JOINED + JOINED_QUOTES * 4;
 const WITH_CODE: u8 = 0x40;
@@ -38,7 +38,7 @@ const MAX_PLACEHOLDER: usize = 200;
 impl State {
     /// Something from an earlier line goes on: a comment, a string, a tag or a code block.
     pub fn is_open(&self) -> bool {
-        !matches!(self.top(), None | Some((TAGGED, _)))
+        self.top().is_some_and(|(tag, _)| tag != TAGGED && !dollars::is_code(tag))
     }
 
     pub fn in_comment(&self) -> bool {
@@ -373,17 +373,12 @@ impl Lexer {
     }
 
     /// Reads `text` from `at` to its end.
-    pub(super) fn read_code(&self, text: &str, mut at: usize, mut state: State, sink: &mut Sink) -> State {
+    pub(super) fn read_code(&self, text: &str, at: usize, mut state: State, sink: &mut Sink) -> State {
         let line = text.as_bytes();
-        // Every pass moves `at` forward, or changes the state in a way that makes the next one do so.
-        while at < line.len() {
-            at = match state.top() {
-                None if self.language.tagged => in_markup(line, at, &mut state, sink),
-                Some((tag, value)) if tag != TAGGED && state.code().is_none() => {
-                    self.in_open(line, at, tag, value, &mut state, sink)
-                }
-                _ => self.in_code(text, at, &mut state, sink),
-            };
+        if self.language.dialect == Dialect::Sql {
+            self.in_dollars(text, at, &mut state, sink);
+        } else {
+            self.read_on(text, at, &mut state, sink);
         }
         if let Some(from) = sink.deep.take() {
             self.show_names(line, from, sink);
@@ -407,6 +402,21 @@ impl Lexer {
             state.push(tag, value);
         }
         state
+    }
+
+    /// The same without what the end of a line means.
+    pub(super) fn read_on(&self, text: &str, mut at: usize, state: &mut State, sink: &mut Sink) {
+        let line = text.as_bytes();
+        // Every pass moves `at` forward, or changes the state in a way that makes the next one do so.
+        while at < line.len() {
+            at = match state.top() {
+                None if self.language.tagged => in_markup(line, at, state, sink),
+                Some((tag, value)) if tag != TAGGED && state.code().is_none() && !dollars::is_code(tag) => {
+                    self.in_open(line, at, tag, value, state, sink)
+                }
+                _ => self.in_code(text, at, state, sink),
+            };
+        }
     }
 
     /// Reads on in the comment or string that is open.
@@ -733,6 +743,11 @@ impl Lexer {
             sink.add(line, at, at + 2, Kind::Directive);
             return at + 2;
         }
+        if self.language.dialect == Dialect::Sql
+            && let Some(end) = self.dollar(text, at, state, sink)
+        {
+            return end;
+        }
         if self.opens[byte as usize]
             && let Some(end) = self.opening(line, at, state, sink)
         {
@@ -827,6 +842,9 @@ impl Lexer {
     fn name(&self, text: &str, at: usize, state: &mut State, sink: &mut Sink) -> usize {
         let line = text.as_bytes();
         let mut end = self.name_end(line, at);
+        if self.language.dialect == Dialect::Sql {
+            end = dollars::name_end(line, end, state);
+        }
         if self.language.dialect != Dialect::None
             && let Some(end) = self.literal_after(line, at, &mut end, state, sink)
         {
@@ -908,7 +926,7 @@ impl Lexer {
             let joined = matches!(byte, b'.' | b'\'') && next == Class::Digit;
             // A dash may be part of a name, but `10-5` calculates.
             let inside = matches!(self.classes[byte as usize], Class::Digit | Class::Name)
-                && byte < 0x80
+                && !matches!(byte, b'$' | 0x80..)
                 && !(byte == b'-' && calculates);
             if !(inside || joined || (sign && !hex)) {
                 break;
@@ -1112,6 +1130,7 @@ mod tests {
                 elements::is_element(tag) || elements::parted((tag, 0)).is_some(),
                 is_text(tag),
                 joined(tag).is_some(),
+                dollars::is_code(tag),
                 tag == spans::SPAN,
                 tag >= literals::LOWEST,
             ];

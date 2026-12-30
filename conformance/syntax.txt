@@ -136,6 +136,232 @@ Keyword FROM
 Name t
 Comment -- c
 
+=== a.sql code stands between dollar quotes behind as
+create function total(id int) returns int AS $$
+begin
+  return 'a''b' || $1; -- it's
+end $$ language plpgsql; select 'x'
+---
+Keyword create
+Keyword function
+Function total
+Name id
+Type int
+Keyword returns
+Type int
+Keyword AS
+Keyword begin
+Keyword return
+String 'a''b'
+Number 1
+Comment -- it's
+Keyword end
+Keyword language
+Name plpgsql
+Keyword select
+String 'x'
+
+=== a.sql code stands behind do and its language
+do $body$ select 1 $body$; Do Language plpgsql $$ select 2 $$; do language 'plpgsql' $$ select 3 $$;
+---
+Keyword do
+Keyword select
+Number 1
+Keyword Do
+Keyword Language
+Name plpgsql
+Keyword select
+Number 2
+Keyword do
+Keyword language
+String 'plpgsql'
+Keyword select
+Number 3
+
+=== a.sql comments and lines may stand before the code
+create function a() as -- the body
+/* it's
+here */ -- and here
+
+$_$
+select 1
+$_$
+---
+Keyword create
+Keyword function
+Function a
+Keyword as
+Comment -- the body
+Comment /* it's
+Comment here */
+Comment -- and here
+Keyword select
+Number 1
+
+=== a.sql dollar quotes hold text elsewhere
+comment on table a is $$it's$$; select $x$ $$ $y$ it's
+select $x$, f($$as$$) as b, a.as $$select$$, a.do $$it's$$
+---
+Name comment
+Keyword on
+Keyword table
+Name a
+Keyword is
+String $$it's$$
+Keyword select
+String $x$ $$ $y$ it's
+String select $x$
+Function f
+String $$as$$
+Keyword as
+Name b
+Name a
+Property as
+String $$select$$
+Name a
+Property do
+String $$it's$$
+
+=== a.sql the first mark ends the code, also in a quote and a comment
+do $$ select 'a$$; select 1; do $$ -- b $$; select 2; do $$ /* c
+d $$; select 3; do $a$ select $b$ e $a$; select 4
+---
+Keyword do
+Keyword select
+String 'a
+Keyword select
+Number 1
+Keyword do
+Comment -- b 
+Keyword select
+Number 2
+Keyword do
+Comment /* c
+Comment d 
+Keyword select
+Number 3
+Keyword do
+Keyword select
+String $b$ e 
+Keyword select
+Number 4
+
+=== a.sql quotes with other marks inside of code
+do $$ begin
+  execute $q$ select 'a
+  it's $q$ || $r$b$r$;
+  create function f() as $f$ select "c" $f$;
+end $$; select 1
+---
+Keyword do
+Keyword begin
+Keyword execute
+String $q$ select 'a
+String   it's $q$
+String $r$b$r$
+Keyword create
+Keyword function
+Function f
+Keyword as
+Keyword select
+String "c"
+Keyword end
+Keyword select
+Number 1
+
+=== a.sql a dollar may end one mark and start the next, or be all of a delimiter
+do $$ select $a$$; select 1
+delimiter $ -- it's
+delimiters
+select a$
+delimiter ;
+select $$b$$ /*
+delimiter $
+*/
+---
+Keyword do
+Keyword select
+Name a
+Keyword select
+Number 1
+Name delimiter
+Comment -- it's
+Name delimiters
+Keyword select
+Name a
+Name delimiter
+Keyword select
+String $$b$$
+Comment /*
+Comment delimiter $
+Comment */
+
+=== a.sql a dollar in a name or before a number opens nothing
+select a$b$c, v$x, $1, $2$3, ${d}, $e, f$$$ from t; -- it
+---
+Keyword select
+Name a$b$c
+Name v$x
+Number 1
+Number 2
+Number 3
+Name d
+Name e
+Name f
+Keyword from
+Name t
+Comment -- it
+
+=== a.sql a client's delimiter opens nothing
+DELIMITER $$
+create procedure p()
+begin select 'it'; end$$
+create procedure q() begin select 10$$
+
+  delimiter ;
+do $$ select 1 $$;
+---
+Name DELIMITER
+Keyword create
+Keyword procedure
+Function p
+Keyword begin
+Keyword select
+String 'it'
+Keyword end
+Keyword create
+Keyword procedure
+Function q
+Keyword begin
+Keyword select
+Number 10
+Name delimiter
+Keyword do
+Keyword select
+Number 1
+
+=== a.md dollar quotes in a code block
+```sql
+do $$
+select 'a' -- b
+$$; comment $x$
+it's $x$; select 1
+```
+a
+---
+Directive ```
+Annotation sql
+Keyword do
+Keyword select
+String 'a'
+Comment -- b
+Name comment
+String $x$
+String it's $x$
+Keyword select
+Number 1
+Directive ```
+
 === a.sh shell comments need a blank before them
 echo ${#a} b#c # d
 ---

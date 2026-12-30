@@ -63,6 +63,7 @@ pub enum Dialect {
     Ruby,
     Script,
     Shell,
+    Sql,
     Swift,
     Terraform,
     Zig,
@@ -72,7 +73,7 @@ impl Dialect {
     /// The first bytes of what is its own.
     pub(super) fn opens(self) -> &'static [u8] {
         match self {
-            Self::None | Self::Nix => b"",
+            Self::None | Self::Nix | Self::Sql => b"",
             Self::Elixir => b":?~",
             Self::Haskell => b"-'{[#",
             Self::Perl => b"$@%&*<=/",
@@ -602,10 +603,11 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "SQL",
+        dialect: Dialect::Sql,
         shape: Shape::Create,
         extensions: "sql psql ddl",
         line_comments: &["--"],
-        quotes: &[literal("$$"), Quote { doubles: true, ..literal("'") }, Quote { doubles: true, ..literal("\"") }],
+        quotes: &[Quote { doubles: true, ..literal("'") }, Quote { doubles: true, ..literal("\"") }],
         keywords: "add all alter and any as asc begin between by cascade case check column commit constraint create \
             cross declare default delete desc distinct do drop else elsif end except exception execute exists explain \
             fetch for foreign from full function grant group having if ilike in index inner insert intersect into is \
@@ -616,6 +618,7 @@ static LANGUAGES: &[Language] = &[
         types: "bigint bit blob boolean bytea char character clob date decimal double float int integer interval json \
             jsonb money numeric real serial smallint text time timestamp timestamptz tinyint uuid varchar varchar2",
         constants: "true false null",
+        name_marks: "$",
         ignores_case: true,
         capital_types: false,
         ..BRACES

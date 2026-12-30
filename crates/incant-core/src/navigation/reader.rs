@@ -108,6 +108,8 @@ pub struct OutlineReader {
     loops: u32,
     // In Go, what the words that start lines declare inside `var (`, with the bracket depth and count of open scopes.
     group: Option<(SymbolKind, u32, usize)>,
+    // In SQL, whether statements declare names, between `declare` and `begin` in code between dollar quotes.
+    declaring: bool,
     indent: u32,
     line: usize,
 }
@@ -163,6 +165,7 @@ impl OutlineReader {
             arms: Vec::new(),
             loops: 0,
             group: None,
+            declaring: false,
             indent: 0,
             line: 0,
         }
@@ -623,6 +626,7 @@ impl OutlineReader {
             Shape::TypeFirst => self.typed(at),
             Shape::Named => self.member_or_assignment(at),
             Shape::Indented => self.assignment(at),
+            Shape::Create if self.declaring && self.starts_declaration(at) => self.add_value(at),
             _ => {}
         }
         if self.scope_kind() == ScopeKind::Enum && self.at_bracket_depth() {
@@ -689,6 +693,25 @@ impl OutlineReader {
             }
             "import" | "use" | "using" | "invoke" => self.import(at),
             "create" if self.language.shape == Shape::Create => self.create(at),
+            "declare" | "begin" if self.language.shape == Shape::Create => {
+                self.declaring = word == "declare" && self.scope_kind() == ScopeKind::Function;
+            }
+            // `drop function a()` and `execute function a()` use it.
+            "function"
+                if self.language.shape == Shape::Create
+                    && ["drop", "alter", "on", "execute"]
+                        .iter()
+                        .any(|word| self.words.text(at.wrapping_sub(1)).eq_ignore_ascii_case(word)) => {}
+            // `for update` and `for each row` declare nothing.
+            "for" if self.language.shape == Shape::Create => {
+                let mut end = at + 1;
+                while self.is_name(end) && self.mark(end + 1) == b',' {
+                    end += 2;
+                }
+                if self.is_name(end) && self.words.text(end + 1).eq_ignore_ascii_case("in") {
+                    (at + 1..=end).step_by(2).for_each(|name| self.add_value(name));
+                }
+            }
             "typedef" => self.typedef(at),
             "catch" if next == b'(' && !self.zig => {
                 self.start_pending(self.words.start(at), ScopeKind::Block);
@@ -725,7 +748,9 @@ impl OutlineReader {
 
     fn mark_word(&mut self, at: usize) {
         let mark = self.mark(at);
-        if matches!(mark, b'{' | b'[') && self.is_in_list(at) {
+        if mark == 0 && self.language.shape == Shape::Create {
+            self.dollars(at);
+        } else if matches!(mark, b'{' | b'[') && self.is_in_list(at) {
             if let Some(end) = self.words.partner(at)
                 && self.mark(end + 1) == b'='
             {
@@ -1470,6 +1495,29 @@ impl OutlineReader {
         if self.is_name(name) {
             let routine = same(kind, "function") || same(kind, "procedure") || same(kind, "trigger");
             self.add(name, if routine { SymbolKind::Function } else { SymbolKind::Type }, 0);
+        }
+    }
+
+    /// Whether a statement starts at `at`, among those behind `declare`.
+    fn starts_declaration(&self, at: usize) -> bool {
+        let before = at.wrapping_sub(1);
+        self.mark(before) == b';' || self.keyword(before).eq_ignore_ascii_case("declare")
+    }
+
+    /// The mark of dollar quotes at `at` starts code, or ends that behind the same one.
+    fn dollars(&mut self, at: usize) {
+        if self.words.kind(at) != Some(Kind::Punctuation) {
+            return;
+        }
+        self.declaring = false;
+        let is_same = |open: &Open| open.body > 0 && self.words.text(open.body as usize) == self.words.text(at);
+        let Some(back) = self.open.iter().rev().take(REACH).position(is_same) else {
+            let body = self.new_scope(self.words.start(at), ScopeKind::Function);
+            return self.enter(body, at);
+        };
+        let depth = self.open.len() - 1 - back;
+        while self.open.len() > depth {
+            self.leave(self.words.end(at));
         }
     }
 

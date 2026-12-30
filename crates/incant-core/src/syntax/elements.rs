@@ -6,7 +6,7 @@ use super::documents::entity;
 use super::lexer::{Class, JOINED_QUOTES, Lexer, Sink, State};
 
 // Frame tags, above every index of a quote and below those of `literals.rs`; value: how many elements are open.
-const TEXT: u8 = JOINED_QUOTES; // between two tags
+const TEXT: u8 = 11; // between two tags
 const TAG: u8 = TEXT + 1; // in `<a b="c"`, which is not one of those that are open yet
 const END: u8 = TEXT + 2; // in `</a`
 const DOUBLE: u8 = TEXT + 3; // in the string of an attribute
@@ -16,6 +16,7 @@ const LAST: u8 = PAIR - 1;
 // Two frames of code in one, below the frame on top; the four low bits and the value hold six bits of each.
 const PAIR: u8 = 48;
 pub(super) const LAST_PAIR: u8 = 63;
+const _: () = assert!(JOINED_QUOTES <= TEXT);
 /// Braces inside each other that are counted.
 const MAX_BRACES: u8 = (LAST - CODE - 1) / 2;
 /// Frames that an element leaves for the code in it: a string, the code in that and a string there.
