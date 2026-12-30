@@ -5,12 +5,13 @@
 //! round first. The texts are cut from the files of this repository, so that holds for the same commit only.
 
 mod laid_out;
+mod typed;
 
 use super::*;
 use incant_core::document::HISTORY_BYTES;
 use incant_core::layout::LONG;
 use incant_core::syntax::{Language, Token, for_file};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Read, Seek};
 use std::path::Path;
@@ -83,7 +84,7 @@ const ASKED: &[u8] = &[
     3, 4, 4, 5, 5, 6, 7, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 22, 23, 24, 25, 26, 27, 27,
     27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 41, 41, 42,
     43, 43, 39, 39, 40, 40, 44, 44, 45, 46, 46, 46, 47, 47, 48, 51, 51, 52, 52, 53,
-    54, 54, 50, 50, 50, 50, 55,
+    54, 54, 50, 50, 50, 50, 55, 56, 56, 57, 58,
 ];
 /// Those that change nothing. Some are sent before others are done, so that they wait or go by guessed colors.
 const READING: &[u8] = &[3, 3, 10, 10, 11, 11, 12, 12, 17, 18, 18, 18, 24, 25, 26, 32, 33, 34, 35, 39, 39, 47];
@@ -351,6 +352,8 @@ struct Round {
     laid_out: BTreeSet<u8>,
     /// The files that are being reloaded in parts.
     coming: [Option<Again>; 2],
+    /// The files that the index of types knows, with their names.
+    given: BTreeMap<u32, (String, String)>,
 }
 
 impl Round {
@@ -366,6 +369,8 @@ impl Round {
                 let line = part.repeat(bytes / part.len());
                 (random.name(), [random.mixture(sources), line, random.mixture(sources)].join("\n"))
             }
+            // A few of the languages have types that an index knows.
+            _ if random.one_in(5) => typed::file(&mut random),
             0 => random.of(&sources.cases).clone(),
             1 => random.of(&sources.layouts).clone(),
             2 | 3 => {
@@ -394,6 +399,7 @@ impl Round {
             saved: Vec::new(),
             laid_out: BTreeSet::new(),
             coming: [None, None],
+            given: BTreeMap::new(),
         }
     }
 
@@ -662,6 +668,7 @@ impl Round {
                 self.check_places(operation, &fields, &reply)?;
                 self.check_scan(&fields, &reply)?;
             }
+            56..=58 => self.check_index(operation, own, &fields, &reply)?,
             39 if reply.kind != 0 => {
                 self.check_names(&before.0, &fields, &reply.fields)?;
                 if self.random.one_in(2) {
@@ -745,6 +752,10 @@ impl Round {
                 }
             }
             _ => {}
+        }
+        if operation == 10 && !odd && !ends_early || self.random.one_in(8) {
+            let at = self.random.below(after.0.len() + 3);
+            self.ask_by_type(at)?;
         }
         if before.0 != after.0 && apart && !matches!(operation, 8 | 9) {
             for (operation, name, wanted) in [(8, "undo", &before), (9, "redo", &after)] {
@@ -952,6 +963,10 @@ impl Round {
                 if random.one_in(2) {
                     out.extend(number(random.below(past)));
                 }
+            }
+            56 => {
+                let (name, content) = if random.one_in(2) { (self.name.clone(), current) } else { typed::file(random) };
+                out = [text(&name), text(&content)].concat();
             }
             // Mostly one goes on, and without one a part is not due.
             50 => {

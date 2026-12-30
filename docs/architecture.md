@@ -190,6 +190,28 @@ memory of the text, so after 1 MiB without a use they are not kept, and are read
 project is searched by a second engine process, which reads one file at a
 time and never holds up typing.
 
+### By type
+
+`types/` finds declarations by the types of a project. `read.rs` goes over the words of a file once and notes its
+package, imports, types with what they inherit from, and members with their kind, their type as it is written, the
+number of their parameters and where they stand. A member without a written type keeps what its value begins with, as
+`Shelf` of `val a = Shelf(1)`. `record.rs` packs this into one array of 32-bit numbers for a file, and `names.rs` holds
+each name once and counts how many files use it. So a file is replaced or taken away without looking at others, and
+nothing is looked up when it is put in: what a name means is found when somebody asks. Another language needs a way to
+read its files into the same records.
+
+A question reads the file it is about, puts what that declares into the index for as long as it takes, and goes from the
+name backward. `scope.rs` finds locals and parameters by walking out of the brackets around a name. `code.rs` tells the
+type of an expression: a local by its type or its value, a call by what the method gives back, a chain from its first
+name on. `find.rs` finds a type by its written name the way the languages do, through the types around it, imports, the
+package and what each language imports by itself, and members through the types above. Every step may end in "not known",
+and one that is not known makes the rest so: a parameter of a lambda, a type parameter, two types of the same name in
+one package that differ. `outside.rs` has the members of the runtime's types that most code uses, such as those of
+`Object`, as a type above may be one that nobody gave.
+
+For the uses of a declaration, `family.rs` collects the types above and below its own once, and then compares what each
+use means: the declaration itself, one that may stand in for it when the code runs, or another one.
+
 ## Memory
 
 An open file takes its own size plus about 1 MiB for the program and 13 bytes per line. Nothing that can be computed
@@ -204,6 +226,12 @@ those of a whole document two to seven times the file, the reply included.
 A reload or `replace all` with very many selections takes much more for a moment: up to about 160 MiB for a file of 7
 MiB with 100,000 of them when all of its lines change. A third to almost half of that is for keeping text from elsewhere
 out of what is selected.
+
+The index of types takes 16 bytes for each member, 24 for a type, 8 for an import, about 100 for a file, and for each
+different name its own length and about 16. For a project of 20,600 files with 112 MiB of code, which declare 27,000
+types and 352,000 members with 177,000 names, that is 17 MiB, and 1 MiB more after all files were given again. A file is
+read from its text without a copy of it as a document; one of 32 MiB takes up to seven times its size meanwhile. An
+engine without an index keeps nothing for it.
 
 Compiled patterns, matches and folds are not kept either. A regular expression takes a few KiB while it runs and about 1
 MiB at its limits, plus a copy of the file when it matches line breaks. A replacement keeps the text from its first
@@ -338,13 +366,30 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
 
 ### Names and search
 
-- Navigation goes by names, not types: members of the same name in different classes are all offered.
+- Without an index, navigation goes by names, not types: members of the same name in different classes are all offered.
 - A pattern has no lookaround and no references back. `\d` is 0 to 9.
 - `find` with whole words, and `occurrence` after a plain cursor, end a word before a mark that is a character of its
   own: `cafe` is also found in `cafe` followed by a combining accent, and a Thai letter before its vowel.
 - To `complete`, words in a script without blanks between them, such as Chinese and Japanese, are one name up to the
   next mark. Emoji end a name, also where a language allows them in one. `complete` and `put name` may take different
   parts for a name while colors are a guess.
+
+### Types
+
+- Only Java, Kotlin and Groovy have an index. What libraries declare is not in it, and neither is what a compiler or a
+  plugin adds, except for the getters and setters of Lombok.
+- Of several methods with one name, those with as many parameters as the call has arguments are given, whatever types
+  these have. When a type and one above it have such methods with different types of parameters, only those of the
+  nearer type are given. This is the one known way in which a place that is said to be sure can be wrong, in about 1 of
+  10,000 calls.
+- Not known are parameters of lambdas without a type, `it`, what a type parameter stands for, the receivers of `apply`,
+  `with` and `run`, what a check with `is` or `!= null` tells, and values without a type in Groovy, unless they are
+  assigned something plain where they are declared. What a call of such a value gives is not known either.
+- `getSize` leads to the field `size` that Lombok makes it for, but the uses of that field are only those by its name.
+- Types declared in a function are known in their own file only.
+- A question looks at no more than 200,000 things for one name, up to 50 ms, and at 20 million for all uses in one file.
+  What is not told by then is not known. A chain has at most 100,000 names, and a name at most 1,000 bytes.
+- A name that is declared very often is looked for by going through all files, up to 10,000 places for each reply.
 
 ### Text and caret
 

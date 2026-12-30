@@ -51,6 +51,8 @@ The changes of a session with a note between the lines, and a merge request side
 
 - **Colors** for 45 languages and file formats, from C, C++, Rust, Go, Java and TypeScript to Markdown, YAML and SQL.
 - **Finding code:** where a name is declared, all its uses in a file or a project, and an outline of a file.
+- **Going by type** in Java, Kotlin and Groovy: `shelf.size()` leads to the `size` of a `Shelf`, and its uses leave out
+  those of others. An application asks for it and gives the engine the files of the project.
 - **Editing** with several cursors, also one after another at the places that hold the same text: undo and redo,
   partners for brackets and quotes, indentation, moving, copying and commenting lines, and folding.
 - **Completion** with the names of the document, nearest first.
@@ -74,7 +76,7 @@ The changes of a session with a note between the lines, and a merge request side
   moved lines and reloads.
 
 What it does not do is listed under [Limits](docs/architecture.md#limits) and, for each language, in
-[Languages](docs/languages.md). It reads names, not types: it is not a language server.
+[Languages](docs/languages.md). It does not check code and knows nothing of libraries: it is not a language server.
 
 ### Languages
 
@@ -113,6 +115,21 @@ times for a project of 28,000 files with 171 MiB of code, mostly Java and Kotlin
 
 Each engine takes at most 6 MB for it. Half of the single files that have the name take 0.2 ms or less, and 99 of 100
 less than 2 ms. The files were in memory already, and the processor was a Core i7-10850H at about 3 GHz.
+
+Going by type needs an index of the project, which an application builds by giving the engine its files once. For a
+project of 20,600 files with 112 MiB of code, in Java, Kotlin and Groovy:
+
+| | |
+|---|---|
+| Building the index, with one engine | 2.1 s |
+| Giving it one file again, after a save | 0.1 ms, and 10 ms for the largest files |
+| Its memory | 17 MiB |
+| Where a name is declared | less than 1 ms for half of the files, 6 ms for 99 of 100, reading the file included |
+| Calls of the project's own methods for which that is known | 98 of 100 in Java, 88 of 100 in Kotlin |
+
+These were compared with the compiled classes, 2,000 files at a time. Of the declarations said to be sure, about 1 in
+10,000 was another one than the compiler takes. Where the type is not known, the engine says so and gives all
+declarations by that name.
 
 ## How it fits into an application
 

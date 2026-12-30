@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod fuzz;
 mod laid_out;
+mod typed;
 
 use crate::blocks::blocks;
 use crate::wire::{Fields, Frame};
@@ -18,22 +19,24 @@ use incant_core::format::has_formatter;
 use incant_core::lines::LineAction;
 use incant_core::marks::Mark;
 use incant_core::motion::{Motion, Pick};
-use incant_core::navigation::{self, Outline, OutlineReader, Symbol, SymbolKind, name_at, uses};
+use incant_core::navigation::{self, Outline, OutlineReader, Symbol, SymbolKind, has_types, name_at, uses};
 use incant_core::opening::{Opening, Reloading};
 use incant_core::replace::{ReplaceError, Search};
 use incant_core::search::Finding;
 use incant_core::syntax::{Highlighter, JUDGED, Kind, Language, for_content, for_file, is_header, languages};
 use incant_core::text::{Text, floor_char_boundary};
 use laid_out::LaidOut;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
+use typed::{Declared, Question, Types, declared, write_found};
 
 /// Every operation there is.
-const OPERATIONS: [u8; 54] = [
+const OPERATIONS: [u8; 57] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32,
-    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
+    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58,
 ];
 const MAX_ROW: usize = 20_000;
 const MAX_ROWS: usize = 2_000;
@@ -79,6 +82,7 @@ const SEARCH_SLICE: usize = 300_000;
 
 struct Open {
     doc: Document,
+    name: String,
     // Bytes that its text may have, which a host that opened it at once can also save at once.
     most: usize,
     highlighter: Highlighter,
@@ -106,6 +110,7 @@ struct Job {
     request: usize,
     want: Want,
     reader: Option<OutlineReader>,
+    typed: Option<Question>,
 }
 
 /// Where the places of a reply start, when the host says it. Such a reply says whether there are more behind them.
@@ -113,8 +118,10 @@ type From = Option<usize>;
 
 enum Want {
     Outline(From),
-    Follow(usize, From),
-    Uses(usize, From),
+    /// With the number of the document in the index when it goes by type.
+    Follow(usize, From, Option<u32>),
+    /// With the declaration when it goes by type.
+    Uses(usize, From, Option<Declared>),
     Find(Box<Seek>),
 }
 
@@ -186,6 +193,7 @@ pub struct Session {
     documents: HashMap<usize, Open>,
     coming: HashMap<usize, Coming>,
     saving: Option<Saving>,
+    types: Types,
     started: Instant,
 }
 
@@ -195,6 +203,7 @@ impl Session {
             documents: HashMap::with_capacity(64),
             coming: HashMap::with_capacity(64),
             saving: None,
+            types: Types::default(),
             started: Instant::now(),
         }
     }
@@ -204,6 +213,12 @@ impl Session {
         let mut fields = Fields(frame);
         let (request, operation, number) = (fields.number()?, fields.byte()?, fields.number()?);
         let now = self.started.elapsed().as_millis() as u64;
+        if matches!(operation, 56..=58) {
+            return Ok(self.ask_types(request, |types| types.take(request, operation, number as u32, &mut fields)));
+        }
+        if operation == 20 {
+            return Ok(self.scan(request, &mut fields).unwrap_or_else(|message| vec![error(request, &message)]));
+        }
         let done = catch_unwind(AssertUnwindSafe(|| self.run(request, operation, number, &mut fields, now)));
         let done = done.unwrap_or_else(|_| {
             if let Some(open) = self.documents.get_mut(&number) {
@@ -227,6 +242,25 @@ impl Session {
             replies.extend(open.dropped.drain(..).map(|(request, why)| error(request, why)));
         }
         Ok(replies)
+    }
+
+    /// The uses of a name in a file that is not open, or those of a declaration.
+    fn scan(&mut self, request: usize, fields: &mut Fields) -> Result<Vec<Frame>, String> {
+        let (name, file, content, from) = (fields.text()?, fields.text()?, fields.bytes()?, from(fields)?);
+        let Some(of) = declared(fields)? else {
+            let found = catch_unwind(|| scan(request, name, file, content, from));
+            return found.unwrap_or_else(|_| Err(BROKEN.to_owned())).map(|frame| vec![frame]);
+        };
+        Ok(self.ask_types(request, |types| types.scan(request, file, content, from.unwrap_or(0), of)))
+    }
+
+    fn ask_types(&mut self, request: usize, ask: impl FnOnce(&mut Types) -> Result<Vec<Frame>, String>) -> Vec<Frame> {
+        let types = &mut self.types;
+        match catch_unwind(AssertUnwindSafe(|| ask(types))) {
+            Ok(Ok(replies)) => replies,
+            Ok(Err(message)) => vec![error(request, &message)],
+            Err(_) => self.types.fail(),
+        }
     }
 
     /// The next part of a save. The host gets all of them before anything else, so the text stays as it is until then.
@@ -362,8 +396,8 @@ impl Session {
         if matches!(operation, 10..=12) {
             let open = self.documents.get_mut(&number).ok_or("no such document")?;
             let want = match operation {
-                10 => Want::Follow(fields.number()?, from(fields)?),
-                11 => Want::Uses(fields.number()?, from(fields)?),
+                10 => Want::Follow(fields.number()?, from(fields)?, from(fields)?.map(|own| own as u32)),
+                11 => Want::Uses(fields.number()?, from(fields)?, declared(fields)?),
                 _ => Want::Outline(from(fields)?),
             };
             return open.begin(request, want).map(|()| None);
@@ -404,9 +438,6 @@ impl Session {
         }
         if operation == 2 && self.coming.remove(&number).is_some() {
             return Ok(Frame::new(request, 5));
-        }
-        if operation == 20 {
-            return scan(request, fields.text()?, fields.text()?, fields.bytes()?, from(fields)?);
         }
         if operation == 30 {
             return Ok(hello(request));
@@ -776,6 +807,7 @@ impl Session {
         frame.byte(u8::from(doc.line_break() == "\r\n"));
         let open = Open {
             doc,
+            name: name.to_owned(),
             most,
             highlighter,
             is_header: is_header(name),
@@ -823,14 +855,23 @@ impl Session {
         }
         // Someone waits for a search, which is mostly shorter than what the others need.
         let seeks = |o: &Open| o.jobs.iter().any(|job| matches!(job.want, Want::Find(_)));
+        // What documents are asked by type goes by the files that were given before.
+        if self.types.is_busy() && !self.documents.values().any(seeks) {
+            let types = &mut self.types;
+            let done = catch_unwind(AssertUnwindSafe(|| types.step()));
+            return (done.map_or_else(|_| self.types.fail(), |reply| reply.into_iter().collect()), true);
+        }
         let next = self.documents.iter().filter(|(_, o)| !o.jobs.is_empty()).max_by_key(|(_, o)| seeks(o));
         let Some(open) = next.map(|(&number, _)| number).and_then(|number| self.documents.get_mut(&number)) else {
             return (Vec::new(), false);
         };
-        let done = catch_unwind(AssertUnwindSafe(|| open.step()));
+        let types = &mut self.types;
+        let done = catch_unwind(AssertUnwindSafe(|| open.step(types)));
         let replies = done.map(|reply| reply.into_iter().collect()).unwrap_or_else(|_| {
             open.fail();
-            open.dropped.drain(..).map(|(request, why)| error(request, why)).collect()
+            let mut replies: Vec<_> = open.dropped.drain(..).map(|(request, why)| error(request, why)).collect();
+            replies.extend(self.types.fail());
+            replies
         });
         (replies, true)
     }
@@ -930,7 +971,9 @@ fn hello(request: usize) -> Frame {
     for language in languages {
         let has_comments = !language.line_comments.is_empty() || language.block_comment.is_some();
         frame.text(language.name);
-        frame.byte(u8::from(has_formatter(language.name)) | u8::from(has_comments) << 1);
+        frame.byte(
+            u8::from(has_formatter(language.name)) | u8::from(has_comments) << 1 | u8::from(has_types(language)) << 2,
+        );
     }
     frame
 }
@@ -997,15 +1040,7 @@ fn scan(request: usize, name: &str, file: &str, content: &[u8], from: From) -> R
     if content.len() > MAX_FILE {
         return Err(TOO_LARGE_FILE.to_owned());
     }
-    let older;
-    let text = match std::str::from_utf8(content) {
-        Ok(text) if !content.contains(&0) => text.strip_prefix('\u{FEFF}').unwrap_or(text),
-        _ if name.is_empty() || (is_ascii_text(content, name) && !holds(file, content, name)) => "",
-        _ => {
-            older = decoded(content)?;
-            &older[..]
-        }
-    };
+    let text = &readable(file, content, &[name])?[..];
     let language = for_content(file, text.as_bytes());
     // One more than fits shows that there are more.
     let mut found = navigation::scan(text, language, name, from.unwrap_or(0), MAX_PLACES + 1);
@@ -1013,15 +1048,22 @@ fn scan(request: usize, name: &str, file: &str, content: &[u8], from: From) -> R
     found.truncate(MAX_PLACES);
     frame.number(found.len());
     for place in found {
-        [place.start, place.end, place.line, 0].into_iter().for_each(|n| frame.number(n));
-        frame.byte(place.declares.map_or(255, symbol_number));
-        let line = &text[place.around];
-        frame.text(&line[..floor_char_boundary(line, MAX_EXCERPT)]);
+        write_found(&mut frame, text, &place);
     }
     if from.is_some() {
         frame.byte(u8::from(more));
     }
     Ok(frame)
+}
+
+/// The text of a file that is not open, in whatever encoding it is. One that holds none of some names is empty.
+fn readable<'a>(file: &str, content: &'a [u8], names: &[impl AsRef<str>]) -> Result<Cow<'a, str>, String> {
+    let is_nowhere = |name: &str| name.is_empty() || (is_ascii_text(content, name) && !holds(file, content, name));
+    match std::str::from_utf8(content) {
+        Ok(text) if !content.contains(&0) => Ok(text.strip_prefix('\u{FEFF}').unwrap_or(text).into()),
+        _ if !names.is_empty() && names.iter().all(|name| is_nowhere(name.as_ref())) => Ok("".into()),
+        _ => decoded(content).map(Cow::Owned),
+    }
 }
 
 /// Whether the bytes of a name of ASCII characters are its own wherever a file holds it: in all encodings that have no
@@ -1339,7 +1381,7 @@ impl Open {
             self.can_outline()?;
         }
         self.replace_job(&want);
-        self.jobs.push(Job { request, want, reader: None });
+        self.jobs.push(Job { request, want, reader: None, typed: None });
         Ok(())
     }
 
@@ -1364,14 +1406,14 @@ impl Open {
         match want {
             Want::Find(seek) if done => Ok(Some(seek.answer(request, self.doc.text()))),
             want => {
-                self.jobs.push(Job { request, want, reader: None });
+                self.jobs.push(Job { request, want, reader: None, typed: None });
                 Ok(None)
             }
         }
     }
 
     /// Reads a slice for the first request that waits, and answers it when that was the last one.
-    fn step(&mut self) -> Option<Frame> {
+    fn step(&mut self, types: &mut Types) -> Option<Frame> {
         let text = self.doc.text();
         for at in 0..self.jobs.len() {
             let Want::Find(seek) = &mut self.jobs[at].want else { continue };
@@ -1386,6 +1428,21 @@ impl Open {
             return None;
         }
         let job = self.jobs.first_mut()?;
+        if job.typed.is_none() {
+            let (name, colors) = (&self.name, &self.highlighter);
+            job.typed = match job.want {
+                Want::Follow(_, _, Some(own)) if types.answers(colors.language()) => {
+                    Question::follow(own, name, colors, text)
+                }
+                Want::Uses(_, _, Some(of)) => Some(Question::uses(of, name, colors, text)),
+                _ => None,
+            };
+        }
+        if let (Some(question), Want::Follow(at, from, _) | Want::Uses(at, from, _)) = (&mut job.typed, &job.want) {
+            let done = question.step(types, job.request, (*at, *from), text, &self.highlighter)?;
+            let job = self.jobs.remove(0);
+            return Some(done.unwrap_or_else(|message| error(job.request, &message)));
+        }
         if !matches!(job.want, Want::Uses(..)) {
             let reader = job.reader.get_or_insert_with(|| OutlineReader::new(text, &self.highlighter));
             if !reader.advance(text, &self.highlighter, SLICE) {
@@ -1397,7 +1454,7 @@ impl Open {
         let outline = job.reader.map(OutlineReader::finish);
         let reply = match job.want {
             Want::Outline(from) => Ok(self.whole_outline(job.request, from, outline.as_ref())),
-            Want::Follow(at, from) | Want::Uses(at, from) => self.places(job.request, at, from, outline.as_ref()),
+            Want::Follow(at, from, _) | Want::Uses(at, from, _) => self.places(job.request, at, from, outline.as_ref()),
             // Answered above.
             Want::Find(_) => return None,
         };

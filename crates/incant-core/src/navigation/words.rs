@@ -163,6 +163,16 @@ impl Words {
         own
     }
 
+    /// The word that starts at an offset.
+    pub(super) fn position(&self, start: usize) -> Option<usize> {
+        self.list.binary_search_by_key(&start, |w| w.start as usize).ok()
+    }
+
+    /// The first word from an offset on.
+    pub(super) fn from(&self, start: usize) -> usize {
+        self.list.partition_point(|w| (w.start as usize) < start)
+    }
+
     pub(super) fn len(&self) -> usize {
         self.list.len()
     }

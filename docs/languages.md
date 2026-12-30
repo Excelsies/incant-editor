@@ -21,6 +21,8 @@ described in the [architecture](architecture.md#syntax).
   slash divides.
 - Names declared by macros are not declared.
 - Markup, build files, Nix and formats for data have no outline.
+- Java, Kotlin and Groovy can also go [by type](protocol.md#going-by-type), with the limits
+  [listed there](architecture.md#types).
 - A regular expression is colored when it ends within 2,000 bytes.
 
 ## C and C++

@@ -1,0 +1,184 @@
+//! What must hold for the index of types and what is asked by type.
+
+use super::*;
+use incant_core::navigation::{NO_FILE, TypeIndex, has_types};
+use incant_core::syntax::for_content;
+
+/// Pieces of code with types and members that have few names.
+#[rustfmt::skip]
+const CODE: &[&str] = &[
+    "class Foo ", "class Bar extends Foo ", "class Bar : Foo() ", "interface Foo ", "enum Bar { foo, bar; ", "object Foo ",
+    "companion object ", "record Bar(Foo foo) ", "class Foo(val foo: Bar) ", "class Foo<T> ", "typealias Bar = Foo\n",
+    "{\n", "{ ", "}\n", "}\n", "}\n", "} ", "(", ")", ";\n", "\n", ", ", " = ", ".", "?.", "::", "->", "<Foo>", "[0]", "\"$foo ${",
+    "Foo foo", "Foo foo;\n", "val foo: Foo\n", "val foo = ", "var bar = ", "def foo = ", "Bar getFoo() { return ", "void setFoo(Foo foo) {\n",
+    "int foo(Foo bar) {\n", "fun foo(bar: Foo): Bar = ", "fun Foo.bar() = ", "fun <T> T.foo() {\n", "static Foo foo = new Foo() {\n",
+    "foo.foo", "bar.getFoo()", "foo().bar", "this.foo", "super.foo()", "new Foo()", "Foo()", "Foo.bar", "(Foo) bar", "foo as Bar",
+    "bar.apply {\n", "foo { bar -> ", "if (foo is Bar) ", "for (Foo foo : bar) ", "catch (Foo foo) ", "bar -> ", "return foo",
+    "package foo\n", "package foo;\n", "import foo.Foo;\n", "import foo.*\n", "import static foo.Foo.foo;\n", "@Foo(foo = bar) ",
+    "`foo`", "@interface Foo ", "é", "\"foo\"", "/*", "*/", "// foo\n",
+];
+
+/// A file with types.
+pub(super) fn file(random: &mut Random) -> (String, String) {
+    let name = *random.of(&["Foo.java", "Bar.java", "Foo.kt", "Bar.kt", "Foo.groovy"]);
+    let count = random.below(40);
+    (name.to_owned(), (0..count).map(|_| *random.of(CODE)).collect())
+}
+
+/// A place in a reply to `follow` by type.
+struct Declared {
+    file: u32,
+    start: usize,
+    end: usize,
+    line: usize,
+}
+
+impl Round {
+    /// Notes what a request for the index changed there, and holds the index to it.
+    pub(super) fn check_index(
+        &mut self,
+        operation: u8,
+        file: usize,
+        fields: &[u8],
+        reply: &Reply,
+    ) -> Result<(), String> {
+        let mut read = Fields(fields);
+        let file = file as u32;
+        let mut wanted = 5;
+        match operation {
+            56 => {
+                let (Ok(name), Ok(content)) = (read.text(), read.bytes()) else {
+                    return if reply.kind == 0 { Ok(()) } else { Err("a file that ends early was taken".to_owned()) };
+                };
+                let text = std::str::from_utf8(content).ok().filter(|text| !text.contains('\0'));
+                match text.filter(|_| has_types(for_content(name, content))) {
+                    // A mark is no part of the text.
+                    Some(text) => {
+                        let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+                        _ = self.given.insert(file, (name.to_owned(), text.to_owned()));
+                    }
+                    None => {
+                        self.given.remove(&file);
+                        wanted = 0;
+                    }
+                }
+            }
+            57 => _ = self.given.remove(&file),
+            _ => self.given.clear(),
+        }
+        if reply.kind != wanted {
+            return Err(format!("a request for the index gets {}", reply.kind));
+        }
+        let mut fresh = TypeIndex::new();
+        for (&file, (name, text)) in &self.given {
+            fresh.give(file, name, for_content(name, text.as_bytes()), text);
+        }
+        let counts = |index: &TypeIndex| {
+            let sizes = index.sizes();
+            (sizes.files, sizes.types, sizes.members, sizes.names)
+        };
+        let (is, wanted) = (counts(self.session.types.index()), counts(&fresh));
+        if is == wanted { Ok(()) } else { Err(format!("the index holds {is:?} and not {wanted:?}")) }
+    }
+
+    /// Asks by type what a name means, and then for the uses of what that leads to.
+    pub(super) fn ask_by_type(&mut self, at: usize) -> Result<(), String> {
+        let (document, current) = (EDITED[self.own], self.text());
+        let own = if self.random.one_in(2) { document } else { NO_FILE as usize };
+        let reply = self.ask(10, document, &[number(at), number(0), number(own)].concat())?;
+        let language = self.session.documents[&document].highlighter.language();
+        if reply.kind == 0 {
+            return Ok(());
+        }
+        let by_type = !self.given.is_empty() && has_types(language);
+        if (reply.kind == 23) != by_type {
+            return Err(format!("`follow` by type gets {}", reply.kind));
+        }
+        if !by_type {
+            return Ok(());
+        }
+        let mut fields = Fields(&reply.fields);
+        let (name, what, count) = (fields.text()?.to_owned(), fields.byte()?, fields.number()?);
+        let mut places = Vec::new();
+        for _ in 0..count {
+            let (file, start) = (fields.number()? as u32, fields.number()?);
+            places.push(Declared { file, start, end: fields.number()?, line: fields.number()? });
+            fields.byte()?;
+            if (fields.byte()? == 1) != (what == 1) {
+                return Err("a place is as sure as what is known".to_owned());
+            }
+        }
+        if fields.byte()? != 0 || (what == 1) == places.is_empty() && what != 0 {
+            return Err(format!("{what} and {count} places"));
+        }
+        for place in places {
+            let text = match self.given.get(&place.file) {
+                _ if place.file == NO_FILE => &current,
+                Some((_, text)) => text,
+                None => return Err(format!("a place in file {}, which nobody gave", place.file)),
+            };
+            let is_there = text.get(place.start..place.end).is_some();
+            if !is_there || text[..place.start].matches('\n').count() != place.line {
+                return Err(format!("{name} is not at {} in line {}", place.start, place.line));
+            }
+            if place.file != NO_FILE {
+                self.check_uses(place.file, place.start, place.end)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The uses of a declaration in its own file have the declaration, and are among those of its names.
+    fn check_uses(&mut self, file: u32, start: usize, end: usize) -> Result<(), String> {
+        let (document, (path, content)) = (EDITED[self.own], self.given[&file].clone());
+        let declared = [number(file as usize), number(start), number(file as usize)].concat();
+        let fields = [&text("")[..], &text(&path), &text(&content), &number(0), &declared].concat();
+        let reply = self.ask(20, document, &fields)?;
+        let (found, sure) = Self::read_uses(&reply)?;
+        // What has no name of its own is found nowhere.
+        let is_named = content[start..end].chars().any(char::is_alphanumeric) && &content[start..end] != "object";
+        if is_named && !found.iter().zip(&sure).any(|(&at, &sure)| at == start && sure) {
+            return Err(format!("the declaration at {start} of file {file} is no use of itself: {found:?}"));
+        }
+        // Those from one on are the rest of them.
+        if let Some(&second) = found.get(1) {
+            let fields = [&text("")[..], &text(&path), &text(&content), &number(second), &declared].concat();
+            let reply = self.ask(20, document, &fields)?;
+            if Self::read_uses(&reply)? != (found[1..].to_vec(), sure[1..].to_vec()) {
+                return Err(format!("other uses from {second} on"));
+            }
+        }
+        // The document's own ones, which may be of another language.
+        let fields =
+            [&number(0)[..], &number(0), &number(file as usize), &number(start), &number(NO_FILE as usize)].concat();
+        let reply = self.ask(11, document, &fields)?;
+        let (found, _) = Self::read_uses(&reply)?;
+        let current = self.text();
+        if found.iter().any(|&at| !current.is_char_boundary(at)) {
+            Err("a use inside a character".to_owned())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Where the uses start, and which of them are sure.
+    fn read_uses(reply: &Reply) -> Result<(Vec<usize>, Vec<bool>), String> {
+        let mut fields = Fields(&reply.fields);
+        if reply.kind != 3 || fields.byte()? != 1 {
+            return Err(format!("uses get {} {}", reply.kind, reply.fields.escape_ascii()));
+        }
+        fields.text()?;
+        let mut found = Vec::new();
+        for _ in 0..fields.number()? {
+            found.push(fields.number()?);
+            (0..3).try_for_each(|_| fields.number().map(|_| ()))?;
+            fields.byte()?;
+            fields.text()?;
+        }
+        if fields.byte()? != 0 || fields.number()? != found.len() || !found.is_sorted_by(|a, b| a < b) {
+            return Err("uses out of order, or not as many as there are".to_owned());
+        }
+        let sure = (0..found.len()).map(|_| fields.byte().map(|sure| sure == 1)).collect::<Result<_, _>>()?;
+        if fields.is_empty() { Ok((found, sure)) } else { Err("something follows the uses".to_owned()) }
+    }
+}

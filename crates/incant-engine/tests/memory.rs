@@ -660,3 +660,67 @@ fn a_layout_takes_a_byte_for_each_line() {
     let ended = engine.memory("RssAnon");
     assert!(ended < before + 200, "{before} KiB before layouts, {ended} after");
 }
+
+/// A file of an invented project, of about the size that files have: `count` members, a third of them with a name that
+/// no other file has.
+fn typed_file(file: usize, count: usize) -> String {
+    let mut text = format!("package a.b{};\n\nimport a.b{}.Type{};\n\n", file % 500, file % 499, file / 2);
+    text += &format!("public class Type{file} extends Type{} {{\n", file / 2);
+    for member in 0..count {
+        let name =
+            if member % 3 == 0 { format!("own{file}x{member}") } else { format!("size{}", (file + member) % 9000) };
+        let body = "        // What a method does takes up most of a file.\n        this.call(size, \"text\", 12);\n"
+            .repeat(4);
+        text +=
+            &format!("    public Type{} {name}(int a, String b) {{\n{body}    }}\n\n", (file * 7 + member) % 20_000);
+    }
+    text + "}\n"
+}
+
+#[test]
+fn an_index_of_types_is_small_and_leaves_nothing_behind() {
+    let mut engine = Engine::start();
+    engine.open(0, "A.java", b"class A { }");
+    let before = engine.memory("RssAnon");
+    let give = |engine: &mut Engine, file: usize, text: &str| {
+        engine.ask(56, file as u32, &[string(b"Type.java"), string(text.as_bytes())].concat())
+    };
+    let fill = |engine: &mut Engine| {
+        (0..20_000).for_each(|file| _ = give(engine, file, &typed_file(file, 17)));
+        engine.memory("RssAnon") - before
+    };
+    let once = fill(&mut engine);
+    let twice = fill(&mut engine);
+    println!("20,000 files: {once} KiB, given twice {twice} KiB");
+    assert!(once < 26 * 1024, "{once} KiB for 20,000 files with 340,000 members");
+    assert!(twice < once * 11 / 10 + 512, "{once} KiB once, and {twice} given twice");
+    // One of them many times, each time with other names.
+    let change = |engine: &mut Engine, count: usize| {
+        (0..count).for_each(|i| _ = give(engine, 5, &typed_file(20_000 + i, 170)));
+        engine.memory("RssAnon") - before
+    };
+    let (few, many) = (change(&mut engine, 500), change(&mut engine, 3000));
+    println!("one file changed 500 times: {few} KiB, 3000 times more {many} KiB");
+    assert!(few < twice + 1024 && many < few + 256, "{twice} KiB, and {few} and {many} after changes of one file");
+    engine.ask(58, 0, &[]);
+    // What is free goes back when nothing was asked for a second.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let after = engine.memory("RssAnon");
+    assert!(after < before + 1024, "{before} KiB before, and {after} when all is forgotten");
+}
+
+#[test]
+fn a_large_file_of_types_takes_a_few_times_its_size() {
+    let line = "    public int size(Foo foo) { return foo.count + 12; } // end\n";
+    let file = format!("class A {{\n{}}}\n", line.repeat(31 * 1024 * 1024 / line.len()));
+    let (mut engine, kib) = (Engine::start(), file.len() / 1024);
+    engine.open(0, "A.java", b"class A { }");
+    let before = engine.memory("VmRSS");
+    engine.ask(56, 1, &[string(b"A.java"), string(file.as_bytes())].concat());
+    let peak = engine.memory("VmHWM") - before;
+    // The names are the same ones; each method is kept.
+    let after = engine.memory("VmRSS") - before;
+    println!("{kib} KiB: {peak} KiB at most, {after} KiB after");
+    assert!(peak < kib * 9, "{peak} KiB at most for a file of {kib}");
+    assert!(after < kib * 2 / 3 + 1024, "{after} KiB after a file of {kib}");
+}

@@ -1,0 +1,526 @@
+//! The index of the types of a project, and what is asked by type: `follow`, `uses` and `scan`.
+
+use super::{
+    From, MAX_EXCERPT, MAX_FILE, MAX_PLACES, Place, SLICE, TOO_LARGE_FILE, error, readable, symbol_number, write_places,
+};
+use crate::wire::{Fields, Frame};
+use incant_core::navigation::{
+    self, CodeReader, Family, FamilyReader, Found, Knowledge, MAX_TYPED_FILE, TypeIndex, TypeReader, TypedAnswer,
+    TypedPlace, Use, Verdict, has_types, name_at,
+};
+use incant_core::syntax::{Highlighter, Language, for_content};
+use incant_core::text::{Text, floor_char_boundary};
+use std::collections::VecDeque;
+use std::ops::Range;
+use std::rc::Rc;
+
+/// Lines of a file that are read at once when nothing else waits, about 5 ms: most files are no longer.
+const FIRST_LINES: usize = 5000;
+/// Bytes of files that may wait to be read. With more, they are read before the next request.
+const MAX_WAITING: usize = 32 * 1024 * 1024;
+/// Declarations that are looked at in one slice, and steps to tell uses apart; both take some milliseconds.
+const DECLARATIONS: usize = 50_000;
+const STEPS: usize = 30_000;
+/// Steps for all uses in one file. Those that are left then are not told apart.
+const MAX_STEPS: usize = 20_000_000;
+/// Uses that are looked for at once in a file that is not open.
+const MAX_FOUND: usize = 10 * MAX_PLACES;
+const NO_DECLARATION: &str = "the index knows of no declaration there";
+const NO_TYPES: &str = "the index does not read files of this language";
+const FAILED: &str = "the engine failed on this; the index is empty now";
+
+/// The declaration whose uses are asked for, and the number of the file that is looked through.
+#[derive(Clone, Copy)]
+pub(super) struct Declared {
+    file: u32,
+    start: usize,
+    own: u32,
+}
+
+/// The last fields of a request for uses, which hosts may leave out.
+pub(super) fn declared(fields: &mut Fields) -> Result<Option<Declared>, String> {
+    if fields.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Declared { file: fields.number()? as u32, start: fields.number()?, own: fields.number()? as u32 }))
+}
+
+/// Tells the uses of a declaration from others, in steps.
+struct Judging {
+    of: Declared,
+    reader: Option<FamilyReader>,
+    family: Option<Rc<Family>>,
+    verdicts: Vec<Verdict>,
+    left: usize,
+}
+
+/// A request that is answered in its turn.
+enum Task {
+    Give {
+        file: u32,
+        name: String,
+        text: String,
+        reader: Option<Box<TypeReader>>,
+    },
+    Forget(u32),
+    ForgetAll,
+    /// A file that is refused. What was known of it is not true any more.
+    Refuse(u32, String),
+    Scan(Box<Scan>),
+}
+
+/// Looks for the uses of a declaration in a file that is not open.
+struct Scan {
+    file: String,
+    content: Option<Vec<u8>>,
+    text: String,
+    size: usize,
+    judging: Judging,
+    reader: Option<TypeReader>,
+    code: Option<CodeReader>,
+    from: usize,
+    /// The uses that are looked at now, and whether there may be more behind them.
+    found: Option<(Vec<Found>, bool)>,
+    /// Those of the reply, each with whether it is sure.
+    kept: Vec<(Found, bool)>,
+}
+
+/// What a document is asked.
+pub(super) enum Question {
+    Follow(Box<Follow>),
+    Uses(Box<Uses>),
+}
+
+pub(super) struct Follow {
+    own: u32,
+    code: CodeReader,
+    is_read: bool,
+    /// Its places by name are looked for from a file on, in an index of this version.
+    answer: Option<(TypedAnswer, u32, u64)>,
+}
+
+pub(super) struct Uses {
+    code: Option<CodeReader>,
+    is_read: bool,
+    judging: Judging,
+    found: Option<Vec<Use>>,
+}
+
+/// The types of a project, and what waits for them.
+#[derive(Default)]
+pub(super) struct Types {
+    index: TypeIndex,
+    tasks: VecDeque<(usize, Task)>,
+    // Bytes of their files.
+    waiting: usize,
+    // That of the last declaration asked for, whose uses are looked for in many files.
+    family: Option<Rc<Family>>,
+}
+
+impl Judging {
+    fn new(of: Declared) -> Self {
+        Self { of, reader: None, family: None, verdicts: Vec::new(), left: MAX_STEPS }
+    }
+
+    /// Finds out what the declaration is. Nothing when that takes longer, or anew when the index changed.
+    fn family(&mut self, types: &mut Types, amount: usize) -> Result<Option<Rc<Family>>, String> {
+        let (index, of) = (&types.index, self.of);
+        let is_it = |family: &Rc<Family>| family.version() == index.version() && family.is_of(of.file, of.start);
+        if let Some(family) = self.family.iter().chain(&types.family).find(|family| is_it(family)) {
+            let family = Rc::clone(family);
+            if self.family.replace(Rc::clone(&family)).is_some_and(|old| !Rc::ptr_eq(&old, &family)) {
+                self.verdicts.clear();
+            }
+            return Ok(Some(family));
+        }
+        let mut reader = self.reader.take().filter(|reader| reader.version() == index.version());
+        if reader.is_none() {
+            reader = Some(FamilyReader::new(index, of.file, of.start).ok_or(NO_DECLARATION)?);
+        }
+        let Some(mut reader) = reader else { return Ok(None) };
+        if !reader.advance(index, amount) {
+            self.reader = Some(reader);
+            return Ok(None);
+        }
+        types.family = Some(Rc::new(reader.finish()));
+        self.verdicts.clear();
+        self.family.clone_from(&types.family);
+        Ok(self.family.clone())
+    }
+
+    /// Looks at some more of the uses; true when that was the last one.
+    fn judge(&mut self, types: &mut Types, code: Option<&CodeReader>, uses: &[Range<usize>]) -> bool {
+        if let (Some(code), Some(family)) = (code, &self.family)
+            && self.left > 0
+            && self.verdicts.len() < uses.len()
+        {
+            let mut amount = STEPS.min(self.left);
+            let steps = amount;
+            let next = uses[self.verdicts.len()..].iter().cloned();
+            self.verdicts.extend(types.index.judge(code, self.of.own, family, next, &mut amount));
+            self.left -= steps - amount;
+            return self.verdicts.len() == uses.len();
+        }
+        self.verdicts.resize(uses.len(), Verdict::Possible);
+        true
+    }
+}
+
+/// Whether a use stays in a reply, and whether it is sure there.
+fn is_sure(verdict: Verdict) -> Option<bool> {
+    match verdict {
+        Verdict::Meant => Some(true),
+        Verdict::Possible => Some(false),
+        Verdict::Other => None,
+    }
+}
+
+impl Scan {
+    fn step(&mut self, types: &mut Types, lines: usize) -> Result<bool, String> {
+        let Some(family) = self.judging.family(types, DECLARATIONS)? else { return Ok(false) };
+        if let Some(content) = self.content.take() {
+            let names = family.names(for_content(&self.file, &content));
+            self.text = readable(&self.file, &content, &names)?.into_owned();
+        }
+        let (text, from) = (&self.text, self.from);
+        let language = for_content(&self.file, text.as_bytes());
+        let (found, has_more) = self.found.get_or_insert_with(|| {
+            let mut found = Vec::new();
+            for name in family.names(language) {
+                found.extend(navigation::scan(text, language, &name, from, MAX_FOUND + 1));
+            }
+            found.sort_unstable_by_key(|place| place.start);
+            let has_more = found.len() > MAX_FOUND;
+            found.truncate(MAX_FOUND);
+            (found, has_more)
+        });
+        // Most files do not hold the name.
+        if self.code.is_none() && !found.is_empty() {
+            let reader = || TypeReader::for_code(&self.file, language, text);
+            if let Some(mut own) = self.reader.take().or_else(reader) {
+                if !own.advance(text, lines) {
+                    self.reader = Some(own);
+                    return Ok(false);
+                }
+                self.code = Some(own.into_code());
+            }
+        }
+        let uses: Vec<_> = found.iter().map(|place| place.start..place.end).collect();
+        if !self.judging.judge(types, self.code.as_ref(), &uses) {
+            return Ok(false);
+        }
+        let next = found.last().filter(|_| *has_more).map(|last| last.end);
+        let found = found.drain(..).zip(self.judging.verdicts.drain(..));
+        self.kept.extend(found.filter_map(|(place, verdict)| Some((place, is_sure(verdict)?))));
+        self.found = None;
+        let Some(next) = next.filter(|_| self.kept.len() <= MAX_PLACES) else { return Ok(true) };
+        self.from = next;
+        Ok(false)
+    }
+
+    fn answer(mut self, request: usize) -> Frame {
+        let mut frame = Frame::new(request, 3);
+        frame.byte(1);
+        frame.text(self.judging.family.as_ref().map_or("", |family| family.name()));
+        let more = self.kept.len() > MAX_PLACES;
+        self.kept.truncate(MAX_PLACES);
+        frame.number(self.kept.len());
+        for (place, _) in &self.kept {
+            write_found(&mut frame, &self.text, place);
+        }
+        frame.byte(u8::from(more));
+        write_sure(&mut frame, self.kept.iter().map(|kept| kept.1));
+        frame
+    }
+}
+
+fn write_sure(frame: &mut Frame, sure: impl ExactSizeIterator<Item = bool>) {
+    frame.number(sure.len());
+    sure.for_each(|is_sure| frame.byte(u8::from(is_sure)));
+}
+
+impl Types {
+    pub(super) fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(super) fn index(&self) -> &TypeIndex {
+        &self.index
+    }
+
+    pub(super) fn is_busy(&self) -> bool {
+        !self.tasks.is_empty()
+    }
+
+    /// Takes a request about a file. The replies are those that are due by now, also to requests before it.
+    pub(super) fn take(
+        &mut self,
+        request: usize,
+        operation: u8,
+        file: u32,
+        fields: &mut Fields,
+    ) -> Result<Vec<Frame>, String> {
+        let task = match operation {
+            56 => {
+                let (name, content) = (fields.text()?, fields.bytes()?);
+                let text = if content.len() < MAX_TYPED_FILE {
+                    readable(name, content, &[""; 0])
+                } else {
+                    Err(TOO_LARGE_FILE.to_owned())
+                };
+                match text {
+                    _ if !has_types(for_content(name, content)) => Task::Refuse(file, NO_TYPES.to_owned()),
+                    Ok(text) => Task::Give { file, name: name.to_owned(), text: text.into_owned(), reader: None },
+                    Err(message) => Task::Refuse(file, message),
+                }
+            }
+            57 => Task::Forget(file),
+            _ => Task::ForgetAll,
+        };
+        Ok(self.add(request, task))
+    }
+
+    /// Takes a request for the uses of a declaration in a file that is not open.
+    pub(super) fn scan(
+        &mut self,
+        request: usize,
+        file: &str,
+        content: &[u8],
+        from: usize,
+        of: Declared,
+    ) -> Result<Vec<Frame>, String> {
+        if content.len() > MAX_FILE {
+            return Err(TOO_LARGE_FILE.to_owned());
+        }
+        let scan = Scan {
+            file: file.to_owned(),
+            content: Some(content.to_vec()),
+            text: String::new(),
+            size: content.len(),
+            judging: Judging::new(of),
+            reader: None,
+            code: None,
+            from,
+            found: None,
+            kept: Vec::new(),
+        };
+        Ok(self.add(request, Task::Scan(Box::new(scan))))
+    }
+
+    fn add(&mut self, request: usize, task: Task) -> Vec<Frame> {
+        self.waiting += task.size();
+        self.tasks.push_back((request, task));
+        let mut replies = Vec::new();
+        if self.tasks.len() == 1 {
+            replies.extend(self.advance(FIRST_LINES));
+        }
+        while self.waiting > MAX_WAITING {
+            replies.extend(self.advance(FIRST_LINES));
+        }
+        replies
+    }
+
+    /// Goes on with the first request that waits, and answers it when that was all.
+    pub(super) fn step(&mut self) -> Option<Frame> {
+        self.advance(SLICE)
+    }
+
+    fn advance(&mut self, lines: usize) -> Option<Frame> {
+        let (request, mut task) = self.tasks.pop_front()?;
+        let done = match &mut task {
+            Task::Give { file, name, text, reader } => {
+                let own = reader
+                    .take()
+                    .or_else(|| TypeReader::new(name, for_content(name, text.as_bytes()), text).map(Box::new));
+                match own.map(|mut own| (own.advance(text, lines), own)) {
+                    None => {
+                        self.index.forget(*file);
+                        Err(TOO_LARGE_FILE.to_owned())
+                    }
+                    Some((false, own)) => {
+                        *reader = Some(own);
+                        Ok(false)
+                    }
+                    Some((true, own)) => {
+                        self.index.put(*file, *own);
+                        Ok(true)
+                    }
+                }
+            }
+            Task::Forget(file) => {
+                self.index.forget(*file);
+                Ok(true)
+            }
+            Task::ForgetAll => {
+                self.index.clear();
+                Ok(true)
+            }
+            Task::Refuse(file, message) => {
+                self.index.forget(*file);
+                Err(std::mem::take(message))
+            }
+            Task::Scan(scan) => scan.step(self, lines),
+        };
+        if done == Ok(false) {
+            self.tasks.push_front((request, task));
+            return None;
+        }
+        self.waiting -= task.size();
+        Some(match (done, task) {
+            (Err(message), _) => error(request, &message),
+            (_, Task::Scan(scan)) => scan.answer(request),
+            _ => Frame::new(request, 5),
+        })
+    }
+
+    /// Starts anew after a failure, which may have left the index in any state, and answers what waits for it.
+    pub(super) fn fail(&mut self) -> Vec<Frame> {
+        std::mem::take(self).tasks.into_iter().map(|(request, _)| error(request, FAILED)).collect()
+    }
+
+    /// Whether a document of this language is answered by type.
+    pub(super) fn answers(&self, language: &Language) -> bool {
+        !self.is_empty() && has_types(language)
+    }
+}
+
+impl Task {
+    fn size(&self) -> usize {
+        match self {
+            Self::Give { text, .. } => text.len(),
+            Self::Scan(scan) => scan.size,
+            _ => 0,
+        }
+    }
+}
+
+impl Question {
+    /// Nothing when the document is too large for it.
+    pub(super) fn follow(own: u32, name: &str, colors: &Highlighter, text: &Text) -> Option<Self> {
+        let code = CodeReader::new(name, colors, text)?;
+        Some(Self::Follow(Box::new(Follow { own, code, is_read: false, answer: None })))
+    }
+
+    pub(super) fn uses(of: Declared, name: &str, colors: &Highlighter, text: &Text) -> Self {
+        let code = CodeReader::new(name, colors, text);
+        Self::Uses(Box::new(Uses { is_read: code.is_none(), code, judging: Judging::new(of), found: None }))
+    }
+
+    /// Reads a slice of a document whose colors are known. Gives the reply when that was the last one.
+    pub(super) fn step(
+        &mut self,
+        types: &mut Types,
+        request: usize,
+        (at, from): (usize, From),
+        text: &Text,
+        colors: &Highlighter,
+    ) -> Option<Result<Frame, String>> {
+        match self {
+            Self::Follow(follow) => follow.step(types, request, (at, from.unwrap_or(0)), text, colors).transpose(),
+            Self::Uses(uses) => uses.step(types, request, from, text, colors).transpose(),
+        }
+    }
+}
+
+impl Follow {
+    fn step(
+        &mut self,
+        types: &mut Types,
+        request: usize,
+        (at, first): (usize, usize),
+        text: &Text,
+        colors: &Highlighter,
+    ) -> Result<Option<Frame>, String> {
+        if !self.is_read {
+            self.is_read = self.code.advance(text, colors, SLICE);
+            return Ok(None);
+        }
+        if at > text.len() {
+            return Err("no such position".to_owned());
+        }
+        let name = name_at(text, colors, text.clamp(at)).ok_or("there is no name here")?;
+        let index = &mut types.index;
+        let version = index.version();
+        let answer = self.answer.take().filter(|answer| answer.2 == version);
+        let (mut answer, from, _) =
+            answer.unwrap_or_else(|| (index.ask(&self.code, self.own, name.clone()), 0, version));
+        let name = text.slice(name);
+        if answer.knowledge == Knowledge::Unknown {
+            let next = index.named(&name, colors.language(), self.own, from, DECLARATIONS, &mut answer.places);
+            if let Some(next) = next {
+                self.answer = Some((answer, next, version));
+                return Ok(None);
+            }
+        }
+        Ok(Some(followed(request, &name, &answer, first)))
+    }
+}
+
+/// The reply to `follow` by type.
+fn followed(request: usize, name: &str, answer: &TypedAnswer, first: usize) -> Frame {
+    let mut frame = Frame::new(request, 23);
+    frame.text(name);
+    frame.byte(match answer.knowledge {
+        Knowledge::Unknown => 0,
+        Knowledge::Known => 1,
+        Knowledge::Outside => 2,
+    });
+    let places = answer.places.get(first..).unwrap_or_default();
+    let shown = &places[..places.len().min(MAX_PLACES)];
+    frame.number(shown.len());
+    for &TypedPlace { file, start, end, line, kind } in shown {
+        [file as usize, start, end, line].into_iter().for_each(|value| frame.number(value));
+        frame.byte(symbol_number(kind));
+        frame.byte(u8::from(answer.knowledge == Knowledge::Known));
+    }
+    frame.byte(u8::from(places.len() > shown.len()));
+    frame.number(answer.others.len());
+    answer.others.iter().for_each(|other| frame.text(other));
+    frame
+}
+
+impl Uses {
+    fn step(
+        &mut self,
+        types: &mut Types,
+        request: usize,
+        from: From,
+        text: &Text,
+        colors: &Highlighter,
+    ) -> Result<Option<Frame>, String> {
+        let Some(family) = self.judging.family(types, DECLARATIONS)? else { return Ok(None) };
+        if let Some(code) = self.code.as_mut().filter(|_| !self.is_read) {
+            self.is_read = code.advance(text, colors, SLICE);
+            return Ok(None);
+        }
+        let found = self.found.get_or_insert_with(|| {
+            let names = family.names(colors.language());
+            let mut found: Vec<_> = names.iter().flat_map(|name| navigation::uses(text, colors, name)).collect();
+            found.retain(|place| place.start >= from.unwrap_or(0));
+            found.sort_unstable_by_key(|place| place.start);
+            found
+        });
+        let uses: Vec<_> = found.iter().map(|place| place.start..place.end).collect();
+        if !self.judging.judge(types, self.code.as_ref(), &uses) {
+            return Ok(None);
+        }
+        let kept: Vec<_> =
+            found.iter().zip(&self.judging.verdicts).filter_map(|(u, &v)| Some((u, is_sure(v)?))).collect();
+        let places: Vec<Place> = kept.iter().map(|(u, _)| (u.start, u.end, u.line, 0, 255)).collect();
+        let mut frame = Frame::new(request, 3);
+        frame.byte(1);
+        frame.text(family.name());
+        write_places(&mut frame, text, places, Some(0));
+        write_sure(&mut frame, kept.iter().take(MAX_PLACES).map(|kept| kept.1));
+        Ok(Some(frame))
+    }
+}
+
+/// Writes a place of a file that is not open.
+pub(super) fn write_found(frame: &mut Frame, text: &str, place: &Found) {
+    [place.start, place.end, place.line, 0].into_iter().for_each(|n| frame.number(n));
+    frame.byte(place.declares.map_or(255, symbol_number));
+    let line = &text[place.around.clone()];
+    frame.text(&line[..floor_char_boundary(line, MAX_EXCERPT)]);
+}

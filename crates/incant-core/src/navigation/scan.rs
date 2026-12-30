@@ -87,6 +87,6 @@ fn words_of(text: &str, lexer: &Lexer) -> Words {
     words
 }
 
-fn without_break(line: &str) -> &str {
+pub(super) fn without_break(line: &str) -> &str {
     line.strip_suffix('\n').map_or(line, |line| line.strip_suffix('\r').unwrap_or(line))
 }
