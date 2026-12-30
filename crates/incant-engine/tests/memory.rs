@@ -82,12 +82,13 @@ fn an_outline_takes_a_few_times_the_file_and_nothing_stays_behind() {
 fn typing_with_many_cursors_and_undo_steps_stays_small() {
     let mut engine = Engine::start();
     engine.open(1, "a.txt", "some text on a line\n".repeat(1000).as_bytes());
-    let before = engine.memory("VmRSS");
+    let before = engine.memory("RssAnon");
     for _ in 0..5000 {
         engine.ask(5, 1, &string(b"k"));
     }
-    let typed = engine.memory("VmRSS");
-    assert!(typed < before + 512, "{before} KiB before typing, {typed} after");
+    let typed = engine.memory("RssAnon");
+    println!("typing: {} KiB", typed - before);
+    assert!(typed < before + 200, "{before} KiB before typing, {typed} after");
     let cursors = (0..1000u32).flat_map(|i| [5000 + i * 20; 2]).flat_map(u32::to_le_bytes);
     engine.ask(4, 1, &[1000u32.to_le_bytes().to_vec(), cursors.collect()].concat());
     for i in 0..300 {
@@ -98,7 +99,8 @@ fn typing_with_many_cursors_and_undo_steps_stays_small() {
             engine.ask(7, 1, &[0, 0])
         };
     }
-    let many = engine.memory("VmRSS");
+    let many = engine.memory("RssAnon");
+    println!("many cursors: {} KiB", many - typed);
     assert!(many < typed + 14 * 1024, "{typed} KiB before many cursors, {many} after");
 }
 
@@ -106,12 +108,13 @@ fn typing_with_many_cursors_and_undo_steps_stays_small() {
 fn small_documents_are_cheap() {
     let mut engine = Engine::start();
     engine.open(0, "a.md", b"hi");
-    let before = engine.memory("VmRSS");
+    let before = engine.memory("RssAnon");
     for i in 1..=20 {
         engine.open(i, "a.md", b"hi");
     }
-    let each = (engine.memory("VmRSS") - before) / 20;
-    assert!(each < 110, "{each} KiB for each small Markdown document");
+    let each = (engine.memory("RssAnon") - before) / 20;
+    println!("a small document: {each} KiB");
+    assert!(each < 30, "{each} KiB for each small Markdown document");
 }
 
 fn cursors(places: impl Iterator<Item = u32>) -> Vec<u8> {

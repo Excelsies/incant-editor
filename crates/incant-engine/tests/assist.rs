@@ -357,11 +357,11 @@ fn typing_in_pairs_with_many_cursors_stays_small() {
     let mut host = Host::start();
     host.open(1, "a.js", &"a;\n".repeat(100));
     host.select(1, &(0..100).map(|i| (i * 3 + 2, i * 3 + 2)).collect::<Vec<_>>());
-    let before = memory(&host, "VmRSS");
+    let before = memory(&host, "RssAnon");
     for i in 0..240 {
         assert_eq!(host.ask(27, 1, &[&text(["(", "k", "k", ")"][i % 4])]).byte(), 2);
     }
-    let after = memory(&host, "VmRSS");
+    let after = memory(&host, "RssAnon");
     println!("typing in pairs with 100 cursors: {} KiB", after - before);
-    assert!(after < before + 512, "{before} KiB before typing, {after} after");
+    assert!(after < before + 300, "{before} KiB before typing, {after} after");
 }
