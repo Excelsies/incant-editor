@@ -600,6 +600,16 @@ Annotation &g
 String h
 String *i
 
+=== a.yaml a text in brackets does not go on
+a: {b: c
+      'd': 1}
+---
+Property a
+Property b
+String c
+String 'd'
+String 1}
+
 === a.yaml a text without a key goes on up to the end of the document
 one
 two 'three
@@ -3381,6 +3391,12 @@ Property empty
 Property h
 Name i
 
+=== a.properties a semicolon opens no comment
+;a = 1
+---
+Property a
+Number 1
+
 === a.properties a backslash at the end of a line goes on, one after another does not
 a = b, \
   # c, \
@@ -3435,6 +3451,10 @@ b = /c
 /f/ + 'g'
 h
   / 'i' + /j\\/ + k
+  /l - 1
+m = / n
+o = /p\/
+ q/ + r
 ---
 Name a
 String /b
@@ -3481,6 +3501,15 @@ Name h
 String 'i'
 String /j\\/
 Name k
+Name l
+Number 1
+Name m
+Name n
+Name o
+String /p
+Escape \/
+String  q/
+Name r
 
 === a.groovy strings between dollars and slashes
 a = $/b "c" / $$ $/ $/$ $d.e ${f}
@@ -3684,7 +3713,7 @@ String X
 
 === a.kt keywords that are names where they stand
 data class A(val value: Int, open val data: B)
-value = data.actual + open
+value = data.actual + open + value(1)
 internal
 inner open fun f(enum: C) {}
 ---
@@ -3702,6 +3731,8 @@ Name value
 Name data
 Property actual
 Name open
+Function value
+Number 1
 Keyword internal
 Keyword inner
 Keyword open
@@ -3712,7 +3743,7 @@ Type C
 
 === a.java keywords that are names where they stand
 sealed interface A permits B {}
-record C(D record, E permits) { var var = record.f; g(var, yield); yield = var; }
+record C(D record, E permits) { var var = record.f; g(var, yield); yield = var; var = yield; }
 int h = switch (i) { default -> { yield 1; } };
 ---
 Keyword sealed
@@ -3735,6 +3766,8 @@ Name var
 Name yield
 Name yield
 Name var
+Name var
+Name yield
 Type int
 Name h
 Keyword switch
@@ -3748,6 +3781,7 @@ late required = 1;
 f(required this.a, set: b) => on.c(part, get);
 d() async { library = e; }
 int get operator => factory;
+e() async => 1;
 ---
 Keyword late
 Name required
@@ -3770,6 +3804,9 @@ Type int
 Keyword get
 Keyword operator
 Name factory
+Function e
+Keyword async
+Number 1
 
 === a.html a keyword in a script is a name where it stands for one
 <script>
@@ -3798,6 +3835,44 @@ Annotation ts
 Name type
 Name a
 Directive ```
+
+=== a.sql a letter opens a string with escapes only in front of a single quote
+select E'a\'b' + e"c\"d"
+---
+Keyword select
+String E'a
+Escape \'
+String b'
+Name e
+String "c\"
+Name d
+String "
+
+=== a.sql brackets behind a value choose one of a list
+select a[b-1], c [d-1], array[e-1], array [f-1], values[g-1], (h)[i-1], [j-1] from [k-1]
+---
+Keyword select
+Name a
+Name b
+Number 1
+Name c
+Name d
+Number 1
+Name array
+Name e
+Number 1
+Name array
+Name f
+Number 1
+Keyword values
+Name g
+Number 1
+Name h
+Name i
+Number 1
+Name j-1
+Keyword from
+Name k-1
 
 === a.sql names in quotes and brackets, and strings
 select "a b".c, `d`.`e`, "f"(g), "h""i", "", "1-2", "j; k", " l" from [m n].[o], dbo.[p] as [q]
@@ -3989,3 +4064,53 @@ Annotation plantuml
 Keyword actor
 Name A
 Directive ```
+
+=== a.sh backticks behind a backslash in a command
+a="b `c \`d "e"\` f` g"
+---
+Name a
+String "b 
+Name c
+Escape \`
+Name d
+String "e"
+Escape \`
+Name f
+String  g"
+
+=== a.sh backticks are read as deep as a string in them can be
+"$(a "$(a "$(a "`x "y"`")")")" z
+"$(a "$(a "$(a "$(a "`x "y"`")")")")" z
+---
+String "
+Name a
+String "
+Name a
+String "
+Name a
+String "
+Name x
+String "y"
+String "
+String "
+String "
+String "
+Name z
+String "
+Name a
+String "
+Name a
+String "
+Name a
+String "
+Name a
+String "`
+Name x
+String  "
+Name y
+String "`"
+String "
+String "
+String "
+String "
+Name z

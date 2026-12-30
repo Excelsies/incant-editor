@@ -265,6 +265,9 @@ fn a_few_signs_of_a_sentence_are_enough() {
     }
     let text = "a “Contributor” or “Larger Work” or “Covered Software”";
     assert_eq!(found(&write(Encoding::named("macintosh").unwrap(), text).unwrap()), "macintosh");
+    // A byte of such a sign that stands inside a word is a letter of another encoding.
+    let text = "die Männer hätten Käse";
+    assert_eq!(found(&write(Encoding::named("IBM437").unwrap(), text).unwrap()), "IBM437");
 }
 
 #[test]

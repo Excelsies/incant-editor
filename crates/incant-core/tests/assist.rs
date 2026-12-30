@@ -401,7 +401,10 @@ fn a_partner_is_found_at_any_distance() {
     let first = "{a} ".repeat(REACH);
     let (short, long, one) = (fill(3 * FAR_REACH, 20), fill(3 * FAR_REACH, 20_000), word.repeat(20_000));
     let blank = "\n".repeat(FAR_REACH);
-    for between in [&*short, &long, &one, &blank, &first, &format!("{short}{one}{blank}{long}{short}")] {
+    // A part ends between two brackets of a line, or between two lines with one each.
+    let wide = format!("{{{}}}\n", "a ".repeat(2000)).repeat(3 * FAR_REACH / 4000);
+    let steps = format!("{{{0}\n}}{0}\n", "a ".repeat(1100)).repeat(3 * FAR_REACH / 4400);
+    for between in [&*short, &long, &one, &blank, &first, &wide, &steps, &format!("{short}{one}{blank}{long}{short}")] {
         for end in ["}", ""] {
             let source = format!("({{{between}\r\n é{end} [c]");
             let text = Text::new(&source);

@@ -22,7 +22,9 @@ pub(super) const POD: u8 = PARENS - 8; // documentation between `=word` and `=cu
 pub(super) const END: u8 = PARENS - 9; // what follows `__END__`
 pub(super) const NAMED_FIRST: u8 = PARENS - 10; // the same as FIRST with `$name` inside, before a NAMED
 pub(super) const LOWEST: u8 = NAMED_FIRST; // of those above
-pub(super) const TICKS: u8 = RAW_TEXT + 1; // a command of a shell in backticks inside a string
+// A command of a shell in backticks inside a string; value: whether reading it has started.
+pub(super) const TICKS: u8 = RAW_TEXT + 1;
+pub(super) const NEW_TICKS: (u8, u8) = (TICKS, 0);
 // Lines up to one with a word on it. The tags from here on hold a part of the word's hash, whose rest is the value, and:
 const TEXT: u8 = 64;
 const INDENTED: u8 = 64; // blanks may stand before the word
@@ -218,6 +220,7 @@ impl Lexer {
     }
 
     /// `@"a\"`, `$@"a\{b}"`, `"""a"b"""` and `$$"""{a {{b}}}"""`; the tables know the others.
+    #[inline(never)]
     fn csharp(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
         let marks = line[at..].iter().take_while(|b| matches!(b, b'$' | b'@')).count();
         let (open, dollars) = (at + marks, line[at..at + marks].iter().filter(|&&b| b == b'$').count());
@@ -237,6 +240,7 @@ impl Lexer {
     /// Reads on in a string of C# between three quotes or more, which as many end. As many braces as it has dollars in
     /// front open code, and those before them are text.
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn in_raw_quotes(
         &self,
         line: &[u8],
@@ -287,7 +291,7 @@ impl Lexer {
             return None;
         }
         // A string in it takes a place too.
-        if sink.outer + state.depth() + 2 > DEPTH || !state.push(TICKS, 0) {
+        if sink.outer + state.depth() + 2 > DEPTH || !state.push(NEW_TICKS.0, NEW_TICKS.1) {
             sink.deep.get_or_insert(at + 1);
             return None;
         }
@@ -298,6 +302,7 @@ impl Lexer {
 
     /// `"a b"`, `` `a b` `` and `[a b]` are names, as far as they look like one: MySQL has strings in double quotes, and
     /// brackets behind a value choose one of a list.
+    #[inline(never)]
     fn sql_name(&self, line: &[u8], at: usize, sink: &mut Sink) -> Option<usize> {
         let (open, start) = (line[at], at + 1);
         let near = &line[start..line.len().min(start + MAX_SQL_NAME + 1)];
@@ -311,7 +316,7 @@ impl Lexer {
         }
         if open == b'[' {
             let touches = at > 0 && (is_word(line[at - 1]) || b")]\"`".contains(&line[at - 1]));
-            if touches || !starts_value(sink.previous) || word_before(line, at).eq_ignore_ascii_case(b"array") {
+            if touches || !starts_value(sink.previous) {
                 return None;
             }
         }
@@ -841,6 +846,7 @@ fn add(line: &[u8], start: usize, end: usize, kind: Kind, sink: &mut Sink) -> Op
 
 /// Whether the mark of a string at `at` opens one in Groovy. A slash behind a value divides, and one that nothing on its
 /// line closes opens a string over lines only where a value has to follow.
+#[inline(never)]
 pub(super) fn opens_groovy(line: &[u8], at: usize, sink: &Sink) -> bool {
     let is_dollar = line[at] == b'$';
     if matches!(line[at], b'"' | b'\'') {
@@ -861,6 +867,7 @@ pub(super) fn opens_groovy(line: &[u8], at: usize, sink: &Sink) -> bool {
 }
 
 /// Reads `\/` when its slash is the one at `at` in a string of Groovy. `\\/` ends one, unless another slash follows.
+#[inline(never)]
 pub(super) fn slash_escape(line: &[u8], from: usize, at: usize, sink: &mut Sink) -> Option<usize> {
     let marks = line[from..at].iter().rev().take_while(|&&b| b == b'\\').count();
     if marks == 0 || marks % 2 == 0 && !line[at + 1..].contains(&b'/') {

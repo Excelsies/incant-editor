@@ -740,6 +740,7 @@ class A {
     def ⟦4⟧found = "a" =~ /$⟦?3⟧other.⟦?1⟧title "b/
     ⟦?4⟧found
   }
+  def "a $⟦?1⟧title.⟦?2⟧text"() { }
 }
 
 === a.sql names are the same in any case, with quotes and without

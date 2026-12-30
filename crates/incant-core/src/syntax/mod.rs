@@ -21,7 +21,7 @@ pub use scripts::{for_content, open_name};
 pub(crate) use spans::is_columns;
 
 use crate::document::LineEdit;
-use crate::navigation::show_names;
+use crate::navigation::{behind_quotes, has_soft_words, show_names};
 use crate::text::{Text, floor_char_boundary};
 use parts::Long;
 use std::ops::Range;
@@ -72,6 +72,7 @@ pub struct Highlighter {
     old: std::ops::Range<usize>,
     // Every line starts alike in a language that opens nothing, so no starts are kept for one.
     is_plain: bool,
+    has_soft_words: bool,
     // Emphasis, code and links go on over the ends of lines.
     has_spans: bool,
     // The long lines read so far, in order.
@@ -83,7 +84,9 @@ impl Highlighter {
         let is_plain = std::ptr::eq(language, for_file(""));
         let states = if is_plain { Vec::new() } else { vec![State::default(); text.line_count()] };
         let has_spans = language.grammar == Grammar::Markdown;
-        Self { lexer: Lexer::new(language), states, known: 1, old: 0..0, is_plain, has_spans, long: Vec::new() }
+        let lexer = Lexer::new(language);
+        let has_soft_words = lexer.has_soft_words();
+        Self { lexer, states, known: 1, old: 0..0, is_plain, has_soft_words, has_spans, long: Vec::new() }
     }
 
     /// The language of the document. Code inside it may be of another one.
@@ -270,9 +273,17 @@ impl Highlighter {
     /// The same as a host shows them: a keyword that stands for a name has the kind of one, but not in a long line.
     pub fn colors(&self, line: usize, text: &str, out: &mut Vec<Token>) {
         self.tokens(line, text, out);
-        if text.len() <= LONG_LINE {
-            show_names(&self.lexer, text, self.start(line), out);
+        if !self.has_soft_words || text.len() > LONG_LINE {
+            return;
         }
+        let mut language = self.language();
+        if language.grammar != Grammar::Code {
+            language = self.language_of(line, text);
+            if !has_soft_words(language.name) {
+                return;
+            }
+        }
+        show_names(language.name, text, behind_quotes(self.language(), text, out));
     }
 
     /// Puts the colors of `line` that touch `range` in `out`, where the first and the last one may go on beyond it.

@@ -456,7 +456,7 @@ impl Lexer {
             sink.add(line, 0, 3, Kind::Directive);
             return state;
         }
-        if goes_on.is_some() && line[at] != b'#' {
+        if goes_on.is_some() {
             (sink.parts.items.value, sink.parts.items.goes_on) = (false, goes_on);
         }
         self.yaml_items(text, at, state, sink)
@@ -473,12 +473,12 @@ impl Lexer {
                 continue;
             }
             let byte = line[at];
-            let text_above = goes_on.filter(|_| sink.previous.is_none());
-            if !is_blank(line, at) {
-                goes_on = None;
+            if matches!(byte, b' ' | b'\t' | b'\r') {
+                at += 1;
+                continue;
             }
+            let text_above = goes_on.take().filter(|_| sink.previous.is_none());
             let end = match byte {
-                b' ' | b'\t' | b'\r' => at + 1,
                 b'#' if at == 0 || is_blank(line, at - 1) => {
                     sink.add(line, at, line.len(), Kind::Comment);
                     line.len()
@@ -553,7 +553,7 @@ impl Lexer {
             at = end;
             sink.parts.items = Items { indent, depth, value, goes_on };
         }
-        if let Some(indent) = goes_on.filter(|_| !sink.parts.is_paused() && state.top().is_none()) {
+        if let Some(indent) = goes_on.filter(|_| state.top().is_none()) {
             state.push(GOES_ON, indent);
         }
         state
@@ -599,6 +599,7 @@ impl Lexer {
 
 /// Reads `<!--` and `-->` at the start of a line of a script or style sheet. In a script they open a comment, and in a
 /// style sheet they mean nothing. Gives where the code goes on.
+#[inline(never)]
 fn html_comment(line: &[u8], at: usize, code: u8, sink: &mut Sink) -> usize {
     let start = at + blanks(&line[at..]);
     let Some(mark) = [&b"<!--"[..], b"-->"].into_iter().find(|mark| line[start..].starts_with(mark)) else {
@@ -610,6 +611,7 @@ fn html_comment(line: &[u8], at: usize, code: u8, sink: &mut Sink) -> usize {
 }
 
 /// Reads the text of an element up to its end tag, or up to the character reference that comes first.
+#[inline(never)]
 fn raw_text(line: &[u8], at: usize, element: usize, state: &mut State, sink: &mut Sink) -> usize {
     let name = TEXTS[element];
     if element == TEXTS.len() - 1 {

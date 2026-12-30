@@ -66,7 +66,7 @@ pub(super) fn read_code(source: &str, extras: bool, lexers: &mut Vec<Lexer>, out
             let start = &line[..floor_char_boundary(line, colored)];
             let next = lexers[lexer].line(start, state, &mut tokens);
             if line.len() <= LONG_LINE {
-                show_names(&lexers[lexer], start, state, &mut tokens);
+                show_names(lexers[lexer].language().name, start, &mut tokens);
             }
             state = next;
             out.tokens.extend_from_slice(&tokens);

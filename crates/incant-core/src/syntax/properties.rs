@@ -11,8 +11,9 @@ pub(super) const PROPERTY: u8 = GOES_ON + 1;
 const KEY: (u8, u8) = (PROPERTY, 0);
 
 impl Lexer {
+    /// Reads what starts at `at`; nothing when it is a number or a mark as in other languages.
     #[inline(never)]
-    pub(super) fn property(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> usize {
+    pub(super) fn property(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
         let byte = line[at];
         let class = self.class(line, at);
         if class == Class::Blank {
@@ -22,12 +23,12 @@ impl Lexer {
             if divides && state.top() == Some(KEY) {
                 state.set(1);
             }
-            return end;
+            return Some(end);
         }
         if state.top().is_none() {
             if matches!(byte, b'#' | b'!') {
                 sink.add(line, at, line.len(), Kind::Comment);
-                return line.len();
+                return Some(line.len());
             }
             state.push(PROPERTY, 0);
         }
@@ -47,16 +48,15 @@ impl Lexer {
                 (at + 1, Kind::Operator)
             }
             (_, Class::Name | Class::Digit) if in_key => (self.name_end(line, at), Kind::Property),
-            (_, Class::Digit) => return self.number(line, at, sink),
             (_, Class::Name) => {
                 let end = self.name_end(line, at);
                 let word = std::str::from_utf8(&line[at..end]).ok().and_then(|word| self.word(word));
                 (end, word.unwrap_or(Kind::Name))
             }
-            _ => return self.mark(line, at, state, sink),
+            _ => return None,
         };
         sink.add(line, at, end, kind);
-        end
+        Some(end)
     }
 }
 

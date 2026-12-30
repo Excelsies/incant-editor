@@ -104,12 +104,12 @@ impl Words {
     }
 
     fn add(&mut self, t: Token) {
-        // A name in a string, as in `"$name"` and `"$a.name"`, never declares.
-        self.in_string &= !matches!(t.kind, Kind::String | Kind::Escape | Kind::Punctuation);
+        // A name in a string, as in `"$name"`, never declares.
+        let skipped = std::mem::replace(&mut self.in_string, false);
         let bytes = &self.all.as_bytes()[self.start + t.start as usize..self.start + t.end as usize];
         let tag = t.kind == Kind::Directive && (bytes.starts_with(b"<?") || bytes == b"?>");
         self.literal |= matches!(t.kind, Kind::String | Kind::Number);
-        if self.in_string || tag || matches!(t.kind, Kind::Comment | Kind::String | Kind::Escape | Kind::Number) {
+        if skipped || tag || matches!(t.kind, Kind::Comment | Kind::String | Kind::Escape | Kind::Number) {
             return;
         }
         if t.kind == Kind::Punctuation && bytes == b"$" {
@@ -316,26 +316,45 @@ pub(super) fn follow(lexer: &Lexer, line: &str, state: State, tokens: &mut Vec<T
     next
 }
 
+/// Whether some keywords of the language are names in some places.
+pub(crate) fn has_soft_words(language: &str) -> bool {
+    matches!(
+        language,
+        "C#" | "C++"
+            | "Dart"
+            | "Java"
+            | "JavaScript"
+            | "Kotlin"
+            | "PHP"
+            | "Protobuf"
+            | "Python"
+            | "Shell"
+            | "Swift"
+            | "TypeScript"
+    )
+}
+
 /// Makes names of the keywords of a line that stand for one, so that it has the colors of what `uses` finds.
-pub(crate) fn show_names(lexer: &Lexer, line: &str, state: State, tokens: &mut [Token]) {
-    if lexer.is_text(line, state) {
-        return;
-    }
-    let language = lexer.language_of(line, state).name;
-    let tokens = behind_quotes(lexer.language(), line, tokens);
-    for at in 0..tokens.len() {
-        if tokens[at].kind == Kind::Keyword && (Neighbors { line, tokens, at }).show_a_name(language) {
+pub(crate) fn show_names(language: &str, line: &str, tokens: &mut [Token]) {
+    let mut from = 0;
+    while let Some(next) = tokens[from..].iter().position(|t| t.kind == Kind::Keyword) {
+        let at = from + next;
+        if (Neighbors { line, tokens, at }).show_a_name(language) {
             let is_called = tokens.get(at + 1).is_some_and(|t| line[t.start as usize..].starts_with('('));
             tokens[at].kind = if is_called { Kind::Function } else { Kind::Name };
         }
+        from = at + 1;
     }
 }
 
 /// The tokens of a line behind the marks of quotes in Markdown, where a line of code starts.
-fn behind_quotes<'a>(document: &Language, line: &str, tokens: &'a mut [Token]) -> &'a mut [Token] {
+pub(crate) fn behind_quotes<'a>(document: &Language, line: &str, tokens: &'a mut [Token]) -> &'a mut [Token] {
+    if document.grammar != Grammar::Markdown {
+        return tokens;
+    }
     let is_mark = |t: &&Token| line.as_bytes()[t.start as usize..t.end as usize] == *b">";
     let marks = tokens.iter().take_while(is_mark).count();
-    if document.grammar == Grammar::Markdown { &mut tokens[marks..] } else { tokens }
+    &mut tokens[marks..]
 }
 
 fn soften_all(language: &str, is_text: bool, line: &str, tokens: &mut [Token]) {
@@ -458,7 +477,18 @@ impl<'a> Neighbors<'a> {
 
     /// Whether the keyword is a name in this place. Only words that are common names are looked at.
     fn show_a_name(&self, language: &str) -> bool {
-        let (word, next) = (self.token(self.at), self.token(self.at + 1));
+        let word = self.token(self.at);
+        // For most words the ones around need not be looked at.
+        let is_soft = match language {
+            "Java" => matches!(word, "permits" | "record" | "sealed" | "var" | "with" | "yield"),
+            "C++" => matches!(word, "import" | "module"),
+            "Swift" => matches!(word, "actor" | "lazy" | "open" | "required"),
+            _ => has_soft_words(language),
+        };
+        if !is_soft {
+            return false;
+        }
+        let next = self.token(self.at + 1);
         let kind = self.kind(self.at + 1);
         let first = self.at == 0;
         // Nothing that a keyword leads to follows.
@@ -490,8 +520,8 @@ impl<'a> Neighbors<'a> {
             },
             "JavaScript" | "TypeScript" => self.shows_a_script_name(word, next, kind, ends),
             "Java" => match word {
-                "var" | "yield" => matches!(next, "=" | "." | "," | ")") || word == "var" && next == ";",
-                _ => matches!(word, "record" | "sealed" | "permits" | "with") && !name_follows,
+                "var" | "yield" => matches!(next, "=" | "." | "," | ")" | ";"),
+                _ => !name_follows,
             },
             // The language's own list of words that are names elsewhere.
             "Dart" => {
@@ -531,8 +561,8 @@ impl<'a> Neighbors<'a> {
                 "record" | "partial" | "required" | "async" | "when" | "where" | "yield" => ends,
                 _ => false,
             },
-            "C++" => matches!(word, "import" | "module") && ends,
-            "Swift" => matches!(word, "open" | "actor" | "lazy" | "required") && (ends || next == "("),
+            "C++" => ends,
+            "Swift" => ends || next == "(",
             // `string message = 1;`
             "Protobuf" => next == "=",
             "PHP" => {
