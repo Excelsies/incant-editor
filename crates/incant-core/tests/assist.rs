@@ -1022,6 +1022,10 @@ fn words_that_no_program_can_declare_are_not_offered() {
     for source in ["a = { true: 1 }; b.tea; c = true;\na.t", "a = { true: 1 };\nb.tea;\nc = true;\na.t"] {
         assert_eq!(completed(for_file("a.js"), source, "", "x").0, ["tea", "true"]);
     }
+    for (typed, expected) in [("t", &["tea"][..]), ("a.t", &["tea", "true"])] {
+        let source = format!("a.true = b.true(); tea;\n{typed}");
+        assert_eq!(completed(for_file("a.js"), &source, "", "x").0, expected);
+    }
     let (offered, _) = completed(for_file("a.js"), "a = { true: 1 };\nswitch (b) { case true: }\na.t", "", "x");
     assert_eq!(offered, ["true"]);
     // Words that are not offered take no place of others.

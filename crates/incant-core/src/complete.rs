@@ -352,10 +352,14 @@ impl Search<'_> {
             if let Some(range) = name.filter(|_| !is_sentence) {
                 for name in names_in(&line[range.clone()]) {
                     let name = range.start + name.start..range.start + name.end;
-                    let is_own = matches!(token.kind, Kind::Type | Kind::Constant);
-                    let is_named = self.members && is_own && names_a_member(line, tokens, i);
-                    let role = if is_named { Role::Member } else { Role::Plain };
-                    let is_reserved = is_own && is_reserved(language, &line[name.clone()], role);
+                    let (may_be_own, is_member) = match token.kind {
+                        Kind::Type | Kind::Constant => (true, self.members && names_a_member(line, tokens, i)),
+                        // `row.null`
+                        Kind::Property | Kind::Function => (!self.members, false),
+                        _ => (false, false),
+                    };
+                    let role = if is_member { Role::Member } else { Role::Plain };
+                    let is_reserved = may_be_own && is_reserved(language, &line[name.clone()], role);
                     self.take_word(line, name, start, token.kind, is_reserved);
                 }
                 // PHP declares a property as `$name`, and with it a variable where it is a parameter as well.

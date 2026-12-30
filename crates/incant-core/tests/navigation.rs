@@ -180,7 +180,7 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
     let kotlin = "fun get(i: Int) = 1\nval x: Int get() = 1\n get() = get(1)\n get(): Int { return get(2) }\n";
     let accessors = "class A {\n var a = 1\n  set(v) { }\n var b = 1\n  private set\n var c = 1\n  @B set(v: Int) = f(v)\n  internal inline get() = 1 }";
     let java = "@interface Old {}\n@Old class A { @b.Old @Oldest int old; } // @Old\n";
-    let cases: [(&str, &str, &str, &[usize]); 46] = [
+    let cases: [(&str, &str, &str, &[usize]); 47] = [
         ("a.groovy", "class A { def \"b c\"() { 'b c'; b c } }", "b c", &[15]),
         ("a.java", java, "Old", &[11, 19, 36]),
         ("a.java", java, "@Old", &[]),
@@ -218,6 +218,7 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
         ("a.java", "int permits = 1; a = permits\n + 2;", "permits", &[4, 21]),
         ("a.cs", "@ string a;", "string", &[2]),
         ("a.kt", "get(1) { get() }\n", "get", &[0, 9]),
+        ("a.kt", "@A get.b(); c = get", "get", &[3, 16]),
         ("a.kt", "a(b ||\n get() == c)", "get", &[8]),
         ("a.swift", "protocol A { var a: B { get set }; var c: D { get }; func get(); func set() }", "get", &[58]),
         ("a.swift", "protocol A { var a: B { get set }; var c: D { get }; func get(); func set() }", "set", &[70]),
@@ -445,7 +446,7 @@ fn only_declarations_are_in_the_outline() {
         ("a.js", "const §f = (§p = { §m: 1 }, §q) => p.m;"),
         // What only looks like the brace of a class, a constructor or an accessor.
         ("a.java", "class §A { Object §o = new Foo { int §q; void §m() {} }; int[] §a = new int { b }; }"),
-        ("a.kt", "var §x = 1\n private set(§v) { f(v) }\nfun §f(§a: Int) {\n set(a) { val §b = 1 }\n}"),
+        ("a.kt", "var §x = 1\n private set(§v) { f(v) }\nfun §f(§a: Int) {\n g()\n set(a) { val §b = 1 }\n}"),
         ("a.kt", "enum class §E(val §x: Int) { §X(1, run { val §q = 1 }), §Y(2) { val §z = 1 } }"),
         ("a.kt", "class §A {\n val §k = a as\n  get(1) { val §i = 1 }\n val §l = b in\n  set(v) { val §j = 1 }\n}"),
         (

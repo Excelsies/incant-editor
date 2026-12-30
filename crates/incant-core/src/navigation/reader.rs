@@ -824,7 +824,7 @@ impl OutlineReader {
                 let scope = self.new_scope(self.words.start(at), ScopeKind::Type);
                 self.pending.push((scope, self.brackets));
             }
-            "get" | "set" if self.kotlin && !self.in_code() && self.at_bracket_depth() => self.accessor(at),
+            "get" | "set" if self.kotlin && !self.in_code() => self.accessor(at),
             "constructor" if self.kotlin && next == b'(' && self.in_type() && !self.is_class_pending() => {
                 self.start_pending(self.words.start(at), ScopeKind::Function);
                 self.parameters(at + 1);
@@ -1500,10 +1500,9 @@ impl OutlineReader {
 
     /// Declares the names between `let` and `=`.
     fn pattern(&mut self, from: usize) {
-        // `let ref mut a`; each word of a longer row comes here by itself.
-        let leads =
-            |&at: &usize| matches!(self.keyword(at), "mut" | "ref" | "const" | "val" | "var" | "let" | "vary" | "Δ");
-        let mut at = from + (from..from + 2).take_while(leads).count();
+        // Each word of a row of them comes here by itself.
+        let leads = matches!(self.keyword(from), "mut" | "ref" | "const" | "val" | "var" | "let" | "vary" | "Δ");
+        let mut at = from + usize::from(leads);
         let keyword = self.words.text(from - 1);
         let is_for = matches!(keyword, "for" | "∀" | "each");
         let next = self.mark(at + 1);
