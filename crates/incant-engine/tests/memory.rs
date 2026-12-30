@@ -380,27 +380,116 @@ fn a_line_that_is_too_large_is_not_copied() {
     }
 }
 
-/// What the engine makes for itself behind a large text must not keep the memory of that text.
+/// Whether the engine can have memory given back. Elsewhere it is up to the allocator.
+const GIVES_BACK: bool = cfg!(target_env = "gnu");
+
+/// Waits until at most so many KiB are in use: memory goes back when nothing was asked for a second.
+fn gives_back(engine: &Engine, most: usize, what: &str) {
+    let mut left = usize::MAX;
+    for _ in 0..500 {
+        left = engine.memory("RssAnon");
+        if left < most {
+            println!("limit: {what} {}%", left * 100 / most);
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("{left} KiB are left of {what}, {most} at most");
+}
+
+/// Begins a document of so many parts, or goes on with it.
+fn send_part(engine: &mut Engine, document: u32, name: &str, part: &[u8], parts: usize, is_first: bool) {
+    let length = ((parts * part.len()) as u32).to_le_bytes().to_vec();
+    let start = if is_first { [string(name.as_bytes()), string(b""), length].concat() } else { Vec::new() };
+    engine.ask(if is_first { 49 } else { 50 }, document, &[start, string(part)].concat());
+}
+
+/// Neither what is made after a large text nor what is beside its pieces keeps the memory of it.
 #[test]
 fn a_closed_document_gives_its_memory_back() {
-    let part = b"some words in a line\n".repeat(50_000);
-    for (name, in_parts) in [("a.txt", true), ("a.rs", true), ("a.txt", false)] {
-        let mut engine = Engine::start();
-        let length = (40 * part.len()) as u32;
-        if in_parts {
-            let start = [string(name.as_bytes()), string(b""), length.to_le_bytes().to_vec(), string(&part)].concat();
-            engine.ask(49, 1, &start);
-            (1..40).for_each(|_| drop(engine.ask(50, 1, &string(&part))));
-            engine.ask(3, 1, &[0; 8]);
-        } else {
-            engine.open(1, name, &part.repeat(40));
-        }
-        (2..10).for_each(|document| engine.open(document, "b.rs", &b"fn main() {}\n".repeat(5000)));
-        engine.ask(2, 1, &[]);
-        engine.ask(30, 0, &[]);
-        let left = engine.memory("RssAnon");
-        assert!(left < 16 * 1024, "{left} KiB are left of {name}, which had {} KiB", length / 1024);
+    if !GIVES_BACK {
+        return;
     }
+    // 1 MiB; a text of 40 of them.
+    let part = b"some words in a line\n".repeat(50_000);
+    for name in ["a.txt", "a.rs"] {
+        let mut engine = Engine::start();
+        (0..40).for_each(|i| send_part(&mut engine, 1, name, &part, 40, i == 0));
+        engine.ask(3, 1, &[0; 8]);
+        (2..102).for_each(|document| engine.open(document, "b.rs", &b"fn main() {}\n".repeat(5000)));
+        let open = engine.memory("RssAnon");
+        engine.ask(2, 1, &[]);
+        // What is asked right after it does not make the engine forget it.
+        engine.ask(30, 0, &[]);
+        gives_back(&engine, open - 35 * 1024, &format!("{name} beside others"));
+        (2..102).for_each(|document| drop(engine.ask(2, document, &[])));
+        gives_back(&engine, 1536, "all");
+        // It goes on as before.
+        engine.open(1, name, &part);
+    }
+    let mut engine = Engine::start();
+    (0..80).for_each(|i| send_part(&mut engine, 1 + i % 2, "a.txt", &part[..part.len() / 2], 40, i < 2));
+    let open = engine.memory("RssAnon");
+    engine.ask(2, 1, &[]);
+    gives_back(&engine, open - 12 * 1024, "one of two whose parts came by turns");
+}
+
+/// The same for one that does not open: its host gives it up, or a part is refused.
+#[test]
+fn a_document_that_does_not_open_gives_its_memory_back() {
+    if !GIVES_BACK {
+        return;
+    }
+    let part = b"some words in a line\n".repeat(50_000);
+    for operation in [2, 50] {
+        let mut engine = Engine::start();
+        for i in 0..39 {
+            send_part(&mut engine, 1, "a.txt", &part, 40, i == 0);
+            engine.open(2 + i, "b.rs", &b"fn main() {}\n".repeat(500));
+        }
+        let open = engine.memory("RssAnon");
+        // This part is longer than what is left.
+        engine.answer(operation, 1, &if operation == 2 { Vec::new() } else { string(&part.repeat(2)) });
+        gives_back(&engine, open - 35 * 1024, "a document that was given up");
+    }
+}
+
+/// A document that stays open gives back what it no longer has.
+#[test]
+fn a_replaced_text_gives_its_memory_back() {
+    if !GIVES_BACK {
+        return;
+    }
+    let mut engine = Engine::start();
+    engine.open(1, "a.log", &b"some words in a line\n".repeat(2_000_000));
+    let open = engine.memory("RssAnon");
+    engine.ask(23, 1, &string(&b"fn main() {}\n".repeat(1500)));
+    engine.ask(3, 1, &[0; 8]);
+    // The text before is the last undo step, which is always kept, until the next one.
+    for _ in 0..2 {
+        engine.ask(5, 1, &string(b"x"));
+        engine.ask(7, 1, &[0, 0]);
+    }
+    gives_back(&engine, open - 35 * 1024, "a text that was replaced");
+}
+
+/// Once the memory went back, the engine sleeps until it is asked something.
+#[test]
+fn an_engine_with_nothing_to_do_does_not_wake_up() {
+    let mut engine = Engine::start();
+    engine.open(1, "a.rs", b"fn main() {}\n");
+    let wakes = |engine: &Engine| engine.memory("voluntary_ctxt_switches");
+    let mut before = wakes(&engine);
+    // It wakes once more to give the memory back, on a busy machine later than after a second.
+    for _ in 0..4 {
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        let now = wakes(&engine);
+        if now == before {
+            return;
+        }
+        before = now;
+    }
+    panic!("the engine goes on waking up");
 }
 
 #[test]

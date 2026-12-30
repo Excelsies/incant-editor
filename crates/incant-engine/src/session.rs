@@ -42,11 +42,6 @@ const MAX_PLACES: usize = 10_000;
 /// The largest file that opens in one request, and the largest that opens in parts.
 const MAX_FILE: usize = 256 * 1024 * 1024;
 const MAX_LARGE: usize = 1024 * 1024 * 1024;
-/// How many bytes of a text have one block of room below them, up to how many blocks, and the size of a block. A larger
-/// one would be memory of its own and leave no room.
-const PER_BLOCK: usize = 1024 * 1024;
-const MAX_BLOCKS: usize = 160;
-const BLOCK: usize = 100 * 1024;
 /// About as much of a file as one of the replies to `save in parts` holds.
 const PART: usize = if cfg!(test) { 5000 } else { 1024 * 1024 };
 /// What one paste may add over all cursors.
@@ -155,22 +150,12 @@ impl Seek {
     }
 }
 
-/// Memory that is held while a text is read and then free, below the text. What is made after it goes there: the system
-/// gets the memory of a closed document back only up to the last thing that is still in use. Memory that nothing was
-/// written to costs next to nothing.
-type Below = Vec<Vec<u8>>;
-
-fn keep_below(length: usize) -> Below {
-    (0..(1 + length / PER_BLOCK).min(MAX_BLOCKS)).map(|_| Vec::with_capacity(BLOCK)).collect()
-}
-
 /// A file of which not all parts are there.
 struct Coming {
     opening: Opening,
     name: String,
     // Bytes of the parts to come.
     left: usize,
-    _below: Below,
 }
 
 /// A save whose parts are being sent.
@@ -382,9 +367,7 @@ impl Session {
         if operation == 1 {
             let (name, content) = (fields.text()?, fields.bytes()?);
             self.has_free(number)?;
-            let below = keep_below(content.len());
             let doc = read(content)?;
-            drop(below);
             return Ok(self.start(request, 1, number, name, doc, MAX_FILE));
         }
         if operation == 49 {
@@ -395,12 +378,7 @@ impl Session {
             if length > MAX_LARGE {
                 return Err(TOO_LARGE_FILE.to_owned());
             }
-            let coming = Coming {
-                opening: Opening::new(encoding),
-                name: name.to_owned(),
-                left: length,
-                _below: keep_below(length),
-            };
+            let coming = Coming { opening: Opening::new(encoding), name: name.to_owned(), left: length };
             return self.take_part(request, number, coming, part);
         }
         if operation == 50 {

@@ -1,6 +1,8 @@
 //! The engine of the Incant editor: text, edits, undo and syntax. It does no I/O, starts no threads and draws
 //! nothing; a frontend opens files, passes input in and paints what the engine describes.
 
+#![forbid(unsafe_code)]
+
 pub mod brackets;
 pub mod cells;
 pub mod changes;
