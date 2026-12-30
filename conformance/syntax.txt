@@ -352,6 +352,200 @@ Keyword <br>
 Escape &amp;
 Directive ***
 
+=== a.md emphasis, code and links end on a line below
+a *b
+  c* d __e **f
+g__ ~~h
+i
+j~~ ``k
+`
+l`` (`m
+n`)
+o [p
+[q] r](s) [t `]` u
+v][w] x
+---
+Annotation *b
+Annotation c*
+Constant __e **f
+Constant g__
+Comment ~~h
+Comment i
+Comment j~~
+String ``k
+String `
+String l``
+String `m
+String n`
+Function [p
+Function [q] r]
+String (s)
+Function [t `]` u
+Function v]
+String [w]
+
+=== a.md code with a bar goes on
+`a |
+b` c `d |
+e`
+---
+String `a |
+String b`
+String `d |
+String e`
+
+=== a.md letters beside a mark on the line below
+_a
+b_c d_e_ f
+
+_g
+h_ü i_
+
+*j
+k*é l m
+
+*n
+o*, p
+
+ß*q
+r* s
+
+é_t
+u_ v
+---
+Annotation _a
+Annotation b_c d_e_
+Annotation _g
+Annotation h_ü i_
+Annotation *n
+Annotation o*
+
+=== a.md emphasis goes on in the same quotes and in a list
+> - *a
+>   b* [m
+> n](o*p*q)
+> *c
+d*
+
+- *e
+  f*
+- *g
+- h*
+1. `i
+> j`
+---
+Annotation *a
+Annotation b*
+Function [m
+Function n]
+String (o*p*q)
+Annotation *e
+Annotation f*
+
+=== a.md emphasis ends with its paragraph
+*a
+
+b* *c
+# d* *e
+f* *g
+--
+h* *i
+```
+k*
+```
+*l
+***
+m* **n
+| o** |
+| p *q
+r* s
+*t
+<b>
+u*
+---
+Keyword # d* *e
+Directive ```
+String k*
+Directive ```
+Directive ***
+Keyword <b>
+
+=== a.md most marks open nothing for the line below
+a* b
+c* 2 * 3
+4 * 5 f(*args,
+**kwargs) x_y
+z_ *a
+b*c d* \*e
+f* *g *h
+i* ~j
+k~ `*l
+m* n` *o
+p `* q
+[r
+s] [t [u
+v](w)
+---
+Annotation *c d*
+Escape \*
+Annotation *h
+Annotation i*
+String `*l
+String m* n`
+Function [u
+Function v]
+String (w)
+
+=== a.md marks that are no emphasis, or too long
+a * b
+c* d
+
+****e
+f****
+
+g ````````````````````````````````` h
+i` j
+
+k `l
+```
+m`
+```
+*n <!-- o
+p* -->
+---
+Directive ```
+String m`
+Directive ```
+Comment <!-- o
+Comment p* -->
+
+=== a.md marks on the line below that end nothing
+*a
+b \* c* d
+
+*e
+f * g* h
+
+> _i
+>_ j_ k
+
+*l `m
+n* o
+
+_p
+q(_r s_ t
+
+u*v
+w* x
+---
+Annotation *a
+Annotation b \* c*
+Annotation *e
+Annotation f * g*
+Annotation _i
+Annotation _ j_
+Annotation _r s_
+
 === a.md code blocks are read in their language
 ````js title
 let a /* x

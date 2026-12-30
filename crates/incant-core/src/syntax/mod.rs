@@ -5,10 +5,12 @@ mod languages;
 mod lexer;
 mod literals;
 mod scripts;
+mod spans;
 
 pub use languages::{Comment as BlockComment, Grammar, Language, Shape, all as languages, fenced, for_fence, for_file};
 pub use lexer::{Lexer, State};
 pub use scripts::for_content;
+pub(crate) use spans::is_columns;
 
 use crate::document::LineEdit;
 use crate::text::{Text, floor_char_boundary};
@@ -57,13 +59,16 @@ pub struct Highlighter {
     old: std::ops::Range<usize>,
     // Every line starts alike in a language without colors, so nothing is kept for one.
     is_plain: bool,
+    // Emphasis, code and links go on over the ends of lines.
+    has_spans: bool,
 }
 
 impl Highlighter {
     pub fn new(language: &'static Language, text: &Text) -> Self {
         let is_plain = std::ptr::eq(language, for_file(""));
         let states = if is_plain { Vec::new() } else { vec![State::default(); text.line_count()] };
-        Self { lexer: Lexer::new(language), states, known: 1, old: 0..0, is_plain }
+        let has_spans = language.grammar == Grammar::Markdown;
+        Self { lexer: Lexer::new(language), states, known: 1, old: 0..0, is_plain, has_spans }
     }
 
     pub fn language(&self) -> &'static Language {
@@ -112,7 +117,12 @@ impl Highlighter {
         if old.end > next {
             self.old = moved(old.start.max(next))..moved(old.end);
         }
-        self.known = self.known.min(next);
+        // What a line opens goes by the lines below it, so some of those above are read again.
+        let above = next.saturating_sub(if self.has_spans { spans::LINES } else { 0 }).max(1);
+        if old.end <= next {
+            self.old.end = self.old.end.min(above);
+        }
+        self.known = self.known.min(above);
     }
 
     /// Reads up to `lines` more lines of ordinary length, or fewer long ones; true when every line is known.
@@ -132,7 +142,12 @@ impl Highlighter {
             reader.next_start(&mut line, LONG_LINE);
             line.truncate(floor_char_boundary(&line, LONG_LINE));
             read += 1 + line.len() / ORDINARY_LINE;
-            let next = self.lexer.skim(&line, self.states[self.known - 1]);
+            let state = self.states[self.known - 1];
+            let next = if self.has_spans {
+                self.lexer.skim_with_spans(&line, state, self.known == 1, &reader)
+            } else {
+                self.lexer.skim(&line, state)
+            };
             let same = self.old.contains(&self.known) && self.states[self.known] == next;
             self.states[self.known] = next;
             self.known += 1;
@@ -151,12 +166,20 @@ impl Highlighter {
 
     /// Whether the start of `line` is known. Tokens of other lines are a guess until [`Self::advance`] reaches them.
     pub fn is_known(&self, line: usize) -> bool {
-        self.is_plain || line < self.known
+        // The start of the line below a mark says whether that opens something.
+        self.is_plain || line + usize::from(self.has_spans) < self.known || self.known >= self.states.len()
     }
 
-    /// How `line` starts; a guess for lines that are not known.
+    /// How `line` starts; a guess for lines that are not known. It leaves out emphasis, code and links of Markdown that
+    /// started above, which end by themselves and hold nothing back.
     pub fn start(&self, line: usize) -> State {
-        if self.is_plain { State::default() } else { self.states[line] }
+        if self.is_plain { State::default() } else { self.states[line].without_span() }
+    }
+
+    /// Whether `line`, whose text is `text`, is text of a Markdown document, and not code in it. What a color covers
+    /// there is no name.
+    pub(crate) fn is_text(&self, line: usize, text: &str) -> bool {
+        self.lexer.is_text(text, self.start(line))
     }
 
     /// The language `line` starts in, which may be that of code inside a document, and what that leaves open there.
@@ -177,6 +200,11 @@ impl Highlighter {
 
     /// Puts the tokens of `line`, whose text is `text`, in `out`.
     pub fn tokens(&self, line: usize, text: &str, out: &mut Vec<Token>) {
-        self.lexer.line(text, self.start(line), out);
+        if !self.has_spans {
+            self.lexer.line(text, self.start(line), out);
+            return;
+        }
+        let goes_on = self.states.get(line + 1).and_then(State::span);
+        self.lexer.line_with_spans(text, self.states[line], goes_on, out);
     }
 }

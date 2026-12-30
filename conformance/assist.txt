@@ -850,6 +850,72 @@ b -->
 10-12 section
 11-12 comment
 
+=== a.md headings that are underlined
+: folds
+[x]: y
+One
+goes on
+===
+text
+
+Two
+ --
+## Three
+text
+Four
+
+===
+Five
+-
+***
+Six
+<b>7</b>
+----
+text
+---
+1-19 section
+6-7 section
+8-10 section
+12-15 section
+16-19 section
+
+=== a.md lines that underline nothing
+: folds
+# One
+- a
+b
+----
+
+> a
+b
+===
+
+<b>
+c
+----
+
+  a
+b
+----
+
+a
+    ----
+
+a
+***
+----
+
+```
+a
+===
+```
+----
+a
+-b
+---
+0-30 section
+24-26 block
+
 === a.html elements, and the code in them
 : folds
 <html>
@@ -1113,7 +1179,43 @@ error the pattern is wrong at byte 8: the pattern is too large
 : find 4 (?=a)
 abc
 ---
-error the pattern is wrong at byte 0: only plain groups and (?: are known
+error the pattern is wrong at byte 0: only plain groups, (?<name> and (?: are known
+
+=== a.txt nor look back
+: find 4 b(?<!a)
+abc
+---
+error the pattern is wrong at byte 1: only plain groups, (?<name> and (?: are known
+
+=== a.txt a group with a name is found as one without
+: find 4 (?<é_1>b+)c
+abbc bc
+---
+matches 1-4 5-7
+
+=== a.txt a name starts with no digit
+: find 4 a(?<1b>c)
+abc
+---
+error the pattern is wrong at byte 4: a name is a letter or _, then letters, digits and _, then >
+
+=== a.txt a name is not empty
+: find 4 a(?<>b)
+abc
+---
+error the pattern is wrong at byte 4: a name is a letter or _, then letters, digits and _, then >
+
+=== a.txt a name has an end
+: find 4 (?<a
+abc
+---
+error the pattern is wrong at byte 3: a name is a letter or _, then letters, digits and _, then >
+
+=== a.txt no two groups have one name
+: find 4 (?<a>b)(?<A>b)¦(?<a>c)
+abc
+---
+error the pattern is wrong at byte 18: another group has this name
 
 === a.txt replace everything as it is written
 : replace 0 0 a.b => $1
@@ -1128,6 +1230,45 @@ a=1, b=
 ---
 1=a$a=1$4$, =b$b=$4$
 |
+
+=== a.txt replace by pattern with names
+: replace 4 0 (?<key>\w+)=(?<é>\w*)(?<none>x)? => ${é}=${key}${none}$1$2$${é}
+a=1, b=
+|
+---
+1=aa1${é}, =bb${é}
+|
+
+=== a.txt a name in braces that no group has stays as it is
+: replace 4 0 (?<a>\w) => ${b}${A}${}${a${a}$a${a }
+x|
+---
+${b}${A}${}${ax$a${a }|
+
+=== a.txt braces are text where the pattern has no names, and in a plain search
+: replace 4 0 (a) => ${a}$1
+: replace 0 0 b => ${b}
+ab|
+---
+${a}a${b}|
+
+=== a.txt a name works for any group, a number for the first nine
+: replace 4 0 (a)(b)(c)(d)(e)(f)(g)(h)(i)(?<ten>j)(k)(?<last>l) => ${last}${ten}$9$10
+abcdefghijkl|
+---
+ljia0|
+
+=== a.txt the new text asks for nine groups
+: replace 4 0 (?<a>.)(?<b>.)(?<c>.)(?<d>.)(?<e>.)(?<f>.)(?<g>.)(?<h>.)(?<i>.)(?<j>.) => ${j}$9$8$7$6$5$4$3$2$2$0
+abcdefghij|
+---
+jihgfedcbbabcdefghij|
+
+=== a.txt the new text asks for nine groups at most
+: replace 4 0 (?<a>.)(?<b>.)(?<c>.)(?<d>.)(?<e>.)(?<f>.)(?<g>.)(?<h>.)(?<i>.)(?<j>.) => $1$2$3$4$5$6$7$8$9${j}
+abcdefghij|
+---
+error the new text asks for more than nine groups
 
 === a.txt a group in a repetition keeps its last text
 : replace 4 0 (?:(a)¦b)+ => [$1]
@@ -1321,6 +1462,18 @@ this.size = 1;
 this.|
 ---
 names 20-20, size property
+
+=== a.md words of Markdown count whatever color they have
+: complete
+# The topics
+A [link to
+the towns](x) and *a tour* with _tolls_.
+```js
+let tower;
+```
+**Some to| text**
+---
+names 93-95, tower name, tolls name, tour name, towns name, to name, topics name
 
 === a.js a keyword may be the start of a name
 : complete

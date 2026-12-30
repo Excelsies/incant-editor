@@ -58,13 +58,25 @@ described in the [architecture](architecture.md#syntax).
 
 - A link, emphasis or tag is colored when it ends within 1,000 bytes. Brackets in a link count up to 32 deep, and a tag
   with a `<` in it is no tag.
-- Emphasis, links and code are found within one line, and blocks made by indentation are read as text.
-- The rendered view of Markdown differs from CommonMark and GitHub in these ways: footnotes, alerts, math and emoji
-  names stay text, titles of links are left out, and Markdown inside HTML blocks is not read. Of the named characters,
-  those of HTML 4 and some punctuation are known.
-- In the rendered view, quotes and items are at most 32 deep, a paragraph over 4 MiB is plain text, code in Markdown has
-  no colors, and other code has them in the first 4,000 bytes of a line.
-- Headings underlined with `=` or `-` make no section, and folds do not follow brackets.
+- Emphasis, code and the text of a link go on over the lines of a paragraph, for up to eight lines below the first and
+  in lines of up to 1,000 bytes. The marks have to be plain: only the first four of a line that nothing on it closes
+  are looked at, a mark that ends emphasis does not stand before a letter, and emphasis with another one of its own
+  kind or with code over a line end in it stays within its line. The target of a link stands on the line that its text
+  ends on. Blocks made by indentation, and text inside HTML, are read as text of a paragraph.
+- In front matter and in the rows of a table they end with the line. A table lasts up to a blank line, and a rule of
+  columns that no table stands above counts as one. Front matter has the colors of text; when a file starts with `---`
+  and a line of text, and no `---` or `...` ends that, all of it is read as front matter.
+- Words of running text are no names, whatever color they have: `follow` and `uses` find those of code blocks only. For
+  `complete`, `_` around a word with a color is no part of it, unless the part to complete starts with one.
+- The rendered view of Markdown differs from CommonMark and GitHub in these ways: math and emoji names stay text, and
+  Markdown inside HTML blocks is not read. Of the named characters, those of HTML 4 and some punctuation are known.
+- In the rendered view, quotes and items are at most 32 deep, a paragraph over 4 MiB is plain text, and code has colors
+  in the first 20,000 bytes of a line, or 4,000 for a host that does not ask for more.
+- A heading underlined with `=` or `-` makes a section when neither its first line nor the one above that is indented,
+  and has no color of its own. Below a line of text, one of dashes with a bar or a colon makes a table, however many
+  columns it has. Where a link leads has to stand on the line of its name, or its next line may be taken for a heading.
+  An indented `<pre>` or script ends with a blank line. A line that starts with `#` makes a section also between HTML
+  tags. Folds do not follow brackets.
 
 ## Nix
 
@@ -121,7 +133,7 @@ described in the [architecture](architecture.md#syntax).
 ## YAML
 
 - `tidy` leaves the blanks of an empty line alone that stands behind a text in YAML, as its color is that of the text.
-- Folds do not follow brackets.
+- Folds go by indentation, not by brackets, so a list in brackets folds when its lines are indented.
 
 ## Zig
 

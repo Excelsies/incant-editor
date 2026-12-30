@@ -50,7 +50,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 21 rescue | | content |
 | 22 format | | rows |
 | 23 replace all | text | rows |
-| 24 blocks | first line, line count | blocks |
+| 24 blocks | first line, line count, options `u8` (bit 0: footnotes, alerts, titles and more colors in code) | blocks |
 | 25 bracket | position | bracket |
 | 26 folds | | folds |
 | 27 type | text of one keystroke | rows |
@@ -94,10 +94,10 @@ After `save`, the host writes the content and sends `saved`; edits made meanwhil
 
 `follow` answers with the declarations of the name at the position, or with its uses when it is a declaration itself or
 is declared elsewhere. Uses are places in code: a name in a comment or in the text of a string is none, and neither is
-one in code that has no colors, or those of a string, by the [limits](languages.md#all-languages). Where code in strings
-is nested too deep to be read, words in quotes are among them as well, so a host that renames shows the list before it
-changes anything. `find` gives the other places of the name. `outline` gives every declaration but parameters and
-imports.
+a word in the text of Markdown, or one in code that has no colors, or those of a string, by the
+[limits](languages.md#all-languages). Where code in strings is nested too deep to be read, words in quotes are among
+them as well, so a host that renames shows the list before it changes anything. `find` gives the other places of the
+name. `outline` gives every declaration but parameters and imports.
 
 ### Files of any kind, size and encoding
 
@@ -244,8 +244,9 @@ line break when the cursor is there.
 
 `replace` is one undo step, and the selections stay on their text; a place inside a match is as far from the start of
 the new text, at most at its end. What a match of no text, as of `^` or `$`, puts in at either end of a selection is in
-the selection. In the new text of a regular expression, `$1` to `$9` are its groups, `$0` is the match and `$$` a
-dollar.
+the selection. In the new text of a regular expression, `$1` to `$9` are its groups, `${name}` is the group of that
+name, `$0` the match and `$$` a dollar. What names no group stays as it is, such as `$4` after three groups or `${home}`
+where none is called so. One new text may ask for nine different groups.
 
 `change places` puts the new text in place of the old one at every start given, as for renaming. The starts may come in
 any order, such as from `uses` and `scan`. Unless each of them holds the old text, byte for byte, and no two places
@@ -260,11 +261,12 @@ encoding is opened in parts, changed with `change places` and saved.
 nearest first and 50 at most, each with what it is at its nearest place. The name at the position itself does not count,
 but one that is the same elsewhere does. With nothing before the position all names fit, and in a number or behind a
 name of more than 1,000 bytes none do. A name is made of letters, marks, digits and `_`, and of what else the language
-has in one, such as `$` or `-`; a dash or a quotation mark ends it. Words of comments, strings and running text are
-given only when the position is in one. Case matters. The search looks at most 1 MiB each way and ends sooner when about
-10 ms are up, so far names may be missing. Keywords are not names; an application that offers them has a list of its
-own. `put name` takes the chosen one: at every cursor it replaces the part of a name before it, if `complete` would give
-one, and what is selected, as one undo step. What stands behind a cursor stays.
+has in one, such as `$` or `-`; a dash or a quotation mark ends it. Words of comments, strings and running text, in
+Markdown also those of headings, links and emphasis, are given only when the position is in one. Case matters. The
+search looks at most 1 MiB each way and ends sooner when about 10 ms are up, so far names may be missing. Keywords are
+not names; an application that offers them has a list of its own. `put name` takes the chosen one: at every cursor it
+replaces the part of a name before it, if `complete` would give one, and what is selected, as one undo step. What stands
+behind a cursor stays.
 
 `bracket` is meant for every move of the caret: it finds the bracket at the position, else the one just before it, and
 its partner, looking no further than about 32 KiB of colored lines. `folds` reads the whole text, so a host asks some
@@ -434,12 +436,13 @@ go by lines, as without a layout.
 
 ### Regular expressions
 
-`.`, `[a-z]`, `[^a-z]`, `\d`, `\w`, `\s` and their capitals; `(...)`, `(?:...)` and `|`; `*`, `+`, `?`, `{2}`, `{2,}`
-and `{2,5}`, each with `?` behind it for as few as possible; `^` and `$` for the edges of a line; `\b` and `\B`; `\n`,
-`\r`, `\t`, `\f`, `\v`, `\xHH`, `\uHHHH` and `\x{H}`. A backslash makes any mark plain. Only `\n` matches a line break,
-of either kind. The first alternative that matches wins. A pattern has at most 10,000 bytes, a repetition counts to
-1,000 at most, and a pattern with its repetitions written out has at most about 4,000 characters. A search that takes
-too long ends with an error. A pattern that is wrong gets the error `the pattern is wrong at byte N: ` and the reason.
+`.`, `[a-z]`, `[^a-z]`, `\d`, `\w`, `\s` and their capitals; `(...)`, `(?<name>...)`, `(?:...)` and `|`; `*`, `+`, `?`,
+`{2}`, `{2,}` and `{2,5}`, each with `?` behind it for as few as possible; `^` and `$` for the edges of a line; `\b` and
+`\B`; `\n`, `\r`, `\t`, `\f`, `\v`, `\xHH`, `\uHHHH` and `\x{H}`. A backslash makes any mark plain. Only `\n` matches a
+line break, of either kind. The first alternative that matches wins. A name has letters, digits and `_`, does not start
+with a digit and stands for one group; case matters. A pattern has at most 10,000 bytes, a repetition counts to 1,000 at
+most, and a pattern with its repetitions written out has at most about 4,000 characters. A search that takes too long
+ends with an error. A pattern that is wrong gets the error `the pattern is wrong at byte N: ` and the reason.
 
 ## Replies
 
@@ -455,7 +458,7 @@ guess are sent again once they are known, and a layout that takes long to count 
 | 4 content | save number, content |
 | 5 done | |
 | 6 copied | whole lines `u8`, text |
-| 7 blocks | list of blocks, list of targets |
+| 7 blocks | list of blocks, list of targets, and with bit 0 of the options a list of titles: number of the target, title |
 | 8 bracket | what `u8` (0 no bracket, 1 a pair, 2 no partner, 3 partner not within reach), position, partner |
 | 9 folds | list of folds |
 | 10 hello | version, list of operations, each `u8`, list of languages: name, abilities `u8` (bit 0: `format`, bit 1: comments to toggle, of either kind) |
@@ -511,13 +514,14 @@ parameter, 5 member, 6 import, 254 match, 255 use.
 ## Blocks
 
 `blocks` describes a Markdown document for a host that draws a rendered view of it. It gives every block that has a line
-among those asked for, each one whole, together with the quotes and list items around it. A host asks for the lines it
-shows and asks again when they or the text change; a count of 4294967295 asks for all of them. Other documents, and text
-over 32 MiB, get an error.
+among those asked for, each one whole, together with the quotes, list items, alerts and footnotes around it. A host asks
+for the lines it shows and asks again when they or the text change; a count of 4294967295 asks for all of them. Other
+documents, and text over 32 MiB, get an error.
 
-A block is its kind `u8`, its depth `u8`, its first and its last source line, then the fields of its kind. Quotes and
-list items come before the blocks they hold, which are one deeper; the next block that is not deeper ends them. The
-lines let a host scroll the source and the view together: blocks come in the order of their first lines.
+A block is its kind `u8`, its depth `u8`, its first and its last source line, then the fields of its kind. Quotes,
+alerts, footnotes and list items come before the blocks they hold, which are one deeper; the next block that is not
+deeper ends them. The lines let a host scroll the source and the view together: blocks come in the order of their first
+lines.
 
 | Kind | Fields |
 |---|---|
@@ -530,6 +534,8 @@ lines let a host scroll the source and the view together: blocks come in the ord
 | 6 rule | |
 | 7 image | text, which is one run that is an image |
 | 8 front matter | as code |
+| 9 footnote | number, name |
+| 10 alert | what `u8` (0 note, 1 tip, 2 important, 3 warning, 4 caution) |
 
 A text is a list of runs. A run is its style `u8`, its string, the number of its link's target when the style has bit 4,
 and the number of its image's target when it has bit 5. Numbers count from 0 in the list of targets, which follows the
@@ -547,6 +553,21 @@ only `<br>` becomes a line break. Targets are data from the document, as it writ
 read, with `mailto:` or `http://` before a plain mail or `www.` address. They may name any scheme, such as `javascript:`
 or `file:`, or any path. The host decides what may be opened, and it loads nothing, images included, unless its user or
 its settings allow that.
+
+**Options.** They may be left out. Kinds 9 and 10, bit 7 of a style and the list of titles are there only with bit 0,
+as footnotes and alerts are text for a host that does not ask for them. Markdown in a block of code has colors only with
+it, and other code has them further into a long line. An engine that does not know the options
+ignores them, and its reply ends with the targets.
+
+A footnote is a block that starts with `[^name]:` and holds what follows on that line, the rest of its paragraph and all
+that is indented by four columns, also behind blank lines. It comes at its place in the source, and the host decides
+where to show it. Footnotes are counted from 1 in the order of the document. A run with bit 7 names one: its string is
+the name as it is written there, and behind the numbers of targets come the footnote's number and its first source line,
+which a host needs when the footnote is not among the lines it asked for. Of several with one name, the first is meant,
+and `[^name]` without a footnote is text. An alert is an outermost quote whose first line is `[!NOTE]` or one of the
+others and nothing else; that line is not among its blocks. The title of a link or an image is what stands in quotes
+behind its target, with a line break where the source has one. Titles come in the order of their targets, for those that
+have one.
 
 ## Failure
 

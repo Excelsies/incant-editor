@@ -64,8 +64,9 @@ specification; as its tests ask, a set with a slash in it is plain text, `[a-z]`
 no folder.
 
 `regex.rs` turns a pattern into a program of at most 4,000 instructions and follows all ways to match side by side, so
-the time is at most the text times the program. A search that takes more than 50 million steps and 16 for each byte of
-the file ends with an error.
+the time is at most the text times the program. Of the groups, it follows only those that the new text of a replacement
+asks for, at most nine. A search that takes more than 50 million steps and 16 for each byte of the file ends with an
+error.
 
 `brackets.rs` finds partners line by line, and colors only lines that hold the bracket. `folds.rs` reads the folds in
 one pass with the colors, without keeping either.
@@ -99,6 +100,11 @@ code inside strings are open, at most six deep; most strings share a place with 
 `Highlighter` keeps that state for every line. After an edit it reads on from the changed line and stops at the first
 line that starts as it did before. `advance` takes a number of lines, so a frontend spreads a large file over several
 frames; until a line is reached its tokens are a guess. The engine reads only as far as the rows a host shows.
+
+Emphasis in Markdown may end on a later line, and is none when it does not. So `spans.rs` looks at the lines below, at
+most eight, before the state of the next line says that one goes on, and an edit makes that many lines above it be read
+again. The tokens of a line go by the start of the next one as well. Front matter and the rows of a table are a state
+too, in which nothing goes on.
 
 `scripts.rs` finds the language of a file whose name says nothing by the interpreter in its first 256 bytes. The lexers
 of the languages in a Markdown or HTML file are made when a line first needs them.
@@ -169,7 +175,8 @@ in JavaScript, which have members as types do. Names in `namespace {` and `exter
 `definitions` looks outward through the scopes around a name; after a dot it gives every member of that name, or only
 those of the class around it after `this` or `self`. Imports count only when nothing else declares the name, and so do
 members in languages that reach them through a dot only. `uses` finds a name in code, not in comments and strings,
-except for code inside strings such as `"$name"`.
+except for code inside strings such as `"$name"`. A token in the text of Markdown may cover a sentence, so none there
+counts as a name.
 
 `scan` finds the uses of a name in a file that is not open. Most files of a project do not hold the name, so the text is
 searched for it before anything else is done; for a name in ASCII and a file without zero bytes, even before it is known
@@ -288,9 +295,9 @@ edit build on its result.
 
 `markdown/` reads a Markdown document into a flat list of blocks for a rendered view, on request only. `blocks.rs` goes
 through all lines once and finds which quotes and items each goes on, and what starts or ends on it. A block outside the
-lines asked for is dropped as soon as it ends; only link definitions are kept from it. `inline.rs` and `content.rs` then
-read what is in the blocks that stayed, one at a time, straight into the reply. A block of code gets the lexer of its
-language, made for the first block that needs one. Nothing is kept afterward.
+lines asked for is dropped as soon as it ends; only link definitions and the names of footnotes are kept from it.
+`inline.rs` and `content.rs` then read what is in the blocks that stayed, one at a time, straight into the reply. A
+block of code gets the lexer of its language, made for the first block that needs one. Nothing is kept afterward.
 
 Marks and brackets are matched on stacks, and what was looked for in vain is noted, so the time stays in proportion to
 the text. Link targets are given once and referred to by number, and the empty cells of a table are left out, so the
@@ -328,7 +335,7 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
 ### Names and search
 
 - Navigation goes by names, not types: members of the same name in different classes are all offered.
-- A pattern has no lookaround, no references back and no names for groups. `\d` is 0 to 9.
+- A pattern has no lookaround and no references back. `\d` is 0 to 9.
 - `find` with whole words, and `occurrence` after a plain cursor, end a word before a mark that is a character of its
   own: `cafe` is also found in `cafe` followed by a combining accent, and a Thai letter before its vowel.
 - To `complete`, words in a script without blanks between them, such as Chinese and Japanese, are one name up to the

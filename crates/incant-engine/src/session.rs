@@ -573,7 +573,9 @@ impl Session {
             24 => {
                 let (first, count) = (fields.number()?, fields.number()?);
                 let lines = first..first.saturating_add(count);
-                return blocks(request, open.doc.text(), open.highlighter.language(), lines);
+                // An older host ends the request here.
+                let extras = !fields.is_empty() && fields.byte()? & 1 != 0;
+                return blocks(request, open.doc.text(), open.highlighter.language(), lines, extras);
             }
             25 => return open.bracket(request, fields.number()?),
             26 => {
@@ -1475,6 +1477,7 @@ fn refusal(error: ReplaceError) -> String {
     match error {
         ReplaceError::Pattern(e) => format!("the pattern is wrong at byte {}: {}", e.at, e.message),
         ReplaceError::TooLong => "this pattern takes too long on this text".to_owned(),
+        ReplaceError::TooManyGroups => "the new text asks for more than nine groups".to_owned(),
         ReplaceError::TooLarge => "the new text would be too large".to_owned(),
         ReplaceError::TooFar => "there is too much text between the matches to replace all at once".to_owned(),
         ReplaceError::NothingSelected => "nothing is selected".to_owned(),

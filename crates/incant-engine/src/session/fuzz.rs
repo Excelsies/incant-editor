@@ -66,7 +66,7 @@ const PIECES: &[&str] = &[
 #[rustfmt::skip]
 const PATTERNS: &[&str] = &[
     "a*", "(a|b)*c", "\\b", "^", "$", "\\n", "(?:a?){5}", "[^a-z]+", "(\\w+)\\s(\\w+)", "", "x{2,3}?", "\\s*$",
-    "(|a)+", "(a*)*", "é|\\u00e9", "[\\]-a]", "^\\s*\\n", "((a)|(b))+?", "\\B.", "[İß]", "(",
+    "(?<x>\\w)(?<y>.)?", "(|a)+", "(a*)*", "é|\\u00e9", "[\\]-a]", "^\\s*\\n", "((a)|(b))+?", "\\B.", "[İß]", "(",
 ];
 const KEYS: &[&str] = &["(", ")", "[", "]", "{", "}", "\"", "'", "`", "\n", "a", "é", ":"];
 /// Every operation but open and close; what edits stands more than once.
@@ -795,6 +795,7 @@ impl Round {
         let count = |at: usize| Fields(fields.get(at..).unwrap_or_default()).number().unwrap_or_default();
         match operation {
             4 => fields.len() == 4 + 8 * count(0),
+            24 => fields.len() == 8,
             10 | 11 => fields.len() == 4,
             12 => fields.is_empty(),
             16 => fields.len() == 6,
@@ -830,7 +831,13 @@ impl Round {
         let random = &mut self.random;
         let mut out = Vec::new();
         match operation {
-            3 | 24 => (0..2).for_each(|_| out.extend(number(random.below(shown)))),
+            3 | 24 => {
+                (0..2).for_each(|_| out.extend(number(random.below(shown))));
+                // The options of `blocks`, which a host may leave out.
+                if operation == 24 && random.one_in(2) {
+                    out.push(random.below(4) as u8);
+                }
+            }
             4 => {
                 let count = 1 + random.below(4);
                 out.extend(number(count));
@@ -882,7 +889,7 @@ impl Round {
                 out = text(random.of::<&str>(if options & 4 != 0 { PATTERNS } else { PIECES }));
                 out.push(options);
                 if operation == 28 {
-                    out.extend(text(random.of::<&str>(&["", "x", "$1", "$0$0", "\n", "$$\r\n"])));
+                    out.extend(text(random.of::<&str>(&["", "x", "$1", "$0$0", "${y}${x}", "\n", "$$\r\n"])));
                     out.push(random.below(2) as u8);
                 }
             }
@@ -1153,13 +1160,15 @@ impl Round {
         let mut fresh = Highlighter::new(open.highlighter.language(), content);
         fresh.advance(content, usize::MAX);
         open.highlighter.advance(content, usize::MAX);
-        let (mut lines, mut line, mut tokens) = (content.lines_from(0), String::new(), Vec::<Token>::new());
+        let (mut lines, mut line) = (content.lines_from(0), String::new());
+        let (mut kept, mut tokens) = (Vec::new(), Vec::<Token>::new());
         for i in 0..content.line_count() {
-            if open.highlighter.start(i) != fresh.start(i) {
+            lines.next_into(&mut line);
+            open.highlighter.tokens(i, &line, &mut kept);
+            fresh.tokens(i, &line, &mut tokens);
+            if open.highlighter.start(i) != fresh.start(i) || kept != tokens {
                 return Err(format!("line {i} has colors that are out of date"));
             }
-            lines.next_into(&mut line);
-            fresh.tokens(i, &line, &mut tokens);
             let mut last = 0;
             for token in &tokens {
                 let (start, end) = (token.start as usize, token.end as usize);

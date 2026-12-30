@@ -2,7 +2,7 @@
 //! nodes; marks and brackets are matched on stacks as they come, so the time stays in proportion to the length.
 
 use super::entities::named;
-use super::{CODE, Content, EMPHASIS, HTML, IMAGE, LINK, Run, STRIKE, STRONG, Span, Targets};
+use super::{CODE, Content, EMPHASIS, FOOTNOTE, HTML, IMAGE, LINK, Run, STRIKE, STRONG, Span, Targets};
 
 const NONE: u32 = u32::MAX;
 /// The longest text that is read for styles, in bytes; longer text is one plain run.
@@ -21,8 +21,16 @@ const MAX_BRACKETS: usize = 32;
 pub(super) struct Label {
     pub(super) name: Span,
     pub(super) target: Span,
+    pub(super) title: Span,
     /// Its place in the targets, once it is used.
     pub(super) number: Option<u32>,
+}
+
+/// `[^name]: text`, the name in the text of the targets.
+pub(super) struct Note {
+    pub(super) name: Span,
+    pub(super) number: u32,
+    pub(super) line: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -43,6 +51,8 @@ enum NodeKind {
     },
     /// A link whose text is its address.
     Address(u32),
+    /// The name of a footnote; an index into the notes.
+    Note(u32),
 }
 
 // Text made of marks alone has one of these for each, so they are kept small.
@@ -77,8 +87,20 @@ struct Bracket {
     holds: bool,
 }
 
+/// What a pair of brackets is.
+enum Closed {
+    /// A link or an image, with its target and where it ends.
+    Link(Bracket, u32, usize),
+    /// The name of a footnote; an index into the notes.
+    Note(Bracket, u32),
+    Nothing,
+}
+
 pub(super) struct Inline {
     labels: Vec<Label>,
+    notes: Vec<Note>,
+    /// Titles of links are kept.
+    titles: bool,
     nodes: Vec<Node>,
     marks: Vec<Mark>,
     last_mark: u32,
@@ -94,12 +116,14 @@ pub(super) struct Inline {
 const HTML_ENDS: [&str; 4] = ["-->", "?>", "]]>", ">"];
 
 impl Inline {
-    /// `labels` are sorted by name.
-    pub(super) fn new(labels: Vec<Label>) -> Self {
+    /// `labels` and `notes` are sorted by name.
+    pub(super) fn new(labels: Vec<Label>, notes: Vec<Note>, titles: bool) -> Self {
         let mut special = [false; 256];
         b"\n\\&`*_~<![]:@w".iter().for_each(|&b| special[b as usize] = true);
         Self {
             labels,
+            notes,
+            titles,
             nodes: Vec::new(),
             marks: Vec::new(),
             last_mark: NONE,
@@ -108,6 +132,12 @@ impl Inline {
             missing: [false; 4],
             special,
         }
+    }
+
+    /// The number of a footnote, and the line it is on.
+    pub(super) fn note(&self, index: u32) -> (u32, u32) {
+        let note = &self.notes[index as usize];
+        (note.number, note.line)
     }
 
     /// Adds the runs of `source` to `out`, and where they lead to `targets`.
@@ -190,7 +220,7 @@ impl Inline {
                     self.brackets.push(Bracket { node, marks, start: at as u32, image, holds: false });
                 }
                 b']' => match self.close_bracket(source, at, targets) {
-                    Some((bracket, target, end)) => {
+                    Closed::Link(bracket, target, end) => {
                         let image = bracket.image;
                         self.nodes[bracket.node as usize].kind = NodeKind::Open { target, image };
                         (at, plain) = self.add(NodeKind::Close { image }, plain, at, end);
@@ -199,7 +229,15 @@ impl Inline {
                             self.dead = self.brackets.len();
                         }
                     }
-                    None => at += 1,
+                    Closed::Note(bracket, note) => {
+                        // What was read inside the brackets is part of the name.
+                        self.match_marks(bracket.marks);
+                        self.nodes.truncate(bracket.node as usize);
+                        let start = bracket.start as usize - 1;
+                        self.add_text(start - usize::from(bracket.image), start);
+                        (at, plain) = self.add(NodeKind::Note(note), start, start, at + 1);
+                    }
+                    Closed::Nothing => at += 1,
                 },
                 _ => match bare_address(source, plain, at, !self.brackets.is_empty()) {
                     Some((start, end, before)) => {
@@ -228,23 +266,40 @@ impl Inline {
         (end, end)
     }
 
-    /// Takes the bracket that closes at `at` off the stack. When it makes a link or an image, gives it with its target
-    /// and where that ends.
-    fn close_bracket(&mut self, source: &str, at: usize, targets: &mut Targets) -> Option<(Bracket, u32, usize)> {
-        let bracket = self.brackets.pop()?;
+    /// Takes the bracket that closes at `at` off the stack.
+    fn close_bracket(&mut self, source: &str, at: usize, targets: &mut Targets) -> Closed {
+        let Some(bracket) = self.brackets.pop() else { return Closed::Nothing };
         let dead = !bracket.image && self.brackets.len() < self.dead;
         self.dead = self.dead.min(self.brackets.len());
         if dead {
+            return Closed::Nothing;
+        }
+        if let Some((target, end)) = self.target(source, at, &bracket, targets) {
+            return Closed::Link(bracket, target, end);
+        }
+        let note = self.named_note(&source[bracket.start as usize - 1..=at], targets);
+        note.map_or(Closed::Nothing, |note| Closed::Note(bracket, note))
+    }
+
+    /// The footnote that `text`, a pair of brackets, names.
+    fn named_note(&self, text: &str, targets: &Targets) -> Option<u32> {
+        if self.notes.is_empty() {
             return None;
         }
-        let (target, end) = self.target(source, at, &bracket, targets)?;
-        Some((bracket, target, end))
+        let name = fold(note_name(text)?.0);
+        let found = self.notes.partition_point(|n| targets.text_of(n.name) < name.as_str());
+        self.notes.get(found).filter(|n| targets.text_of(n.name) == name).map(|_| found as u32)
     }
 
     /// What the bracket that closes at `at` links to, and where the link ends.
     fn target(&mut self, source: &str, at: usize, bracket: &Bracket, targets: &mut Targets) -> Option<(u32, usize)> {
-        if let Some((target, end)) = inline_target(source, at + 1) {
-            return Some((targets.add("", &target), end));
+        if let Some((target, title, end)) = inline_target(source, at + 1) {
+            let number = targets.add("", &target);
+            if let Some(title) = title.filter(|title| self.titles && !title.is_empty()) {
+                let title = targets.add_text(&unescape(title));
+                targets.add_title(title);
+            }
+            return Some((number, end));
         }
         let own = &source[bracket.start as usize..at];
         let (name, end) = match label(source, at + 1) {
@@ -259,7 +314,11 @@ impl Inline {
         let name = fold(name);
         let found = self.labels.partition_point(|l| targets.text_of(l.name) < name.as_str());
         let label = self.labels.get_mut(found).filter(|l| targets.text_of(l.name) == name)?;
-        let number = *label.number.get_or_insert_with(|| targets.add_span(label.target));
+        let number = *label.number.get_or_insert_with(|| {
+            let number = targets.add_span(label.target);
+            targets.add_title(label.title);
+            number
+        });
         Some((number, end))
     }
 
@@ -377,11 +436,21 @@ impl Inline {
                     (0..2).for_each(|i| open[styles[i]] += mark.starts[i]);
                     continue;
                 }
+                NodeKind::Note(footnote) if images == 0 => {
+                    let name = &text[2..text.len() - 1];
+                    let start = out.text.len();
+                    out.text.push_str(name);
+                    let style = style_of(open) | FOOTNOTE | if link.is_some() { LINK } else { 0 };
+                    let text = Span::new(start, out.text.len());
+                    out.runs.push(Run { text, style, link: link.unwrap_or(0), image: 0, footnote });
+                    continue;
+                }
+                NodeKind::Note(_) => (text, 0, None),
                 NodeKind::Open { target, image: true } => {
                     if images == 0 {
                         let start = Span::new(out.text.len(), out.text.len());
                         let style = style_of(open) | IMAGE | if link.is_some() { LINK } else { 0 };
-                        out.runs.push(Run { text: start, style, link: link.unwrap_or(0), image: target });
+                        out.runs.push(Run { text: start, style, link: link.unwrap_or(0), image: target, footnote: 0 });
                     }
                     images += 1;
                     continue;
@@ -432,7 +501,7 @@ fn write_run(text: &str, style: u8, link: Option<u32>, image: bool, grows: &mut 
         last.text.end = end as u32;
         return;
     }
-    out.runs.push(Run { text: Span::new(start, end), style, link, image: 0 });
+    out.runs.push(Run { text: Span::new(start, end), style, link, ..Run::default() });
     *grows = true;
 }
 
@@ -549,8 +618,21 @@ fn label(source: &str, at: usize) -> Option<(&str, usize)> {
     None
 }
 
+/// `[^name]` at the start of `text`: the name, and where it ends.
+fn note_name(text: &str) -> Option<(&str, usize)> {
+    let (name, end) = label(text, 0)?;
+    let name = name.strip_prefix('^').filter(|name| !name.is_empty() && !name.contains(char::is_whitespace))?;
+    Some((name, end))
+}
+
+/// `[^name]:` at the start of a line: the name, and how long this is.
+pub(super) fn footnote(line: &str) -> Option<(&str, usize)> {
+    let (name, end) = note_name(line)?;
+    line[end..].starts_with(':').then_some((name, end + 1))
+}
+
 /// Labels are equal when they differ only in case and blanks.
-fn fold(name: &str) -> String {
+pub(super) fn fold(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for word in name.split_whitespace() {
         if !out.is_empty() {
@@ -593,8 +675,9 @@ fn destination(source: &str, at: usize) -> Option<(String, usize)> {
     (depth == 0).then(|| (unescape(&source[at..end]), end))
 }
 
-/// The end of the title in quotes or brackets at `at`.
-fn title(bytes: &[u8], at: usize) -> Option<usize> {
+/// The title in quotes or brackets at `at`, as it is written, and where it ends.
+fn title(source: &str, at: usize) -> Option<(&str, usize)> {
+    let bytes = source.as_bytes();
     let close = match bytes.get(at)? {
         b'(' => b')',
         quote @ (b'"' | b'\'') => *quote,
@@ -604,7 +687,7 @@ fn title(bytes: &[u8], at: usize) -> Option<usize> {
     loop {
         match *bytes.get(end)? {
             b'\\' => end += 1,
-            byte if byte == close => return Some(end + 1),
+            byte if byte == close => return Some((&source[at + 1..end], end + 1)),
             b'(' if close == b')' => return None,
             _ => {}
         }
@@ -612,23 +695,24 @@ fn title(bytes: &[u8], at: usize) -> Option<usize> {
     }
 }
 
-/// `(target "title")` at `at`: the target, and where it ends.
-fn inline_target(source: &str, at: usize) -> Option<(String, usize)> {
+/// `(target "title")` at `at`: the target, the title as it is written, and where it ends.
+fn inline_target(source: &str, at: usize) -> Option<(String, Option<&str>, usize)> {
     let bytes = source.as_bytes();
     if bytes.get(at) != Some(&b'(') {
         return None;
     }
     let (target, end) = destination(source, skip_blanks(bytes, at + 1))?;
-    let mut close = skip_blanks(bytes, end);
+    let (mut close, mut name) = (skip_blanks(bytes, end), None);
     if close > end && bytes.get(close) != Some(&b')') {
-        close = skip_blanks(bytes, title(bytes, close)?);
+        let (text, end) = title(source, close)?;
+        (close, name) = (skip_blanks(bytes, end), Some(text));
     }
-    (bytes.get(close) == Some(&b')')).then_some((target, close + 1))
+    (bytes.get(close) == Some(&b')')).then_some((target, name, close + 1))
 }
 
-/// The label and target of the link definition at the start of `text`, whose lines end with a break, and where it
-/// ends.
-pub(super) fn definition(text: &str) -> Option<(String, String, usize)> {
+/// The label and target of the link definition at the start of `text`, whose lines end with a break, its title as it is
+/// written, and where it ends.
+pub(super) fn definition(text: &str) -> Option<(String, String, Option<&str>, usize)> {
     let bytes = text.as_bytes();
     let (name, end) = label(text, 0)?;
     // Footnotes are written the same way and stay text.
@@ -648,9 +732,11 @@ pub(super) fn definition(text: &str) -> Option<(String, String, usize)> {
         (rest.get(blanks) == Some(&b'\n')).then_some(at + blanks + 1)
     };
     let next = skip_blanks(bytes, end);
-    let titled = if next > end { title(bytes, next).and_then(line_end) } else { None };
-    let end = titled.or_else(|| line_end(end))?;
-    Some((name, target, end))
+    let titled = if next > end { title(text, next) } else { None };
+    if let Some((title, after)) = titled.and_then(|(title, end)| Some((title, line_end(end)?))) {
+        return Some((name, target, Some(title), after));
+    }
+    Some((name, target, None, line_end(end)?))
 }
 
 /// `<scheme:rest>` or `<name@host>` at `at`: where it ends, and whether it is a mail address.

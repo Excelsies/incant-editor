@@ -3,7 +3,7 @@
 use crate::document::{Document, Kind, LineEdit, Selection};
 use crate::packed::Packed;
 use crate::reader::Reader;
-use crate::regex::{GROUPS, Matcher, Pattern, PatternError, TooLong};
+use crate::regex::{GROUPS, Matcher, Pattern, PatternError, TooLong, name};
 use crate::search::{Finding, Literal, after_character, find};
 use crate::text::Text;
 use std::ops::Range;
@@ -25,6 +25,8 @@ const EVERYTHING: Range<usize> = 0..usize::MAX;
 pub enum ReplaceError {
     Pattern(PatternError),
     TooLong,
+    /// The new text asks for more groups than [`GROUPS`], the match among them.
+    TooManyGroups,
     /// The new text would be more than one step may put in.
     TooLarge,
     /// Many matches with so much text between them that one step does not hold it.
@@ -149,25 +151,51 @@ enum Piece<'a> {
     Group(usize),
 }
 
-/// `$1` to `$9` are groups, `$0` the match and `$$` a dollar. A number without a group stays as it is.
-fn pieces(text: &str, groups: usize) -> Vec<Piece<'_>> {
+/// `$1` to `$9` and `${name}` are groups, `$0` the match and `$$` a dollar. A number or name without a group stays as it
+/// is.
+fn pieces<'a>(text: &'a str, pattern: &Pattern) -> Vec<Piece<'a>> {
     let (mut pieces, mut from, mut at) = (Vec::new(), 0, 0);
     while let Some(dollar) = text[at..].find('$').map(|i| at + i) {
         let next = text.as_bytes().get(dollar + 1).copied().unwrap_or(0);
-        let piece = match next {
-            b'$' => Piece::Text("$"),
-            b'0'..=b'9' if usize::from(next - b'0') <= groups => Piece::Group(usize::from(next - b'0')),
-            _ => {
-                at = dollar + 1;
-                continue;
+        let (piece, length) = match next {
+            b'$' => (Some(Piece::Text("$")), 2),
+            b'0'..=b'9' => (Some(usize::from(next - b'0')).filter(|&n| n <= pattern.groups()).map(Piece::Group), 2),
+            b'{' => {
+                let name = name(&text[dollar + 2..]);
+                let closed = text[dollar + 2 + name.len()..].starts_with('}');
+                let group = if closed { pattern.named(name) } else { None };
+                (group.map(Piece::Group), name.len() + 3)
             }
+            _ => (None, 1),
+        };
+        let Some(piece) = piece else {
+            at = dollar + 1;
+            continue;
         };
         pieces.extend([Piece::Text(&text[from..dollar]), piece]);
-        at = dollar + 2;
+        at = dollar + length;
         from = at;
     }
     pieces.push(Piece::Text(&text[from..]));
     pieces
+}
+
+/// The groups that `pieces` ask for, the match first and never more than [`GROUPS`]. The pieces then count in these.
+fn used_groups(pieces: &mut [Piece]) -> Option<Vec<usize>> {
+    let mut used = vec![0];
+    for piece in pieces {
+        if let Piece::Group(group) = piece {
+            let place = used.iter().position(|used| used == group).unwrap_or(used.len());
+            if place == GROUPS {
+                return None;
+            }
+            if place == used.len() {
+                used.push(*group);
+            }
+            *group = place;
+        }
+    }
+    Some(used)
 }
 
 /// Follows places of the text through the edits made in front of them.
@@ -364,13 +392,14 @@ impl Document {
         let with = self.with_line_breaks(with);
         let (mut finder, whole, pieces);
         if search.regex {
-            let pattern =
+            let mut pattern =
                 Pattern::new(search.pattern, search.match_case, search.whole_words).map_err(ReplaceError::Pattern)?;
-            pieces = self::pieces(&with, pattern.groups());
-            let groups = pieces.iter().map(|p| if let Piece::Group(n) = p { n + 1 } else { 1 }).max().unwrap_or(1);
-            debug_assert!(groups <= GROUPS);
+            let mut wanted = self::pieces(&with, &pattern);
+            let groups = used_groups(&mut wanted).ok_or(ReplaceError::TooManyGroups)?;
+            pieces = wanted;
+            pattern.keep(&groups);
             whole = pattern.crosses_lines();
-            finder = Finder::Regex(Box::new(Matcher::new(Rc::new(pattern), groups, self.text().len())));
+            finder = Finder::Regex(Box::new(Matcher::new(Rc::new(pattern), groups.len(), self.text().len())));
         } else {
             pieces = vec![Piece::Text(&with)];
             whole = search.pattern.contains('\n');

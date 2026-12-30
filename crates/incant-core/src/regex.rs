@@ -2,6 +2,7 @@
 //! time grows with the text times the program and never faster. There are no back references and no lookaround.
 
 use crate::document::is_word;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 /// Instructions of a program, after repetitions are written out.
@@ -10,7 +11,7 @@ pub const MAX_PROGRAM: usize = 4_000;
 pub const MAX_PATTERN: usize = 10_000;
 /// The highest count of a bounded repetition.
 pub const MAX_REPEAT: usize = 1_000;
-/// Groups whose text is kept, the whole match among them.
+/// Groups whose text one search keeps, the whole match among them.
 pub const GROUPS: usize = 10;
 /// Steps one search may take over all of its matches, and how many more for each byte of the text.
 const MAX_STEPS: usize = 50_000_000;
@@ -131,6 +132,8 @@ pub struct Pattern {
     sets: Vec<Set>,
     fold: bool,
     groups: usize,
+    // The numbers of the groups with a name.
+    names: BTreeMap<Box<str>, usize>,
     crosses_lines: bool,
     // First bytes a match can have; nothing when a match can be empty.
     first: Option<[bool; 256]>,
@@ -139,6 +142,7 @@ pub struct Pattern {
 /// A group being read; the pattern itself is the outermost one.
 struct Group {
     at: usize,
+    // 0 for one whose text nobody can ask for.
     number: usize,
     // Where its code starts, and where that of the current alternative does.
     start: usize,
@@ -181,6 +185,12 @@ fn wrong<T>(at: usize, message: &'static str) -> Result<T, PatternError> {
     Err(PatternError { at, message })
 }
 
+/// The name of a group that `text` starts with, or nothing.
+pub(crate) fn name(text: &str) -> &str {
+    let name = &text[..text.find(|c| !is_word(c)).unwrap_or(text.len())];
+    if name.starts_with(char::is_numeric) { "" } else { name }
+}
+
 fn split(first: usize, second: usize, greedy: bool) -> Op {
     if greedy { Op::Split(first as i32, second as i32) } else { Op::Split(second as i32, first as i32) }
 }
@@ -190,8 +200,15 @@ impl Pattern {
         if text.len() > MAX_PATTERN {
             return wrong(MAX_PATTERN, "the pattern is too large");
         }
-        let pattern =
-            Self { ops: Vec::new(), sets: Vec::new(), fold: !match_case, groups: 0, crosses_lines: false, first: None };
+        let pattern = Self {
+            ops: Vec::new(),
+            sets: Vec::new(),
+            fold: !match_case,
+            groups: 0,
+            names: BTreeMap::new(),
+            crosses_lines: false,
+            first: None,
+        };
         let mut parser = Parser { text, at: 0, pattern };
         if whole_words {
             parser.push(0, Op::NoWordBefore)?;
@@ -211,6 +228,22 @@ impl Pattern {
     /// How many groups the pattern has.
     pub fn groups(&self) -> usize {
         self.groups
+    }
+
+    /// The number of the group with a name.
+    pub fn named(&self, name: &str) -> Option<usize> {
+        self.names.get(name).copied()
+    }
+
+    /// Keeps the text of these groups alone, which then count from 0 in this order. The first is the whole match, 0.
+    /// Those from [`GROUPS`] on have text only when they have a name.
+    pub fn keep(&mut self, groups: &[usize]) {
+        for op in &mut self.ops {
+            if let Op::Save(slot) = op {
+                let place = groups.iter().position(|&group| group == *slot as usize / 2);
+                *slot = place.map_or(NOWHERE, |place| place as u32 * 2 + *slot % 2);
+            }
+        }
     }
 
     /// Whether a match can go on to the next line, so that lines cannot be read one by one.
@@ -301,12 +334,10 @@ impl Parser<'_> {
                 '(' => {
                     let mut number = 0;
                     if !self.eat("?:") {
-                        if self.eat("?") {
-                            return wrong(at, "only plain groups and (?: are known");
-                        }
                         self.pattern.groups += 1;
-                        number = self.pattern.groups;
-                        if number < GROUPS {
+                        let named = self.group_name(at)?;
+                        if named || self.pattern.groups < GROUPS {
+                            number = self.pattern.groups;
                             self.push(at, Op::Save(number as u32 * 2))?;
                         }
                     }
@@ -318,7 +349,7 @@ impl Parser<'_> {
                 ')' => {
                     let Some(outer) = around.pop() else { return wrong(at, "nothing is open here to close") };
                     let empty = self.end_group(&group);
-                    if (1..GROUPS).contains(&group.number) {
+                    if group.number > 0 {
                         self.push(at, Op::Save(group.number as u32 * 2 + 1))?;
                     }
                     let start = group.start;
@@ -382,6 +413,26 @@ impl Parser<'_> {
         }
         self.end_group(&group);
         Ok(())
+    }
+
+    /// Reads `?<name>` behind the bracket at `at`, if it is there, as the name of the last group.
+    fn group_name(&mut self, at: usize) -> Result<bool, PatternError> {
+        if !self.eat("?") {
+            return Ok(false);
+        }
+        if !self.eat("<") || self.text[self.at..].starts_with(['=', '!']) {
+            return wrong(at, "only plain groups, (?<name> and (?: are known");
+        }
+        let start = self.at;
+        let name = name(&self.text[start..]);
+        self.at += name.len();
+        if name.is_empty() || !self.eat(">") {
+            return wrong(start, "a name is a letter or _, then letters, digits and _, then >");
+        }
+        if self.pattern.names.insert(name.into(), self.pattern.groups).is_some() {
+            return wrong(start, "another group has this name");
+        }
+        Ok(true)
     }
 
     /// Leads the alternatives of a group to its end, and says whether it can match nothing.
@@ -601,7 +652,8 @@ pub struct Matcher {
 }
 
 impl Matcher {
-    /// Keeps the text of groups below `groups`; group 0 is the whole match. `length` is that of all text to search.
+    /// Keeps the text of groups below `groups`, at most [`GROUPS`]; group 0 is the whole match. `length` is that of all
+    /// text to search.
     pub fn new(pattern: Rc<Pattern>, groups: usize, length: usize) -> Self {
         let (ops, slots) = (pattern.ops.len(), groups.clamp(1, GROUPS) * 2);
         Self {

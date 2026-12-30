@@ -1,6 +1,6 @@
 //! Finds a name in the text of a file that is not open, in one pass over it.
 
-use super::words::{Words, soften_all};
+use super::words::{Words, follow};
 use super::{Symbol, SymbolKind, is_name, reader::OutlineReader};
 use crate::syntax::{Language, Lexer, Shape, State, Token};
 use std::ops::Range;
@@ -38,8 +38,7 @@ pub fn scan(text: &str, language: &'static Language, name: &str, from: usize, mo
         let line = without_break(whole);
         let holds = found.len() < most && start + line.len() > from && line.contains(name);
         if holds || words.is_some() {
-            state = lexer.follow(line, state, Some(&mut tokens));
-            soften_all(language, line, &mut tokens);
+            state = follow(&lexer, line, state, &mut tokens);
         } else {
             state = lexer.follow(line, state, None);
         }
@@ -65,7 +64,7 @@ pub fn scan(text: &str, language: &'static Language, name: &str, from: usize, mo
         }
     }
     if has_outline && !found.is_empty() {
-        let words = words.unwrap_or_else(|| words_of(text, language, &lexer));
+        let words = words.unwrap_or_else(|| words_of(text, &lexer));
         let symbols = OutlineReader::declared(language, words);
         for place in &mut found {
             let declared = symbols.binary_search_by_key(&place.start, |s: &Symbol| s.start);
@@ -76,12 +75,11 @@ pub fn scan(text: &str, language: &'static Language, name: &str, from: usize, mo
 }
 
 /// The words of all of a text.
-fn words_of(text: &str, language: &'static Language, lexer: &Lexer) -> Words {
+fn words_of(text: &str, lexer: &Lexer) -> Words {
     let (mut words, mut tokens, mut state) = (Words::over(text), Vec::new(), State::default());
     for whole in text.split_inclusive('\n') {
         let line = without_break(whole);
-        state = lexer.follow(line, state, Some(&mut tokens));
-        soften_all(language, line, &mut tokens);
+        state = follow(lexer, line, state, &mut tokens);
         words.take_line(whole, &tokens);
     }
     words

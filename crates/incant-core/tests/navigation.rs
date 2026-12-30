@@ -300,3 +300,48 @@ fn many_parameters_behind_a_function_are_in_order() {
         assert_eq!(found, found_when_open("a.js", &source, name));
     }
 }
+
+/// Only code has names: the text of a document is none, whatever color it has.
+#[test]
+fn text_of_markdown_has_no_names() {
+    let code = "\n\n```js\nlet guide = 1;\nguide\n```\n> ```js\n> guide\nguide\n";
+    let around = [
+        ("", ""),
+        ("*", "*"),
+        ("_", "_"),
+        ("**", "**"),
+        ("~~", "~~"),
+        ("`", "`"),
+        ("[", "](x)"),
+        ("# ", ""),
+        ("- [", "]"),
+        ("<b>", "</b>"),
+        ("`", "\n`"),
+        ("**", "\n**"),
+        ("[", "\n][x]"),
+        ("*", "\nb*"),
+    ];
+    for (open, close) in around {
+        for words in ["guide", "a guide", "a\nguide", "guide\nb", "a\nguide\nb"] {
+            let source = format!("{open}{words}{close}{code}");
+            let (doc, colors) = open_file(&source);
+            let start = source.len() - code.len();
+            for at in 0..start {
+                assert_eq!(name_at(doc.text(), &colors, at), None, "{at} in {source:?}");
+            }
+            let places: Vec<_> = uses(doc.text(), &colors, "guide").iter().map(|u| u.start - start).collect();
+            assert_eq!(places, [12, 23, 43], "{source:?}");
+            assert_eq!(name_at(doc.text(), &colors, start + 24), Some(start + 23..start + 28));
+            let found = scan(&source, for_file("a.md"), "guide", 0, usize::MAX);
+            assert_eq!(found.iter().map(|f| f.start - start).collect::<Vec<_>>(), places, "{source:?}");
+            let whole = source[..start].lines().next().unwrap();
+            assert_eq!(uses(doc.text(), &colors, whole).len(), if whole == "guide" { 3 } else { 0 }, "{source:?}");
+            let found = scan(&source, for_file("a.md"), whole, 0, usize::MAX);
+            assert_eq!(found.len(), if whole == "guide" { 3 } else { 0 }, "{source:?}");
+        }
+    }
+}
+
+fn open_file(source: &str) -> (Document, Highlighter) {
+    open("a.md", source)
+}
