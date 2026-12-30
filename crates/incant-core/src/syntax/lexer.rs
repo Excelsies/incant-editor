@@ -2,6 +2,7 @@
 
 use super::languages::{Dialect, Grammar, Interpolation, Language, fenced};
 use super::literals::{END, POD, is_text};
+use super::spans::Spans;
 use super::{Kind, LONG_LINE, Token};
 use crate::text::floor_char_boundary;
 use std::sync::OnceLock;
@@ -190,11 +191,12 @@ pub(super) struct Sink<'a> {
     deep: Option<usize>,
     // Bytes in which a regular expression was looked for in vain.
     looked: usize,
+    pub(super) spans: Spans,
 }
 
 impl<'a> Sink<'a> {
-    fn new(out: Option<&'a mut Vec<Token>>) -> Self {
-        Self { out, previous: None, after: State::default(), outer: 0, deep: None, looked: 0 }
+    pub(super) fn new(out: Option<&'a mut Vec<Token>>) -> Self {
+        Self { out, previous: None, after: State::default(), outer: 0, deep: None, looked: 0, spans: Spans::default() }
     }
 
     pub(super) fn add(&mut self, line: &[u8], start: usize, end: usize, kind: Kind) {

@@ -348,6 +348,7 @@ impl std::fmt::Display for Text {
     }
 }
 
+#[derive(Clone)]
 pub struct Lines<'a> {
     text: &'a Text,
     chunk: usize,

@@ -4,6 +4,7 @@
 use super::Kind;
 use super::languages::{Grammar, Language, for_fence};
 use super::lexer::{Class, Inner, Lexer, Sink, State};
+use super::spans::{self, End};
 
 // Frame tags, below those of the code lexer.
 const TAG: u8 = 252; // inside `<...>`; value: what follows it
@@ -29,11 +30,11 @@ const TILDE: u8 = 0x80;
 const QUOTED: u8 = 0x40;
 const LENGTH: u8 = 0x3F;
 
-fn blanks(line: &[u8]) -> usize {
+pub(super) fn blanks(line: &[u8]) -> usize {
     line.iter().take_while(|b| matches!(b, b' ' | b'\t' | b'\r')).count()
 }
 
-fn is_blank(line: &[u8], at: usize) -> bool {
+pub(super) fn is_blank(line: &[u8], at: usize) -> bool {
     line.get(at).is_none_or(|b| matches!(b, b' ' | b'\t' | b'\r'))
 }
 
@@ -206,7 +207,26 @@ impl Lexer {
             }
             return self.embedded(text, code, 2, state, sink);
         }
-        if state.top().is_none() {
+        if let Some(value) = state.span() {
+            while line.get(at) == Some(&b'>') {
+                sink.spans.quotes += 1;
+                sink.add(line, at, at + 1, Kind::Punctuation);
+                at += 1 + blanks(&line[at + 1..]);
+            }
+            match spans::end(line, at, value) {
+                End::Here(text, end) => {
+                    sink.add(line, at, text, spans::kind(value));
+                    sink.add(line, text, end, Kind::String);
+                    at = end;
+                }
+                End::Below => {
+                    sink.add(line, at, line.trim_ascii_end().len(), spans::kind(value));
+                    return state;
+                }
+                End::Never => {}
+            }
+            state = State::default();
+        } else if state.top().is_none() {
             // Quotes and list marks may stand before anything else.
             let mut quote = 0;
             let mut marks = 0;
@@ -215,7 +235,10 @@ impl Lexer {
             {
                 marks += 1;
                 sink.add(line, at, end, Kind::Punctuation);
-                quote |= if line[at] == b'>' { QUOTED } else { 0 };
+                if line[at] == b'>' {
+                    quote = QUOTED;
+                    sink.spans.quotes += 1;
+                }
                 at = end + blanks(&line[end..]);
                 if matches!(line.get(at..at + 3), Some(b"[ ]" | b"[x]" | b"[X]")) && is_blank(line, at + 3) {
                     sink.add(line, at, at + 3, Kind::Constant);
@@ -278,7 +301,7 @@ impl Lexer {
                     }
                     from = next + close;
                 }
-                return at + run;
+                return self.open_span(line, at, run, sink);
             }
             b'*' | b'_' | b'~' => {
                 let inside = byte == b'_' && at > 0 && self.classes[line[at - 1] as usize] == Class::Name;
@@ -293,7 +316,7 @@ impl Lexer {
                     };
                     return add(at, end + run, kind);
                 }
-                return at + run;
+                return self.open_span(line, at, run, sink);
             }
             b'|' => return add(at, at + 1, Kind::Punctuation),
             b'<' => {
@@ -323,6 +346,7 @@ impl Lexer {
                         return add(close + 1, target + 1, Kind::String);
                     }
                 }
+                return self.open_span(line, at, 1, sink);
             }
             b'h' if line[at..].starts_with(b"http://") || line[at..].starts_with(b"https://") => {
                 let ends = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b')' | b'>' | b'"');
@@ -334,6 +358,13 @@ impl Lexer {
         // On to the next character that may start something; a word is passed as a whole.
         let end = self.name_end(line, at);
         if end > at { end } else { after_character(line, at) }
+    }
+
+    /// Passes a mark that nothing on its line closes, or all of the line when a line below does.
+    fn open_span(&self, line: &[u8], at: usize, length: usize, sink: &mut Sink) -> usize {
+        let Some(value) = sink.spans.opens(line, at, length) else { return at + length };
+        sink.add(line, at, line.trim_ascii_end().len(), spans::kind(value));
+        line.len()
     }
 
     fn yaml(&self, text: &str, mut state: State, sink: &mut Sink) -> State {
@@ -484,7 +515,7 @@ fn plain_end(line: &[u8], at: usize, inside: bool) -> usize {
 }
 
 /// `>`, `-`, `*`, `+` or `1.` in front of a Markdown line: where it ends.
-fn list_mark(line: &[u8], at: usize) -> Option<usize> {
+pub(super) fn list_mark(line: &[u8], at: usize) -> Option<usize> {
     match line.get(at)? {
         b'>' => Some(at + 1),
         b'-' | b'*' | b'+' if is_blank(line, at + 1) && at + 1 < line.len() && !is_rule(&line[at..]) => Some(at + 1),
@@ -497,14 +528,14 @@ fn list_mark(line: &[u8], at: usize) -> Option<usize> {
 }
 
 /// Three or more of one mark and nothing else.
-fn is_rule(line: &[u8]) -> bool {
+pub(super) fn is_rule(line: &[u8]) -> bool {
     let mark = line.first().copied().unwrap_or(0);
     let marks = line.iter().filter(|&&b| b == mark).count();
     matches!(mark, b'-' | b'*' | b'_') && marks >= 3 && line.iter().all(|&b| b == mark || b.is_ascii_whitespace())
 }
 
 /// The length of a mark that opens a code block, and its value for the frame.
-fn fence(line: &[u8], at: usize) -> Option<(usize, u8)> {
+pub(super) fn fence(line: &[u8], at: usize) -> Option<(usize, u8)> {
     let mark = *line.get(at)?;
     let run = line[at..].iter().take_while(|&&b| b == mark).count();
     let opens = run >= 3 && (mark == b'~' || (mark == b'`' && !line[at + run..].contains(&b'`')));
@@ -512,7 +543,7 @@ fn fence(line: &[u8], at: usize) -> Option<(usize, u8)> {
 }
 
 /// The bracket that closes the one at `at`, on the same line.
-fn closing(line: &[u8], at: usize, open: u8, close: u8) -> Option<usize> {
+pub(super) fn closing(line: &[u8], at: usize, open: u8, close: u8) -> Option<usize> {
     let (mut depth, mut i) = (0usize, at);
     while i < line.len() {
         if line[i] == b'\\' {

@@ -58,7 +58,11 @@ described in the [architecture](architecture.md#syntax).
 
 - A link, emphasis or tag is colored when it ends within 1,000 bytes. Brackets in a link count up to 32 deep, and a tag
   with a `<` in it is no tag.
-- Emphasis, links and code are found within one line, and blocks made by indentation are read as text.
+- Emphasis, code and the text of a link go on over the lines of a paragraph, for up to eight lines below the first and
+  in lines of up to 1,000 bytes. The marks have to be plain: only the first four of a line that nothing on it closes
+  are looked at, a mark that ends emphasis does not stand before a letter, and emphasis with another one of its own
+  kind or with code over a line end in it stays within its line. The target of a link stands on the line that its text
+  ends on. Blocks made by indentation, and text inside HTML, are read as text of a paragraph.
 - The rendered view of Markdown differs from CommonMark and GitHub in these ways: math and emoji names stay text, and
   Markdown inside HTML blocks is not read. Of the named characters, those of HTML 4 and some punctuation are known.
 - In the rendered view, quotes and items are at most 32 deep, a paragraph over 4 MiB is plain text, and code has colors

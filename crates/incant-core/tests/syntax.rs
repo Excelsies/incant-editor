@@ -20,10 +20,13 @@ impl Random {
 
 /// Tokens as `kind:text`, punctuation and operators left out, lines joined.
 fn read(file: &str, source: &str) -> Vec<String> {
-    let lexer = Lexer::new(for_file(file));
-    let (mut state, mut tokens, mut out) = (State::default(), Vec::new(), Vec::new());
-    for line in source.split('\n') {
-        state = lexer.line(line, state, &mut tokens);
+    let text = Text::new(source);
+    let mut highlighter = Highlighter::new(for_file(file), &text);
+    assert!(highlighter.advance(&text, usize::MAX));
+    let (mut tokens, mut out) = (Vec::new(), Vec::new());
+    for at in 0..text.line_count() {
+        let line = text.line(at);
+        highlighter.tokens(at, &line, &mut tokens);
         let shown = tokens.iter().filter(|t| !matches!(t.kind, Kind::Punctuation | Kind::Operator));
         out.extend(shown.map(|t| format!("{:?} {}", t.kind, &line[t.start as usize..t.end as usize])));
     }
@@ -288,6 +291,14 @@ fn colors_of_documents_after_edits_equal_colors_from_scratch() {
         20,
     );
     edits_in("a.md", &["```js\n", "```\n", "~~~\n", "/*", "*/", "`", "\n", "\n", "<!--", "-->", "- x ", "> "], 20);
+    edits_in(
+        "a.md",
+        &[
+            "*", "**", "*a", "b*", "`", "~~", "[", "](c)", "\n", "\n", "\n", "> ", "- ", "x ", "x", "\n\n", "```\n",
+            "<!-- ",
+        ],
+        60,
+    );
     edits_in("a.pl", &["<<A;", "\n", "\n", "A\n", "=pod\n", "=cut\n", "q{", "}", "s{", "\"", "$x ", "# "], 20);
     edits_in("a.ps1", &["@\"\n", "\"@\n", "$(", ")", "\"", "\n", "\n", "<#", "#>", "'", "$x "], 20);
     edits_in("a.yaml", &["a: |\n", "  ", "\n", "\n", "b: ", "- ", "\"", "'", "x"], 20);
@@ -380,6 +391,72 @@ fn a_long_line_of_opening_marks_is_read_once() {
             },
         );
     }
+}
+
+/// Each line looks for an end on the ones below it, and none is there.
+#[test]
+fn many_lines_of_opening_marks_take_time_in_proportion() {
+    for piece in ["*a _b [c `", "*a", "`", "``", "[", "*a [b _c ~~d ", "> *a", "*a `*`"] {
+        for length in [1, 8, 90, 990] {
+            let line = piece.repeat((length / piece.len()).max(1)) + "\n";
+            let ready = |n: usize| {
+                let text = Text::new(&line.repeat(n / line.len()));
+                (Highlighter::new(for_file("a.md"), &text), text)
+            };
+            clock::grows(&format!("{piece} {length}"), 400_000, ready, |(colors, text)| {
+                assert!(colors.advance(text, usize::MAX));
+            });
+        }
+    }
+}
+
+#[test]
+fn emphasis_goes_on_for_some_lines_of_some_length() {
+    for (lines, length, found) in [(7, 5, true), (8, 5, false), (1, 1000, true), (1, 1001, false)] {
+        let source = format!("*a\n{}b*", ("x".repeat(length) + "\n").repeat(lines));
+        assert_eq!(!read("a.md", &source).is_empty(), found, "{lines} lines of {length}");
+    }
+    for (length, found) in [(1000, true), (1001, false)] {
+        let source = format!("*{}\nb* c", "x".repeat(length - 1));
+        assert_eq!(!read("a.md", &source).is_empty(), found, "{length}");
+        let source = format!("*a\n{}* c", "x".repeat(length - 3));
+        assert_eq!(!read("a.md", &source).is_empty(), found, "{length}");
+    }
+    // The fifth mark of a line is not looked at.
+    assert_eq!(read("a.md", "[a [b [c *d\ne*"), ["Annotation *d", "Annotation e*"]);
+    assert!(read("a.md", "[a [b [c [d *e\nf*").is_empty());
+}
+
+/// The first line has to be read again when the last one that it looks at changes.
+#[test]
+fn emphasis_starts_and_ends_with_a_mark_far_below() {
+    let mut doc = Document::open(format!("*a\n{}b", "x\n".repeat(7)).as_bytes()).unwrap();
+    let mut colors = Highlighter::new(for_file("a.md"), doc.text());
+    let first = |colors: &mut Highlighter, doc: &Document| {
+        colors.advance(doc.text(), usize::MAX);
+        let mut tokens = Vec::new();
+        colors.tokens(0, "*a", &mut tokens);
+        tokens.len()
+    };
+    assert_eq!(first(&mut colors, &doc), 0);
+    doc.select(&[Selection::cursor(doc.text().len())]);
+    let edits = doc.insert("*", 0);
+    colors.edited(&edits);
+    assert_eq!(first(&mut colors, &doc), 1);
+    let edits = doc.undo();
+    colors.edited(&edits);
+    assert_eq!(first(&mut colors, &doc), 0);
+}
+
+/// What asks how a line starts sees nothing of the emphasis it may be in.
+#[test]
+fn emphasis_holds_nothing_open() {
+    let text = Text::new("*a\nb\nc*\n");
+    let mut colors = Highlighter::new(for_file("a.md"), &text);
+    assert!(!colors.advance(&text, 1));
+    assert!(colors.is_known(0) && !colors.is_known(1));
+    assert!(colors.advance(&text, 9));
+    (0..4).for_each(|line| assert!(colors.is_known(line) && colors.start(line) == State::default()));
 }
 
 /// Each slash may start a pattern, and none of them has an end.

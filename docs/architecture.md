@@ -97,6 +97,10 @@ code inside strings are open, at most six deep; most strings share a place with 
 line that starts as it did before. `advance` takes a number of lines, so a frontend spreads a large file over several
 frames; until a line is reached its tokens are a guess. The engine reads only as far as the rows a host shows.
 
+Emphasis in Markdown may end on a later line, and is none when it does not. So `spans.rs` looks at the lines below, at
+most eight, before the state of the next line says that one goes on, and an edit makes that many lines above it be read
+again. The tokens of a line go by the start of the next one as well.
+
 `scripts.rs` finds the language of a file whose name says nothing by the interpreter in its first 256 bytes. The lexers
 of the languages in a Markdown or HTML file are made when a line first needs them.
 

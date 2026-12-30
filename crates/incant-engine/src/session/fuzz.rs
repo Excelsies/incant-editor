@@ -1092,13 +1092,15 @@ impl Round {
         let mut fresh = Highlighter::new(open.highlighter.language(), content);
         fresh.advance(content, usize::MAX);
         open.highlighter.advance(content, usize::MAX);
-        let (mut lines, mut line, mut tokens) = (content.lines_from(0), String::new(), Vec::<Token>::new());
+        let (mut lines, mut line) = (content.lines_from(0), String::new());
+        let (mut kept, mut tokens) = (Vec::new(), Vec::<Token>::new());
         for i in 0..content.line_count() {
-            if open.highlighter.start(i) != fresh.start(i) {
+            lines.next_into(&mut line);
+            open.highlighter.tokens(i, &line, &mut kept);
+            fresh.tokens(i, &line, &mut tokens);
+            if open.highlighter.start(i) != fresh.start(i) || kept != tokens {
                 return Err(format!("line {i} has colors that are out of date"));
             }
-            lines.next_into(&mut line);
-            fresh.tokens(i, &line, &mut tokens);
             let mut last = 0;
             for token in &tokens {
                 let (start, end) = (token.start as usize, token.end as usize);
