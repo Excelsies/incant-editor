@@ -102,6 +102,13 @@ impl Lexer {
         match self.language.dialect {
             Dialect::None => None,
             Dialect::Haskell => self.haskell(line, at, state, sink),
+            // `is empty` between two of them is one name.
+            Dialect::Kotlin | Dialect::Swift if byte == b'`' => {
+                let length = line[at + 1..].iter().position(|&b| b == b'`').filter(|&length| length > 0)?;
+                Some(self.whole_name(line, at, at + length + 2, sink))
+            }
+            Dialect::Swift if byte == b'#' => self.swift_string(line, at, state, sink),
+            Dialect::Kotlin | Dialect::Swift => None,
             Dialect::Zig if line[at..].starts_with(b"\\\\") => add(line, at, line.len(), Kind::String, sink),
             Dialect::Zig if line[at..].starts_with(b"@\"") => {
                 add(line, at, close_of(line, at + 2, b'"')? + 1, Kind::Name, sink)
@@ -125,7 +132,7 @@ impl Lexer {
             Dialect::Docker => shell_text(line, at, false, sink),
             // `#size` is a private member.
             Dialect::Script => (byte == b'#' && self.class(line, at + 1) == Class::Name)
-                .then(|| self.whole_name(line, at, at + 1, sink)),
+                .then(|| self.whole_name(line, at, self.name_end(line, at + 1), sink)),
             Dialect::Shell => shell_text(line, at, true, sink),
             Dialect::Php => php_text(line, at, sink),
             Dialect::Ruby => self.ruby(line, at, state, sink),
@@ -161,9 +168,8 @@ impl Lexer {
         None
     }
 
-    /// Reads a name with marks of its own, whose letters start at `from`. No word means something else in it.
-    fn whole_name(&self, line: &[u8], at: usize, from: usize, sink: &mut Sink) -> usize {
-        let end = self.name_end(line, from);
+    /// Adds a name with marks of its own, in which no word means something else.
+    pub(super) fn whole_name(&self, line: &[u8], at: usize, end: usize, sink: &mut Sink) -> usize {
         let kind = if is_called(line, end) {
             Kind::Function
         } else if sink.is_after_dot() {
@@ -173,6 +179,15 @@ impl Lexer {
         };
         sink.add(line, at, end, kind);
         end
+    }
+
+    /// `#"a "b" \(c)"#`, in which neither quotes nor code mean anything.
+    fn swift_string(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
+        let hashes = line[at..].iter().take_while(|&&b| b == b'#').count();
+        let rest = &line[at + hashes..];
+        let tag = self.language.quotes.iter().position(|quote| rest.starts_with(quote.open.as_bytes()))?;
+        let open = at + hashes + self.language.quotes[tag].open.len();
+        (hashes <= 0x3F).then(|| self.open_quote(line, at, open, tag, 0x80 | hashes as u8, state, sink))
     }
 
     /// Reads on in what is open; what came before on this line starts at `from`.
@@ -695,7 +710,7 @@ fn announce(line: &[u8], at: usize, end: usize, word: &[u8], bits: u8, sink: &mu
     fits.then(|| add(line, at, end, Kind::String, sink))?
 }
 
-fn is_word(byte: u8) -> bool {
+pub(super) fn is_word(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80
 }
 

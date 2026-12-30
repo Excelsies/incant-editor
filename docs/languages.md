@@ -33,11 +33,6 @@ described in the [architecture](architecture.md#syntax).
 - Names bound by `case`, `with`, `for` and `receive` are not declared, nor are module attributes. `#{}` in a sigil is
   code only in those with a small letter, and brackets inside a sigil end it as they do in Elixir.
 
-## Fish, Rust and Swift
-
-- Names in strings as `\(name)` in Swift, `"$name"` in Fish and `{name}` in Rust have the color of the string, and
-  `uses` does not see them.
-
 ## Haskell
 
 - There is no outline: a function has no word before its name.
@@ -55,9 +50,9 @@ described in the [architecture](architecture.md#syntax).
   `<A>(b)` is an element when an end tag follows within 1,000 bytes on its line.
 - `//` toggles comments in the text of an element too, where it is no comment.
 
-## Kotlin and Rust
+## Kotlin
 
-- Raw names (`r#type` in Rust, names in backticks in Kotlin) are not declared: the lexer splits them.
+- A name in backticks is found where it stands in them, not where it is written without.
 
 ## Markdown
 
@@ -111,6 +106,12 @@ described in the [architecture](architecture.md#syntax).
   than 200 bytes before it.
 - `read name` declares nothing.
 
+## Rust
+
+- Names in strings, as in `"{name}"`, are read in the macros of the standard library that format, and in those of `log`,
+  `tracing` and `anyhow`, there also in a string that is only an argument. In the strings of others they have the
+  color of the string, and `uses` does not see them. `r#name` is found where it is written so, not as `name`.
+
 ## Sigil
 
 - Words that are special in one place only, such as `send` and `body`, are colored as names.
@@ -118,6 +119,11 @@ described in the [architecture](architecture.md#syntax).
 ## SQL
 
 - Columns are not declared.
+
+## Swift
+
+- Code in strings between `#` marks, as in `#"\#(name)"#`, has the color of the string. Patterns in slashes are read as
+  code.
 
 ## Terraform
 

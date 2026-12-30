@@ -27,6 +27,10 @@ pub enum Interpolation {
     Shell,
     /// `$name`, and never code: a quote inside of brackets ends the string all the same.
     Names,
+    /// `\(code)`
+    Backslash,
+    /// `{name}` and the names in `{:width$}`, in the strings of a macro that formats.
+    Format,
 }
 
 impl Interpolation {
@@ -35,7 +39,8 @@ impl Interpolation {
         match self {
             Self::None => [0; 2],
             Self::DollarBraces | Self::Dollar | Self::Parens | Self::Shell | Self::Names => [b'$'; 2],
-            Self::Braces | Self::PrefixedBraces => [b'{'; 2],
+            Self::Braces | Self::PrefixedBraces | Self::Format => [b'{'; 2],
+            Self::Backslash => [b'\\'; 2],
             Self::Hash => [b'#'; 2],
             Self::Template => *b"$%",
         }
@@ -49,6 +54,7 @@ pub enum Dialect {
     Elixir,
     Docker,
     Haskell,
+    Kotlin,
     Perl,
     Php,
     PowerShell,
@@ -56,6 +62,7 @@ pub enum Dialect {
     Ruby,
     Script,
     Shell,
+    Swift,
     Terraform,
     Zig,
 }
@@ -72,7 +79,9 @@ impl Dialect {
             Self::PowerShell => b"$@-`",
             Self::R => b"`.",
             Self::Ruby => b"<%/=$?",
+            Self::Kotlin => b"`",
             Self::Script => b"#",
+            Self::Swift => b"`#",
             Self::Terraform => b"<-",
             Self::Zig => b"\\@",
         }
@@ -158,6 +167,10 @@ pub struct Language {
     pub lifetimes: bool,
     pub hashed_strings: bool,
     pub raw_delimiters: bool,
+    /// `r#type` is a name.
+    pub raw_names: bool,
+    /// Macros whose strings hold names, as `format!("{name}")` does.
+    pub formats: &'static [&'static str],
     pub regexes: bool,
     /// Elements stand in the code: `<p>text</p>`.
     pub elements: bool,
@@ -220,6 +233,8 @@ const BASE: Language = Language {
     lifetimes: false,
     hashed_strings: false,
     raw_delimiters: false,
+    raw_names: false,
+    formats: &[],
     regexes: false,
     elements: false,
     shape: Shape::None,
@@ -330,6 +345,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Kotlin",
+        dialect: Dialect::Kotlin,
         shape: Shape::Named,
         arrow: "->",
         extensions: "kt kts",
@@ -473,10 +489,41 @@ static LANGUAGES: &[Language] = &[
         arrow: "=>",
         extensions: "rs",
         block_comment: Some(&NESTED),
-        quotes: &[block("\""), quote("'")],
+        quotes: &[with(block("\""), Interpolation::Format), quote("'")],
         prefixes: "r b br c cr",
         keywords: "as async await break const continue crate dyn else enum extern fn for if impl in let loop match mod \
             move mut pub ref return self static struct super trait type unsafe use where while yield",
+        raw_names: true,
+        // Those of the standard library and of the crates that log and tell errors.
+        formats: &[
+            "anyhow",
+            "assert",
+            "assert_eq",
+            "assert_ne",
+            "bail",
+            "debug",
+            "debug_assert",
+            "debug_assert_eq",
+            "debug_assert_ne",
+            "ensure",
+            "eprint",
+            "eprintln",
+            "error",
+            "format",
+            "format_args",
+            "info",
+            "log",
+            "panic",
+            "print",
+            "println",
+            "todo",
+            "trace",
+            "unimplemented",
+            "unreachable",
+            "warn",
+            "write",
+            "writeln",
+        ],
         types: "bool char f32 f64 i8 i16 i32 i64 i128 isize str u8 u16 u32 u64 u128 usize Self",
         constants: "true false",
         lifetimes: true,
@@ -510,10 +557,11 @@ static LANGUAGES: &[Language] = &[
     Language { extensions: "php phtml", tagged: true, ..PHP },
     Language {
         name: "Swift",
+        dialect: Dialect::Swift,
         shape: Shape::Named,
         extensions: "swift",
         block_comment: Some(&NESTED),
-        quotes: &[block("\"\"\""), quote("\"")],
+        quotes: &[with(block("\"\"\""), Interpolation::Backslash), with(quote("\""), Interpolation::Backslash)],
         keywords: "actor as async await break case catch class continue default defer deinit do else enum extension \
             fallthrough fileprivate final for func guard if import in init inout internal is lazy let mutating open \
             operator override private protocol public repeat required rethrows return self static struct subscript \
@@ -574,7 +622,7 @@ static LANGUAGES: &[Language] = &[
         spaced_comments: true,
         escapes: true,
         extensions: "fish",
-        quotes: &[block("\""), block("'")],
+        quotes: &[with(block("\""), Interpolation::Parens), block("'")],
         keywords: "and begin break case continue else end for function if in not or return set switch while",
         constants: "true false",
         ..HASH

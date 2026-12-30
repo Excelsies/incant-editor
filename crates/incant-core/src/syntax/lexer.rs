@@ -1,7 +1,7 @@
 //! One lexer for every language described by a table.
 
 use super::languages::{Dialect, Grammar, Interpolation, Language, fenced};
-use super::literals::{END, POD, is_text};
+use super::literals::{END, POD, is_text, is_word};
 use super::{Kind, LONG_LINE, Token, elements};
 use crate::text::floor_char_boundary;
 use std::sync::OnceLock;
@@ -28,6 +28,9 @@ const JOINED: u8 = 192;
 /// The quotes that fit below the numbers of `literals.rs`. No language has as many. Those of `elements.rs` follow.
 pub(super) const JOINED_QUOTES: u8 = 11;
 const WITH_CODE: u8 = 0x40;
+
+/// Bytes a placeholder in a string may take.
+const MAX_PLACEHOLDER: usize = 200;
 
 impl State {
     /// Something from an earlier line goes on: a comment, a string, a tag or a code block.
@@ -114,6 +117,11 @@ impl State {
             (tag, _) if elements::is_element(tag) => elements::braces(tag).map(|open| (false, open)),
             (tag, open) => joined(tag).map(|(_, _, round)| (round, open)),
         }
+    }
+
+    /// Whether a string that starts here is an argument of a macro that formats.
+    fn formats(&self) -> bool {
+        self.top() == Some((PARENS, 0))
     }
 
     /// Goes back to the string or element that the code on top is in.
@@ -455,7 +463,11 @@ impl Lexer {
         let quote = &self.language.quotes[tag as usize];
         let (raw, code, hashes) = (value & 0x80 != 0, value & 0x40 != 0, (value & 0x3F) as usize);
         let close = quote.close.as_bytes();
-        let style = if raw && !code { Interpolation::None } else { quote.interpolation };
+        let style = match quote.interpolation {
+            Interpolation::Format if !code => Interpolation::None,
+            _ if raw && !code => Interpolation::None,
+            style => style,
+        };
         let leads = style.leads();
         while at < line.len() {
             // Most bytes of a string are none of the marks that mean something in it.
@@ -464,7 +476,8 @@ impl Lexer {
                 continue;
             }
             let rest = &line[at..];
-            if !raw && Some(rest[0]) == quote.escape && hashes == 0 {
+            let is_code = style == Interpolation::Backslash && rest.starts_with(b"\\(");
+            if !raw && Some(rest[0]) == quote.escape && hashes == 0 && !is_code {
                 let mut end = (at + 2).min(line.len());
                 while end < line.len() && line[end] & 0xC0 == 0x80 {
                     end += 1;
@@ -484,6 +497,8 @@ impl Lexer {
                 state.pop();
                 sink.add(line, from, at, Kind::String);
                 return at;
+            } else if style == Interpolation::Format && rest.starts_with(b"{{") {
+                at += 2;
             } else if let Some((end, opened)) = self.interpolated(style, code, line, from, at, state, sink) {
                 if opened {
                     return end;
@@ -532,6 +547,9 @@ impl Lexer {
             sink.add(line, at, at + 3, Kind::Escape);
             return Some((at + 3, false));
         }
+        if style == Interpolation::Format {
+            return Some((self.placeholder(line, from, at, sink)?, false));
+        }
         let names = matches!(
             style,
             Interpolation::Dollar | Interpolation::Names | Interpolation::Parens | Interpolation::Shell
@@ -541,7 +559,7 @@ impl Lexer {
         }
         let mut end = self.variable_end(line, at + 1)?;
         // `$env:PATH`
-        if style == Interpolation::Parens && line.get(end) == Some(&b':') {
+        if self.language.dialect == Dialect::PowerShell && line.get(end) == Some(&b':') {
             end = self.variable_end(line, end + 1).unwrap_or(end);
         }
         // The dollar is part of the name in PHP.
@@ -550,6 +568,52 @@ impl Lexer {
         sink.add(line, at, name, Kind::Punctuation);
         sink.add(line, name, end, Kind::Name);
         Some((end, false))
+    }
+
+    /// Reads the names in the braces at `at`, as in `{name:>width$}`; nothing when there are none.
+    fn placeholder(&self, line: &[u8], from: usize, at: usize, sink: &mut Sink) -> Option<usize> {
+        let near = &line[at..line.len().min(at + MAX_PLACEHOLDER)];
+        let end = at + near.iter().position(|b| b"}\"\\".contains(b)).filter(|&i| near[i] == b'}')?;
+        let own = self.variable_end(line, at + 1).unwrap_or(at + 1);
+        if !matches!(line[own + line[own..end].iter().take_while(|b| b.is_ascii_digit()).count()], b':' | b'}') {
+            return None;
+        }
+        // What is not a name yet starts at `plain`.
+        let (mut plain, mut next) = (at, own);
+        let mut add = |start: usize, stop: usize| {
+            if plain == at {
+                sink.add(line, from, at, Kind::String);
+            }
+            sink.add(line, plain, start, Kind::Escape);
+            let name = std::str::from_utf8(&line[start..stop]).unwrap_or_default();
+            sink.add(line, start, stop, self.word(name).or(self.capital(name)).unwrap_or(Kind::Name));
+            plain = stop;
+        };
+        if own > at + 1 {
+            add(at + 1, own);
+        }
+        while next < end {
+            let stop = self.variable_end(line, next).unwrap_or(next);
+            if stop > next && line[stop] == b'$' {
+                add(next, stop);
+            }
+            next = stop.max(next + 1);
+        }
+        if plain == at {
+            return None;
+        }
+        sink.add(line, plain, end + 1, Kind::Escape);
+        Some(end + 1)
+    }
+
+    /// Whether the mark at `at`, behind a `!`, opens the arguments of a macro that formats.
+    #[cold]
+    fn is_format(&self, line: &[u8], at: usize) -> bool {
+        if self.language.formats.is_empty() || line[at] != b'(' {
+            return false;
+        }
+        let start = line[..at - 1].iter().rposition(|&b| !is_word(b)).map_or(0, |i| i + 1);
+        self.language.formats.iter().any(|name| name.as_bytes() == &line[start..at - 1])
     }
 
     /// Makes a name of every word in strings and comments from `from` on. Code nested too deep to be read starts there,
@@ -649,7 +713,11 @@ impl Lexer {
         }
         for (tag, quote) in self.language.quotes.iter().enumerate() {
             if rest.starts_with(quote.open.as_bytes()) && !(self.language.lifetimes && self.is_lifetime(line, at)) {
-                let code = quote.interpolation == Interpolation::Braces;
+                let code = match quote.interpolation {
+                    Interpolation::Braces => true,
+                    Interpolation::Format => state.formats(),
+                    _ => false,
+                };
                 return Some(self.open_quote(
                     line,
                     at,
@@ -745,12 +813,19 @@ impl Lexer {
         }
         let hashes =
             if self.language.hashed_strings { line[end..].iter().take_while(|&&b| b == b'#').count() } else { 0 };
+        if self.language.raw_names && hashes == 1 && prefix == "r" && self.class(line, end + 1) == Class::Name {
+            return Some(self.whole_name(line, at, self.name_end(line, end + 1), sink));
+        }
         let rest = &line[end + hashes..];
         let tag = self.language.quotes.iter().position(|q| rest.starts_with(q.open.as_bytes()))?;
         if hashes > 0x3F {
             return None;
         }
-        let code = lower.contains('f') && self.language.quotes[tag].interpolation == Interpolation::PrefixedBraces;
+        let code = match self.language.quotes[tag].interpolation {
+            Interpolation::PrefixedBraces => lower.contains('f'),
+            Interpolation::Format => state.formats(),
+            _ => false,
+        };
         let value = u8::from(raw) << 7 | u8::from(code) << 6 | hashes as u8;
         let open = end + hashes + self.language.quotes[tag].open.len();
         Some(self.open_quote(line, at, open, tag, value, state, sink))
@@ -795,7 +870,9 @@ impl Lexer {
                 at + 1
             }
             b'(' | b')' | b'[' | b']' | b',' | b';' => {
-                if let (b'(' | b')', Some((true, depth))) = (byte, state.code()) {
+                if at > 0 && line[at - 1] == b'!' && self.is_format(line, at) && state.push(PARENS, 0) {
+                    // The brackets in it are counted on their own.
+                } else if let (b'(' | b')', Some((true, depth))) = (byte, state.code()) {
                     if byte == b')' && depth == 0 {
                         state.close_code();
                     } else {
@@ -881,6 +958,7 @@ fn interpolation(style: Interpolation, enabled: bool, rest: &[u8]) -> Option<usi
         Interpolation::Hash => rest.starts_with(b"#{").then_some(2),
         Interpolation::Shell => (rest.starts_with(b"${") || rest.starts_with(b"$(")).then_some(2),
         Interpolation::Parens => rest.starts_with(b"$(").then_some(2),
+        Interpolation::Backslash => rest.starts_with(b"\\(").then_some(2),
         Interpolation::Template => (rest.starts_with(b"${") || rest.starts_with(b"%{")).then_some(2),
         Interpolation::Braces | Interpolation::PrefixedBraces if enabled => {
             (rest[0] == b'{' && rest.get(1) != Some(&b'{')).then_some(1)

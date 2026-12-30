@@ -495,3 +495,33 @@ export function ⟦1⟧Card({ ⟦2⟧title, ⟦3⟧items }) {
   );
 }
 const ⟦7⟧Row = ({ ⟦8⟧item }) => <li>{⟦?8⟧item.name}</li>;
+
+=== a.rs raw names and names in strings
+fn ⟦1⟧show(⟦2⟧name: &str, ⟦3⟧width: usize, ⟦4⟧r#type: u8) -> String {
+    let ⟦5⟧text = format!("{⟦?2⟧name:>⟦?3⟧width$} {}", ⟦?4⟧r#type);
+    println!("{⟦?5⟧text}");
+    let ⟦6⟧inner = |⟦7⟧name: u8| println!(
+        "{⟦?7⟧name}"
+    );
+}
+struct ⟦8⟧Entry { ⟦9⟧r#ref: u8 }
+fn ⟦10⟧r#match(⟦11⟧a: ⟦?8⟧Entry) { ⟦?11⟧a.⟦?9⟧r#ref; ⟦?10⟧r#match(⟦?11⟧a); }
+
+=== a.kt names in backticks
+class ⟦1⟧Tests {
+  val ⟦2⟧`in` = 1
+  fun ⟦3⟧`adds two numbers`(⟦4⟧a: Int) = ⟦?4⟧a + this.⟦?2⟧`in`
+  fun ⟦5⟧all() { ⟦?3⟧`adds two numbers`(1) }
+}
+
+=== a.swift names in strings and backticks
+func ⟦1⟧greet(⟦2⟧name: String) {
+  let ⟦3⟧`default` = "a"
+  print("\(⟦?2⟧name) \(⟦?3⟧`default` + "\(⟦?2⟧name)")")
+}
+
+=== a.fish names in strings
+function ⟦1⟧greet
+  set who world
+  echo "hello $who and $(⟦?1⟧greet)"
+end

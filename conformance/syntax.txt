@@ -2010,3 +2010,164 @@ String 'd'
 Name i
 Name a
 Directive ```
+
+=== a.rs raw names and names in the strings of macros that format
+fn r#type(r#in: u8) { self.r#ref; }
+println!("a {b} {{c}} {{{d}}} {} {0} {e:>w$.p$} {:?} {:x$} \"{f}\"", "{g}", h("{i}"));
+let j = "{k}"; write!(l, r#"{m:?} "{n"#, o)?;
+assert!(p(q), "{r
+s} {t}"); let u = "{v}"; vec!("{w}");
+format!("{a b} {c.d} {self} {é} {f:x<4}", "{g:", "}");
+format!["{h}"]; r"i {j}"; r##"k"# "##
+---
+Keyword fn
+Function r#type
+Name r#in
+Type u8
+Keyword self
+Property r#ref
+Name println
+String "a 
+Escape {
+Name b
+Escape }
+String  {{c}} {{
+Escape {
+Name d
+Escape }
+String }} {} {0} 
+Escape {
+Name e
+Escape :>
+Name w
+Escape $.
+Name p
+Escape $}
+String  {:?} 
+Escape {:
+Name x
+Escape $}
+String  
+Escape \"
+Escape {
+Name f
+Escape }
+Escape \"
+String "
+String "
+Escape {
+Name g
+Escape }
+String "
+Function h
+String "{i}"
+Keyword let
+Name j
+String "{k}"
+Name write
+Name l
+String r#"
+Escape {
+Name m
+Escape :?}
+String  "{n"#
+Name o
+Name assert
+Function p
+Name q
+String "{r
+String s} 
+Escape {
+Name t
+Escape }
+String "
+Keyword let
+Name u
+String "{v}"
+Name vec
+String "{w}"
+Name format
+String "{a b} {c.d} 
+Escape {
+Keyword self
+Escape }
+String  
+Escape {
+Name é
+Escape }
+String  
+Escape {
+Name f
+Escape :x<4}
+String "
+String "{g:"
+String "}"
+Name format
+String "{h}"
+String r"i {j}"
+String r##"k"# "##
+
+=== a.kt names in backticks
+fun `is it's`(`in`: Int) = a.`b "c` + `d
+val e = `` + 'f'
+---
+Keyword fun
+Function `is it's`
+Name `in`
+Type Int
+Name a
+Property `b "c`
+Name d
+Keyword val
+Name e
+String 'f'
+
+=== a.swift code in strings, those without it and names in backticks
+let a = "b \(c + d("e")) \n \\(f)", `default` = #"g "h" \(i)"#
+"""
+j \(k.l)
+""" + ##"""
+"#
+"""## + m
+---
+Keyword let
+Name a
+String "b 
+Name c
+Function d
+String "e"
+String  
+Escape \n
+String  
+Escape \\
+String (f)"
+Name `default`
+String #"g "h" \(i)"#
+String """
+String j 
+Name k
+Property l
+String """
+String ##"""
+String "#
+String """##
+Name m
+
+=== a.fish names and code in strings
+echo "$a:b$b \$c $(d "e") {$f}" '$g' $h
+---
+Name echo
+String "
+Name a
+String :b
+Name b
+String  
+Escape \$
+String c 
+Name d
+String "e"
+String  {
+Name f
+String }"
+String '$g'
+Name h

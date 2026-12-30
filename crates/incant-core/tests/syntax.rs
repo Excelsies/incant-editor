@@ -256,6 +256,13 @@ fn every_language_covers_any_text() {
         "/>",
         "</a>",
         "=> <",
+        "r#a",
+        "format!(",
+        "{a",
+        ":>b$}",
+        "\\(",
+        "`a`",
+        "#\"",
     ];
     let mut random = Random(77);
     for language in languages() {
@@ -286,6 +293,15 @@ fn every_language_covers_any_text() {
 #[test]
 fn colors_after_edits_equal_colors_from_scratch() {
     edits_in("a.ts", &["/*", "*/", "`", "${", "}", "\"", "\n", "\n", "a ", "x\ny\n", "// c\n", "'", "\r\n"], 60);
+}
+
+#[test]
+fn a_string_of_swift_has_63_signs_at_most() {
+    for signs in [63, 64] {
+        let string = format!("{}\"a \" b\"{0}", "#".repeat(63));
+        let found = read("a.swift", &format!("{}{string} + c", "#".repeat(signs - 63)));
+        assert!(found.ends_with(&[format!("String {string}"), "Name c".to_owned()]), "{signs}: {found:?}");
+    }
 }
 
 #[test]
@@ -387,6 +403,11 @@ fn a_long_line_of_opening_marks_is_read_once() {
         ("a.md", "*a `"),
         ("a.md", "``` "),
         ("a.js", "/["),
+        ("a.rs", "format!("),
+        ("a.kt", "a`"),
+        ("a.swift", "\"\\("),
+        ("a.swift", "#\""),
+        ("a.fish", "\"$("),
         ("a.js", "=<a>("),
         ("a.js", "<a"),
         ("a.js", "=<a<"),
@@ -435,6 +456,19 @@ fn patterns_without_an_end_do_not_take_long() {
     for file in ["a.js", "a.rb"] {
         let ready = || Highlighter::new(for_file(file), &text);
         clock::within(file, 400, ready, |highlighter| assert!(highlighter.advance(&text, usize::MAX)));
+    }
+}
+
+#[test]
+fn braces_in_a_long_string_do_not_take_long() {
+    for piece in ["{", "{a:b", "{:a", "{a"] {
+        let ready = |n: usize| {
+            let text = Text::new(&format!("print!(\"{}", piece.repeat(n / piece.len())));
+            (Highlighter::new(for_file("a.rs"), &text), text)
+        };
+        clock::grows(piece, 45_000, ready, |(highlighter, text)| {
+            highlighter.tokens(0, &text.line(0), &mut Vec::new());
+        });
     }
 }
 
