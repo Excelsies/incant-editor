@@ -156,6 +156,22 @@ ask(4, 27, 1, string("greet();"))
 print(ask(5, 13, 1)[8:].decode())                            # save: the text after its number and length
 ```
 
+## Ready-made programs
+
+A [release](https://github.com/Excelsies/incant-editor/releases) has the program for Linux with glibc 2.28 or newer,
+for macOS, both for Intel or AMD and for ARM processors, and for Windows on Intel or AMD, which needs the Microsoft
+Visual C++ runtime. The tests that talk to an engine ran with exactly these programs. Each package holds the program, its license and the
+notices that go with it.
+
+An application pins to a package by its name and its sum in `SHA256SUMS`. GitHub signs where a package was built:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+gh attestation verify incant-engine-v0.1.0-x86_64-unknown-linux-gnu.tar.gz --repo Excelsies/incant-editor
+```
+
+The programs carry no signature of Apple or Microsoft. An application signs the one it ships along with itself.
+
 ## Building
 
 The engine is built and tested on Linux, macOS and Windows. With Rust 1.88 or newer:
