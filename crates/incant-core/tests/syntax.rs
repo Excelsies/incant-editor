@@ -1,6 +1,6 @@
 use incant_core::document::{Document, LineEdit, Selection, Unit};
 use incant_core::syntax::{
-    Grammar, Highlighter, JUDGED, Kind, Lexer, State, Token, fenced, for_content, for_fence, for_file, languages,
+    Grammar, Highlighter, JUDGED, Kind, Lexer, Shape, State, Token, fenced, for_content, for_fence, for_file, languages,
 };
 use incant_core::text::Text;
 
@@ -67,6 +67,51 @@ fn every_word_ends_a_text_in_a_script() {
 }
 
 #[test]
+fn every_mark_ends_code_and_text_between_dollars() {
+    for name in (0..300).map(|i| format!("m{i}")).chain([String::new(), "é_1".to_owned()]) {
+        let lines = [
+            format!("do ${name}$"),
+            "select 'a', $o$x$o$ -- $other$ '".to_owned(),
+            format!("/* ${name}$ select $$b$$ is ${name}_$c"),
+            format!("select ${name}$; if ${name}_$"),
+        ];
+        let script = lines.join("\n") + "\n";
+        for (file, source) in [("a.sql", script.clone()), ("a.md", format!("```sql\n{script}```\n"))] {
+            let tokens = read(file, &source);
+            let code: Vec<_> = tokens.iter().skip_while(|token| *token != "Keyword do").take(11).collect();
+            let expected = [
+                "Keyword do",
+                "Keyword select",
+                "String 'a'",
+                "String $o$x$o$",
+                "Comment -- $other$ '",
+                "Comment /* ",
+                "Keyword select",
+                "String $$b$$",
+                "Keyword is",
+                &format!("String ${name}_$c"),
+                &format!("String {}", lines[3]),
+            ];
+            assert_eq!(code, expected, "{file} {source:?}");
+        }
+    }
+}
+
+#[test]
+fn code_between_dollars_is_read_four_deep() {
+    let source = "do $a$ do $b$ do $c$ do $d$ do $e$ select $e$ $d$ $c$ $b$ $a$ select";
+    let tokens = read("a.sql", source);
+    assert_eq!(tokens[tokens.len() - 2..], ["String $e$ select $e$", "Keyword select"], "{tokens:?}");
+    assert_eq!(
+        read("a.sql", &source.replace(' ', "\n"))[5..],
+        ["String $e$", "String select", "String $e$", "Keyword select"]
+    );
+    // In a document there is room for two.
+    let tokens = read("a.md", &format!("```sql\n{source}\n```\n"));
+    assert!(tokens.contains(&"String $c$ do $d$ do $e$ select $e$ $d$ $c$".to_owned()), "{tokens:?}");
+}
+
+#[test]
 fn file_names_choose_the_language() {
     for (file, language) in [
         ("src/Main.KT", "Kotlin"),
@@ -90,6 +135,15 @@ fn file_names_choose_the_language() {
         ("prod.auto.tfvars", "Terraform"),
         (".terraform.lock.hcl", "Terraform"),
         ("a.proto", "Protobuf"),
+        ("web.config", "XML"),
+        ("a.exe.manifest", "XML"),
+        (".classpath", "XML"),
+        ("a.dtd", "XML"),
+        ("a.jspx", "XML"),
+        ("a.jsp", "HTML"),
+        ("a.tag", "HTML"),
+        ("a.BAT", "Batch"),
+        ("a.cmd", "Batch"),
     ] {
         assert_eq!(for_file(file).name, language, "{file}");
     }
@@ -100,6 +154,7 @@ fn code_blocks_go_by_names_and_extensions() {
     let of = |word: &str| for_fence(word).and_then(|at| fenced().nth(at)).map(|l| l.name);
     for (words, language) in [
         ("ps1 pwsh powershell PowerShell", "PowerShell"),
+        ("bat batch cmd dos", "Batch"),
         ("tf hcl terraform", "Terraform"),
         ("proto protobuf", "Protobuf"),
         ("hs haskell", "Haskell"),
@@ -225,6 +280,35 @@ fn a_script_is_known_by_its_interpreter() {
 }
 
 #[test]
+fn markup_is_known_by_its_first_characters() {
+    let of = |name: &str, start: &str| for_content(name, start.as_bytes()).name;
+    for (start, language) in [
+        ("<?xml version='1.0'?>", "XML"),
+        ("<?xml\nversion='1.0'?><!DOCTYPE html>", "XML"),
+        ("\u{feff} \r\n\t<?xml version='1.0'?>", "XML"),
+        ("<!doctype html>", "HTML"),
+        ("<!DOCTYPE HTML PUBLIC '-//W3C//DTD HTML 4.01//EN'>", "HTML"),
+        ("\n<HTML lang='en'>", "HTML"),
+        ("<html>", "HTML"),
+        ("<?xml", "Plain Text"),
+        ("<?xml-stylesheet href='a'?>", "Plain Text"),
+        ("<?XML version='1.0'?>", "Plain Text"),
+        ("<!doctype htmlx>", "Plain Text"),
+        ("<!doctype svg>", "Plain Text"),
+        ("<html5>", "Plain Text"),
+        ("<a>", "Plain Text"),
+        ("a <?xml version='1.0'?>", "Plain Text"),
+        ("#!/bin/sh\n<html>", "Shell"),
+    ] {
+        assert_eq!(of("a.unknown", start), language, "{start:?}");
+        assert_eq!([of("a.txt", start), of("a.php", start)], ["Plain Text", "PHP"]);
+    }
+    assert_eq!(of("a.html", "<?xml version='1.0'?>"), "HTML");
+    let behind = |blanks: usize| of("a", &(" ".repeat(blanks) + "<html>"));
+    assert_eq!([behind(JUDGED - 6), behind(JUDGED - 5)], ["HTML", "Plain Text"]);
+}
+
+#[test]
 fn a_long_or_broken_first_line_is_looked_at_only_in_part() {
     let far = format!("#!{}/bin/sh", " ".repeat(300));
     assert_eq!(for_content("a", far.as_bytes()).name, "Plain Text");
@@ -338,13 +422,31 @@ fn every_language_covers_any_text() {
         "\\(",
         "`a`",
         "#\"",
+        "$x$",
+        " as ",
+        " do ",
+        "language ",
+        "delimiter $$",
+        "delimiter ;",
+        "%",
+        "%%~n",
+        "%a:",
+        "!",
+        "^",
+        "&",
+        "set /a ",
+        "set \"",
+        "if ",
+        "for ",
+        "goto ",
     ];
     let mut random = Random(77);
     for language in languages() {
         // Running text has no token.
         let document = matches!(language.grammar, Grammar::Markup | Grammar::Markdown | Grammar::Diff)
             || language.tagged
-            || language.elements;
+            || language.elements
+            || language.shape == Shape::Labels;
         let lexer = Lexer::new(language);
         let (mut state, mut tokens) = (State::default(), Vec::<Token>::new());
         for _ in 0..4000 {
@@ -520,8 +622,38 @@ fn colors_of_documents_after_edits_equal_colors_from_scratch() {
     );
     // Front matter is told by the first lines, so most edits have to be there.
     edits_in("a.md", &["---\n", "---\n", "...\n", "\n", "*a", "b* ", "x\n", "```\n", "> "], 60);
+    let sql = [
+        "$$",
+        "$$",
+        "$a$",
+        "$b$",
+        " as ",
+        " as\n",
+        "do ",
+        "language ",
+        "x",
+        "/*",
+        "*/",
+        "--",
+        "'",
+        "\"",
+        "\n",
+        "\n",
+        "delimiter $$\n",
+        "\ndelimiter ;\n",
+        "$",
+        "$1",
+        "\r\n",
+    ];
+    edits_in("a.sql", &sql, 100);
+    edits_in("a.md", &["```sql\n", "```\n", "> ", "$$", "$a$", " as ", "do ", "/*", "'", "\n", "\n", "--"], 40);
     edits_in("a.pl", &["<<A;", "\n", "\n", "A\n", "=pod\n", "=cut\n", "q{", "}", "s{", "\"", "$x ", "# "], 20);
     edits_in("a.ps1", &["@\"\n", "\"@\n", "$(", ")", "\"", "\n", "\n", "<#", "#>", "'", "$x "], 20);
+    let batch = [
+        "(", ")", "^\n", "^", "\n", "\n", "for ", "in ", "do ", "\"", "%a%", "%%i", "& ", "if ", "set a=", ":b\n",
+        "echo ",
+    ];
+    edits_in("a.bat", &batch, 40);
     edits_in("a.yaml", &["a: |\n", "  ", "\n", "\n", "b: ", "- ", "\"", "'", "x"], 20);
 }
 
@@ -674,6 +806,11 @@ fn a_long_line_of_opening_marks_is_read_once() {
         ("a.ps1", "\"$("),
         ("a.ps1", "@\" "),
         ("a.tf", "\"${"),
+        ("a.sql", "do $$"),
+        ("a.sql", "as $a$ $b$ do $c$ "),
+        ("a.sql", "$a"),
+        ("a.sql", "$a$"),
+        ("a.sql", "as "),
     ];
     for (file, piece) in hostile {
         let text = Text::new(&piece.repeat(300_000 / piece.len()));

@@ -49,7 +49,7 @@ The changes of a session with a note between the lines, and a merge request side
 
 ## What it does
 
-- **Colors** for 45 languages and file formats, from C, C++, Rust, Go, Java and TypeScript to Markdown, YAML and SQL.
+- **Colors** for 46 languages and file formats, from C, C++, Rust, Go, Java and TypeScript to Markdown, YAML and SQL.
 - **Finding code:** where a name is declared, all its uses in a file or a project, and an outline of a file.
 - **Editing** with several cursors, also one after another at the places that hold the same text: undo and redo,
   partners for brackets and quotes, indentation, moving, copying and commenting lines, and folding.
@@ -67,7 +67,8 @@ The changes of a session with a note between the lines, and a merge request side
   back or over.
 - **Markdown** as formatted blocks that an application draws natively, without a web view.
 - **Files of any size and encoding:** up to 1 GiB, and besides UTF-8 also UTF-16, UTF-32 and 40 older encodings, such as
-  windows-1252, KOI8-R and Shift_JIS. The encoding is found by the text, can be changed, and is kept when saving.
+  windows-1252, KOI8-R and Shift_JIS. The encoding is the one that a file names itself, or is found by the text. It can
+  be changed, and is kept when saving.
 - **What a file is:** the engine tells pictures, PDFs, sounds, archives and more from text by their first bytes, so an
   application can show each in its own way.
 - **Marks:** an application or its plugins can tie notes or findings to a range of text. They follow it through edits,
@@ -78,14 +79,15 @@ What it does not do is listed under [Limits](docs/architecture.md#limits) and, f
 
 ### Languages
 
-- **Colors and declarations:** C, C++, C#, CSS, Dart, Elixir, Fish, GLSL, Go, Groovy, Haskell, Java, JavaScript,
+- **Colors and declarations:** Batch, C, C++, C#, CSS, Dart, Elixir, Fish, GLSL, Go, Groovy, Haskell, Java, JavaScript,
   Kotlin, Lua, Perl, PHP, PowerShell, Protobuf, Python, R, Ruby, Rust, SCSS (also Less), Shell, Sigil, SQL, Swift,
   Terraform, TypeScript and Zig.
 - **Colors:** CMake, Diff, Dockerfile, HTML (also Vue and Svelte), INI, JSON, JSON Lines, Makefile, Markdown, Meson,
   Nix, TOML, XML and YAML.
 
-The uses of a name are found in both kinds, as far as a format has names. The engine goes by the name of the file, or by
-the interpreter that a script names in its first line; anything else is plain text.
+The uses of a name are found in both kinds, as far as a format has names. The engine goes by the name of the file. When
+that says nothing, it goes by the interpreter that a script names in its first line, or by the start of XML or HTML;
+anything else is plain text.
 
 ## Light on resources
 

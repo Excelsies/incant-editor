@@ -1,23 +1,43 @@
-//! The language of a file, also of a script that names its interpreter in the first line.
+//! The language of a file, also of one that tells it only by its first characters.
 
-use super::headers;
+use super::headers::{self, JUDGED};
 use super::languages::{Language, by_name, for_file};
 
 /// Bytes looked at. Linux itself reads no more of the line than this.
 const FIRST: usize = 256;
 
-/// The language of a file by its name and, when that says nothing, by the interpreter in its first line. A `.h` file is C
-/// or C++ by what is in it. `content` may be the whole file or its first [`super::JUDGED`] bytes.
+/// The language of a file by its name and, when that says nothing, by the interpreter in its first line or by the start of
+/// a page or of XML. A `.h` file is C or C++ by what is in it. `content` may be the whole file or its first [`JUDGED`]
+/// bytes.
 pub fn for_content(name: &str, content: &[u8]) -> &'static Language {
     if is_header(name) {
         return headers::language(content);
     }
-    by_name(name).or_else(|| by_interpreter(content)).unwrap_or_else(|| for_file(""))
+    by_name(name).or_else(|| by_interpreter(content)).or_else(|| by_markup(content)).unwrap_or_else(|| for_file(""))
+}
+
+/// Of a file whose content says what its name leaves open, a short name that leaves open the same.
+pub fn open_name(name: &str) -> Option<&'static str> {
+    if is_header(name) { Some("a.h") } else { by_name(name).is_none().then_some("") }
 }
 
 /// Whether the name leaves open if the file is C or C++. `.H` is C++.
-pub fn is_header(name: &str) -> bool {
+fn is_header(name: &str) -> bool {
     name.ends_with(".h")
+}
+
+fn by_markup(content: &[u8]) -> Option<&'static Language> {
+    let content = &content[..content.len().min(JUDGED)];
+    let content = content.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(content).trim_ascii_start();
+    let starts = |sign: &[u8]| {
+        content.get(..sign.len()).is_some_and(|start| start.eq_ignore_ascii_case(sign))
+            && content.get(sign.len()).is_some_and(|&b| b == b'>' || b.is_ascii_whitespace())
+    };
+    match () {
+        () if starts(b"<?xml") && content.starts_with(b"<?xml") => by_name("a.xml"),
+        () if starts(b"<!doctype html") || starts(b"<html") => by_name("a.html"),
+        () => None,
+    }
 }
 
 fn by_interpreter(content: &[u8]) -> Option<&'static Language> {

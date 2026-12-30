@@ -2,10 +2,12 @@
 
 mod gb18030;
 mod guess;
+mod named;
 mod single;
 
-pub(crate) use guess::of_unicode;
+pub(crate) use guess::{by_bytes, of_unicode};
 pub use guess::{by_content, likely};
+pub(crate) use named::by_name;
 
 use crate::document::OpenError;
 use gb18030::RUNS;

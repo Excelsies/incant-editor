@@ -2,6 +2,7 @@
 //! would color the rest of a file as a string, so where a mark may mean two things, it opens nothing.
 
 use super::Kind;
+use super::dollars;
 use super::elements::LAST_PAIR;
 use super::languages::{Dialect, Interpolation};
 use super::lexer::{Class, JOINED, Lexer, PARENS, Sink, State, hash, is_called, regex_end, starts_value};
@@ -21,7 +22,7 @@ pub(super) const LOWEST: u8 = NAMED_FIRST; // of those above
 // Lines up to one with a word on it. The tags from here on hold a part of the word's hash, whose rest is the value, and:
 const TEXT: u8 = 64;
 const INDENTED: u8 = 64; // blanks may stand before the word
-const PLAIN: u8 = 32; // no code and no names are in the lines
+pub(super) const PLAIN: u8 = 32; // no code and no names are in the lines
 const LAST_TEXT: u8 = TEXT + (INDENTED | PLAIN | (PLAIN - 1));
 // Those of `elements.rs` end below, and those of strings with code start above.
 const _: () = assert!(LAST_PAIR < TEXT && LAST_TEXT < JOINED);
@@ -32,7 +33,7 @@ pub(super) fn is_text(tag: u8) -> bool {
 }
 
 /// What the frame of a text remembers of the word that ends it. One word in 8,192 passes for another.
-fn text_frame(word: &[u8], bits: u8) -> (u8, u8) {
+pub(super) fn text_frame(word: &[u8], bits: u8) -> (u8, u8) {
     let hash = hash(word, false) % (u32::from(PLAIN) << 8);
     (TEXT + (bits | (hash >> 8) as u8), hash as u8)
 }
@@ -106,7 +107,7 @@ impl Lexer {
     pub(super) fn literal(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
         let byte = line[at];
         match self.language.dialect {
-            Dialect::None | Dialect::Nix => None,
+            Dialect::None | Dialect::Batch | Dialect::Nix | Dialect::Sql => None,
             Dialect::Haskell => self.haskell(line, at, state, sink),
             // `is empty` between two of them is one name.
             Dialect::Kotlin | Dialect::Swift if byte == b'`' => {
@@ -224,6 +225,9 @@ impl Lexer {
             sink.add(line, from, end, kind);
             end
         };
+        if is_text(tag) && self.language.dialect == Dialect::Sql {
+            return close(dollars::end_of(line, at, (tag, value)).map(|end| end.end), Kind::String);
+        }
         if is_text(tag) {
             let end = if starts { self.text_end(line, at, tag, value, embedded) } else { None };
             if end.is_some() || (tag - TEXT) & PLAIN != 0 {

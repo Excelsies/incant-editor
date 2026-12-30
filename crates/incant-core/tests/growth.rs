@@ -3,9 +3,11 @@
 use incant_core::complete::complete;
 use incant_core::config::Style;
 use incant_core::document::{Document, LineEdit, Selection, Unit};
+use incant_core::folds::folds;
 use incant_core::layout::Layout;
 use incant_core::lines::LineAction;
 use incant_core::motion::Motion;
+use incant_core::navigation::Outline;
 use incant_core::replace::Search;
 use incant_core::syntax::{Highlighter, for_file};
 use incant_core::wrap::Wrap;
@@ -182,6 +184,56 @@ fn coloring_marks_that_nothing_closes() {
         let ready = |n: usize| (Highlighter::new(for_file("a.md"), open("").text()), mark.repeat(n));
         let ask = |(highlighter, line): &mut (Highlighter, String)| highlighter.tokens(0, line, &mut Vec::new());
         grows(&format!("many {mark}"), 20_000, ready, ask);
+    }
+}
+
+#[test]
+fn reading_code_between_dollars() {
+    let numbered = |n: usize| (0..n).map(|i| format!("as $a{i}$ $b$ ")).collect::<String>();
+    for (what, line) in [
+        ("marks of code", &(|n: usize| "do $$ ".repeat(n)) as &dyn Fn(usize) -> String),
+        ("other marks", &numbered),
+        ("dollars", &|n| "$".repeat(5 * n)),
+        ("a name with dollars", &|n| "$a".repeat(3 * n)),
+        ("dollars behind a name", &|n| "a$$ ".repeat(n)),
+        ("names of loops", &|n| "for a, a, a, ".repeat(n) + &"a, ".repeat(n)),
+    ] {
+        let ready = |n: usize| (Highlighter::new(for_file("a.sql"), open("").text()), line(n));
+        let ask = |(highlighter, line): &mut (Highlighter, String)| highlighter.tokens(0, line, &mut Vec::new());
+        grows(what, 20_000, ready, ask);
+        for lines in [line, &|n| line(n).replace(' ', "\n")] {
+            let ready = |n: usize| colored_as("a.sql", open(&lines(n)));
+            grows(&format!("the outline of {what}"), 20_000, ready, |(doc, highlighter)| {
+                drop(Outline::read(doc.text(), highlighter));
+            });
+            let ready = |n: usize| colored_as("a.sql", open(&("{".repeat(n) + "\n" + &lines(n))));
+            grows(&format!("folds of {what}"), 20_000, ready, |(doc, highlighter)| {
+                drop(folds(doc.text(), highlighter));
+                drop(Outline::read(doc.text(), highlighter));
+            });
+        }
+    }
+}
+
+#[test]
+fn reading_a_line_of_batch() {
+    for (what, piece) in [
+        ("percent signs", "%"),
+        ("variables without an end", "%a:"),
+        ("letters that change a variable", "%%~nx"),
+        ("exclamation marks", "!a"),
+        ("quotes", "\""),
+        ("carets", "^"),
+        ("conditions", "if not a==b "),
+        ("names that are set", "set a & "),
+        ("calculations", "set /a (a+=1 & "),
+        ("blocks", "(set a "),
+        ("lists", "for %%i in ("),
+        ("marks", ".\\"),
+    ] {
+        let ready = |n: usize| (Highlighter::new(for_file("a.bat"), open("").text()), piece.repeat(n));
+        let ask = |(highlighter, line): &mut (Highlighter, String)| highlighter.tokens(0, line, &mut Vec::new());
+        grows(what, 20_000, ready, ask);
     }
 }
 

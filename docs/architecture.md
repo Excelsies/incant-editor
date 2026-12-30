@@ -80,6 +80,11 @@ from the mappings that come with Python; EUC-JP has the characters that Windows 
 several rows of bytes for a few characters; a file that holds one that would be written as another is refused, as saving
 it would change it.
 
+Text that is not UTF-8 is in the encoding that it names itself in its first 1,024 bytes, as long as it can be read in
+that. `named.rs` looks for the name in the first line of XML, in a `<meta>` of HTML, in the `@charset` of a style sheet
+and in a comment of the first two lines with `coding:`, as Python, Ruby and Emacs know it. As in browsers, ISO-8859-1
+and ASCII are windows-1252 there.
+
 `guess.rs` finds the encoding of text that does not say it. Of those in which the bytes are text at all, it takes the
 one that reads best: letters that go together as those of one language, no capitals or signs inside of words, and in
 East Asian text the characters in daily use. It judges by 8 KiB of words that are not all ASCII. Texts of a few lines are
@@ -93,10 +98,13 @@ and the right one may then be missing among the six that a host is told of.
 A `Language` is a table: comments, quotes, words and a few switches. One lexer reads all code. `documents.rs` reads
 markup, Markdown, YAML, style details and diffs with the same states, and hands the code inside them to the lexer of its
 language. `literals.rs` reads what a table cannot say: sigils in Elixir, patterns in Perl and Ruby, texts up to a word
-in shells, PHP and Ruby, apostrophes in Haskell and the like. `elements.rs` reads the tags and text of JSX. Where a mark
-may mean two things it opens nothing, as a string that never ends costs more than one that is missed. The state at a
-line's start says which comments, strings and code inside strings are open, at most six deep; most strings share a place
-with the code in them, and so do two elements with code around another one.
+in shells, PHP and Ruby, apostrophes in Haskell and the like. `dollars.rs` reads dollar quotes in SQL: a line in such
+code is first searched for the mark that ends it, and only what is in front of that is read as code. Each part of a long
+line searches for it again. `batch.rs` reads batch files command by command, as only its place says what a word is
+there. `elements.rs` reads the tags and text of JSX. Where a mark may mean two things it opens nothing, as a string that
+never ends costs more than one that is missed.
+The state at a line's start says which comments, strings and code inside strings are open, at most six deep; most
+strings share a place with the code in them, and so do two elements with code around another one.
 
 `Highlighter` keeps that state for every line. After an edit it reads on from the changed line and stops at the first
 line that starts as it did before. `advance` takes a number of lines, so a frontend spreads a large file over several
@@ -112,9 +120,10 @@ most eight, before the state of the next line says that one goes on, and an edit
 again. The tokens of a line go by the start of the next one as well. Front matter and the rows of a table are a state
 too, in which nothing goes on.
 
-`scripts.rs` finds the language of a file whose name says nothing by the interpreter in its first 256 bytes, and
-`headers.rs` tells C from C++ in a `.h` file by its first 64 KiB, which takes up to 2 ms. Neither looks again while the
-text is edited. The lexers of the languages in a Markdown or HTML file are made when a line first needs them.
+`scripts.rs` finds the language of a file whose name says nothing by the interpreter in its first 256 bytes, or by the
+start of XML or HTML behind any blanks. `headers.rs` tells C from C++ in a `.h` file by its first 64 KiB, which takes up
+to 2 ms. Neither looks again while the text is edited. The lexers of the languages in a Markdown or HTML file are made
+when a line first needs them.
 
 ## Rows of a set width
 
@@ -345,6 +354,12 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
   which a long line counts as 9 KiB and a bit more for each cursor. Behind a colon in Python and YAML, a new line is
   indented when the line before it is no longer than what is left of that. Over 20,000 blanks in front of a line are not
   taken over to the next one.
+
+### Encodings
+
+- A file of ASCII characters alone is UTF-8, whatever it says of itself, and so is what is typed in it.
+- `set encoding` leaves the name that a file gives itself as it is. Characters of windows-1252 that ISO-8859-1 has not,
+  such as `€`, are written into a file that names ISO-8859-1 as well: browsers read them, strict readers of XML do not.
 
 ### Names and search
 

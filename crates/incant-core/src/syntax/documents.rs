@@ -60,13 +60,13 @@ impl Lexer {
             Grammar::Markdown => self.markdown(text, state, sink),
             Grammar::Yaml => self.yaml(text, state, sink),
             Grammar::Diff => diff(text.as_bytes(), state, sink),
-            Grammar::Code | Grammar::Style => self.read_code(text, 0, state, sink),
+            Grammar::Code | Grammar::Style => self.read_code(text, 0, self.at_start(text, state), sink),
         }
     }
 
     /// Reads on at `at`, where a part of the line ended. `state` is that of the code there, when the line holds some of
     /// another language, which `around` is the state of the document for.
-    pub(super) fn read_on(&self, text: &str, at: usize, state: State, around: Option<State>, sink: &mut Sink) -> State {
+    pub(super) fn resume(&self, text: &str, at: usize, state: State, around: Option<State>, sink: &mut Sink) -> State {
         if around.is_some() {
             sink.parts.inner = Some(state);
         }
@@ -89,7 +89,7 @@ impl Lexer {
             return state;
         };
         sink.outer = depth;
-        let inner = sink.parts.inner.take().unwrap_or_else(|| state.above(depth));
+        let inner = sink.parts.inner.take().unwrap_or_else(|| lexer.at_start(&text[at..], state.above(depth)));
         sink.parts.around = Some(state);
         let inner = lexer.read_code(text, at, inner, sink);
         sink.parts.around = None;

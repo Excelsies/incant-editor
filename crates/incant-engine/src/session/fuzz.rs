@@ -70,7 +70,9 @@ const PIECES: &[&str] = &[
     "error{foo}!", "(foo) {", "read foo ", "\nset foo ", "__END__\n", "    return foo", "# foo",
     "\nclass foo {\n", "this.#foo", "r#foo", "`foo`", "@\"foo\"", "self::$foo", "$this->foo", "\"$a->foo", "Foo", ".foo ",
     "<a>{", "a={`${", "`}", "}</a>)",
-    "\n```ps1\nFoo ", "\n> ```ps1\n> Foo ", "\n```js\nthis.#",
+    "as $a$ ", "do $$ ", "$a$", "declare foo int;", "delimiter $$\n",
+    "%foo%", "%%~nxf", "\nset foo=", "goto foo", "\n:foo\n", "if a==b (\n", "^", "<?xml version='1.0'?>", "<html>",
+    "\n```bat\nset Foo=", "\n```ps1\nFoo ", "\n> ```ps1\n> Foo ", "\n```js\nthis.#",
 ];
 #[rustfmt::skip]
 const PATTERNS: &[&str] = &[
@@ -164,7 +166,7 @@ impl Random {
     fn name(&mut self) -> String {
         // What is in these says which language they have.
         if self.one_in(20) {
-            return "x.h".to_owned();
+            return self.of(&["x.h", "x"]).to_string();
         }
         let language: &Language = self.of(languages());
         let extensions = language.extensions.split_whitespace().map(|e| format!("x.{e}"));
@@ -434,7 +436,7 @@ impl Round {
         let steps = if first.len() > 4000 { 8 } else { 25 };
         for i in 0..steps {
             // Formatted before anything else, as edits soon leave a text that is refused.
-            let format = i == 0 && has_formatter(for_file(&self.name).name);
+            let format = i == 0 && has_formatter(language(&self.name, &Text::new(&first)).name);
             let operation = if format { 22 } else { *self.random.of(ASKED) };
             self.own = usize::from(!format && self.random.one_in(4));
             if format && self.random.one_in(2) {

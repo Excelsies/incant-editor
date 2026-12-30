@@ -23,6 +23,18 @@ described in the [architecture](architecture.md#syntax).
 - Markup, build files, Nix and formats for data have no outline.
 - A regular expression is colored when it ends within 2,000 bytes.
 
+## Batch
+
+- What a command is given is running text: only variables, strings, numbers and signs have a color in it. A program that
+  is started has the color of a label.
+- `set` and `for %%i in` declare names for the whole file, at each place where they stand. The further variables of
+  `for /f`, such as `%%j`, are not declared. `!name!` is a variable also without `enabledelayedexpansion`.
+- Names are the same in any case, also those of `for`, which are not in fact.
+- `toggle comment` puts `rem ` in front, as `::` is no comment between brackets, and takes only that away. Where a line
+  ends in `^`, the next one needs a `rem` of its own.
+- In `%name%` a name with a blank is not read. Brackets count as they do for the program that runs the file: in a block,
+  the `)` of `echo (a)` ends it. Blocks are counted up to 31 deep.
+
 ## C and C++
 
 - A `.h` file is C when it holds code and nothing in its first 64 KiB is C++ alone, such as a `namespace`, a class,
@@ -51,7 +63,8 @@ described in the [architecture](architecture.md#syntax).
 
 ## HTML
 
-- HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text.
+- HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text,
+  and so is the Java in a page of JSP.
 - In the code blocks of Markdown and the scripts of HTML, quotes get partners by the rules of the document around them.
   So a new line there is not indented further behind the `:` of Python.
 - A `.` alone completes no classes when the `<style>` starts on the same line.
@@ -149,7 +162,15 @@ described in the [architecture](architecture.md#syntax).
 
 ## SQL
 
-- Columns are not declared.
+- Columns and parameters are not declared. The variables of a `declare` section and of a `for ... in` are, in code
+  between dollar quotes.
+- What stands between `$$` or `$name$` behind `as` or `do` is read as SQL, whatever its language is, so an apostrophe in
+  a comment of Python opens a string there. It ends at the first mark like the one it starts with, as in PostgreSQL. The
+  name of the mark is known by 12 bits of its hash, so one in 4,000 others ends it early. In code of this kind, four such
+  bodies are read inside each other, and two in a code block of Markdown. Deeper ones are strings, as are those that
+  stand elsewhere.
+- After a line `delimiter $$`, as clients of MySQL read it, no `$` opens anything until another such line. In a file
+  that leaves this line out, a `$$` that stands apart opens a string. `$$` right behind a name never does.
 
 ## Swift
 
@@ -171,6 +192,7 @@ described in the [architecture](architecture.md#syntax).
 ## Formatting
 
 - Formatting checks brackets, quotes and tags, not all of a language: an unknown property or a repeated attribute
-  passes. JSON5's own syntax and JSON Lines are refused, as are XML files with several outermost elements.
+  passes. JSON5's own syntax and JSON Lines are refused.
 - Formatting does not join lines, wrap long ones or line up values, and leaves HTML alone.
-- XML elements that hold only elements are laid out even if a document type declares their blanks to matter.
+- XML elements that hold only elements are laid out even if a document type declares their blanks to matter. Several
+  outermost elements each get lines of their own, but a declaration such as `<?xml` or `<!DOCTYPE` belongs before them.

@@ -330,6 +330,15 @@ impl Reader {
                     }
                     self.in_tag = false;
                 }
+                // Code between dollar quotes in SQL.
+                if word.len() > 1 && word.starts_with('$') && word.ends_with('$') {
+                    let mark = hash(word, false);
+                    if self.opening(mark).is_some() {
+                        self.close(line, mark);
+                    } else {
+                        self.open(line, mark);
+                    }
+                }
                 // `${` opens as well.
                 for &byte in word.as_bytes().iter().filter(|b| is_bracket(**b)) {
                     if opens(byte) {
@@ -355,15 +364,16 @@ impl Reader {
             self.skipped -= 1;
             return;
         }
-        for i in (0..self.open.len()).rev().take(MAX_UNCLOSED) {
-            let open = &self.open[i];
-            if open.mark == mark {
-                let first = open.line;
-                self.open.truncate(i);
-                self.add(first, line.max(1) - 1, FoldKind::Block);
-                return;
-            }
+        if let Some(at) = self.opening(mark) {
+            let first = self.open[at].line;
+            self.open.truncate(at);
+            self.add(first, line.max(1) - 1, FoldKind::Block);
         }
+    }
+
+    /// Which of those that are open a closing mark ends.
+    fn opening(&self, mark: u64) -> Option<usize> {
+        (0..self.open.len()).rev().take(MAX_UNCLOSED).find(|&at| self.open[at].mark == mark)
     }
 
     fn finish(mut self, end: usize) -> Vec<Fold> {

@@ -2,7 +2,7 @@
 //! beside the text it had before.
 
 use crate::document::{Document, Form, LineEdit, OpenError, StateId, as_text};
-use crate::encoding::{Decoder, Encoding, UTF_8, by_content, of_unicode};
+use crate::encoding::{Decoder, Encoding, UTF_8, by_bytes, by_name, of_unicode};
 use crate::text::{Text, floor_char_boundary};
 
 /// Bytes that an encoding is found by. With fewer, more are waited for, so that it is the same however a file is cut.
@@ -24,6 +24,8 @@ enum Reading {
 pub struct Opening {
     // What the host said it is in.
     given: Option<Encoding>,
+    // What the file says itself.
+    named: Option<Encoding>,
     reading: Reading,
     encoding: Encoding,
     has_mark: bool,
@@ -59,6 +61,7 @@ impl Opening {
     pub fn new(encoding: Option<Encoding>) -> Self {
         Self {
             given: encoding,
+            named: None,
             reading: Reading::Start,
             encoding: encoding.unwrap_or(UTF_8),
             has_mark: false,
@@ -121,6 +124,8 @@ impl Opening {
                 self.before = mark;
                 bytes = &bytes[mark..];
                 self.read_as(encoding);
+            } else {
+                self.named = by_name(sample);
             }
         }
         if matches!(self.reading, Reading::Ascii) {
@@ -148,7 +153,8 @@ impl Opening {
             }
             let mut sample = std::mem::take(&mut self.last);
             sample.extend_from_slice(&rest[..rest.len().min(SAMPLE)]);
-            let (encoding, _) = by_content(&sample, is_last && rest.len() <= SAMPLE).ok_or(OpenError::NotText)?;
+            let is_whole = is_last && rest.len() <= SAMPLE;
+            let encoding = by_bytes(self.named, &sample, is_whole).ok_or(OpenError::NotText)?;
             self.read_as(encoding);
             bytes = rest;
         }

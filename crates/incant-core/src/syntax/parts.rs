@@ -185,5 +185,5 @@ fn read_from(lexer: &Lexer, body: &str, start: State, place: Option<&Place>, sin
     sink.deep = place.deep.map(|at| at as usize);
     sink.after = place.after;
     sink.previous = place.previous;
-    lexer.read_on(body, at, place.state, place.around, sink)
+    lexer.resume(body, at, place.state, place.around, sink)
 }

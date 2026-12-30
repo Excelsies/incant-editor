@@ -2,14 +2,15 @@
 //! in. A mark only opens one when a line below closes it, so the lines below are looked at before that is written down.
 
 use super::documents::{blanks, closing, fence, is_blank, is_rule, list_mark};
-use super::lexer::{AFTER_JOINED, Lexer, Sink, State};
+use super::dollars::AFTER_DOLLARS;
+use super::lexer::{Lexer, Sink, State};
 use super::literals::LOWEST;
 use super::{Kind, Token};
 use crate::text::Lines;
 
-/// Frame tag, the one that is left between those of `lexer.rs` and `literals.rs`; value: a place in [`MARKS`] and the
+/// Frame tag, between those of `dollars.rs` and `literals.rs`; value: a place in [`MARKS`] and the
 /// length of the mark, or one of the next two.
-pub(super) const SPAN: u8 = AFTER_JOINED;
+pub(super) const SPAN: u8 = AFTER_DOLLARS;
 const _: () = assert!(SPAN < LOWEST);
 /// Front matter and the rows of a table. Nothing goes on over the end of a line there.
 const FRONT: u8 = 0xFF;

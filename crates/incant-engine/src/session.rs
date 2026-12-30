@@ -23,7 +23,7 @@ use incant_core::opening::{Opening, Reloading};
 use incant_core::replace::{ReplaceError, Search};
 use incant_core::search::Finding;
 use incant_core::syntax::{
-    COLORED, Highlighter, JUDGED, Kind, Language, Token, for_content, for_file, is_header, languages,
+    COLORED, Highlighter, JUDGED, Kind, Language, Token, for_content, for_file, languages, open_name,
 };
 use incant_core::text::{Text, floor_char_boundary};
 use laid_out::LaidOut;
@@ -88,7 +88,8 @@ struct Open {
     // Bytes that its text may have, which a host that opened it at once can also save at once.
     most: usize,
     highlighter: Highlighter,
-    is_header: bool,
+    // A name for a file whose content says what it is.
+    open_name: Option<&'static str>,
     // The text of a reload has another language than the one before, so that `undo` may bring that one back.
     changes_language: bool,
     first: usize,
@@ -808,7 +809,7 @@ impl Session {
             doc,
             most,
             highlighter,
-            is_header: is_header(name),
+            open_name: open_name(name),
             changes_language: false,
             first: 0,
             count: 0,
@@ -1243,9 +1244,10 @@ impl Open {
         self.drop_jobs(CHANGED);
     }
 
-    /// Whether a header is C or C++ may have changed with the whole of its text.
+    /// What only its content says of a file may have changed with the whole of its text.
     fn judge_again(&mut self) {
-        let now = if self.is_header { language("a.h", self.doc.text()) } else { return };
+        let Some(name) = self.open_name else { return };
+        let now = language(name, self.doc.text());
         if !std::ptr::eq(now, self.highlighter.language()) {
             self.highlighter = Highlighter::new(now, self.doc.text());
             self.changes_language = true;

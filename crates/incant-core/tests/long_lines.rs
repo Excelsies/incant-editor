@@ -26,7 +26,8 @@ impl Random {
 const PIECES: &str = r##"" ' ` """ ''' /* */ // # -- --[[ ]] ${ { } \ R"x( )x" r#" "# f' f"{ $$ $a$ @" / /[ ]/ <?php ?> $a #[ é 日
 word Type if class 12.5e-3 ( ) 'a @x = < </a <a <script> </script> <style> </style> <style > <!-- --> &amp; ``` ```js [a](b)
 ** * _a_ + - \\ \" \' \` ~r/ ~S( ? : #{ %{ $( $ qw( s{ m, <<A <<~'A' A =pod =cut __END__ @' '@ r'--( )--' [a| |] {- -}
-{-# . , ; <a> <A.b /> </a> => r#a format!( {a :>b$} \( `a` #" "${ $a->b {$a [ ] | a: b= !"##;
+{-# . , ; <a> <A.b /> </a> => r#a format!( {a :>b$} \( `a` #" "${ $a->b {$a [ ] | a: b= ! as as do $b$ language delimiter
+%a% %%i ^ & && ( ) set for in if "a= /a > rem"##;
 
 /// A line of about `length` bytes. Most start with something that is open in it to its end or for long, and many hold only
 /// a few pieces: with all of them, one that ends the line comes soon.
@@ -131,6 +132,27 @@ fn a_part_goes_by_what_its_line_starts_with() {
         ("a.md", "> - ", "*a* `b` "),
         ("a.kt", "\"", "${a(\"b\")} c "),
         ("a.sql", "'", "a ''b'' "),
+        ("a.sql", "as $$ ", "select 'a $b$' -- "),
+        ("a.sql", "do $a$ ", "select $$b$$, 'c', $b$c$b$; "),
+        ("a.sql", "", "do $a$ select 1, 'b' $a$; "),
+        ("a.sql", "do $a$ do $b$ ", "as $c$ select 'd' $c$ /* e */ "),
+        ("a.sql", "do $a$ as $b$ ", "'c' $b$ $a$ do $a$ as $b$ "),
+        ("a.sql", "", "as $a$ as $b$ 'c' $a$ d $b$ e "),
+        ("a.sql", "x ", "delimiter $ $$b$$ "),
+        ("a.sql", "delimiter $$ ", "a$$ $$ 'b' "),
+        ("a.sql", "as ", "/* b */ "),
+        ("a.bat", "echo ", "if a 12 %b% nul "),
+        ("a.bat", "a ", "if a 12 %b% nul "),
+        ("a.bat", "for %%i in (", "a 12 \"b\" on "),
+        ("a.bat", "for ", "a in 12 b "),
+        ("a.bat", "((( ", "set a=b) & if 1==1 echo 2 ( "),
+        ("a.bat", "", "(echo 1) & a 2 ^& c > nul "),
+        ("a.bat", "set /a ", "1+a, "),
+        ("a.bat", "set \"a=", "b %c% "),
+        ("a.bat", "rem ", "a & b "),
+        ("a.xml", "<?xml version='1.0'?>", "<a b='1'>c &lt; 2</a>"),
+        ("a.xml", "", "<a><b/></a><!-- c --><d/>"),
+        ("a.xml", "<a><![CDATA[", "b ]] <c> "),
         ("a.sh", "\"", "$(a \"b\") "),
         ("a.css", "/*", "a: b; "),
         ("a.js", "", "a = /b/ / c / d; "),
@@ -146,6 +168,34 @@ fn a_part_goes_by_what_its_line_starts_with() {
         let mut colors = Highlighter::new(for_file(file), &text);
         while !colors.advance(&text, 200) {}
         check(&mut colors, &text, for_file(file), &mut random);
+    }
+}
+
+/// Code in a document has a state of its own, and starts behind the mark of a quote.
+#[test]
+fn a_part_of_code_in_a_document_goes_by_that() {
+    let shapes = [
+        ("sql", "do $a$ ", "select 'a', $b$c$b$; "),
+        ("sql", "", "do $a$ as $b$ 'c' $b$ $a$ 'd' "),
+        ("sql", "x ", "delimiter $ $$b$$ "),
+        ("sql", "delimiter $$ ", "a$$ $$ 'b' "),
+        ("bat", "echo ", "if a 12 %b% nul "),
+        ("bat", "for %%i in (", "a 12 \"b\" on "),
+        ("bat", "", "(echo 1) & a 2 ^& c > nul "),
+        ("js", "`${(", "`a` + b "),
+    ];
+    let mut random = Random(17);
+    for (language, start, piece) in shapes {
+        let line = format!("{start}{}", piece.repeat(40_000 / piece.len()));
+        for quote in ["", "> "] {
+            let text = Text::new(&format!("{quote}```{language}\n{quote}{line}\n{quote}{line}\n{quote}```\na\n"));
+            let mut colors = Highlighter::new(for_file("a.md"), &text);
+            while !colors.advance(&text, 200) {}
+            check(&mut colors, &text, for_file("a.md"), &mut random);
+            let mut tokens = Vec::new();
+            colors.tokens(1, &text.line(1), &mut tokens);
+            assert!(tokens.len() > 4_000, "{quote}{language} {start}");
+        }
     }
 }
 
@@ -227,7 +277,8 @@ fn a_bracket_whose_partner_is_not_seen_is_not_called_single() {
 /// Whatever an edit changes, no place in a long line is taken for one of the text before it.
 #[test]
 fn parts_follow_edits() {
-    let names = ["a.js", "a.tsx", "a.kt", "a.html", "a.md", "a.sql", "a.yaml", "a.css", "a.php", "a.sh"];
+    let names =
+        ["a.js", "a.tsx", "a.kt", "a.html", "a.md", "a.sql", "a.yaml", "a.css", "a.php", "a.sh", "a.bat", "a.xml"];
     let pieces: Vec<_> = PIECES.split_whitespace().chain(["\n", "\n", " ", "x\ny\n"]).collect();
     for seed in 1..=60 {
         let mut random = Random(seed * 0x1234_5677);
@@ -274,6 +325,20 @@ fn a_long_line_is_read_in_slices() {
     let slices = (1..).find(|_| colors.advance(&text, 500)).unwrap();
     assert!((8..=20).contains(&slices), "{slices}");
     assert!(colors.start(1).is_open());
+    // Code that is read up to a mark far behind it, and commands.
+    for (file, start, end) in [
+        ("a.sql", "do $a$ do $b$ ", "$b$ $a$ /*\na\n"),
+        ("a.sql", "do $a$ do $b$ ", "/*\na\n"),
+        ("a.bat", "echo ", "& (\na\n"),
+    ] {
+        let source = format!("{start}{}{end}", "x + ".repeat(200_000));
+        let text = Text::new(&source);
+        let mut colors = Highlighter::new(for_file(file), &text);
+        let slices = (1..).find(|_| colors.advance(&text, 500)).unwrap();
+        assert!((8..=20).contains(&slices), "{file} {start}: {slices}");
+        assert_eq!(colors.start(1), Lexer::new(for_file(file)).skim(&text.line(0), State::default()));
+        assert_ne!(colors.start(1), State::default());
+    }
 }
 
 /// Rows far along many lines wait for each other, also where no line needs the one above it.
@@ -354,6 +419,31 @@ fn any_long_line_takes_time_in_proportion() {
         ("a.yaml", "", "a: "),
         ("a.sql", "", "'"),
         ("a.sql", "", "$a$"),
+        ("a.sql", "", "$"),
+        ("a.sql", "", "$a"),
+        ("a.sql", "", "a$$ "),
+        ("a.sql", "", "do $$ "),
+        ("a.sql", "", "as $a$ $b$ do $c$ "),
+        ("a.sql", "do $a$ do $b$ do $c$ ", "$d$ "),
+        ("a.sql", "do $a$ do $b$ do $c$ ", "as $d$ $d$ "),
+        ("a.bat", "", "%"),
+        ("a.bat", "", "%a:"),
+        ("a.bat", "", "%%~nx"),
+        ("a.bat", "", "!a"),
+        ("a.bat", "", "\""),
+        ("a.bat", "\"", "%a% "),
+        ("a.bat", "", "^"),
+        ("a.bat", "", "if not a==b "),
+        ("a.bat", "", "set a & "),
+        ("a.bat", "", "set a "),
+        ("a.bat", "", "set /a (a+=1 & "),
+        ("a.bat", "", "(set a "),
+        ("a.bat", "", "for %%i in ("),
+        ("a.bat", "", ".\\"),
+        ("a.bat", "", "<a"),
+        ("a.bat", "echo ", "a "),
+        ("a.xml", "", "<a/>"),
+        ("a.xml", "", "<?xml "),
         ("a.kt", "\"", "${\""),
         ("a.hs", "", "[a|"),
         ("a.sh", "", "<<a"),
@@ -370,6 +460,19 @@ fn any_long_line_takes_time_in_proportion() {
             assert!(colors.read_in(0, &body, near, &mut usize::MAX.clone(), &mut Vec::new()));
         });
     }
+    // All of it, slice by slice, where each looks for the mark that ends the code.
+    let ready = |n: usize| {
+        let text = Text::new(&format!("do $a$ do $b$ do $c$ do $d$ {}\n\n", "a + ".repeat(n / 4)));
+        (Highlighter::new(for_file("a.sql"), &text), text)
+    };
+    clock::grows(
+        "slices of code between dollars",
+        COLORED / 2,
+        ready,
+        |(colors, text)| {
+            while !colors.advance(text, 500) {}
+        },
+    );
     // Blanks before what may be a directive.
     for file in ["a.c", "a.cs", "a.hs"] {
         let ready = |n: usize| colored(file, &(" ".repeat(n / 2) + &"#a ".repeat(n / 6)));

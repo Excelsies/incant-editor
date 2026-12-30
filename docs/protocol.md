@@ -85,10 +85,11 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 ### Opening, viewing and saving
 
 `open` takes a document number that is not in use, and chooses the language by the file's name or extension. When those
-say nothing, the first line does, if it names an interpreter, as `#!/usr/bin/env python3`. A `.h` file is C or C++ by
-what is in it. `scan` goes by the same rules. The language stays as chosen until the document is closed, but `reload`
-looks at a `.h` file again, and so do `undo` and `redo` once a reload changed the language: a host that wants another
-one, as after a rename, opens the text again. Only UTF-8 opens this way, and no text with a zero byte in it.
+say nothing, the first line does, if it names an interpreter, as `#!/usr/bin/env python3`, and so does a text that
+starts with `<?xml`, `<!doctype html` or `<html`. A `.h` file is C or C++ by what is in it. `scan` and `rewrite` go by
+the same rules. The language stays as chosen until the document is closed, but `reload` looks again at a file whose name
+leaves it open, and so do `undo` and `redo` once a reload changed the language: a host that wants another one, as after
+a rename, opens the text again. Only UTF-8 opens this way, and no text with a zero byte in it.
 
 `view` sets the lines that every later reply of rows holds, at most 2,000; before the first one, replies hold none. A
 row is the first 20,000 bytes of its line. A host that shows longer ones asks for the part of every line that is in
@@ -116,10 +117,13 @@ reply says what was opened. Until then the number is taken, and `close` gives it
 shorter. When a part is refused, so is the file, and its number is free again. An empty file has one empty part.
 
 With an encoding given, the file is read in it. Without one it is told by a byte order mark, by the zeros of UTF-16 and
-UTF-32, or, when the first 64 KiB from the first letter beyond ASCII on are not UTF-8, by how well they read. That is a
-guess, right for most texts of a sentence or more: a host shows the encoding, and to read the file in another one, such
-as those that `identify` lists, it closes the document and opens the file again. `encodings` lists all there are. Their
-names count in any case.
+UTF-32, or, when the first 64 KiB from the first letter beyond ASCII on are not UTF-8, by the name that the file gives
+itself, as in `<?xml version="1.0" encoding="ISO-8859-2"?>`, `<meta charset="koi8-r">`, `@charset "koi8-r";` or
+`# coding: koi8-r`. The name counts when it is within the first 1,024 bytes and those 64 KiB are text in that encoding.
+`iso-8859-1` and `us-ascii` are then `windows-1252`, as in browsers. Without a name that counts, it goes by how well the
+text reads. That is a guess, right for most texts of a sentence or more: a host shows the encoding, and to read the file
+in another one, such as those that `identify` lists, it closes the document and opens the file again. `encodings` lists
+all there are. Their names count in any case.
 
 A document stays in its encoding: `save` and `save in parts` write it, `reload` and `reload in parts` read it, and
 `rescue` gives UTF-8 always. Another program may have written the file anew in UTF-8, which UTF-16 and most of the older
@@ -228,8 +232,8 @@ those of its text in UTF-8. One that is no text gets an error, unless it has no 
 a name in ASCII: then it has no uses, as every file has none of an empty name. To find all uses in a project, a host
 starts a second engine, so that typing does not wait, and sends it the files, a few at a time. The host ends that engine
 to cancel. It may leave out a file that does not hold the bytes of the name when that file is UTF-8, or when the name is
-ASCII and the file has no zero byte. In others, such as one in UTF-16, the name has other bytes. In a file of
-PowerShell, or a code block of it in Markdown, ASCII letters count in any case: `scan` for `Get-Size` finds `get-size`
+ASCII and the file has no zero byte. In others, such as one in UTF-16, the name has other bytes. In a file of Batch and
+PowerShell, or a code block of them in Markdown, ASCII letters count in any case: `scan` for `Get-Size` finds `get-size`
 too. A host that cannot tell the language compares so in every file, and sends a few more.
 
 ### Typing and changing text
@@ -257,14 +261,14 @@ where none is called so. One new text may ask for nine different groups.
 
 `change places` puts the new text in place of the old one at every start given, as for renaming. The starts may come in
 any order, such as from `uses` and `scan`. Unless each of them holds the old text, byte for byte, and no two places
-share text, the request gets an error and nothing changes. In PowerShell, whose names ignore case, also in a code block
-of Markdown, ASCII letters may have another one than in the old text. An empty old text is refused. It is one undo step,
-and the selections and marks stay on their text, as a mark around the old text is around the new one. A cursor inside of
-it goes as with `replace`. `rewrite` does the same to a file that is not open and answers with all of it, with save
-number 0; its document number means nothing, and without a file name case matters in every file. Every byte beside the
-places stays, and starts count from behind a byte order mark, as those of `scan` do. New line breaks are those most
-lines of the file have. It takes UTF-8 only; a file in another encoding is opened in parts, changed with `change places`
-and saved.
+share text, the request gets an error and nothing changes. In Batch and PowerShell, whose names ignore case, also in a
+code block of Markdown, ASCII letters may have another one than in the old text. An empty old text is refused. It is one
+undo step, and the selections and marks stay on their text, as a mark around the old text is around the new one. A
+cursor inside of it goes as with `replace`. `rewrite` does the same to a file that is not open and answers with all of
+it, with save number 0; its document number means nothing, and without a file name case matters in every file. Every
+byte beside the places stays, and starts count from behind a byte order mark, as those of `scan` do. New line breaks are
+those most lines of the file have. It takes UTF-8 only; a file in another encoding is opened in parts, changed with
+`change places` and saved.
 
 A mark that belongs to a name, as in `#size` of JavaScript, `@limit` of Elixir, `r#type` of Rust or in backticks, is in
 the places of `follow`, `uses` and `scan`, so it is part of the old text, and a host puts it in the new one. In PHP,
@@ -485,7 +489,7 @@ guess are sent again once they are known, and a layout that takes long to count 
 | 18 opened in parts | language name, line break `u8` as in opened, encoding, byte order mark `u8` |
 | 19 part of a file | save number, whether more follow `u8`, the part |
 | 20 encoding | its name, byte order mark `u8`, modified `u8` |
-| 21 identity | what `u8` (0 text, 1 picture, 2 PDF, 3 sound, 4 video, 5 archive, 6 font, 7 office document, 8 anything else), media type, width and height of a picture in pixels (0 not known), list of the encodings a text is likely to be in, the likeliest first |
+| 21 identity | what `u8` (0 text, 1 picture, 2 PDF, 3 sound, 4 video, 5 archive, 6 font, 7 office document, 8 anything else), media type, width and height of a picture in pixels (0 not known), list of the encodings a text is likely to be in, the one it names itself or else the likeliest first |
 | 22 encodings | list of names |
 
 When the engine failed on the other document that a request names, the message says so and the reason is 0, as 1 always

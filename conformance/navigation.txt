@@ -97,6 +97,42 @@ create table if not exists app.⟦1⟧orders (id int);
 CREATE OR REPLACE FUNCTION ⟦2⟧total() returns int as 'x';
 select ⟦?2⟧total() from ⟦?1⟧orders;
 
+=== a.sql names in code between dollar quotes
+create table ⟦1⟧orders (id int);
+create function ⟦2⟧total() returns int as $body$
+declare
+  ⟦3⟧sum int := 0; -- it's
+  ⟦4⟧line record;
+begin
+  select count(*) into ⟦?3⟧sum from ⟦?1⟧orders;
+  return ⟦?3⟧sum + $q$ sum $q$;
+end $body$ language plpgsql;
+create function ⟦5⟧other() returns int as $$
+declare ⟦6⟧sum int; begin ⟦?6⟧sum := ⟦?2⟧total(); create table ⟦7⟧lines (⟦?⟧id int); return ⟦?6⟧sum; end $$ language plpgsql;
+select ⟦?5⟧other(), ⟦?⟧sum from ⟦?7⟧lines;
+do $$ declare ⟦8⟧a int; begin Declare ⟦9⟧b int; begin ⟦?8⟧a := ⟦?9⟧b; end; end $$;
+drop function ⟦?5⟧other();
+do $$ declare
+  ⟦10⟧at timestamp with time zone;
+  ⟦11⟧all_of cursor for select ⟦?⟧id from ⟦?1⟧orders where not ⟦?⟧gone;
+begin
+  FOR ⟦12⟧i, ⟦13⟧j IN select 1, 2 loop perform ⟦?12⟧i + ⟦?13⟧j; end loop;
+  perform 1 from ⟦?1⟧orders for update;
+  create trigger ⟦14⟧check_it before insert on ⟦?1⟧orders for each row execute function ⟦?2⟧total();
+end $$;
+do $$ declare ⟦15⟧c int; $$; vacuum ⟦?⟧full_of; analyze ⟦?1⟧orders; ⟦?⟧vacuum ⟦?1⟧orders;
+declare ⟦?⟧cur cursor for select 1; ⟦?⟧close ⟦?⟧cur;
+
+=== a.bat labels and variables, in any case
+set ⟦1⟧Total=0 & set /a ⟦2⟧n=%⟦?1⟧TOTAL% + ⟦?1⟧total, ⟦8⟧m*=⟦?2⟧n
+set "⟦3⟧my.dir=%~dp0" & set /p ⟦4⟧answer=!⟦?1⟧total:0=n!
+for %%⟦5⟧i in (a b) do if defined ⟦?1⟧total (call :⟦?6⟧SUB %%~nx⟦?5⟧i) else goto ⟦?7⟧end
+:⟦6⟧sub total
+echo total "%⟦?3⟧my.dir%" & goto :⟦?7⟧End
+:⟦7⟧end
+goto :eof
+if %⟦?⟧errorlevel% equ 0 copy set in & ⟦?⟧tool.exe
+
 === a.sh functions and variables
 ⟦1⟧root=/tmp
 ⟦2⟧build() { local ⟦3⟧out=$⟦?1⟧root; echo "$out"; }

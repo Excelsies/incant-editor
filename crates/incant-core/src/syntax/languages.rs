@@ -51,6 +51,7 @@ impl Interpolation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialect {
     None,
+    Batch,
     Elixir,
     Docker,
     Haskell,
@@ -63,6 +64,7 @@ pub enum Dialect {
     Ruby,
     Script,
     Shell,
+    Sql,
     Swift,
     Terraform,
     Zig,
@@ -72,7 +74,7 @@ impl Dialect {
     /// The first bytes of what is its own.
     pub(super) fn opens(self) -> &'static [u8] {
         match self {
-            Self::None | Self::Nix => b"",
+            Self::None | Self::Batch | Self::Nix | Self::Sql => b"",
             Self::Elixir => b":?~",
             Self::Haskell => b"-'{[#",
             Self::Perl => b"$@%&*<=/",
@@ -118,6 +120,8 @@ pub enum Shape {
     Blocks,
     /// `size x = 1` and `size :: Int` at the start of a line.
     Equations,
+    /// `:size` at the start of a line, and `set size=1`.
+    Labels,
 }
 
 /// How the lines of a language are read.
@@ -602,10 +606,11 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "SQL",
+        dialect: Dialect::Sql,
         shape: Shape::Create,
         extensions: "sql psql ddl",
         line_comments: &["--"],
-        quotes: &[literal("$$"), Quote { doubles: true, ..literal("'") }, Quote { doubles: true, ..literal("\"") }],
+        quotes: &[Quote { doubles: true, ..literal("'") }, Quote { doubles: true, ..literal("\"") }],
         keywords: "add all alter and any as asc begin between by cascade case check column commit constraint create \
             cross declare default delete desc distinct do drop else elsif end except exception execute exists explain \
             fetch for foreign from full function grant group having if ilike in index inner insert intersect into is \
@@ -616,6 +621,7 @@ static LANGUAGES: &[Language] = &[
         types: "bigint bit blob boolean bytea char character clob date decimal double float int integer interval json \
             jsonb money numeric real serial smallint text time timestamp timestamptz tinyint uuid varchar varchar2",
         constants: "true false null",
+        name_marks: "$",
         ignores_case: true,
         capital_types: false,
         ..BRACES
@@ -807,6 +813,23 @@ static LANGUAGES: &[Language] = &[
         ignores_case: true,
         ..HASH
     },
+    Language {
+        name: "Batch",
+        dialect: Dialect::Batch,
+        shape: Shape::Labels,
+        extensions: "bat cmd",
+        // Between brackets, `::` is no comment.
+        line_comments: &["rem", "::"],
+        quotes: &[Quote { escape: None, ..quote("\"") }],
+        keywords: "assoc break call cd chdir cls cmdextversion color copy date defined del dir do echo else endlocal \
+            equ erase errorlevel exist exit for ftype geq goto gtr if in leq lss md mkdir mklink move neq not path \
+            pause popd prompt pushd rd rem ren rename rmdir set setlocal shift start time title type ver verify vol",
+        constants: "con disabledelayedexpansion disableextensions enabledelayedexpansion enableextensions eof nul off \
+            on prn",
+        name_marks: "-",
+        ignores_case: true,
+        ..BASE
+    },
     // The names of its blocks are strings, so there is no outline.
     Language {
         name: "Terraform",
@@ -915,10 +938,19 @@ static LANGUAGES: &[Language] = &[
         constants: "true false",
         ..HASH
     },
-    Language { name: "HTML", name_leads: &["#"], extensions: "html htm xhtml vue svelte", embeds: true, ..MARKUP },
+    Language {
+        name: "HTML",
+        name_leads: &["#"],
+        extensions: "html htm xhtml shtml xht jsp jspf tag tagf vue svelte",
+        embeds: true,
+        ..MARKUP
+    },
     Language {
         name: "XML",
-        extensions: "xml svg xsd xsl xslt wsdl plist pom csproj props targets resx xaml ui qrc jrxml kml rss iml",
+        extensions: "xml svg xsd xsl xslt wsdl plist pom csproj props targets resx xaml ui qrc jrxml kml rss iml application \
+                     atom axml classpath config drawio dtd fsproj fxml gpx ipr iws jaxb jnlp jspx launch manifest nuspec \
+                     opml proj project rdf rng storyboard tagx tld tmlanguage uxf vbproj vcxproj wadl wxi wxl wxs xib \
+                     xjb xlf xliff xmi",
         ..MARKUP
     },
     STYLE,
@@ -979,6 +1011,7 @@ pub fn for_fence(word: &str) -> Option<usize> {
         "c++" => "cpp",
         "csharp" => "cs",
         "pwsh" => "ps1",
+        "dos" => "bat",
         word => word,
     };
     fenced().position(|l| l.name.eq_ignore_ascii_case(known) || l.extensions.split_whitespace().any(|e| e == known))
