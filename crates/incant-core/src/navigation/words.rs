@@ -370,7 +370,8 @@ fn soften_all(language: &str, is_text: bool, line: &str, tokens: &mut [Token]) {
 fn soften(language: &str, line: &str, tokens: &mut [Token], at: usize) {
     let text = |t: &Token| &line[t.start as usize..t.end as usize];
     let is_dot = |t: &Token| text(t) == ".";
-    let name = match tokens[at].kind {
+    let kind = tokens[at].kind;
+    let name = match kind {
         Kind::Keyword => (Neighbors { line, tokens, at }).show_a_name(language),
         Kind::String if language == "Terraform" => return soften_label(line, tokens, at),
         Kind::String if language == "Groovy" => return soften_method(line, tokens, at),
@@ -384,11 +385,14 @@ fn soften(language: &str, line: &str, tokens: &mut [Token], at: usize) {
             return;
         }
         // `...rest` is a name after dots, not a member.
-        Kind::Property if text(&tokens[at]) == "new" && matches!(language, "Java" | "Groovy") => {
-            return harden(language, line, tokens, at);
-        }
-        Kind::Name | Kind::Function if matches!(language, "Groovy" | "Kotlin" | "PHP" | "Swift") => {
-            return harden(language, line, tokens, at);
+        // The length and the first letter tell most names.
+        Kind::Name | Kind::Function | Kind::Property
+            if matches!(tokens[at].end - tokens[at].start, 3 | 6 | 7)
+                && matches!(line.as_bytes()[tokens[at].start as usize], b'g' | b'n' | b'p' | b'r' | b's')
+                && matches!(language, "Groovy" | "Java" | "Kotlin" | "PHP" | "Swift")
+                && harden(language, line, tokens, at) =>
+        {
+            return;
         }
         Kind::Operator | Kind::Punctuation if language == "C#" => return join_verbatim(line, tokens, at),
         Kind::Property => at > 1 && is_dot(&tokens[at - 1]) && is_dot(&tokens[at - 2]),
@@ -399,13 +403,13 @@ fn soften(language: &str, line: &str, tokens: &mut [Token], at: usize) {
     }
 }
 
-/// Makes a keyword of a word that is a name in most places.
-fn harden(language: &str, line: &str, tokens: &mut [Token], at: usize) {
+/// Makes a keyword of a word that is a name in most places, and says whether it did.
+fn harden(language: &str, line: &str, tokens: &mut [Token], at: usize) -> bool {
     let place = Neighbors { line, tokens, at };
     let is_keyword = match place.token(at) {
         // `outer.new Inner(1)`
-        "new" => true,
-        "get" | "set" if language != "Groovy" => place.show_an_accessor(language),
+        "new" => tokens[at].kind == Kind::Property && matches!(language, "Groovy" | "Java"),
+        "get" | "set" if matches!(language, "Kotlin" | "PHP" | "Swift") => place.show_an_accessor(language),
         "record" if language == "Groovy" => {
             matches!(place.token(at + 2), "(" | "<") && place.token(at + 1).starts_with(char::is_uppercase)
         }
@@ -415,6 +419,7 @@ fn harden(language: &str, line: &str, tokens: &mut [Token], at: usize) {
     if is_keyword {
         tokens[at].kind = Kind::Keyword;
     }
+    is_keyword
 }
 
 /// Makes one name of `@string` in C#, which is another one than `string`. The mark of `@row` says nothing.
@@ -504,33 +509,35 @@ fn soften_method(line: &str, tokens: &mut [Token], at: usize) {
     }
 }
 
-/// Keywords of Kotlin that are never names; it has others where their place says so.
-const HARD: &[&str] = &[
-    "as",
-    "break",
-    "class",
-    "continue",
-    "do",
-    "else",
-    "for",
-    "fun",
-    "if",
-    "in",
-    "interface",
-    "is",
-    "object",
-    "package",
-    "return",
-    "super",
-    "this",
-    "throw",
-    "try",
-    "typealias",
-    "val",
-    "var",
-    "when",
-    "while",
-];
+/// Whether a keyword of Kotlin is never a name; others are where their place says so.
+fn is_hard(word: &str) -> bool {
+    matches!(
+        word,
+        "as" | "break"
+            | "class"
+            | "continue"
+            | "do"
+            | "else"
+            | "for"
+            | "fun"
+            | "if"
+            | "in"
+            | "interface"
+            | "is"
+            | "object"
+            | "package"
+            | "return"
+            | "super"
+            | "this"
+            | "throw"
+            | "try"
+            | "typealias"
+            | "val"
+            | "var"
+            | "when"
+            | "while"
+    )
+}
 
 /// A keyword and what stands around it on its line.
 struct Neighbors<'a> {
@@ -569,6 +576,9 @@ impl<'a> Neighbors<'a> {
     /// Whether `get` or `set` is a part of a property, which nothing calls by that name.
     fn show_an_accessor(&self, language: &str) -> bool {
         let (word, next, before) = (self.token(self.at), self.token(self.at + 1), self.before(1));
+        if before == "." {
+            return false;
+        }
         // `(name)`, `(name: Type)`
         let close = (self.at + 2..self.at + 2 + NEAR).find(|&at| self.token(at) == ")").unwrap_or(self.at);
         let fits = match word {
@@ -628,7 +638,7 @@ impl<'a> Neighbors<'a> {
                 "type" => !(first && name_follows),
                 _ => false,
             },
-            "Kotlin" if matches!(self.before(1), "fun" | "val" | "var") => !HARD.contains(&word),
+            "Kotlin" if matches!(self.before(1), "fun" | "val" | "var") => !is_hard(word),
             "Kotlin" => match word {
                 "abstract" | "actual" | "annotation" | "companion" | "data" | "enum" | "expect" | "external"
                 | "final" | "infix" | "inline" | "inner" | "lateinit" | "open" | "operator" | "sealed" | "tailrec"
@@ -637,7 +647,7 @@ impl<'a> Neighbors<'a> {
                     !(leads || (first && kind.is_none())) && kind != Some(Kind::Annotation)
                 }
                 "out" | "where" => !name_follows || matches!(next, "as" | "in" | "is" | "else"),
-                _ if HARD.contains(&word) => false,
+                _ if is_hard(word) => false,
                 "by" if kind.is_none() || next == "(" => !first && !self.after_value(),
                 "suspend" if next == "(" => false,
                 "catch" if next == "(" => !first && self.before(1) != "}",

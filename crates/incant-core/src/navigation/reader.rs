@@ -826,7 +826,7 @@ impl OutlineReader {
     fn own_word(&mut self, at: usize) -> bool {
         let next = self.mark(at + 1);
         match self.words.text(at) {
-            _ if self.is_unnamed_class(at) => {
+            "class" | "object" if self.is_unnamed_class(at) => {
                 let scope = self.new_scope(self.words.start(at), ScopeKind::Type);
                 self.pending.push((scope, self.brackets));
             }
