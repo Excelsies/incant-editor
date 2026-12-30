@@ -217,9 +217,9 @@ impl Words {
         (is_bracket(word.kind, word.mark) && word.end as usize != at).then_some(word.end as usize)
     }
 
-    /// Whether two words touch.
+    /// Whether a word touches the next one; not when there is none.
     pub(super) fn touch(&self, at: usize) -> bool {
-        at + 1 < self.list.len() && self.end(at) == self.start(at + 1)
+        at < self.list.len().saturating_sub(1) && self.end(at) == self.start(at + 1)
     }
 
     /// Whether the two bytes of `mark` stand at `at`.

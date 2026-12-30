@@ -791,13 +791,12 @@ impl OutlineReader {
                 self.parameters(at + 1);
             }
             "operator" if self.c_like || self.csharp => {
-                let mut open = (at + 1..at + 6).find(|&i| self.mark(i) == b'(').unwrap_or(NONE);
+                let Some(mut open) = (at + 1..at + 6).find(|&i| self.mark(i) == b'(') else { return true };
                 // `operator()(int a)`
-                if self.mark(open.wrapping_add(1)) == b')' && self.mark(open.wrapping_add(2)) == b'(' {
+                if self.mark(open + 1) == b')' && self.mark(open + 2) == b'(' {
                     open += 2;
                 }
-                if self.mark(open) == b'(' && self.mark_before(at) != b'.' && !self.in_code() && self.at_bracket_depth()
-                {
+                if self.mark_before(at) != b'.' && !self.in_code() && self.at_bracket_depth() {
                     self.start_pending(self.words.start(at), ScopeKind::Function);
                     self.parameters(open);
                 }
