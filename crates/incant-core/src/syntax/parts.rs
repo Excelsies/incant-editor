@@ -14,11 +14,25 @@ struct Place {
     at: u32,
     looked: u32,
     deep: Option<u32>,
-    items: (u32, u32, bool),
+    items: Items,
     state: State,
     around: Option<State>,
     after: State,
     previous: Option<(Kind, u8)>,
+}
+
+/// What a line of YAML goes by.
+#[derive(Clone, Copy)]
+pub(super) struct Items {
+    /// Where the innermost list item or key of the line stands.
+    pub(super) indent: usize,
+    /// Brackets that are open on the line.
+    pub(super) depth: usize,
+    /// Whether a value may start.
+    pub(super) value: bool,
+    /// The last token is a text without quotes; the least indent of a line that it goes on in. At a line's start, the
+    /// same of the text above.
+    pub(super) goes_on: Option<u8>,
 }
 
 /// What a [`Sink`] knows of the parts of a line.
@@ -34,8 +48,7 @@ pub(super) struct Parts {
     pub(super) around: Option<State>,
     /// How that code starts in the middle of a line.
     pub(super) inner: Option<State>,
-    /// What a line of YAML goes by: the last item's indent, the brackets that are open, and whether a value may start.
-    pub(super) items: (usize, usize, bool),
+    pub(super) items: Items,
 }
 
 impl Default for Parts {
@@ -48,7 +61,7 @@ impl Default for Parts {
             places: Vec::new(),
             around: None,
             inner: None,
-            items: (0, 0, true),
+            items: Items { indent: 0, depth: 0, value: true, goes_on: None },
         }
     }
 }
@@ -76,12 +89,11 @@ impl Sink<'_> {
     fn keep(&mut self, at: usize, state: &State) -> bool {
         self.parts.paused = at >= self.parts.stop;
         if self.parts.keeps {
-            let (indent, depth, value) = self.parts.items;
             self.parts.places.push(Place {
                 at: at as u32,
                 looked: self.looked as u32,
                 deep: self.deep.map(|at| at as u32),
-                items: (indent as u32, depth as u32, value),
+                items: self.parts.items,
                 state: *state,
                 around: self.parts.around,
                 after: self.after,
@@ -178,9 +190,8 @@ fn read_from(lexer: &Lexer, body: &str, start: State, place: Option<&Place>, sin
         return lexer.read_document(body, start.as_read(), sink);
     };
     let at = place.at as usize;
-    let (indent, depth, value) = place.items;
     sink.parts.due = sink.parts.stop.min(if sink.parts.keeps { at + LONG_LINE } else { usize::MAX });
-    sink.parts.items = (indent as usize, depth as usize, value);
+    sink.parts.items = place.items;
     sink.looked = place.looked as usize;
     sink.deep = place.deep.map(|at| at as usize);
     sink.after = place.after;

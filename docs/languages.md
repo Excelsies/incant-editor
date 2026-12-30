@@ -191,6 +191,10 @@ described in the [architecture](architecture.md#syntax).
 
 ## YAML
 
+- A text without quotes goes on in the lines below it that are indented further than its key, or as far as itself where
+  it stands alone on its line, up to a comment or a line with a key.
+- Brackets are not counted from one line to the next. In a list over several lines, a comma or bracket behind a value
+  has the color of text.
 - `tidy` leaves the blanks of an empty line alone that stands behind a text in YAML, as its color is that of the text.
 - Folds go by indentation, not by brackets, so a list in brackets folds when its lines are indented.
 

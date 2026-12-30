@@ -559,6 +559,73 @@ String h: 1
 Property i
 String http://x/y#z
 
+=== a.yaml a text without quotes goes on in the lines beyond its key
+a: one
+  | two
+  > 'three
+  "four
+
+  [five, # six
+  seven: true
+b: c
+|
+  d
+- e
+  - yes
+ # f
+  - 1
+- &g
+  h
+  *i
+---
+Property a
+String one
+String | two
+String > 'three
+String "four
+String [five,
+Comment # six
+Property seven
+Constant true
+Property b
+String c
+String d
+String e
+String - yes
+Comment # f
+Number 1
+Annotation &g
+String h
+String *i
+
+=== a.yaml a text without a key goes on up to the end of the document
+one
+two 'three
+...
+  'four': "five
+  six"
+seven: [
+  "a",
+  {b: 1},
+  [c],
+]
+---
+String one
+String two 'three
+Directive ...
+String 'four'
+String "five
+String six"
+Property seven
+String "a"
+String ,
+Property b
+Number 1
+String ,
+String c
+String ,
+String ]
+
 === a.md headings, lists, emphasis and links
 # One *two*
 > - [x] a **b c** and *d* snake_case_x `e ``f`

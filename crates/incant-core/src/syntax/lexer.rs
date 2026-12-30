@@ -1,6 +1,7 @@
 //! One lexer for every language described by a table.
 
 use super::batch::BATCH;
+use super::documents::GOES_ON;
 use super::languages::{Dialect, Grammar, Interpolation, Language, fenced};
 use super::literals::{END, NAMED_FIRST, POD, after_character, is_text, is_word};
 use super::parts::{Near, Parts};
@@ -190,7 +191,7 @@ impl State {
 
 /// Whether what follows a frame with this tag is read as code of its language, and nothing has to end it.
 fn leads_code(tag: u8) -> bool {
-    matches!(tag, TAGGED | BATCH) || dollars::is_code(tag)
+    matches!(tag, TAGGED | BATCH | GOES_ON) || dollars::is_code(tag)
 }
 
 /// The quote and the value of the string that a frame of both holds, and whether its code ends with a round bracket.
@@ -1157,6 +1158,7 @@ mod tests {
         for tag in 0..=u8::MAX {
             let kinds = [
                 tag < JOINED_QUOTES,
+                tag == GOES_ON,
                 elements::is_element(tag) || elements::parted((tag, 0)).is_some(),
                 is_text(tag),
                 joined(tag).is_some(),

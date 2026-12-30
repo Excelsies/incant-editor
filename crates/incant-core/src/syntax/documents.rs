@@ -3,7 +3,8 @@
 
 use super::Kind;
 use super::languages::{Grammar, Language, for_fence};
-use super::lexer::{Class, Inner, Lexer, Sink, State};
+use super::lexer::{Class, Inner, JOINED_QUOTES, Lexer, Sink, State};
+use super::parts::Items;
 use super::spans::{self, End};
 
 // Frame tags, below those of the code lexer.
@@ -11,6 +12,9 @@ const TAG: u8 = 252; // inside `<...>`; value: what follows it
 const EMBED: u8 = 251; // code of another language; value: an index into the lexer's inner ones
 const FENCE: u8 = 250; // a Markdown code block; value: length of its mark, with bits for `~` and a quote
 const BLOCK: u8 = 249; // YAML text; value: the indent its lines go beyond
+// Behind a line of YAML that ends in a text without quotes, which may go on; value: the least indent of its lines. The
+// tag stands with those of quotes, of which no language has so many.
+pub(super) const GOES_ON: u8 = JOINED_QUOTES;
 
 const SCRIPT: u8 = 0;
 const STYLE: u8 = 1;
@@ -414,6 +418,14 @@ impl Lexer {
     fn yaml(&self, text: &str, mut state: State, sink: &mut Sink) -> State {
         let line = text.as_bytes();
         let at = blanks(line);
+        let mut goes_on = None;
+        if let Some((GOES_ON, indent)) = state.top() {
+            if at == line.len() {
+                return state;
+            }
+            state.pop();
+            goes_on = (at >= indent as usize).then_some(indent);
+        }
         if let Some((BLOCK, indent)) = state.top() {
             if at == line.len() || at > indent as usize {
                 // The blanks of a line without anything else are text too.
@@ -426,22 +438,27 @@ impl Lexer {
             sink.add(line, 0, 3, Kind::Directive);
             return state;
         }
+        if goes_on.is_some() && line[at] != b'#' {
+            (sink.parts.items.value, sink.parts.items.goes_on) = (false, goes_on);
+        }
         self.yaml_items(text, at, state, sink)
     }
 
     fn yaml_items(&self, text: &str, mut at: usize, mut state: State, sink: &mut Sink) -> State {
         let line = text.as_bytes();
-        // Where the innermost list item or key of the line stands, brackets open on the line, and whether a value may
-        // start.
-        let (mut indent, mut depth, mut value) = sink.parts.items;
+        let Items { mut indent, mut depth, mut value, mut goes_on } = sink.parts.items;
         while sink.goes_on(line, at, &state) {
             if let Some((tag, frame)) = state.top() {
                 at = self.in_open(line, at, tag, frame, &mut state, sink);
-                value = false;
-                sink.parts.items.2 = false;
+                (value, goes_on) = (false, None);
+                (sink.parts.items.value, sink.parts.items.goes_on) = (value, goes_on);
                 continue;
             }
             let byte = line[at];
+            let text_above = goes_on.filter(|_| sink.previous.is_none());
+            if !is_blank(line, at) {
+                goes_on = None;
+            }
             let end = match byte {
                 b' ' | b'\t' | b'\r' => at + 1,
                 b'#' if at == 0 || is_blank(line, at - 1) => {
@@ -490,9 +507,19 @@ impl Lexer {
                 _ => {
                     let end = plain_end(line, at, depth > 0);
                     let word = &text[at..end];
-                    let kind = if line.get(end) == Some(&b':') {
+                    let is_key = line.get(end) == Some(&b':');
+                    // Brackets that go over lines are not counted, so this may be a part of a list in them.
+                    let in_list = matches!(byte, b']' | b'}') || word.ends_with(',');
+                    if !is_key && depth == 0 && !in_list {
+                        // Alone on its line, it has the indent of the others.
+                        let least = if sink.previous.is_none() { at } else { indent + 1 };
+                        goes_on = text_above.or(u8::try_from(least).ok());
+                    }
+                    let kind = if is_key {
                         indent = at;
                         Kind::Property
+                    } else if text_above.is_some() {
+                        Kind::String
                     } else if self.word(word).is_some() {
                         Kind::Constant
                     } else if word.parse::<f64>().is_ok() && word.bytes().any(|b| b.is_ascii_digit()) {
@@ -506,7 +533,10 @@ impl Lexer {
                 }
             };
             at = end;
-            sink.parts.items = (indent, depth, value);
+            sink.parts.items = Items { indent, depth, value, goes_on };
+        }
+        if let Some(indent) = goes_on.filter(|_| !sink.parts.is_paused() && state.top().is_none()) {
+            state.push(GOES_ON, indent);
         }
         state
     }
