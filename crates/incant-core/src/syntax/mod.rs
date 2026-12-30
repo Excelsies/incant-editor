@@ -1,6 +1,7 @@
 //! Coloring: what each stretch of a line is, kept up to date as the text changes.
 
 mod documents;
+mod elements;
 mod languages;
 mod lexer;
 mod literals;

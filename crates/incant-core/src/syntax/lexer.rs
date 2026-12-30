@@ -2,7 +2,7 @@
 
 use super::languages::{Dialect, Grammar, Interpolation, Language, fenced};
 use super::literals::{END, POD, is_text};
-use super::{Kind, LONG_LINE, Token};
+use super::{Kind, LONG_LINE, Token, elements};
 use crate::text::floor_char_boundary;
 use std::sync::OnceLock;
 
@@ -25,8 +25,8 @@ pub(super) const PARENS: u8 = 247; // code inside a string up to a round bracket
 // Code in a string and the string itself in one frame, which leaves room for twice as many; value: open brackets. The
 // tags hold the string's quote, whether it is one with a letter in front that takes code, and whether the code is round.
 const JOINED: u8 = 192;
-/// The quotes that fit below the numbers of `literals.rs`. No language has as many.
-const JOINED_QUOTES: u8 = 11;
+/// The quotes that fit below the numbers of `literals.rs`. No language has as many. Those of `elements.rs` follow.
+pub(super) const JOINED_QUOTES: u8 = 11;
 const WITH_CODE: u8 = 0x40;
 
 impl State {
@@ -111,16 +111,37 @@ impl State {
         match self.top()? {
             (CODE, open) => Some((false, open)),
             (PARENS, open) => Some((true, open)),
+            (tag, _) if elements::is_element(tag) => elements::braces(tag).map(|open| (false, open)),
             (tag, open) => joined(tag).map(|(_, _, round)| (round, open)),
         }
     }
 
-    /// Goes back to the string that the code on top is in.
+    /// Goes back to the string or element that the code on top is in.
     fn close_code(&mut self) {
-        match self.top().and_then(|(tag, _)| joined(tag)) {
-            Some((quote, value, _)) => self.frames[self.len as usize - 1] = (quote, value),
-            None => self.pop(),
+        match self.top() {
+            Some((tag, value)) if elements::is_element(tag) => self.replace(elements::around_code(tag), value),
+            top => match top.and_then(|(tag, _)| joined(tag)) {
+                Some((quote, value, _)) => self.replace(quote, value),
+                None => self.pop(),
+            },
         }
+    }
+
+    /// Changes how many brackets are open in the code on top.
+    fn set_brackets(&mut self, open: u8) {
+        match self.top() {
+            Some((tag, value)) if elements::is_element(tag) => self.replace(elements::with_braces(tag, open), value),
+            _ => self.set(open),
+        }
+    }
+
+    pub(super) fn replace(&mut self, tag: u8, value: u8) {
+        self.frames[self.len as usize - 1] = (tag, value);
+    }
+
+    /// Whether `count` frames more fit.
+    pub(super) fn has_room(&self, count: usize) -> bool {
+        self.depth() + count <= DEPTH
     }
 
     pub(super) fn set(&mut self, value: u8) {
@@ -195,6 +216,10 @@ pub(super) struct Sink<'a> {
 impl<'a> Sink<'a> {
     fn new(out: Option<&'a mut Vec<Token>>) -> Self {
         Self { out, previous: None, after: State::default(), outer: 0, deep: None, looked: 0 }
+    }
+
+    pub(super) fn is_after_dot(&self) -> bool {
+        matches!(self.previous, Some((Kind::Operator, b'.')))
     }
 
     pub(super) fn add(&mut self, line: &[u8], start: usize, end: usize, kind: Kind) {
@@ -359,6 +384,7 @@ impl Lexer {
         match tag {
             COMMENT => self.in_comment(line, at, at, value, state, sink),
             RAW => in_raw(line, at, at, value, state, sink),
+            tag if elements::is_element(tag) => self.in_element(line, at, tag, value, state, sink),
             tag if is_text(tag) || (END..=PARENS).contains(&tag) => {
                 self.in_literal(line, at, at, tag, value, state, sink)
             }
@@ -677,27 +703,28 @@ impl Lexer {
             return end;
         }
         let name = &text[at..end];
-        let after_dot = matches!(sink.previous, Some((Kind::Operator, b'.')));
+        let after_dot = sink.is_after_dot();
         // A name before a bracket is a call, but not where calls are written without them.
-        let called = self.language.dialect != Dialect::Haskell
-            && line[end..].iter().find(|b| !matches!(b, b' ' | b'\t')) == Some(&b'(');
+        let called = self.language.dialect != Dialect::Haskell && is_called(line, end);
         let kind = match self.word(name) {
             // `x.type` and `map.get` are members, whatever the word means elsewhere.
             Some(kind) if !after_dot => kind,
             _ if called => Kind::Function,
-            // `Δx` is a name like any other.
-            _ if self.language.capital_types
-                && name.starts_with(char::is_uppercase)
-                && !(self.language.glyphs && line[at] >= 0x80) =>
-            {
-                let shouts = name.len() > 1 && !name.contains(char::is_lowercase);
-                if shouts { Kind::Constant } else { Kind::Type }
-            }
-            _ if after_dot => Kind::Property,
-            _ => Kind::Name,
+            _ => self.capital(name).unwrap_or(if after_dot { Kind::Property } else { Kind::Name }),
         };
         sink.add(line, at, end, kind);
         end
+    }
+
+    /// What a name with a capital first letter is.
+    pub(super) fn capital(&self, name: &str) -> Option<Kind> {
+        // `Δx` is a name like any other.
+        let glyph = self.language.glyphs && name.starts_with(|c: char| !c.is_ascii());
+        if !self.language.capital_types || !name.starts_with(char::is_uppercase) || glyph {
+            return None;
+        }
+        let shouts = name.len() > 1 && !name.contains(char::is_lowercase);
+        Some(if shouts { Kind::Constant } else { Kind::Type })
     }
 
     /// Reads a string with letters before its quote, as in `f"..."` and `r#"..."#`.
@@ -761,7 +788,7 @@ impl Lexer {
                     if byte == b'}' && depth == 0 {
                         state.close_code();
                     } else {
-                        state.set(if byte == b'{' { depth.saturating_add(1) } else { depth - 1 });
+                        state.set_brackets(if byte == b'{' { depth.saturating_add(1) } else { depth - 1 });
                     }
                 }
                 sink.add(line, at, at + 1, Kind::Punctuation);
@@ -772,7 +799,7 @@ impl Lexer {
                     if byte == b')' && depth == 0 {
                         state.close_code();
                     } else {
-                        state.set(if byte == b'(' { depth.saturating_add(1) } else { depth - 1 });
+                        state.set_brackets(if byte == b'(' { depth.saturating_add(1) } else { depth - 1 });
                     }
                 }
                 sink.add(line, at, at + 1, Kind::Punctuation);
@@ -799,6 +826,12 @@ impl Lexer {
                 sink.add(line, at, end, Kind::Annotation);
                 end
             }
+            b'<' if self.language.elements
+                && starts_value(sink.previous)
+                && self.starts_element(line, at, state, sink) =>
+            {
+                self.open_element(line, at, state, sink)
+            }
             b'/' if self.language.regexes && starts_value(sink.previous) => match regex_end(line, at, sink) {
                 Some(end) => {
                     let end = self.name_end(line, end);
@@ -816,6 +849,11 @@ impl Lexer {
             }
         }
     }
+}
+
+/// Whether a bracket follows the name that ends at `end`.
+pub(super) fn is_called(line: &[u8], end: usize) -> bool {
+    line[end..].iter().find(|b| !matches!(b, b' ' | b'\t')) == Some(&b'(')
 }
 
 /// Passes markup up to the next tag that starts code.

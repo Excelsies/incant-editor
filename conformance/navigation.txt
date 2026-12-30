@@ -473,3 +473,25 @@ message ⟦1⟧User {
   oneof ⟦8⟧contact { string ⟦9⟧email = 4; }
 }
 service ⟦10⟧Users { rpc ⟦11⟧Get (⟦?1⟧User) returns (stream ⟦?1⟧User); }
+
+=== a.ts private members and members of the same name
+class ⟦1⟧Count {
+  ⟦2⟧#size;
+  ⟦3⟧#list: string[] = [];
+  static ⟦4⟧#last
+  ⟦5⟧size = 0;
+  ⟦6⟧#grow(⟦7⟧by) { this.⟦?2⟧#size += ⟦?7⟧by; this.⟦?5⟧size = ⟦?1⟧Count.⟦?4⟧#last; return ⟦?3⟧#list in this; }
+  get ⟦8⟧#half() { return this.⟦?6⟧#grow(this.⟦?8⟧#half); }
+}
+
+=== a.jsx the words between tags declare nothing
+export function ⟦1⟧Card({ ⟦2⟧title, ⟦3⟧items }) {
+  const [⟦4⟧open, ⟦5⟧setOpen] = useState(false);
+  return (
+    <section className="card" onClick={() => ⟦?5⟧setOpen(!⟦?4⟧open)}>
+      Don't let count = 1, or function f() { ⟦?2⟧title }
+      {⟦?3⟧items.map((⟦6⟧item) => <⟦?7⟧Row key={⟦?6⟧item.id} item={⟦?6⟧item}>it's</⟦?7⟧Row>)}
+    </section>
+  );
+}
+const ⟦7⟧Row = ({ ⟦8⟧item }) => <li>{⟦?8⟧item.name}</li>;

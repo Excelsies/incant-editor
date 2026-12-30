@@ -48,11 +48,16 @@ described in the [architecture](architecture.md#syntax).
 - HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text.
 - In the code blocks of Markdown and the scripts of HTML, quotes get partners by the rules of the document around them.
 
-## JavaScript, Kotlin and Rust
+## JavaScript and TypeScript
 
-- Raw names (`r#type` in Rust, names in backticks in Kotlin) and `#private` members in JavaScript are not declared: the
-  lexer splits them.
-- JSX text is read as code.
+- Elements (JSX) are read in `.js`, `.jsx`, `.mjs`, `.cjs` and `.tsx` files, but not in other TypeScript, where
+  `<A>b` turns a value into another type. Elements in the code of others are read five deep, and those deeper as code.
+  `<A>(b)` is an element when an end tag follows within 1,000 bytes on its line.
+- `//` toggles comments in the text of an element too, where it is no comment.
+
+## Kotlin and Rust
+
+- Raw names (`r#type` in Rust, names in backticks in Kotlin) are not declared: the lexer splits them.
 
 ## Markdown
 

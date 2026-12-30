@@ -88,9 +88,10 @@ and the right one may then be missing among the six that a host is told of.
 A `Language` is a table: comments, quotes, words and a few switches. One lexer reads all code. `documents.rs` reads
 markup, Markdown, YAML, style details and diffs with the same states, and hands the code inside them to the lexer of its
 language. `literals.rs` reads what a table cannot say: sigils in Elixir, patterns in Perl and Ruby, texts up to a word
-in shells, PHP and Ruby, apostrophes in Haskell and the like. Where a mark may mean two things it opens nothing, as a
-string that never ends costs more than one that is missed. The state at a line's start says which comments, strings and
-code inside strings are open, at most six deep; most strings share a place with the code in them.
+in shells, PHP and Ruby, apostrophes in Haskell and the like. `elements.rs` reads the tags and text of JSX. Where a mark
+may mean two things it opens nothing, as a string that never ends costs more than one that is missed. The state at a
+line's start says which comments, strings and code inside strings are open, at most six deep; most strings share a place
+with the code in them.
 
 `Highlighter` keeps that state for every line. After an edit it reads on from the changed line and stops at the first
 line that starts as it did before. `advance` takes a number of lines, so a frontend spreads a large file over several

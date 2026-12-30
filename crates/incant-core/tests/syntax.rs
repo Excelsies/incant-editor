@@ -55,6 +55,7 @@ fn file_names_choose_the_language() {
         ("a/meson.build", "Meson"),
         ("src/main.sg", "Sigil"),
         ("x.tsx", "TypeScript"),
+        ("x.ts", "TypeScript"),
         ("noextension", "Plain Text"),
         ("CMakeLists.txt", "CMake"),
         ("notes.txt", "Plain Text"),
@@ -87,6 +88,7 @@ fn code_blocks_go_by_names_and_extensions() {
         ("r R", "R"),
         ("dart", "Dart"),
         ("zig", "Zig"),
+        ("ts tsx typescript", "TypeScript"),
         ("console zsh sh", "Shell"),
     ] {
         words.split(' ').for_each(|word| assert_eq!(of(word), Some(language), "{word}"));
@@ -249,12 +251,18 @@ fn every_language_covers_any_text() {
         "-}",
         "{-#",
         ".",
+        "<a>",
+        "<A.b ",
+        "/>",
+        "</a>",
+        "=> <",
     ];
     let mut random = Random(77);
     for language in languages() {
         // Running text has no token.
-        let document =
-            matches!(language.grammar, Grammar::Markup | Grammar::Markdown | Grammar::Diff) || language.tagged;
+        let document = matches!(language.grammar, Grammar::Markup | Grammar::Markdown | Grammar::Diff)
+            || language.tagged
+            || language.elements;
         let lexer = Lexer::new(language);
         let (mut state, mut tokens) = (State::default(), Vec::<Token>::new());
         for _ in 0..4000 {
@@ -278,6 +286,39 @@ fn every_language_covers_any_text() {
 #[test]
 fn colors_after_edits_equal_colors_from_scratch() {
     edits_in("a.ts", &["/*", "*/", "`", "${", "}", "\"", "\n", "\n", "a ", "x\ny\n", "// c\n", "'", "\r\n"], 60);
+}
+
+#[test]
+fn elements_leave_room_for_a_string_in_their_code() {
+    for depth in 1..8 {
+        // From the sixth on, the text is code.
+        let open = if depth > 5 { "(<a>{" } else { "(<a>isn't {" };
+        let source = format!("{}`it}}s`{} + b;", open.repeat(depth), "}</a>)".repeat(depth));
+        let found = read("a.jsx", &source);
+        assert!(found.contains(&"String `it}s`".to_owned()), "{depth}: {found:?}");
+        let names = found.iter().filter(|token| *token == "Name a").count();
+        assert!(depth > 5 || found.len() == 2 * depth + 2 && names == 2 * depth, "{depth}: {found:?}");
+    }
+}
+
+#[test]
+fn braces_in_an_element_are_counted_as_far_as_they_fit() {
+    for depth in [20, 23, 24, 60, 300] {
+        let source = format!("(<a>{{{}'it}}s'{}}}</a>)\nlet b = \"it's\";", "{".repeat(depth), "}".repeat(depth));
+        let found = read("a.jsx", &source);
+        let after = ["Keyword let", "Name b", "String \"it's\""];
+        assert!(found.contains(&"String 'it}s'".to_owned()) && found.ends_with(&after.map(str::to_owned)), "{found:?}");
+    }
+}
+
+#[test]
+fn colors_of_elements_after_edits_equal_colors_from_scratch() {
+    let pieces = [
+        "(<a>", "</a>", "<b c", "/>", ">", "{", "}", "\"", "'", "\n", "\n", "(<A>\n", "</A>\n", "`${", "/*", "*/",
+        "it ",
+    ];
+    edits_in("a.tsx", &pieces, 60);
+    edits_in("a.jsx", &pieces, 20);
 }
 
 #[test]
@@ -346,6 +387,11 @@ fn a_long_line_of_opening_marks_is_read_once() {
         ("a.md", "*a `"),
         ("a.md", "``` "),
         ("a.js", "/["),
+        ("a.js", "=<a>("),
+        ("a.js", "<a"),
+        ("a.js", "=<a<"),
+        ("a.js", "=<a b={"),
+        ("a.js", "<a>{<b "),
         ("a.css", "#fff "),
         ("a.css", "a:b"),
         ("a.html", "<a &"),

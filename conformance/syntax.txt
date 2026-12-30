@@ -1763,3 +1763,250 @@ let a
 Comment #!/usr/bin/env node
 Keyword let
 Name a
+
+=== a.jsx the text of an element is not code
+const a = <p className="b" title='c\'>don't {d("e")} if &amp; `f` // g</p>, h = <i/> / j / k;
+---
+Keyword const
+Name a
+Name p
+Property className
+String "b"
+Property title
+String 'c\'
+Function d
+String "e"
+Escape &amp;
+Name p
+Name h
+Name i
+Name j
+Name k
+
+=== a.jsx a tag without its end
+let a = <b c; let d = "it's";
+---
+Keyword let
+Name a
+Name b
+Property c
+Keyword let
+Name d
+String "it's"
+
+=== a.tsx elements over lines, in each other and in the code between them
+return (
+  <A.B<Item, "c">
+    class="d
+  e" // f's
+    data-g={{ h: `i ${j}` }} {...k}
+    /* l
+    */ disabled>
+    it's "m" (n
+    {n > 0 && n < 9 ? <b>that's {o}</b> : <><br/>'</>}
+    <p>an <i>it's</i> <hr /> isn't</p>
+  </A.B>
+);
+let q = '<r>it';
+---
+Keyword return
+Type A
+Type B
+Type Item
+String "c"
+Property class
+String "d
+String   e"
+Comment // f's
+Property data-g
+Name h
+String `i 
+Name j
+String `
+Property k
+Comment /* l
+Comment     */
+Property disabled
+Name n
+Number 0
+Name n
+Number 9
+Name b
+Name o
+Name b
+Name br
+Name p
+Name i
+Name i
+Name hr
+Name p
+Type A
+Type B
+Keyword let
+Name q
+String '<r>it'
+
+=== a.tsx an element with the type of a function
+<A<(b) => c> d='e'>it's</A>
+---
+Type A
+Name b
+Name c
+Property d
+String 'e'
+Type A
+
+=== a.tsx what looks like an element and is none
+const a = <T,>(b: T) => b, c = <T extends 'd'>(e: T) => 'f';
+type G = <T>(h: T) => 'i';
+class J { get<K>(l) { return 'm'; } }
+if (n
+  <o) { p('q') }
+if (r <s || t<u) v('w');
+const x = async <const T>(y: T) => 'z';
+a ? b++<c:d>e : 'f';
+a ? b--<c:d>e : 'f';
+a ? 1<<c:c<4 ? d> e : 'f';
+let c = class<T> { d = 'e' };
+if (n
+  <o/p) q('r');
+---
+Keyword const
+Name a
+Type T
+Name b
+Type T
+Name b
+Name c
+Type T
+Keyword extends
+String 'd'
+Name e
+Type T
+String 'f'
+Keyword type
+Type G
+Type T
+Name h
+Type T
+String 'i'
+Keyword class
+Type J
+Keyword get
+Type K
+Name l
+Keyword return
+String 'm'
+Keyword if
+Name n
+Name o
+Function p
+String 'q'
+Keyword if
+Name r
+Name s
+Name t
+Name u
+Function v
+String 'w'
+Keyword const
+Name x
+Keyword async
+Keyword const
+Type T
+Name y
+Type T
+String 'z'
+Name a
+Name b
+Name c
+Name d
+Name e
+String 'f'
+Name a
+Name b
+Name c
+Name d
+Name e
+String 'f'
+Name a
+Number 1
+Name c
+Name c
+Number 4
+Name d
+Name e
+String 'f'
+Keyword let
+Name c
+Keyword class
+Type T
+Name d
+String 'e'
+Keyword if
+Name n
+Name o
+Name p
+Function q
+String 'r'
+
+=== a.ts a type in angles is no element
+const a = <B>c; d('e');
+---
+Keyword const
+Name a
+Type B
+Name c
+Function d
+String 'e'
+
+=== a.js an element without its end leaves the code behind the next bracket alone
+function a() {
+  return <p>isn't
+}
+let b = 'c';
+---
+Keyword function
+Function a
+Keyword return
+Name p
+Keyword let
+Name b
+String 'c'
+
+=== a.js private members are names with their mark
+class A { #b = 1; #if() { return #b in c && this.#b; } static async*#d() {} static#e }
+---
+Keyword class
+Type A
+Name #b
+Number 1
+Function #if
+Keyword return
+Name #b
+Keyword in
+Name c
+Keyword this
+Property #b
+Keyword static
+Keyword async
+Function #d
+Keyword static
+Name #e
+
+=== a.md elements in a block of code
+```jsx
+<a>{b && <i>don't {c('d')}</i>}</a>
+```
+it's
+---
+Directive ```
+Annotation jsx
+Name a
+Name b
+Name i
+Function c
+String 'd'
+Name i
+Name a
+Directive ```

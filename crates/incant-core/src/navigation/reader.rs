@@ -1819,7 +1819,10 @@ impl OutlineReader {
             return;
         }
         let after = first || matches!(before, b'{' | b',' | b';' | b'}' | b')' | b']') || self.is_keyword_before(at);
-        let marked = matches!(next, b':' | b'?' | b'!') || (self.script && next == b'=');
+        // `#name;` declares even without a value: a private member has no other way to be there.
+        let private =
+            self.words.starts_with(self.words.start(at), "#") && (next == b';' || self.words.is_first(at + 1));
+        let marked = matches!(next, b':' | b'?' | b'!') || (self.script && (next == b'=' || private));
         if after && marked && self.scope_kind() == ScopeKind::Type && !self.words.is_pair(at + 1, "::") {
             self.add(at, SymbolKind::Member, self.scope());
         }

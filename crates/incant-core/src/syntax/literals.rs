@@ -3,7 +3,7 @@
 
 use super::Kind;
 use super::languages::{Dialect, Interpolation};
-use super::lexer::{Class, Lexer, PARENS, Sink, State, hash, regex_end, starts_value};
+use super::lexer::{Class, Lexer, PARENS, Sink, State, hash, is_called, regex_end, starts_value};
 
 // Frame tags, below those of `lexer.rs` and above every index of a quote.
 const DELIMITED: u8 = PARENS - 1; // `q{...}` and `~w(...)`; value: the mark in DELIMITERS, with the depth of brackets
@@ -123,6 +123,9 @@ impl Lexer {
             Dialect::Terraform if byte == b'-' => add(line, at, at + 1, Kind::Operator, sink),
             Dialect::Terraform => heredoc(line, at, sink),
             Dialect::Docker => shell_text(line, at, false, sink),
+            // `#size` is a private member.
+            Dialect::Script => (byte == b'#' && self.class(line, at + 1) == Class::Name)
+                .then(|| self.whole_name(line, at, at + 1, sink)),
             Dialect::Shell => shell_text(line, at, true, sink),
             Dialect::Php => php_text(line, at, sink),
             Dialect::Ruby => self.ruby(line, at, state, sink),
@@ -156,6 +159,20 @@ impl Lexer {
             _ => {}
         }
         None
+    }
+
+    /// Reads a name with marks of its own, whose letters start at `from`. No word means something else in it.
+    fn whole_name(&self, line: &[u8], at: usize, from: usize, sink: &mut Sink) -> usize {
+        let end = self.name_end(line, from);
+        let kind = if is_called(line, end) {
+            Kind::Function
+        } else if sink.is_after_dot() {
+            Kind::Property
+        } else {
+            Kind::Name
+        };
+        sink.add(line, at, end, kind);
+        end
     }
 
     /// Reads on in what is open; what came before on this line starts at `from`.

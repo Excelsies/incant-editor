@@ -54,6 +54,7 @@ pub enum Dialect {
     PowerShell,
     R,
     Ruby,
+    Script,
     Shell,
     Terraform,
     Zig,
@@ -71,6 +72,7 @@ impl Dialect {
             Self::PowerShell => b"$@-`",
             Self::R => b"`.",
             Self::Ruby => b"<%/=$?",
+            Self::Script => b"#",
             Self::Terraform => b"<-",
             Self::Zig => b"\\@",
         }
@@ -157,6 +159,8 @@ pub struct Language {
     pub hashed_strings: bool,
     pub raw_delimiters: bool,
     pub regexes: bool,
+    /// Elements stand in the code: `<p>text</p>`.
+    pub elements: bool,
     pub shape: Shape,
     /// The arrow between a lambda's parameters and its body.
     pub arrow: &'static str,
@@ -217,6 +221,7 @@ const BASE: Language = Language {
     hashed_strings: false,
     raw_delimiters: false,
     regexes: false,
+    elements: false,
     shape: Shape::None,
     arrow: "",
 };
@@ -285,6 +290,26 @@ const PHP: Language = Language {
     ..BRACES
 };
 
+const TYPESCRIPT: Language = Language {
+    name: "TypeScript",
+    dialect: Dialect::Script,
+    shape: Shape::Named,
+    arrow: "=>",
+    extensions: "ts mts cts",
+    line_comments: SCRIPT_COMMENTS,
+    quotes: &[TEMPLATE, quote("\""), quote("'")],
+    keywords: "abstract accessor as asserts async await break case catch class const continue debugger declare \
+        default delete do else enum export extends finally for from function get if implements import in infer \
+        instanceof interface is keyof let module namespace new of out override private protected public readonly \
+        return satisfies set static super switch this throw try type typeof var void while with yield",
+    types: "any bigint boolean never number object string symbol unknown",
+    constants: "true false null undefined NaN Infinity",
+    name_marks: "$",
+    annotations: true,
+    regexes: true,
+    ..BRACES
+};
+
 static LANGUAGES: &[Language] = &[
     BASE,
     Language {
@@ -341,6 +366,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "JavaScript",
+        dialect: Dialect::Script,
         shape: Shape::Named,
         arrow: "=>",
         extensions: "js mjs cjs jsx",
@@ -351,26 +377,11 @@ static LANGUAGES: &[Language] = &[
         name_marks: "$",
         annotations: true,
         regexes: true,
+        elements: true,
         ..BRACES
     },
-    Language {
-        name: "TypeScript",
-        shape: Shape::Named,
-        arrow: "=>",
-        extensions: "ts mts cts tsx",
-        line_comments: SCRIPT_COMMENTS,
-        quotes: &[TEMPLATE, quote("\""), quote("'")],
-        keywords: "abstract accessor as asserts async await break case catch class const continue debugger declare \
-            default delete do else enum export extends finally for from function get if implements import in infer \
-            instanceof interface is keyof let module namespace new of out override private protected public readonly \
-            return satisfies set static super switch this throw try type typeof var void while with yield",
-        types: "any bigint boolean never number object string symbol unknown",
-        constants: "true false null undefined NaN Infinity",
-        name_marks: "$",
-        annotations: true,
-        regexes: true,
-        ..BRACES
-    },
+    TYPESCRIPT,
+    Language { extensions: "tsx", elements: true, ..TYPESCRIPT },
     Language {
         name: "Python",
         shape: Shape::Indented,

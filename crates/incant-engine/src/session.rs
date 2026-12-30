@@ -22,7 +22,7 @@ use incant_core::navigation::{self, Outline, OutlineReader, Symbol, SymbolKind, 
 use incant_core::opening::Opening;
 use incant_core::replace::{ReplaceError, Search};
 use incant_core::search::Finding;
-use incant_core::syntax::{Highlighter, Kind, for_content, languages};
+use incant_core::syntax::{Highlighter, Kind, Language, for_content, languages};
 use incant_core::text::{Text, floor_char_boundary};
 use laid_out::LaidOut;
 use std::collections::HashMap;
@@ -883,8 +883,9 @@ fn hello(request: usize) -> Frame {
     frame.text(env!("CARGO_PKG_VERSION"));
     frame.number(OPERATIONS.len());
     OPERATIONS.iter().for_each(|&operation| frame.byte(operation));
-    // PHP with its tags and without is one to a host.
-    let languages: Vec<_> = languages().iter().filter(|language| !language.tagged).collect();
+    // PHP with its tags and without is one to a host, and so is TypeScript with elements and without.
+    let is_first = |&(i, language): &(usize, &Language)| languages()[..i].iter().all(|l| l.name != language.name);
+    let languages: Vec<_> = languages().iter().enumerate().filter(is_first).map(|(_, language)| language).collect();
     frame.number(languages.len());
     for language in languages {
         let has_comments = !language.line_comments.is_empty() || language.block_comment.is_some();

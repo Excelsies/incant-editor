@@ -219,6 +219,8 @@ fn time_grows_with_the_input_and_not_with_its_square() {
         ("a.js", "a=(b=>"),
         ("a.js", "{a:"),
         ("a.ts", "f(a,<b,c,"),
+        ("a.tsx", "=<a>{"),
+        ("a.tsx", "=<a b={a=><c d="),
         ("a.rs", "fn a("),
         ("a.rs", "let ("),
         ("a.rs", "|a"),
