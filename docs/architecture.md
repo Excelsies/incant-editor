@@ -35,9 +35,9 @@ Edits return `LineEdit`s, which the highlighter and the layout follow.
 
 `motion.rs` moves cursors and picks words and lines, `lines.rs` edits whole lines and keeps the selections on their
 text, `search.rs` finds text, and `occurrence.rs` selects one place after another that holds the same. The step of an
-indent is what the project says, else it is read from the file's first 2,000 lines. The caret is the head of the
-selection that moved last. For a step, 1 KiB on each side of a cursor is read. A word or character that goes on beyond
-that is read once for all cursors in it, by `long_runs.rs`.
+indent is what the project says, else it is read from 2,000 lines of the file, of a longer one half at its start and
+half in its middle. The caret is the head of the selection that moved last. For a step, 1 KiB on each side of a cursor
+is read. A word or character that goes on beyond that is read once for all cursors in it, by `long_runs.rs`.
 
 `comments.rs` toggles comments. Where a language has only comments with an end, these do not nest, so each line gets its
 own, and lines that hold a mark of another one are refused. The state at the first line of a run of lines says which

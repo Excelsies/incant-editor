@@ -1,5 +1,6 @@
 use incant_core::cluster;
 use incant_core::document::{Document, HISTORY_BYTES, OpenError, Selection, Unit};
+use incant_core::lines::LineAction;
 use incant_core::motion::{Motion, Pick};
 use incant_core::replace::Search;
 use incant_core::search::find;
@@ -786,5 +787,26 @@ fn the_start_of_a_line_is_behind_any_number_of_blanks() {
             let first = [edge(), edge()];
             assert_eq!(first, if text.is_empty() { [2, 2 + blanks] } else { [2 + blanks, 2] }, "{blanks} blanks");
         }
+    }
+}
+
+#[test]
+fn the_step_of_an_indent_is_that_of_most_lines_also_behind_a_long_start() {
+    let tabs = |count: usize| "<a>\n\t<b/>\n</a>\n".repeat(count);
+    let two = |count: usize| "a {\n  b {\n    c\n  }\n}\n".repeat(count);
+    let long = "x".repeat(60_000);
+    let cases = [
+        (two(300), "  "),
+        (tabs(660) + &two(2000), "  "),
+        (two(396) + &"\tb\n".repeat(9000), "\t"),
+        (format!("\t{long}\n\t{long}\n{}", two(50)), "  "),
+        (format!("\t{long}\n").repeat(2) + &format!("  {long}\n").repeat(4), "  "),
+        (tabs(1), "\t"),
+        ("a\n".to_owned(), "    "),
+    ];
+    for (content, step) in cases {
+        let mut doc = Document::open(content.as_bytes()).unwrap();
+        doc.edit_touched_lines(LineAction::Indent, usize::MAX, 0).unwrap();
+        assert_eq!(doc.text().to_string(), step.to_owned() + &content, "{} bytes", content.len());
     }
 }
