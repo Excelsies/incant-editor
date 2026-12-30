@@ -453,3 +453,38 @@ fn a_file_that_changed_on_disk_is_taken_over() {
     assert_eq!(host.ask(34, 1, &[&number(2)[..], &[0]].concat()), (13, [&number(0)[..], &[2]].concat()));
     assert_eq!(host.ask(34, 2, &[&number(1)[..], &[0]].concat()), (13, [&number(0)[..], &[1]].concat()));
 }
+
+#[test]
+fn a_header_keeps_its_language_while_it_is_edited() {
+    let mut host = Host::start();
+    let (c, cpp) = ("struct a *new;\n", "class A {\npublic:\n  int new_one();\n};\n");
+    let language = |reply: (u8, Vec<u8>)| Reply(reply.1, 0).text();
+    let opened = [host.ask(1, 1, &[text("a.h"), text(c)].concat()), host.ask(1, 2, &[text("a.h"), text(cpp)].concat())];
+    assert_eq!(opened.map(language), ["C", "C++"]);
+    // Whether a document declares what the same text does in a file whose name tells the language.
+    let reads_as = |host: &mut Host, document: usize, name: &str| {
+        let content = host.ask(13, document, &[]).1[8..].to_vec();
+        host.ask(1, 9, &[text(name), number(content.len()).to_vec(), content].concat());
+        let same = host.ask(12, 9, &[]) == host.ask(12, document, &[]);
+        host.ask(2, 9, &[]);
+        same
+    };
+    host.ask(5, 1, &text(cpp));
+    assert!(reads_as(&mut host, 1, "a.c") && !reads_as(&mut host, 1, "a.cpp"));
+    // Reading the file again decides anew.
+    host.ask(36, 1, &text(&[cpp, c].concat()));
+    assert!(reads_as(&mut host, 1, "a.cpp") && !reads_as(&mut host, 1, "a.c"));
+    host.ask(36, 2, &text(&[c, "class\n*b;"].concat()));
+    assert!(reads_as(&mut host, 2, "a.c") && !reads_as(&mut host, 2, "a.cpp"));
+    // Other names say all.
+    host.open(4, "a.rs", "fn a() {}");
+    host.ask(36, 4, &text("use a::{b as c, d};"));
+    assert!(reads_as(&mut host, 4, "a.rs") && !reads_as(&mut host, 4, "a.cpp"));
+    // So it does when the text stays as it is, and an outline half read as another language is none.
+    let large = "int value(int a) { return a; }\n".repeat(100_000);
+    host.open(3, "a.h", &large);
+    host.ask(5, 3, &text(cpp));
+    let got = ask_all(&mut host, &[(10, 12, 3, vec![]), (11, 36, 3, text(&[cpp, &large].concat()))]);
+    let changed = "the text changed".to_owned();
+    assert_eq!(got, [(11, 2, String::new()), (10, 0, changed)]);
+}

@@ -21,7 +21,9 @@ described in the [architecture](architecture.md#syntax).
 
 ## C and C++
 
-- `.h` files are read as C++, so C names such as `new` and `class` are keywords in them.
+- A `.h` file is C when it holds code and nothing in its first 64 KiB is C++ alone, such as a `namespace`, a class,
+  `std::string` or `#include <vector>`, also behind `#ifdef __cplusplus`. A C++ header that shows none of this is read
+  as C.
 - In C and C++, `a * b;` alone on a line reads as a pointer named `b`, as only the types could tell.
 
 ## Dart

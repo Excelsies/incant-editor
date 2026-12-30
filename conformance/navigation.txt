@@ -525,3 +525,11 @@ function ⟦1⟧greet
   set who world
   echo "hello $who and $(⟦?1⟧greet)"
 end
+
+=== a.c names that are words of C++, and pointers that share nothing
+struct ⟦1⟧item { int ⟦2⟧class; void *⟦3⟧private; };
+int ⟦4⟧copy(char *restrict ⟦5⟧new, const char * restrict ⟦6⟧this) {
+  struct ⟦?1⟧item ⟦7⟧template = { ⟦?6⟧this, ⟦?5⟧new };
+  char *restrict ⟦8⟧delete = ⟦?5⟧new;
+  return ⟦?7⟧template.⟦?2⟧class + *⟦?8⟧delete;
+}

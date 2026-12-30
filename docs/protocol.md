@@ -83,9 +83,10 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 ### Opening, viewing and saving
 
 `open` takes a document number that is not in use, and chooses the language by the file's name or extension. When those
-say nothing, the first line does, if it names an interpreter, as `#!/usr/bin/env python3`; `scan` goes by the same rule.
-The language stays as chosen until the document is closed: a host that wants another one, as after a rename, opens the
-text again. Only UTF-8 opens this way, and no text with a zero byte in it.
+say nothing, the first line does, if it names an interpreter, as `#!/usr/bin/env python3`. A `.h` file is C or C++ by
+what is in it. `scan` goes by the same rules. The language stays as chosen until the document is closed, but `reload`
+looks at a `.h` file again: a host that wants another one, as after a rename, opens the text again. Only UTF-8 opens
+this way, and no text with a zero byte in it.
 
 `view` sets the lines that every later reply of rows holds, at most 2,000; before the first one, replies hold none.
 After `save`, the host writes the content and sends `saved`; edits made meanwhile stay unsaved.

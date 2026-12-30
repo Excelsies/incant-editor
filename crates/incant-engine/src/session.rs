@@ -22,7 +22,7 @@ use incant_core::navigation::{self, Outline, OutlineReader, Symbol, SymbolKind, 
 use incant_core::opening::Opening;
 use incant_core::replace::{ReplaceError, Search};
 use incant_core::search::Finding;
-use incant_core::syntax::{Highlighter, Kind, Language, for_content, languages};
+use incant_core::syntax::{Highlighter, JUDGED, Kind, Language, for_content, is_header, languages};
 use incant_core::text::{Text, floor_char_boundary};
 use laid_out::LaidOut;
 use std::collections::HashMap;
@@ -65,8 +65,6 @@ const TOO_LARGE_FOR_THIS: &str = "the document is too large for this";
 const TOO_LARGE_FILE: &str = "the file is too large";
 /// How much of a file is looked at to tell what it is.
 const MAX_START: usize = 1024 * 1024;
-/// What a language may be told by when the name of the file says nothing.
-const MAX_FIRST_LINE: usize = 1024;
 const MAX_EXCERPT: usize = 400;
 /// Lines that are read one after another rather than looked for.
 const FAR: usize = 100;
@@ -82,6 +80,7 @@ struct Open {
     // Bytes that its text may have, which a host that opened it at once can also save at once.
     most: usize,
     highlighter: Highlighter,
+    is_header: bool,
     first: usize,
     count: usize,
     // The rows last sent held guessed colors.
@@ -645,6 +644,7 @@ impl Session {
                 }
                 let edits = open.doc.take_over(file, now);
                 open.follow_edits(edits);
+                open.judge_again();
             }
             37 => match fields.byte()? {
                 action @ (0 | 1) => open.doc.add_occurrence(action == 1),
@@ -737,8 +737,7 @@ impl Session {
 
     /// Adds a document. The reply of this kind says what it is.
     fn start(&mut self, request: usize, kind: u8, number: usize, name: &str, doc: Document, most: usize) -> Frame {
-        let start = doc.text().slice(0..doc.text().clamp(MAX_FIRST_LINE));
-        let highlighter = Highlighter::new(for_content(name, start.as_bytes()), doc.text());
+        let highlighter = Highlighter::new(language(name, doc.text()), doc.text());
         let mut frame = Frame::new(request, kind);
         frame.text(highlighter.language().name);
         frame.byte(u8::from(doc.line_break() == "\r\n"));
@@ -746,6 +745,7 @@ impl Session {
             doc,
             most,
             highlighter,
+            is_header: is_header(name),
             first: 0,
             count: 0,
             guessed: false,
@@ -875,6 +875,11 @@ fn lacks(request: usize, doc: &Document, encoding: Encoding, at: usize) -> Frame
     frame.byte(LACKS);
     frame.number(at);
     frame
+}
+
+/// The language of a document by its name and the start of its text.
+fn language(name: &str, text: &Text) -> &'static Language {
+    for_content(name, text.slice(0..text.clamp(JUDGED)).as_bytes())
 }
 
 /// What this engine can do, so that a host can work with older and newer ones.
@@ -1104,6 +1109,15 @@ impl Open {
         self.highlighter.edited(&edits);
         self.lay_out_edits(&edits);
         self.drop_jobs(CHANGED);
+    }
+
+    /// Whether a header is C or C++ may have changed with the whole of its text.
+    fn judge_again(&mut self) {
+        let now = if self.is_header { language("a.h", self.doc.text()) } else { return };
+        if !std::ptr::eq(now, self.highlighter.language()) {
+            self.highlighter = Highlighter::new(now, self.doc.text());
+            self.drop_jobs(CHANGED);
+        }
     }
 
     /// The line of the last row that replies hold.

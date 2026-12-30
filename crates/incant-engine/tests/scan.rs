@@ -77,6 +77,13 @@ fn a_mark_does_not_change_the_language() {
 }
 
 #[test]
+fn a_header_is_searched_as_what_it_holds() {
+    let (c, cpp) = ("struct a { int new; };\nint b = c->new;\n", "class a { int b = new int; };\n");
+    let found = scan("new", &[("a.h", c.as_bytes()), ("b.h", cpp.as_bytes())]);
+    assert_eq!([places(&found[0]), places(&found[1])], [vec![(0, 5), (1, 255)], vec![]]);
+}
+
+#[test]
 fn a_file_that_is_not_text_is_an_error_and_the_next_is_read() {
     // UTF-8 and older text in one, a zero, and a byte that no text has.
     let files: [&[u8]; 4] = [b"a = 10\0", "é a\0".as_bytes(), b"a \x01\xFF", b"a = 1"];

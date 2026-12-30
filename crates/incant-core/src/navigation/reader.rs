@@ -1698,6 +1698,7 @@ impl OutlineReader {
             b']' => before == b'[',
             b'?' => typed,
             b'*' | b'&' => self.is_pointer(at),
+            _ if self.keyword(at) == "restrict" => before == b'*' && self.is_pointer(at - 1),
             // `list.remove x` in Groovy calls.
             _ => {
                 self.is_name(at)

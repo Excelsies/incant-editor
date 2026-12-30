@@ -423,8 +423,9 @@ static LANGUAGES: &[Language] = &[
         extensions: "c",
         prefixes: "l u u8",
         keywords: "break case const constexpr continue default do else enum extern for goto if inline register restrict \
-            return sizeof static struct switch typedef typeof union volatile while alignas alignof static_assert",
-        types: "auto bool char double float int long short signed size_t ssize_t unsigned void int8_t int16_t int32_t \
+            return sizeof static struct switch typedef typeof union volatile while alignas alignof asm static_assert \
+            thread_local",
+        types: "auto bool char char8_t char16_t char32_t wchar_t double float int long short signed size_t ssize_t unsigned void int8_t int16_t int32_t \
             int64_t uint8_t uint16_t uint32_t uint64_t intptr_t uintptr_t ptrdiff_t",
         constants: "true false NULL nullptr",
         directives: true,

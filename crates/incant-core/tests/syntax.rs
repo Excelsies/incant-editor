@@ -1,6 +1,6 @@
 use incant_core::document::{Document, LineEdit, Selection, Unit};
 use incant_core::syntax::{
-    Grammar, Highlighter, Kind, Lexer, State, Token, fenced, for_content, for_fence, for_file, languages,
+    Grammar, Highlighter, JUDGED, Kind, Lexer, State, Token, fenced, for_content, for_fence, for_file, languages,
 };
 use incant_core::text::Text;
 
@@ -96,6 +96,58 @@ fn code_blocks_go_by_names_and_extensions() {
     assert_eq!(of("unknown"), None);
     // A line's state holds the place of one in a byte, and the last value stands for none.
     assert!(fenced().count() < 255);
+}
+
+#[test]
+fn a_header_is_c_or_cpp_by_what_is_in_it() {
+    let c = [
+        "int a(void);",
+        "// class A {};\n/* namespace b { */\nint c;\nconst char *d = \"std::e\";",
+        "#ifdef __cplusplus\nextern \"C\" {\n#endif\nint a(void);\n#ifdef __cplusplus\n}\n#endif",
+        "struct a *class, *new; int class UNUSED; int private : 3; int delete(int this, int operator);",
+        "struct a {\n  int template;\n  unsigned\n  private : 2;\n};",
+        "#include <stdio.h>\n#include \"a\"\n#define A(b) class b {}\nint c;",
+        "[[gnu::packed]] struct a { int b : 3; }; int c = d ? e : f;",
+        "enum a { b }; struct c d = { .e = 1 }; void f(struct g h[static 2]);",
+    ];
+    let cpp = [
+        "",
+        "// only words",
+        "#pragma once\n#define A 1",
+        "# include <vector>\nint a;",
+        "int a;\nclass B;",
+        "int a;\nnamespace b {\n}",
+        "namespace\n{ int a; }\nnamespace { }",
+        "template <typename T> struct A {};",
+        "struct A { int b;\npublic:\n  int c; };",
+        "using a = int;",
+        "using namespace a;",
+        "struct A {\n  virtual void b(); };",
+        "struct A {\n  explicit A(int); };",
+        "struct A : B {};",
+        "enum class A { B };",
+        "std::string a();",
+        "int a = static_cast<int>(b);",
+        "struct A { A() = default; };",
+        "void a() noexcept;",
+        "int a(void);\n#ifdef __cplusplus\nclass B {};\n#endif",
+    ];
+    let of = |name: &str, content: &str| for_content(name, content.as_bytes()).name;
+    c.iter().for_each(|text| assert_eq!(of("a/b.h", text), "C", "{text}"));
+    cpp.iter().for_each(|text| assert_eq!(of("a/b.h", text), "C++", "{text}"));
+    // Other names say it.
+    assert_eq!([of("a.H", c[0]), of("a.hpp", c[0]), of("a.c", cpp[3])], ["C++", "C++", "C"]);
+}
+
+#[test]
+fn a_header_is_judged_by_its_start() {
+    let line = "int a_name_of_some_length(void);\n";
+    let after = |lines: usize| format!("{}class A {{}};\n", line.repeat(lines));
+    let of = |text: &str| for_content("a.h", text.as_bytes()).name;
+    let fits = JUDGED / line.len();
+    assert_eq!([of(&after(fits - 1)), of(&after(fits + 1))], ["C++", "C"]);
+    // A character cut in two is no harm.
+    assert_eq!(of(&format!("int a; //{}\u{2028}", " ".repeat(JUDGED - 10))), "C");
 }
 
 #[test]

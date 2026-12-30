@@ -2,14 +2,16 @@
 
 mod documents;
 mod elements;
+mod headers;
 mod languages;
 mod lexer;
 mod literals;
 mod scripts;
 
+pub use headers::JUDGED;
 pub use languages::{Comment as BlockComment, Grammar, Language, Shape, all as languages, fenced, for_fence, for_file};
 pub use lexer::{Lexer, State};
-pub use scripts::for_content;
+pub use scripts::{for_content, is_header};
 
 use crate::document::LineEdit;
 use crate::text::{Text, floor_char_boundary};
