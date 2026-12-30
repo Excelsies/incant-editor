@@ -27,7 +27,7 @@ const PIECES: &str = r##"" ' ` """ ''' /* */ // # -- --[[ ]] ${ { } \ R"x( )x" r
 word Type if class 12.5e-3 ( ) 'a @x = < </a <a <script> </script> <style> </style> <style > <!-- --> &amp; ``` ```js [a](b)
 ** * _a_ + - \\ \" \' \` ~r/ ~S( ? : #{ %{ $( $ qw( s{ m, <<A <<~'A' A =pod =cut __END__ @' '@ r'--( )--' [a| |] {- -}
 {-# . , ; <a> <A.b /> </a> => r#a format!( {a :>b$} \( `a` #" "${ $a->b {$a [ ] | a: b= ! as as do $b$ language delimiter
-%a% %%i ^ & && ( ) set for in if a:{b "a= /a > rem """" ''''' $" $@" @$" $$""" """" {{ }} {{{"##;
+%a% %%i ^ & && ( ) set for in if a:{b = /a \/ $/ /$ $a.b $$ "a= /a > rem """" ''''' $" $@" @$" $$""" """" {{ }} {{{"##;
 
 /// A line of about `length` bytes. Most start with something that is open in it to its end or for long, and many hold only
 /// a few pieces: with all of them, one that ends the line comes soon.

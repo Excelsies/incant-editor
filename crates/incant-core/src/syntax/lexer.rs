@@ -3,7 +3,7 @@
 use super::batch::BATCH;
 use super::documents::GOES_ON;
 use super::languages::{Dialect, Grammar, Interpolation, Language, fenced};
-use super::literals::{END, NAMED_FIRST, POD, after_character, is_text, is_word};
+use super::literals::{END, NAMED_FIRST, POD, after_character, is_text, is_word, opens_groovy, slash_escape};
 use super::parts::{Near, Parts};
 use super::properties::{PROPERTY, end_property};
 use super::spans::Spans;
@@ -567,6 +567,15 @@ impl Lexer {
                     (at, from) = (end, end);
                     continue;
                 }
+                if close == b"/"
+                    && let Some(end) = slash_escape(line, from, at, sink)
+                {
+                    (at, from) = (end, end);
+                    if sink.parts.is_due(at) {
+                        return at;
+                    }
+                    continue;
+                }
                 at += close.len() + hashes;
                 at += line[at..].iter().take(quote.more).take_while(|&&b| b == close[0]).count();
                 state.pop();
@@ -574,6 +583,11 @@ impl Lexer {
                 return at;
             } else if code && rest.starts_with(b"{{") {
                 at += 2;
+            } else if quote.open == "$/" && matches!(rest, [b'$', b'$' | b'/', ..]) {
+                let end = at + if rest.starts_with(b"$/$") { 3 } else { 2 };
+                sink.add(line, from, at, Kind::String);
+                sink.add(line, at, end, Kind::Escape);
+                (at, from) = (end, end);
             } else if let Some((end, opened)) = self.interpolated(style, code, line, from, at, state, sink) {
                 if opened {
                     return end;
@@ -644,6 +658,14 @@ impl Lexer {
         sink.add(line, name, end, Kind::Name);
         if self.language.name == "PHP" {
             end = self.properties(line, at, end, sink);
+        }
+        while self.language.dialect == Dialect::Groovy
+            && line.get(end) == Some(&b'.')
+            && let Some(next) = self.variable_end(line, end + 1)
+        {
+            sink.add(line, end, end + 1, Kind::Operator);
+            sink.add(line, end + 1, next, Kind::Property);
+            end = next;
         }
         Some((end, false))
     }
@@ -828,7 +850,10 @@ impl Lexer {
             }
         }
         for (tag, quote) in self.language.quotes.iter().enumerate() {
-            if rest.starts_with(quote.open.as_bytes()) && !(self.language.lifetimes && self.is_lifetime(line, at)) {
+            if rest.starts_with(quote.open.as_bytes())
+                && !(self.language.lifetimes && self.is_lifetime(line, at))
+                && !(self.language.dialect == Dialect::Groovy && !opens_groovy(line, at, sink))
+            {
                 let code = match quote.interpolation {
                     Interpolation::Braces => true,
                     Interpolation::Format => state.formats(),

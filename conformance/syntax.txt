@@ -3423,3 +3423,107 @@ Name b
 Name c
 Name d
 Comment ; e
+
+=== a.groovy strings in slashes, and what divides
+a = /b\/c "d" $e.f ${g + "h"} \d/ + i / j / k
+l.m(/[n/, / o/) =~ ~/p/; return /q/; (r) /s/ t++ / u / v
+w = it / 2; w = this / 'x' / y; w /= z / 'a'
+b = /c
+ 'd'/ + e
+/f/ + 'g'
+h
+  / 'i' + /j\\/ + k
+---
+Name a
+String /b
+Escape \/
+String c "d" 
+Name e
+Property f
+String  
+Name g
+String "h"
+String  \d/
+Name i
+Name j
+Name k
+Name l
+Function m
+String /[n/
+String / o/
+String /p/
+Keyword return
+String /q/
+Name r
+Name s
+Name t
+Name u
+Name v
+Name w
+Constant it
+Number 2
+Name w
+Keyword this
+String 'x'
+Name y
+Name w
+Name z
+String 'a'
+Name b
+String /c
+String  'd'/
+Name e
+String /f/
+String 'g'
+Name h
+String 'i'
+String /j\\/
+Name k
+
+=== a.groovy strings between dollars and slashes
+a = $/b "c" / $$ $/ $/$ $d.e ${f}
+g /$ + h
+---
+Name a
+String $/b "c" / 
+Escape $$
+String  
+Escape $/
+String  
+Escape $/$
+String  
+Name d
+Property e
+String  
+Name f
+String g /$
+Name h
+
+=== a.groovy a name behind a name in a string is its member
+"$a.b.c() $d.1 $e. f ${g}.h $i.class" + "$j.k?.l"
+---
+String "
+Name a
+Property b
+Property c
+String () 
+Name d
+String .1 
+Name e
+String . f 
+Name g
+String .h 
+Name i
+Property class
+String "
+String "
+Name j
+Property k
+String ?.l"
+
+=== a.kt a dot behind a name in a string is text
+"$a.b"
+---
+String "
+Name a
+String .b"

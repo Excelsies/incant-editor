@@ -1,9 +1,9 @@
 //! The property files of Java: a key, what divides it from its value, and the value. All of it goes on behind a
 //! backslash at a line's end, so quotes and the marks of comments mean nothing in it.
 
+use super::Kind;
 use super::documents::{GOES_ON, after_character, blanks};
 use super::lexer::{Class, Lexer, Sink, State};
-use super::Kind;
 
 /// In a line that is no comment; value: whether the key has ended.
 pub(super) const PROPERTY: u8 = GOES_ON + 1;

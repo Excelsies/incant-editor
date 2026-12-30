@@ -60,6 +60,11 @@ described in the [architecture](architecture.md#syntax).
   counts as a declaration too.
 - `<<n, rest::binary>> = x` declares nothing, unlike the same pattern in parameters and arms, and behind `<-`.
 
+## Groovy
+
+- A slash behind a value divides, and so does one behind a name, as in `println /a/`, which Groovy reads in the same way.
+  One that nothing on its line closes opens a string where a value has to follow and no blank stands behind it.
+
 ## Haskell
 
 - Only the start of a line declares: signatures, equations and types. Operators, functions in backticks, constructors,

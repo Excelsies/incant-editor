@@ -54,7 +54,7 @@ const BRACKETS: [(u8, u8); 3] = [(b'(', b')'), (b'[', b']'), (b'{', b'}')];
 /// Bytes a character such as `'\x10FFFF'` takes at most.
 const MAX_CHARACTER: usize = 16;
 
-/// Bytes searched for what tells a quotation from a list in Haskell.
+/// Bytes searched for what tells a quotation from a list in Haskell, and a string from a division in Groovy.
 const NEAR: usize = 1000;
 
 /// The bits that hold how many quotes more than three a string of C# has.
@@ -110,7 +110,9 @@ impl Lexer {
     pub(super) fn literal(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
         let byte = line[at];
         match self.language.dialect {
-            Dialect::None | Dialect::Batch | Dialect::Nix | Dialect::Properties | Dialect::Sql => None,
+            Dialect::None | Dialect::Batch | Dialect::Groovy | Dialect::Nix | Dialect::Properties | Dialect::Sql => {
+                None
+            }
             Dialect::CSharp => self.csharp(line, at, state, sink),
             Dialect::Haskell => self.haskell(line, at, state, sink),
             // `is empty` between two of them is one name.
@@ -773,6 +775,38 @@ fn prints(line: &[u8], at: usize) -> bool {
 fn add(line: &[u8], start: usize, end: usize, kind: Kind, sink: &mut Sink) -> Option<usize> {
     sink.add(line, start, end, kind);
     Some(end)
+}
+
+/// Whether the mark of a string at `at` opens one in Groovy. A slash behind a value divides, and one that nothing on its
+/// line closes opens a string over lines only where a value has to follow.
+pub(super) fn opens_groovy(line: &[u8], at: usize, sink: &Sink) -> bool {
+    let is_dollar = line[at] == b'$';
+    if matches!(line[at], b'"' | b'\'') {
+        return true;
+    }
+    let before = line[..at].trim_ascii_end();
+    let is_value = [&b"++"[..], b"--"].iter().any(|sign| before.ends_with(sign))
+        || matches!(word_before(line, at), b"this" | b"super")
+        || is_dollar && at > 0 && is_word(line[at - 1]);
+    if is_value || !starts_value(sink.previous) {
+        return false;
+    }
+    // A line may go on with a division.
+    let touches = line.get(at + 1).is_some_and(|&b| !is_blank(b));
+    let near = &line[..line.len().min(at + NEAR)];
+    let is_closed = close_of(near, at + 1, b'/').is_some();
+    is_dollar || if sink.previous.is_some() { touches || is_closed } else { touches && is_closed }
+}
+
+/// Reads `\/` when its slash is the one at `at` in a string of Groovy. `\\/` ends one, unless another slash follows.
+pub(super) fn slash_escape(line: &[u8], from: usize, at: usize, sink: &mut Sink) -> Option<usize> {
+    let marks = line[from..at].iter().rev().take_while(|&&b| b == b'\\').count();
+    if marks == 0 || marks % 2 == 0 && !line[at + 1..].contains(&b'/') {
+        return None;
+    }
+    sink.add(line, from, at - 1, Kind::String);
+    sink.add(line, at - 1, at + 1, Kind::Escape);
+    Some(at + 1)
 }
 
 /// `empty?` and `read!` are names; `a!=b` is none.

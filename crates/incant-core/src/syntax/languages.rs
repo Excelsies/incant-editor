@@ -55,6 +55,7 @@ pub enum Dialect {
     CSharp,
     Elixir,
     Docker,
+    Groovy,
     Haskell,
     Kotlin,
     Nix,
@@ -76,7 +77,7 @@ impl Dialect {
     /// The first bytes of what is its own.
     pub(super) fn opens(self) -> &'static [u8] {
         match self {
-            Self::None | Self::Batch | Self::Nix | Self::Properties | Self::Sql => b"",
+            Self::None | Self::Batch | Self::Groovy | Self::Nix | Self::Properties | Self::Sql => b"",
             Self::CSharp => b"\"$@",
             Self::Elixir => b":?~",
             Self::Haskell => b"-'{[#",
@@ -393,6 +394,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Groovy",
+        dialect: Dialect::Groovy,
         shape: Shape::TypeFirst,
         arrow: "->",
         extensions: "groovy gradle gvy",
@@ -403,6 +405,8 @@ static LANGUAGES: &[Language] = &[
             before(2, block("'''")),
             with(quote("\""), Interpolation::Dollar),
             quote("'"),
+            with(literal("/"), Interpolation::Dollar),
+            with(Quote { close: "/$", ..literal("$/") }, Interpolation::Dollar),
         ],
         keywords: "abstract as assert break case catch class continue def default do else enum extends final finally \
             for if implements import in instanceof interface new package private protected public return static super \

@@ -730,3 +730,14 @@ read -r ⟦1⟧first _ ⟦2⟧second < file
 while IFS= read -r -p "a b" ⟦3⟧line; do echo "$⟦?3⟧line $⟦?1⟧first"; done
 read $⟦?⟧other; cat list | read ⟦4⟧last; echo read ⟦?⟧nothing "$⟦?4⟧last $⟦?2⟧second"
 mapfile -t ⟦5⟧rows < <(sort $file); echo "${⟦?5⟧rows[0]}"
+
+=== A.groovy names in strings with code
+class A {
+  String ⟦1⟧title = ""
+  String ⟦2⟧text() {
+    def ⟦3⟧other = new A()
+    println "${⟦?3⟧other}: $⟦?3⟧other.⟦?1⟧title"
+    def ⟦4⟧found = "a" =~ /$⟦?3⟧other.⟦?1⟧title "b/
+    ⟦?4⟧found
+  }
+}
