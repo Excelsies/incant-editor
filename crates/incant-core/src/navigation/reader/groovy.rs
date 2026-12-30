@@ -3,6 +3,7 @@
 
 use super::{OutlineReader, ScopeKind};
 use crate::navigation::SymbolKind;
+use crate::syntax::Kind;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
 impl OutlineReader {
@@ -26,9 +27,11 @@ impl OutlineReader {
                 | "transient"
                 | "volatile"
         );
-        // In code a name in small letters calls.
-        let is_typed = before
-            .is_some_and(|before| self.is_type_end(before) && (self.in_type() && outside || !self.is_plain(before)));
+        // In code a name in small letters calls, and so does `list.add`.
+        let is_typed = before.is_some_and(|before| {
+            let calls = matches!(self.words.kind(before), Some(Kind::Name | Kind::Function | Kind::Property));
+            self.is_type_end(before) && (self.in_type() && outside || !calls)
+        });
         if next == b'(' {
             let constructs =
                 self.in_type() && self.is_named_as_owner(at) && lead != "new" && self.mark_before(at) != b'.';

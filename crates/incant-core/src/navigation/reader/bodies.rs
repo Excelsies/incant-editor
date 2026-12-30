@@ -90,7 +90,7 @@ impl OutlineReader {
 
     /// The first of the annotations or attributes right in front of `at`, as `@A` in `@A @b.C(1) name` and `[` in
     /// `[A] name`; `at` itself without any.
-    fn before_annotations(&self, at: usize) -> usize {
+    pub(super) fn before_annotations(&self, at: usize) -> usize {
         let mut first = at;
         for _ in 0..REACH {
             let Some(last) = first.checked_sub(1) else { break };

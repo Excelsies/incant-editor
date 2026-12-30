@@ -880,3 +880,47 @@ class ⟦1⟧A {
   Row? ⟦2⟧row; List<int>? ⟦3⟧all; int[]? ⟦4⟧some;
   Row? ⟦5⟧F(Row? ⟦6⟧a, Row ⟦7⟧b) { return x == MAX ? ⟦?6⟧a : ⟦?7⟧b; }
 }
+
+=== C.java declarations of annotations
+public @interface ⟦1⟧Limit {
+  int ⟦2⟧size() default 2;
+  int ⟦3⟧MAX = 5;
+  Class<?>[] ⟦4⟧kinds() default {};
+}
+@⟦?1⟧Limit(size = 3) class ⟦5⟧A {}
+
+=== C.java names with capitals, arrays and types that are asked for
+class ⟦1⟧A {
+  static final int ⟦2⟧LOW = 1, ⟦3⟧HIGH = 2, ⟦4⟧MID;
+  Map<Row, Map<Row, B, C>, D> ⟦5⟧all = make(), ⟦6⟧OTHER;
+  Check ⟦7⟧check = (int ⟦8⟧a, Row ⟦9⟧B) -> ⟦?8⟧a > ⟦?2⟧LOW;
+  <T> T[] ⟦10⟧list(int ⟦11⟧ID, T[] ⟦12⟧Rest, final a.b.Row ⟦13⟧X) {
+    int ⟦14⟧n[] = {⟦?11⟧ID}, ⟦15⟧m[][] = {};
+    if (o instanceof Row ⟦16⟧r && ⟦?16⟧r.ok || !(o instanceof final Map<A, B>.Entry<A[]> ⟦17⟧e)) {}
+    boolean ⟦18⟧b = o instanceof a.b.Row[] ⟦19⟧s
+      && ⟦?19⟧s.length > 0;
+    return switch (o) { case Row ⟦20⟧k when ⟦?20⟧k.ok && ⟦?18⟧b -> ⟦?20⟧k; case B ⟦21⟧j -> ⟦?21⟧j; };
+  }
+}
+
+=== C.java records
+record ⟦1⟧Point<T extends Row>(int ⟦2⟧x, T ⟦3⟧y) {
+  ⟦4⟧Point { if (⟦?2⟧x < 0) { int ⟦5⟧z = ⟦?2⟧x; } }
+  int ⟦6⟧sum() { return this.⟦?2⟧x + p.⟦?2⟧x(); }
+  static class ⟦7⟧B extends ⟦?4⟧Point { int ⟦8⟧w; a.b.row ⟦9⟧make() { a.b.row ⟦10⟧v = ⟦?8⟧w; } }
+}
+
+=== C.cs constructors at the type, and types that are asked for
+record struct ⟦1⟧Point(int ⟦2⟧X, int ⟦3⟧Y);
+class ⟦4⟧E<T>(string ⟦5⟧text, T[] ⟦6⟧Rest) : F(⟦?5⟧text) {
+  T[] ⟦7⟧All() { return p.⟦?2⟧X > 0 && o is Row ⟦8⟧r && ⟦?8⟧r.ok ? ⟦?6⟧Rest : null; }
+  int ⟦9⟧Of(object ⟦10⟧o) => ⟦?10⟧o switch { Row ⟦11⟧k when ⟦?11⟧k.ok => 1, _ => 2 };
+}
+
+=== c.js names with capitals in lists and patterns
+const ⟦1⟧LOW = 1, ⟦2⟧High = 2, ⟦3⟧MID = 3;
+const { ⟦4⟧Row, a: ⟦5⟧Cell = ⟦?4⟧Row } = load(), [⟦6⟧ONE, ...⟦7⟧Rest] = ⟦?2⟧High;
+function ⟦8⟧f({ ⟦9⟧Part }, ⟦10⟧By) { return ⟦?9⟧Part + ⟦?10⟧By + ⟦?1⟧LOW; }
+
+=== c.c parameters with capitals
+int ⟦1⟧f(int ⟦2⟧ID, unsigned long, const struct row *⟦3⟧Row, int ⟦4⟧a UNUSED) { return ⟦?2⟧ID + ⟦?3⟧Row->n + ⟦?4⟧a; }
