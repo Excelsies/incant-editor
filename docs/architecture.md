@@ -87,10 +87,11 @@ and in a comment of the first two lines with `coding:`, as Python, Ruby and Emac
 and ASCII are windows-1252 there.
 
 `guess.rs` finds the encoding of text that does not say it. Of those in which the bytes are text at all, it takes the
-one that reads best: letters that go together as those of one language, no capitals or signs inside of words, and in
-East Asian text the characters in daily use. It judges by 8 KiB of words that are not all ASCII. Texts of a few lines are
-mostly read in the right encoding. Single words, texts in capitals and the frames that DOS programs draw often are not,
-and the right one may then be missing among the six that a host is told of.
+one that reads best: letters that go together as those of one language, no capitals or signs inside of words, quotation
+marks and signs such as `®` where a sentence has them, and in East Asian text the characters in daily use. It judges by
+8 KiB of words that are not all ASCII. Texts of a few lines are mostly read in the right encoding. Single words, texts
+in capitals and the frames that DOS programs draw often are not, and the right one may then be missing among the six
+that a host is told of.
 
 `files.rs` knows other kinds of files by the bytes they start with, and reads the size of a picture from its header.
 

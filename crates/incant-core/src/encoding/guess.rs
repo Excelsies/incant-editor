@@ -89,6 +89,15 @@ fn custom(encoding: Encoding) -> Score {
     }
 }
 
+/// Whether a sign stands where it does in a sentence. Such a one tells as much as a letter.
+fn is_in_place(sign: char, before: char, after: char) -> bool {
+    match sign {
+        '“' | '„' | '«' | '‘' | '‹' | '¿' | '¡' => before.is_whitespace() && after.is_alphanumeric(),
+        '”' | '»' | '›' | '®' | '™' => before.is_alphanumeric() && !after.is_alphanumeric(),
+        _ => false,
+    }
+}
+
 /// Scripts that do not stand together in a word.
 fn script(c: char) -> u8 {
     match c {
@@ -140,6 +149,7 @@ fn score_letters(text: &str) -> Score {
         } else {
             sum += match c {
                 '\u{80}'..='\u{9F}' => -20,
+                _ if is_in_place(c, before, after) => 6,
                 // A sign in the middle of a word is a letter of another encoding; an apostrophe is not.
                 '’' | '·' | '\u{A0}' => 2,
                 _ if SIGNS.contains(c) => {
