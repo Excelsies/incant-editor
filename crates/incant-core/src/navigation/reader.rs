@@ -1,12 +1,14 @@
 //! Finds the declarations of a file from its words, in one pass that can stop anywhere and go on later.
 
 mod bodies;
+mod groovy;
 mod unnamed;
 
 use super::words::Words;
 use super::{Outline, Symbol, SymbolKind, hash, is_name};
 use crate::syntax::{Highlighter, Kind, Language, Shape};
 use crate::text::Text;
+use std::collections::HashSet;
 use std::ops::Range;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -110,6 +112,8 @@ pub struct OutlineReader {
     arms: Vec<(u32, bool)>,
     // The bracket depth inside the last `for (`.
     loops: u32,
+    // In Groovy, the names of the script outside of its functions and classes, as numbers.
+    known: HashSet<u64>,
     // In Go, what the words that start lines declare inside `var (`, with the bracket depth and count of open scopes.
     group: Option<(SymbolKind, u32, usize)>,
     indent: u32,
@@ -167,6 +171,7 @@ impl OutlineReader {
             brackets: 0,
             arms: Vec::new(),
             loops: 0,
+            known: HashSet::new(),
             group: None,
             indent: 0,
             line: 0,
@@ -331,6 +336,9 @@ impl OutlineReader {
     fn add_range(&mut self, Range { start, end }: Range<usize>, kind: SymbolKind, mut scope: u32) {
         while self.scopes[scope as usize].kind == ScopeKind::Unnamed {
             scope = self.scopes[scope as usize].parent;
+        }
+        if self.groovy && scope == 0 {
+            self.known.insert(groovy::hash(self.words.slice(start..end)));
         }
         let symbol = Symbol {
             start,
@@ -1788,6 +1796,8 @@ impl OutlineReader {
         };
         let fits = (from..arrow).all(|at| part(at) && (at == from || !self.words.is_first(at)));
         if fits && !self.is(before, "when") {
+            // `{ Row a, Row b -> ... }` was read as a declaration of `a`.
+            self.forget_values(from - 1);
             self.declare_parameters(from, arrow, self.scope());
         }
     }
@@ -1882,6 +1892,9 @@ impl OutlineReader {
 
     /// `Type name`, `Type name(...)` and constructors.
     fn typed(&mut self, at: usize) {
+        if self.groovy {
+            return self.groovy_name(at);
+        }
         let Some(before) = at.checked_sub(1).filter(|_| !self.words.follows_literal(at)) else { return };
         if self.is(at, "auto") && self.language.name == "C++" {
             return self.bindings(at + 1);
@@ -1972,7 +1985,7 @@ impl OutlineReader {
         let before = self.mark_before(at);
         let typed = at > 0 && matches!(self.words.kind(at - 1), Some(Kind::Type | Kind::Constant));
         match self.mark(at) {
-            b'>' => typed || matches!(before, b'>' | b'?' | b']' | b'*'),
+            b'>' => (typed || matches!(before, b'>' | b'?' | b']' | b'*')) && self.before_angles(at) < at,
             b']' => before == b'[',
             b'?' => typed,
             b'*' | b'&' => self.is_pointer(at),

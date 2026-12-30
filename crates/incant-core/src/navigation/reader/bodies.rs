@@ -59,6 +59,7 @@ impl OutlineReader {
         let (mut at, mut depth) = (last, 0);
         for _ in 0..REACH * 2 {
             match self.mark(at) {
+                b'&' if !self.c_like && self.mark_before(at) == b'&' => return last,
                 b'>' => depth += 1,
                 b'<' => {
                     depth -= 1;

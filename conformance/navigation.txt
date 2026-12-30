@@ -816,3 +816,53 @@ class ⟦1⟧A {
   def <T> List<T> "⟦6⟧does\"n't \$end"(T ⟦7⟧b) { ⟦?7⟧b; add "a" (1); return "b"(2) }
 }
 def "⟦8⟧one"(int ⟦9⟧c) { ⟦?9⟧c }
+
+=== c.groovy what a script declares and what it calls
+⟦1⟧total = 1
+⟦?1⟧total = 2
+def ⟦2⟧rest = 1
+⟦?2⟧rest = 3
+Row.⟦?⟧size = 4
+apply ⟦?⟧plugin: 'a'
+List<String> ⟦3⟧names
+final ⟦4⟧LIMIT = 5
+add ⟦?2⟧rest, 3
+String ⟦5⟧show(int ⟦6⟧by) { ⟦?⟧by2 = ⟦?6⟧by; ⟦?1⟧total = 3 }
+private ⟦7⟧hide(⟦8⟧a, String ⟦9⟧b) { ⟦?8⟧a + ⟦?9⟧b }
+task ⟦?⟧build(type: Copy) { ⟦?⟧into = 1 }
+
+=== d.groovy members, locals, labels and loops
+class ⟦1⟧A {
+  List<String> ⟦2⟧names
+  static final ⟦3⟧LIMIT = 5
+  private a.b.Row ⟦4⟧row, ⟦5⟧last // the last
+  @Shared Row ⟦6⟧one$two = make()
+  ⟦7⟧A(int ⟦8⟧n) { ⟦?2⟧names = [⟦?8⟧n] }
+  private ⟦9⟧go(⟦10⟧a, Row ⟦11⟧b) { ⟦?9⟧go(⟦?10⟧a, ⟦?11⟧b) }
+  static Row ⟦12⟧run() {
+    ⟦?⟧given:
+    String ⟦13⟧text
+    int ⟦14⟧total = 1, ⟦15⟧rest
+    ⟦?14⟧total = 2
+    ⟦?⟧check(⟦?14⟧total)
+    add ⟦?14⟧total, 3
+    list.add ⟦?15⟧rest
+    assertEquals "a", ⟦?14⟧total
+    ⟦?⟧when:
+    for (long ⟦16⟧id in [1, 2]) { ⟦?16⟧id }
+    for (⟦17⟧job in jobs) { ⟦?17⟧job }
+    for (Row ⟦18⟧r : rows) { ⟦?18⟧r }
+    a.each { Row ⟦19⟧x -> ⟦?19⟧x; URL ⟦20⟧u }
+    ⟦?6⟧one$two ? ⟦?15⟧rest : ⟦?14⟧total
+    ⟦?13⟧text
+  }
+}
+
+=== e.groovy marks that are no types, and closures with types
+class ⟦1⟧A {
+  def ⟦2⟧f(⟦3⟧b) {
+    1 * g(_) >> ⟦?3⟧b
+    LOW < 1 && HIGH > ⟦?3⟧b
+    run { Row ⟦4⟧c, int ⟦5⟧d -> ⟦?4⟧c + ⟦?5⟧d }
+  }
+}

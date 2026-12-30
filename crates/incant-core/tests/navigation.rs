@@ -286,6 +286,11 @@ fn an_outline_shows_kinds_and_depths() {
             "def \"a b\"() {}\ndef \"c ${d}\"() {}\ndef \"\"() {}\ndef 'e\\'f'() {}\nvoid \"g\"() {}\ndef h = \"i\"\ndef \"\"\"j\"\"\"() {}\n",
             "Function a b\nFunction e\\'f\nFunction g\nVariable h\n",
         ),
+        (
+            "b.groovy",
+            "a = 1\na = 2\nif (a > b) { c = 3 }\nd == 1\ne =~ f\nclosure { Row g, Row h -> i }\nstatic j() { k = 1 }\nRow l\nl = m\nf(n: 1,\no = 2)\n",
+            "Variable a\nFunction j\nVariable l\n",
+        ),
         ("a.ts", js, "Variable o\n Member a\n  Member b\n Function c\n  Variable e\nVariable w\nVariable p\n"),
     ];
     let css = "@import url(a.css);\n/* a */ .a:not(.b, .c) > p,\na[href=\"b,c\"],\n.d\n  .e /* e */ {}\n@media print {\n  .f { color: red }\n}\n@font-face { }\n@keyframes g { from { top: 0 } to { top: 2px } 50%, 60% { top: 1px } }\n:root{--h:1}p{}@keyframes{}{.z{}}";

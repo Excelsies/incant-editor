@@ -51,6 +51,8 @@ described in the [architecture](architecture.md#syntax).
 - A method named in quotes, as in `def "adds two"() {`, is found by the text between them where it is declared, not
   where it is called by a string, and `complete` does not offer it when it has blanks. One with code in its name, as in
   `"adds ${n}"`, is not declared.
+- In code, `row a` calls `row`, so a type before a name is known by its capital or as one of the language: `Row a`,
+  `int a`. Outside of functions and classes, the first `a = 1` of a script declares `a`; elsewhere it uses it.
 
 ## Haskell
 
