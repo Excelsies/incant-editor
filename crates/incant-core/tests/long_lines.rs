@@ -588,6 +588,17 @@ fn a_key_at_many_cursors_in_a_long_line() {
             });
         }
     }
+    // What is in front of a cursor is not copied for each when that is much.
+    let ready = |first: usize| {
+        let mut doc = Document::open(("a ".repeat(COLORED / 2) + "\n").as_bytes()).unwrap();
+        doc.select(&(0..2_000).map(|i| Selection::cursor(first + i * 4)).collect::<Vec<_>>());
+        let mut colors = Highlighter::new(for_file("a.py"), doc.text());
+        colors.advance(doc.text(), usize::MAX);
+        (doc, colors)
+    };
+    clock::compare("a new line far along a line", [0, COLORED - 10_000], ready, |(doc, colors)| {
+        doc.type_text("\n", colors, usize::MAX, 0).unwrap();
+    });
     // Lines are not even copied once enough of them were read.
     let ready = |n: usize| {
         let line = "a ".repeat(COLORED / 2) + "\n";
