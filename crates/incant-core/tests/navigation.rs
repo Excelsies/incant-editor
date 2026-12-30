@@ -176,7 +176,7 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
     let ps = "function Get-A { }\nget-a; $b = 'Get-A' # GET-A\nGET-A $B";
     let ex = "defmodule A do\n  @doc \"a\"\n  @a 1\n  def b(a), do: a + @a\nend\n";
     let java = "@interface Old {}\n@Old class A { @b.Old @Oldest int old; } // @Old\n";
-    let cases: [(&str, &str, &str, &[usize]); 19] = [
+    let cases: [(&str, &str, &str, &[usize]); 20] = [
         ("a.groovy", "class A { def \"b c\"() { 'b c'; b c } }", "b c", &[15]),
         ("a.java", java, "Old", &[11, 19, 36]),
         ("a.java", java, "@Old", &[]),
@@ -184,6 +184,7 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
         ("a.kt", "@file:A @get:A @field:A(get) @[A B] val x: A", "A", &[6, 13, 22, 31, 43]),
         ("a.kt", "@file:A @get:A @field:A(get) @[A B] val x: A", "get", &[24]),
         ("a.kt", "class get { fun f() = this@get::class }", "get", &[6, 27]),
+        ("a.kt", "val f: suspend () -> Int = suspend { 1 }; fun suspend() = 1", "suspend", &[46]),
         ("a.py", "@a.b\n@b\ndef a(): return b@a", "a", &[1, 12, 26]),
         ("a.css", "@media print { media { top: 0 } }", "media", &[15]),
         ("a.zig", "const import = @import(1);", "import", &[6]),
@@ -373,6 +374,7 @@ fn shown(outline: &Outline, source: &str) -> String {
 fn an_outline_shows_kinds_and_depths() {
     let cpp = "using namespace std::chrono;\nusing F = void(int a, int b);\nnamespace {\nstruct A { int x; };\nvoid f(A a) { int y; }\n}\nextern \"C\" {\nint g();\n}\nnamespace n {\nint z;\n}\n";
     let js = "const o = {\n  a: { b: 1 },\n  c(d) { let e = 1; },\n};\nlist.forEach(v => { let w = v; });\nlet p: T = { q: 1 };\n";
+    let java = "class A {\n <T> T[] all(T[] a) {}\n Map<Row, Map<Row, B, C>, D> b = new M<Row, Cell, Part>(), E;\n Check d = (int x, Row y) -> x;\n void f(Object o) { switch (o) { case Row r -> r.g(); } }\n}";
     let cases = [
         (
             "a.cpp",
@@ -388,6 +390,14 @@ fn an_outline_shows_kinds_and_depths() {
             "b.groovy",
             "a = 1\na = 2\nif (a > b) { c = 3 }\nd == 1\ne =~ f\nclosure { Row g, Row h -> i }\nstatic j() { k = 1 }\nRow l\nl = m\nf(n: 1,\no = 2)\n",
             "Variable a\nFunction j\nVariable l\n",
+        ),
+        ("a.java", java, "Type A\n Function all\n Member b\n Member E\n Member d\n Function f\n"),
+        ("a.groovy", "void f() { run(1) { int a = 1 } }", "Function f\n Variable a\n"),
+        ("a.cpp", "struct A { std::function<int(int x)> f = g(1, (int y)); };", "Type A\n Member f\n"),
+        (
+            "a.kt",
+            "class O {\n class I\n constructor(x: Int) { val y = x }\n val z = 1\n}",
+            "Type O\n Type I\n  Member y\n Member z\n",
         ),
         ("a.ts", js, "Variable o\n Member a\n  Member b\n Function c\n  Variable e\nVariable w\nVariable p\n"),
     ];

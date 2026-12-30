@@ -984,6 +984,8 @@ fn words_that_no_program_can_declare_are_not_offered() {
     // In a comment every word counts, also one that is nearer as code.
     let (offered, _) = completed(for_file("a.java"), "// null and int\nint a = null;\n// ", "", "x");
     assert!(["null", "int"].iter().all(|word| offered.iter().any(|name| name == word)), "{offered:?}");
+    let (offered, _) = completed(for_file("a.java"), "// null;\nint a = null;\n// ", "", "x");
+    assert!(offered.contains(&"null".to_owned()), "{offered:?}");
 }
 
 /// Documents that hold code of a language: their own language, what stands before the code and before each of its lines.

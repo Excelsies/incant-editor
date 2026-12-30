@@ -997,6 +997,7 @@ void ⟦9⟧run(int ⟦10⟧a) {
   auto ⟦11⟧f = [&](int ⟦12⟧a) -> int { return ⟦?12⟧a; };
   each(rows, [⟦?10⟧a](Row& ⟦13⟧R) { ⟦?13⟧R.go(⟦?10⟧a); });
   rows[(⟦?10⟧a)] = ⟦?11⟧f(⟦?10⟧a);
+  table[0](⟦?11⟧f, x * ⟦?10⟧a);
 }
 
 === b.go names with capitals

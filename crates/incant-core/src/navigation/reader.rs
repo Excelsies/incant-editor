@@ -942,7 +942,7 @@ impl OutlineReader {
                 // `record Point(int x)` and, in C#, `class Point(int x)`
                 let is_record = self.is(keyword, "record") || self.is(keyword.wrapping_sub(1), "record");
                 let open = self.after_angles(at + 1);
-                if self.mark(open) == b'(' && (is_record || self.language.name == "C#") {
+                if self.mark(open) == b'(' && (is_record || self.csharp) {
                     let count = self.symbols.len();
                     self.parameters(open);
                     let parts = self.symbols.iter_mut().skip(count).filter(|_| is_record);
@@ -1874,12 +1874,8 @@ impl OutlineReader {
         let Some(before) = bracket.checked_sub(1) else { return };
         let is_value = matches!(self.mark(before), b'(' | b',' | b'=' | b'{' | b';' | b'?' | b':' | b'&' | b'|')
             || self.keyword(before) == "return";
-        let Some(open) = self.words.partner(bracket).map(|end| end + 1).filter(|_| is_value) else { return };
-        let Some(end) = self.words.partner(open).filter(|_| self.mark(open) == b'(') else { return };
-        let has_body = (end + 1..end + REACH)
-            .take_while(|&at| !matches!(self.mark(at), b';' | b',' | b')' | b'}'))
-            .any(|at| self.mark(at) == b'{');
-        if has_body {
+        let open = self.words.partner(bracket).map(|end| end + 1);
+        if let Some(open) = open.filter(|&open| is_value && self.mark(open) == b'(') {
             self.start_pending(self.words.start(open), ScopeKind::Function);
             self.parameters(open);
         }
@@ -2102,9 +2098,9 @@ impl OutlineReader {
             _ if self.is(open, "in") => self.is_type_end(before),
             _ => self.is_type_end(before) && (self.is(open, "when") || self.is_tested(before)),
         };
-        // `return f(x)` and `a b(c)`: only two names in a row declare in code.
         // Brackets in the body of a type hold parameters.
         let is_parameter = self.in_type() && !self.at_bracket_depth() && self.pending.is_empty();
+        // `return f(x)` and `a b(c)`: only two names in a row declare in code.
         if (ends || (called && in_code && self.is_name(before))) && self.is_type_end(before) && !is_parameter {
             // Parameters were declared with their function.
             if self.pending.last().is_none_or(|p| p.1 >= self.brackets) || self.at_bracket_depth() {

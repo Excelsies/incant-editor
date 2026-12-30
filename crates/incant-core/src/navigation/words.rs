@@ -435,7 +435,7 @@ fn soften_method(line: &str, tokens: &mut [Token], at: usize) {
     let quote = &written[..1];
     let name = written[1..].strip_suffix(quote).filter(|name| !name.is_empty() && !name.starts_with(quote));
     let is_called = tokens.get(last + 1).is_some_and(|t| text(t) == "(");
-    if name.is_some() && is_called && matches!(quote, "\"" | "'") && tokens[last].kind == Kind::String {
+    if name.is_some() && is_called && matches!(quote, "\"" | "'") {
         let (start, end) = (start as u32 + 1, end as u32 - 1);
         tokens[at] = Token { start, end, kind: Kind::Name };
         tokens[at + 1..=last].fill(Token { start: end, end, kind: Kind::String });
