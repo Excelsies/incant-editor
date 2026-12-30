@@ -443,6 +443,28 @@ fn folds_are_apart_or_inside_each_other() {
     }
 }
 
+fn sections(source: &str) -> Vec<(usize, usize)> {
+    let text = Text::new(source);
+    let found = folds(&text, &Highlighter::new(for_file("a.md"), &text));
+    found.iter().map(|fold| (fold.first, fold.last)).collect()
+}
+
+/// The conformance files have no bars in Markdown, as one stands for the caret there.
+#[test]
+fn a_table_is_no_heading() {
+    assert_eq!(sections("| a |\n---\nb"), []);
+    assert_eq!(sections("a | b\n---\nc"), [(0, 2)]);
+}
+
+#[test]
+fn front_matter_has_no_headings() {
+    assert_eq!(sections("---\n# a\nb\n---\nc\n---\nd"), [(4, 6)]);
+    assert_eq!(sections("---\na\nb\n...\nc\n---\nd"), [(4, 6)]);
+    // Without an end it is none.
+    assert_eq!(sections("---\n# a\nb\nc\n===\nd"), [(2, 5)]);
+    assert_eq!(sections("---\n\nb\n---\nd"), [(2, 4)]);
+}
+
 #[test]
 fn many_replacements_come_out_as_in_a_plain_string() {
     for (gap, count) in [(1, 600_000), (3, 30_000), (100, 9_000), (300, 6_000), (5_000, 300)] {

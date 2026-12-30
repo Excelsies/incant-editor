@@ -1,7 +1,7 @@
 //! A Markdown file as a flat list of blocks, for a host that draws it with its own widgets. Nothing in it is HTML:
 //! tags are text, and the targets of links and images are data that only the host may open or load.
 
-mod blocks;
+pub(crate) mod blocks;
 mod content;
 mod entities;
 mod inline;

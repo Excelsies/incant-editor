@@ -366,11 +366,21 @@ fn hostile_text_takes_time_in_proportion_to_its_length() {
     for language in ["html", "css", "js", "yaml", "md", "diff", "kt", "sql"] {
         for piece in ["a:", "(a:", "#a", "<script>", "<a ", "[", "(", "{", "'", "\"", "/*", "&a", "`", "${"] {
             time(&format!("{language} {piece}"), format!("```{language}\n{}", piece.repeat(size / piece.len())));
-            let line = piece.repeat(4000 / piece.len()) + "\n";
-            time(&format!("{language} lines of {piece}"), format!("```{language}\n{}", line.repeat(size / 4000)));
+            let line = piece.repeat(20_000 / piece.len()) + "\n";
+            time(&format!("{language} lines of {piece}"), format!("```{language}\n{}", line.repeat(size / 20_000)));
         }
         let lines = "a: '\" /* {\n".repeat(size / 12);
         time(&format!("{language} lines"), format!("```{language}\n{lines}"));
+    }
+}
+
+#[test]
+fn a_long_line_of_code_is_colored_in_part() {
+    let text = Text::new(&format!("```js\n{}\n```", "1 ".repeat(20_000)));
+    for (extras, colored) in [(false, 2_000), (true, 10_000)] {
+        let mut content = Content::default();
+        Markdown::read(&text, 0..usize::MAX, extras).unwrap().content(0, &mut content);
+        assert_eq!((content.tokens.len(), content.text.len()), (colored, "JavaScript".len() + 40_000));
     }
 }
 

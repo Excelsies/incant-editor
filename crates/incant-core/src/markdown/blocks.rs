@@ -167,37 +167,45 @@ pub(super) fn read(text: &Text, lines: Range<usize>, extras: bool) -> Markdown {
     Markdown { blocks: reader.blocks, targets, source: reader.raw, extras, inline, lexers: Vec::new() }
 }
 
+/// The lines of the front matter at the start of a document, with those around it.
+pub(crate) fn front_matter(text: &Text) -> usize {
+    let (mut source, mut line) = (text.lines_from(0), String::new());
+    source.next_into(&mut line);
+    if line.trim_end() != "---" {
+        return 0;
+    }
+    let mut count = 1;
+    while source.next_into(&mut line) {
+        let end = line.trim_end();
+        // Two rules with text between them have a blank line after the first.
+        if count == 1 && end.is_empty() {
+            break;
+        }
+        count += 1;
+        if matches!(end, "---" | "...") {
+            return count;
+        }
+    }
+    0
+}
+
 impl Reader {
     /// Reads the block between two lines of dashes at the start of the file; gives the lines it takes.
     fn front_matter(&mut self, text: &Text) -> usize {
-        let (mut source, mut line) = (text.lines_from(0), String::new());
-        source.next_into(&mut line);
-        if line.trim_end() != "---" {
-            return 0;
-        }
-        let mut count = 1;
-        while source.next_into(&mut line) {
-            let end = line.trim_end();
-            // Two rules with text between them have a blank line after the first.
-            if count == 1 && end.is_empty() {
-                break;
+        let count = front_matter(text);
+        if count > 0 {
+            self.open(BlockKind::FrontMatter(1), 0, Leaf::Fence { mark: 0, run: 0, indent: 0 });
+            self.touch(count - 1);
+            self.raw.push_str("YAML\n");
+            let (mut source, mut line) = (text.lines_from(1), String::new());
+            for _ in 0..count - 2 {
+                source.next_into(&mut line);
+                self.raw.push_str(&line);
+                self.raw.push('\n');
             }
-            count += 1;
-            if matches!(end, "---" | "...") {
-                self.open(BlockKind::FrontMatter(1), 0, Leaf::Fence { mark: 0, run: 0, indent: 0 });
-                self.touch(count - 1);
-                self.raw.push_str("YAML\n");
-                let mut source = text.lines_from(1);
-                for _ in 0..count - 2 {
-                    source.next_into(&mut line);
-                    self.raw.push_str(&line);
-                    self.raw.push('\n');
-                }
-                self.close_leaf();
-                return count;
-            }
+            self.close_leaf();
         }
-        0
+        count
     }
 
     fn push(&mut self, kind: BlockKind, line: usize) -> usize {

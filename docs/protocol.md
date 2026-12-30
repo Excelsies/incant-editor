@@ -50,7 +50,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 21 rescue | | content |
 | 22 format | | rows |
 | 23 replace all | text | rows |
-| 24 blocks | first line, line count, options `u8` (bit 0: footnotes, alerts, titles and colors in Markdown code) | blocks |
+| 24 blocks | first line, line count, options `u8` (bit 0: footnotes, alerts, titles and more colors in code) | blocks |
 | 25 bracket | position | bracket |
 | 26 folds | | folds |
 | 27 type | text of one keystroke | rows |
@@ -536,8 +536,9 @@ or `file:`, or any path. The host decides what may be opened, and it loads nothi
 its settings allow that.
 
 **Options.** They may be left out. Kinds 9 and 10, bit 7 of a style and the list of titles are there only with bit 0,
-as footnotes and alerts are text for a host that does not ask for them. An engine that does not know the options ignores
-them, and its reply ends with the targets.
+as footnotes and alerts are text for a host that does not ask for them. Markdown in a block of code has colors only with
+it, and other code has them further into a long line. An engine that does not know the options
+ignores them, and its reply ends with the targets.
 
 A footnote is a block that starts with `[^name]:` and holds what follows on that line, the rest of its paragraph and all
 that is indented by four columns. It comes at its place in the source, and the host decides where to show it. Footnotes

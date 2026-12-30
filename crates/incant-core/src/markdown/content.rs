@@ -6,8 +6,9 @@ use crate::syntax::{Grammar, Language, Lexer, State, fenced, for_fence, for_file
 use crate::text::floor_char_boundary;
 use std::ops::Range;
 
-/// Bytes of a line of code that are colored. Some lexers look ahead on a line, so a line has to end for them.
-const MAX_COLORED: usize = 4_000;
+/// Bytes of a line of code that are colored, by whether a host asks for more. Some lexers look ahead on a line, so a line
+/// has to end for them.
+const COLORED: [usize; 2] = [4_000, 20_000];
 
 /// Adds the columns and rows of a table.
 pub(super) fn read_table(source: &str, inline: &mut Inline, targets: &mut Targets, out: &mut Content) {
@@ -54,11 +55,12 @@ pub(super) fn read_code(source: &str, extras: bool, lexers: &mut Vec<Lexer>, out
             lexers.len() - 1
         })
     });
+    let colored = COLORED[usize::from(extras)];
     let (mut state, mut tokens) = (State::default(), Vec::new());
     for line in source.split_terminator('\n') {
         let first = out.tokens.len();
         if let Some(lexer) = lexer {
-            state = lexers[lexer].line(&line[..floor_char_boundary(line, MAX_COLORED)], state, &mut tokens);
+            state = lexers[lexer].line(&line[..floor_char_boundary(line, colored)], state, &mut tokens);
             out.tokens.extend_from_slice(&tokens);
         }
         let text = out.add_text(line);

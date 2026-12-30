@@ -850,6 +850,72 @@ b -->
 10-12 section
 11-12 comment
 
+=== a.md headings that are underlined
+: folds
+[x]: y
+One
+goes on
+===
+text
+
+Two
+ --
+## Three
+text
+Four
+
+===
+Five
+-
+***
+Six
+<b>7</b>
+----
+text
+---
+1-19 section
+6-7 section
+8-10 section
+12-15 section
+16-19 section
+
+=== a.md lines that underline nothing
+: folds
+# One
+- a
+b
+----
+
+> a
+b
+===
+
+<b>
+c
+----
+
+  a
+b
+----
+
+a
+    ----
+
+a
+***
+----
+
+```
+a
+===
+```
+----
+a
+-b
+---
+0-30 section
+24-26 block
+
 === a.html elements, and the code in them
 : folds
 <html>

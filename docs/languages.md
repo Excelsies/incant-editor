@@ -66,8 +66,9 @@ described in the [architecture](architecture.md#syntax).
 - The rendered view of Markdown differs from CommonMark and GitHub in these ways: math and emoji names stay text, and
   Markdown inside HTML blocks is not read. Of the named characters, those of HTML 4 and some punctuation are known.
 - In the rendered view, quotes and items are at most 32 deep, a paragraph over 4 MiB is plain text, and code has colors
-  in the first 4,000 bytes of a line.
-- Headings underlined with `=` or `-` make no section, and folds do not follow brackets.
+  in the first 20,000 bytes of a line, or 4,000 for a host that does not ask for more.
+- A heading underlined with `=` or `-` makes a section when its first line is not indented, and has no color of its own.
+  Folds do not follow brackets.
 
 ## Nix
 
@@ -124,7 +125,7 @@ described in the [architecture](architecture.md#syntax).
 ## YAML
 
 - `tidy` leaves the blanks of an empty line alone that stands behind a text in YAML, as its color is that of the text.
-- Folds do not follow brackets.
+- Folds go by indentation, not by brackets, so a list in brackets folds when its lines are indented.
 
 ## Zig
 

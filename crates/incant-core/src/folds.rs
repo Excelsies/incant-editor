@@ -2,6 +2,7 @@
 //! on request; nothing is kept.
 
 use crate::brackets::{is_bracket, opens, partner_of};
+use crate::markdown::blocks::front_matter;
 use crate::syntax::{Grammar, Highlighter, Kind, Shape, State, Token};
 use crate::text::Text;
 use std::cmp::Reverse;
@@ -51,6 +52,16 @@ struct Imports {
     depth: usize,
 }
 
+/// What a line below may go on with in Markdown.
+#[derive(Clone, Copy)]
+enum Lines {
+    Nothing,
+    /// A paragraph: its first line, and the last one before it that is not blank. Marks below it make it a heading.
+    Paragraph(usize, usize),
+    /// A quote, a list or HTML, which text without a mark goes on with, or text that is indented.
+    Other,
+}
+
 struct Reader {
     folds: Vec<Fold>,
     open: Vec<Open>,
@@ -61,6 +72,9 @@ struct Reader {
     blocks: Vec<Block>,
     // Markdown headings: line and level.
     sections: Vec<(usize, usize)>,
+    // The first lines of a Markdown file, which hold no headings.
+    front: usize,
+    text: Lines,
     comment: Option<usize>,
     fence: Option<usize>,
     imports: Option<Imports>,
@@ -79,6 +93,8 @@ pub fn folds(text: &Text, highlighter: &Highlighter) -> Vec<Fold> {
         in_tag: false,
         blocks: Vec::new(),
         sections: Vec::new(),
+        front: if language.grammar == Grammar::Markdown { front_matter(text) } else { 0 },
+        text: Lines::Nothing,
         comment: None,
         fence: None,
         imports: None,
@@ -155,12 +171,43 @@ impl Reader {
         let level = body.trim_ascii_start().bytes().take_while(|&b| b == b'#').count();
         let heading =
             tokens.first().is_some_and(|t| t.kind == Kind::Keyword && body[t.start as usize..].starts_with('#'));
-        if heading && !state.is_open() {
-            while let Some((first, _)) = self.sections.pop_if(|s| s.1 >= level) {
-                self.add(first, self.last, FoldKind::Section);
-            }
-            self.sections.push((line, level));
+        if line < self.front {
+            return;
         }
+        if heading && !state.is_open() {
+            self.section(line, self.last, level);
+        }
+        let marks = body.trim_ascii().as_bytes();
+        let blanks = body.len() - body.trim_ascii_start().len();
+        // A list, a quote, a table and a rule start with a token for their mark.
+        let mark = tokens.first().filter(|t| t.start as usize == blanks).map(|t| t.kind);
+        self.text = match (self.text, marks.first(), mark) {
+            (_, None, _) => Lines::Nothing,
+            _ if state.is_open() || next.is_open() => Lines::Nothing,
+            (Lines::Paragraph(first, last), Some(&byte @ (b'=' | b'-')), _)
+                if blanks < 4 && marks.iter().all(|&b| b == byte) =>
+            {
+                self.section(first, last, if byte == b'=' { 1 } else { 2 });
+                Lines::Nothing
+            }
+            (_, _, Some(Kind::Punctuation)) => Lines::Other,
+            (_, _, Some(Kind::Directive)) => Lines::Nothing,
+            _ if heading => Lines::Nothing,
+            (Lines::Nothing, Some(b'<'), _) => Lines::Other,
+            // Where a link leads.
+            (Lines::Nothing, Some(b'['), _) if body.contains("]:") => Lines::Nothing,
+            (Lines::Nothing, _, _) if blanks == 0 => Lines::Paragraph(line, self.last),
+            (Lines::Nothing, _, _) => Lines::Other,
+            (text, _, _) => text,
+        };
+    }
+
+    /// Starts a section, which ends those of its level and below on line `last`.
+    fn section(&mut self, line: usize, last: usize, level: usize) {
+        while let Some((first, _)) = self.sections.pop_if(|s| s.1 >= level) {
+            self.add(first, last, FoldKind::Section);
+        }
+        self.sections.push((line, level));
     }
 
     /// Follows the indentation. A line that goes on with a bracket or string has none of its own.
