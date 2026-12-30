@@ -247,11 +247,12 @@ impl Session {
     /// The uses of a name in a file that is not open, or those of a declaration.
     fn scan(&mut self, request: usize, fields: &mut Fields) -> Result<Vec<Frame>, String> {
         let (name, file, content, from) = (fields.text()?, fields.text()?, fields.bytes()?, from(fields)?);
+        let encoding = given_encoding(fields)?;
         let Some(of) = declared(fields)? else {
-            let found = catch_unwind(|| scan(request, name, file, content, from));
+            let found = catch_unwind(|| scan(request, name, file, (content, encoding), from));
             return found.unwrap_or_else(|_| Err(BROKEN.to_owned())).map(|frame| vec![frame]);
         };
-        Ok(self.ask_types(request, |types| types.scan(request, file, content, from.unwrap_or(0), of)))
+        Ok(self.ask_types(request, |types| types.scan(request, file, (content, encoding), from.unwrap_or(0), of)))
     }
 
     fn ask_types(&mut self, request: usize, ask: impl FnOnce(&mut Types) -> Result<Vec<Frame>, String>) -> Vec<Frame> {
@@ -423,7 +424,7 @@ impl Session {
             let (name, encoding, length) = (fields.text()?, fields.text()?, fields.number()?);
             let part = fields.bytes()?;
             self.has_free(number)?;
-            let encoding = if encoding.is_empty() { None } else { Some(named(encoding)?) };
+            let encoding = chosen(encoding)?;
             if length > MAX_LARGE {
                 return Err(TOO_LARGE_FILE.to_owned());
             }
@@ -941,6 +942,16 @@ fn named(encoding: &str) -> Result<Encoding, String> {
     Encoding::named(encoding).ok_or_else(|| "no such encoding".to_owned())
 }
 
+/// The encoding a host says a file is in; none when it leaves that to the engine.
+fn chosen(encoding: &str) -> Result<Option<Encoding>, String> {
+    if encoding.is_empty() { Ok(None) } else { named(encoding).map(Some) }
+}
+
+/// The same as a field that older hosts do not send.
+fn given_encoding(fields: &mut Fields) -> Result<Option<Encoding>, String> {
+    if fields.is_empty() { Ok(None) } else { chosen(fields.text()?) }
+}
+
 /// The error for a text with a character that the encoding does not have, and where that is.
 fn lacks(request: usize, doc: &Document, encoding: Encoding, at: usize) -> Frame {
     let (line, start) = doc.text().line_at(at);
@@ -1033,11 +1044,11 @@ fn from(fields: &mut Fields) -> Result<From, String> {
 }
 
 /// The uses of `name` in a file that is not open. A use that declares the name has the kind of what it declares.
-fn scan(request: usize, name: &str, file: &str, content: &[u8], from: From) -> Result<Frame, String> {
+fn scan(request: usize, name: &str, file: &str, content: Content, from: From) -> Result<Frame, String> {
     let mut frame = Frame::new(request, 3);
     frame.byte(1);
     frame.text(name);
-    if content.len() > MAX_FILE {
+    if content.0.len() > MAX_FILE {
         return Err(TOO_LARGE_FILE.to_owned());
     }
     let text = &readable(file, content, &[name])?[..];
@@ -1056,13 +1067,26 @@ fn scan(request: usize, name: &str, file: &str, content: &[u8], from: From) -> R
     Ok(frame)
 }
 
-/// The text of a file that is not open, in whatever encoding it is. One that holds none of some names is empty.
-fn readable<'a>(file: &str, content: &'a [u8], names: &[impl AsRef<str>]) -> Result<Cow<'a, str>, String> {
+/// The bytes of a file and the encoding that the host says they are in, if it does.
+type Content<'a> = (&'a [u8], Option<Encoding>);
+
+/// The text of a file that is not open. One that holds none of some names is empty, unless its encoding is given: then
+/// it is read in that, or refused.
+fn readable<'a>(
+    file: &str,
+    (content, encoding): Content<'a>,
+    names: &[impl AsRef<str>],
+) -> Result<Cow<'a, str>, String> {
+    if encoding.is_some_and(|encoding| encoding != UTF_8) {
+        return decoded(content, encoding).map(Cow::Owned);
+    }
     let is_nowhere = |name: &str| name.is_empty() || (is_ascii_text(content, name) && !holds(file, content, name));
     match std::str::from_utf8(content) {
         Ok(text) if !content.contains(&0) => Ok(text.strip_prefix('\u{FEFF}').unwrap_or(text).into()),
-        _ if !names.is_empty() && names.iter().all(|name| is_nowhere(name.as_ref())) => Ok("".into()),
-        _ => decoded(content).map(Cow::Owned),
+        _ if encoding.is_none() && !names.is_empty() && names.iter().all(|name| is_nowhere(name.as_ref())) => {
+            Ok("".into())
+        }
+        _ => decoded(content, encoding).map(Cow::Owned),
     }
 }
 
@@ -1077,9 +1101,9 @@ fn holds(file: &str, content: &[u8], name: &str) -> bool {
     navigation::holds(navigation::may_ignore_case(for_content(file, content)), &String::from_utf8_lossy(content), name)
 }
 
-/// The text of a file that is not in UTF-8, as it opens in parts.
-fn decoded(content: &[u8]) -> Result<String, String> {
-    let mut opening = Opening::new(None);
+/// The text of a file as it opens in parts.
+fn decoded(content: &[u8], encoding: Option<Encoding>) -> Result<String, String> {
+    let mut opening = Opening::new(encoding);
     let mut left = content.len();
     for part in content.chunks(PART) {
         left -= part.len();

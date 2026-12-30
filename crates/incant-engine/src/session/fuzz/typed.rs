@@ -50,6 +50,8 @@ impl Round {
                 let (Ok(name), Ok(content)) = (read.text(), read.bytes()) else {
                     return if reply.kind == 0 { Ok(()) } else { Err("a file that ends early was taken".to_owned()) };
                 };
+                let encoding = if read.is_empty() { "" } else { read.text().unwrap_or("no-such") };
+                let content = if encoding == "no-such" { b"\0" } else { content };
                 let text = std::str::from_utf8(content).ok().filter(|text| !text.contains('\0'));
                 match text.filter(|_| has_types(for_content(name, content))) {
                     // A mark is no part of the text.
@@ -132,7 +134,7 @@ impl Round {
     fn check_uses(&mut self, file: u32, start: usize, end: usize) -> Result<(), String> {
         let (document, (path, content)) = (EDITED[self.own], self.given[&file].clone());
         let declared = [number(file as usize), number(start), number(file as usize)].concat();
-        let fields = [&text("")[..], &text(&path), &text(&content), &number(0), &declared].concat();
+        let fields = [&text("")[..], &text(&path), &text(&content), &number(0), &text(""), &declared].concat();
         let reply = self.ask(20, document, &fields)?;
         let (found, sure) = Self::read_uses(&reply)?;
         // What has no name of its own is found nowhere.
@@ -142,7 +144,7 @@ impl Round {
         }
         // Those from one on are the rest of them.
         if let Some(&second) = found.get(1) {
-            let fields = [&text("")[..], &text(&path), &text(&content), &number(second), &declared].concat();
+            let fields = [&text("")[..], &text(&path), &text(&content), &number(second), &text(""), &declared].concat();
             let reply = self.ask(20, document, &fields)?;
             if Self::read_uses(&reply)? != (found[1..].to_vec(), sure[1..].to_vec()) {
                 return Err(format!("other uses from {second} on"));

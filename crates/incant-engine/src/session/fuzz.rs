@@ -777,16 +777,21 @@ impl Round {
             .chain(content.strip_prefix('\u{FEFF}').unwrap_or(content).encode_utf16())
             .flat_map(u16::to_be_bytes)
             .collect();
-        let fields = [&text(name)[..], &text(file), &number(wide.len()), &wide, given.0].concat();
+        let mut rest = given.0.to_vec();
+        if rest.len() > 4 {
+            rest.truncate(4);
+            rest.extend(text("UTF-16BE"));
+        }
+        let fields = [&text(name)[..], &text(file), &number(wide.len()), &wide, &rest].concat();
         let other = self.ask(20, EDITED[self.own], &fields)?;
         if other == *reply { Ok(()) } else { Err(format!("in UTF-16 it is {:?}", other.fields.escape_ascii())) }
     }
 
     /// The places from one on are those of all of them that start there or behind it.
     fn check_places(&mut self, operation: u8, fields: &[u8], reply: &Reply) -> Result<(), String> {
-        let needed = fields.len().checked_sub(4).filter(|&length| Self::has_all_it_needs(operation, &fields[..length]));
-        let Some(needed) = needed else { return Ok(()) };
-        let from = Fields(&fields[needed..]).number()?;
+        let needed = Self::length_needed(operation, fields);
+        let Some(last) = fields.get(needed..).filter(|last| !last.is_empty()) else { return Ok(()) };
+        let from = Fields(last).number()?;
         let whole = self.ask(operation, EDITED[self.own], &fields[..needed])?;
         let read = |fields: &[u8], from: usize| -> Result<_, String> {
             let mut fields = Fields(fields);
@@ -962,11 +967,18 @@ impl Round {
                 out = [text(random.of::<&str>(&names)), text(&self.name), text(&current)].concat();
                 if random.one_in(2) {
                     out.extend(number(random.below(past)));
+                    if random.one_in(2) {
+                        // The bytes are UTF-8 whether it is said or not.
+                        out.extend(text(random.of::<&str>(&["", "utf-8"])));
+                    }
                 }
             }
             56 => {
                 let (name, content) = if random.one_in(2) { (self.name.clone(), current) } else { typed::file(random) };
                 out = [text(&name), text(&content)].concat();
+                if random.one_in(3) {
+                    out.extend(text(random.of::<&str>(&["", "UTF-8", "no-such"])));
+                }
             }
             // Mostly one goes on, and without one a part is not due.
             50 => {

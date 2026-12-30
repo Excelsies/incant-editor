@@ -46,7 +46,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 17 copy | | copied |
 | 18 find | text, options `u8` (bit 0: match case, bit 1: whole words, bit 2: regular expression, bit 3: say whether there are more) | places |
 | 19 lines | action `u8` (0 indent, 1 outdent, 2 toggle comment, 3 move up, 4 move down, 5 duplicate, 6 delete) | rows |
-| 20 scan | name, file name, content as a string, first place or nothing, a declaration in the index or nothing | places |
+| 20 scan | name, file name, content as a string, first place or nothing, encoding or nothing, a declaration in the index or nothing | places |
 | 21 rescue | | content |
 | 22 format | | rows |
 | 23 replace all | text | rows |
@@ -81,7 +81,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 53 encodings | | encodings |
 | 54 reload in parts | length of the file in bytes, its first part | done, or rows |
 | 55 end reload | | done |
-| 56 give file | file name, content as a string | done |
+| 56 give file | file name, content as a string, encoding or nothing | done |
 | 57 take file back | | done |
 | 58 empty the index | | done |
 
@@ -120,6 +120,15 @@ UTF-32, or, when the first 64 KiB from the first letter beyond ASCII on are not 
 guess, right for most texts of a sentence or more: a host shows the encoding, and to read the file in another one, such
 as those that `identify` lists, it closes the document and opens the file again. `encodings` lists all there are. Their
 names count in any case.
+
+A person who sees wrong letters chooses another encoding. A host shows the one of the document, and offers those that
+`identify` lists for the file first and the others of `encodings` after them. With the choice it opens the file again,
+remembers it for that file, and gives it wherever the engine takes the bytes of the file again: to `open in parts`,
+`scan` and `give file`. An empty one, as none at all, leaves it to the engine. One that is unknown, or that the bytes
+cannot be, gets the same error from each. The others have no such field: `open` and `rewrite` read UTF-8 only,
+`identify` tells what a file may be, and `reload` and `reload in parts` go by the document. So a file with a choice is
+opened in parts, also when its bytes are UTF-8, and is changed as a document and not with `rewrite`, whose places would
+be others.
 
 A document stays in its encoding: `save` and `save in parts` write it, `reload` and `reload in parts` read it, and
 `rescue` gives UTF-8 always. Another program may have written the file anew in UTF-8, which UTF-16 and most of the older
@@ -199,9 +208,9 @@ A host reads replies while it sends: the engine takes no more requests while an 
 Answers come in the order of the requests, except those of `follow`, `uses`, `outline` and `find`: the first three need
 the whole file read, and a search may take long. Both are done in slices while other requests are answered, so a host
 tells answers apart by their numbers. A large file for the [index](#going-by-type) is read in slices as well; what goes
-by the index comes in order, after the files given before it. An edit of the document ends them with the error `the text changed`, and a later
-request of the same kind with `a later request took its place`. A `find` that is done within about 10 ms, as most are,
-is answered in its turn.
+by the index comes in order, after the files given before it. An edit of the document ends them with the error `the text
+changed`, and a later request of the same kind with `a later request took its place`. A `find` that is done within about
+10 ms, as most are, is answered in its turn.
 
 A position inside a code point or a line break counts as the one before it. One between the code points of a character,
 such as a letter and its accent, is taken as it is; from there, a step leads to the edge of that character. One past the
@@ -224,14 +233,16 @@ file over 32 MiB.
 ### Searching a project
 
 `scan` finds the uses of a name in a file that is not open; its document number means nothing. A use that declares the
-name has the kind of what it declares. A file that is not UTF-8 is read as `open in parts` reads it, and its places are
-those of its text in UTF-8. One that is no text gets an error, unless it has no zero byte and does not hold the bytes of
-a name in ASCII: then it has no uses, as every file has none of an empty name. To find all uses in a project, a host
-starts a second engine, so that typing does not wait, and sends it the files, a few at a time. The host ends that engine
-to cancel. It may leave out a file that does not hold the bytes of the name when that file is UTF-8, or when the name is
-ASCII and the file has no zero byte. In others, such as one in UTF-16, the name has other bytes. In a file of
-PowerShell, or a code block of it in Markdown, ASCII letters count in any case: `scan` for `Get-Size` finds `get-size`
-too. A host that cannot tell the language compares so in every file, and sends a few more.
+name has the kind of what it declares. A file that is not UTF-8 is read as `open in parts` reads it, in the encoding
+that is given or the one that its bytes tell, and its places are those of its text in UTF-8. One that is no text gets an
+error, unless it has no zero byte and does not hold the bytes of a name in ASCII: then it has no uses, as every file has
+none of an empty name. With an encoding given, a file that cannot be in it always gets an error. To find all uses in a
+project, a host starts a second engine, so that typing does not wait, and sends it the files, a few at a time. The host
+ends that engine to cancel. It may leave out a file that does not hold the bytes of the name when that file is UTF-8, or
+when the name is ASCII and the file has no zero byte. In others, such as one in UTF-16, the name has other bytes, and so
+it has in a file that a person chose an encoding for: a host sends all of those. In a file of PowerShell, or a code
+block of it in Markdown, ASCII letters count in any case: `scan` for `Get-Size` finds `get-size` too. A host that cannot
+tell the language compares so in every file, and sends a few more.
 
 ### Going by type
 
@@ -262,8 +273,8 @@ What is typed counts for the document itself; other files see it once it is give
 
 A place has the number of its file, or 4294967295 for the document itself, and no line of text, as the engine has none.
 The reply gives the other names that the declaration goes by as well: Kotlin calls `getSize` of Java `size`, and an
-import may give a type a name of its own. When the index is empty or does not read the document's language, `follow` goes
-by name, with the reply `places`.
+import may give a type a name of its own. When the index is empty or does not read the document's language, `follow`
+goes by name, with the reply `places`.
 
 **Its uses.** `uses` and `scan` go by type when a declaration comes last: the number of its file in the index and its
 start there, as `follow` gives them, then the number of the file that is looked through, or 4294967295. For a
@@ -279,8 +290,9 @@ in the request does not count then. The reply leaves out the places that surely 
   Kotlin's; in Groovy they always are. A host leaves out a file only when it holds neither the name nor one of the other
   names that `follow` gives.
 
-A declaration that the index does not know gets an error, as after its file was given anew: the host asks `follow` again.
-What is sure is right but for the [limits](architecture.md#types); a host that renames shows which places are not sure.
+A declaration that the index does not know gets an error, as after its file was given anew: the host asks `follow`
+again. What is sure is right but for the [limits](architecture.md#types); a host that renames shows which places are not
+sure.
 
 If the engine fails on a file or a question, the index is empty afterwards, and the error says so.
 

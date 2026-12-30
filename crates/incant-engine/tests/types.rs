@@ -149,7 +149,15 @@ impl Engine {
     }
 
     fn scan(&mut self, name: &str, text: &[u8], of: (u32, u32), own: u32) -> Vec<u8> {
-        let fields = [string(b""), string(name.as_bytes()), string(text), numbers(&[0, of.0, of.1, own])].concat();
+        let fields = [
+            string(b""),
+            string(name.as_bytes()),
+            string(text),
+            numbers(&[0]),
+            string(b""),
+            numbers(&[of.0, of.1, own]),
+        ]
+        .concat();
         self.ask(20, 0, &fields)
     }
 }
@@ -320,8 +328,15 @@ fn more_uses_than_a_reply_holds_come_with_the_next_ones() {
     let text = format!("class Use {{\n{}}}\n", line.repeat(12_000));
     let size = SHELF.1.find("size").unwrap() as u32;
     let ask = |engine: &mut Engine, from: u32| {
-        let fields =
-            [string(b""), string(b"Use.java"), string(text.as_bytes()), numbers(&[from, 0, size, DOCUMENT])].concat();
+        let fields = [
+            string(b""),
+            string(b"Use.java"),
+            string(text.as_bytes()),
+            numbers(&[from]),
+            string(b""),
+            numbers(&[0, size, DOCUMENT]),
+        ]
+        .concat();
         engine.ask(20, 0, &fields)
     };
     let reply = ask(&mut engine, 0);

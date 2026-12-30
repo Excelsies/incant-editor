@@ -1,9 +1,11 @@
 //! The index of the types of a project, and what is asked by type: `follow`, `uses` and `scan`.
 
 use super::{
-    From, MAX_EXCERPT, MAX_FILE, MAX_PLACES, Place, SLICE, TOO_LARGE_FILE, error, readable, symbol_number, write_places,
+    Content, From, MAX_EXCERPT, MAX_FILE, MAX_PLACES, Place, SLICE, TOO_LARGE_FILE, error, given_encoding, readable,
+    symbol_number, write_places,
 };
 use crate::wire::{Fields, Frame};
+use incant_core::encoding::Encoding;
 use incant_core::navigation::{
     self, CodeReader, Family, FamilyReader, Found, Knowledge, MAX_TYPED_FILE, TypeIndex, TypeReader, TypedAnswer,
     TypedPlace, Use, Verdict, has_types, name_at,
@@ -73,6 +75,7 @@ enum Task {
 struct Scan {
     file: String,
     content: Option<Vec<u8>>,
+    encoding: Option<Encoding>,
     text: String,
     size: usize,
     judging: Judging,
@@ -180,7 +183,7 @@ impl Scan {
         let Some(family) = self.judging.family(types, DECLARATIONS)? else { return Ok(false) };
         if let Some(content) = self.content.take() {
             let names = family.names(for_content(&self.file, &content));
-            self.text = readable(&self.file, &content, &names)?.into_owned();
+            self.text = readable(&self.file, (&content, self.encoding), &names)?.into_owned();
         }
         let (text, from) = (&self.text, self.from);
         let language = for_content(&self.file, text.as_bytes());
@@ -264,13 +267,15 @@ impl Types {
         let task = match operation {
             56 => {
                 let (name, content) = (fields.text()?, fields.bytes()?);
+                let encoding = given_encoding(fields);
                 let text = if content.len() < MAX_TYPED_FILE {
-                    readable(name, content, &[""; 0])
+                    encoding.and_then(|encoding| readable(name, (content, encoding), &[""; 0]))
                 } else {
                     Err(TOO_LARGE_FILE.to_owned())
                 };
+                let start = text.as_ref().map_or(content, |text| text.as_bytes());
                 match text {
-                    _ if !has_types(for_content(name, content)) => Task::Refuse(file, NO_TYPES.to_owned()),
+                    _ if !has_types(for_content(name, start)) => Task::Refuse(file, NO_TYPES.to_owned()),
                     Ok(text) => Task::Give { file, name: name.to_owned(), text: text.into_owned(), reader: None },
                     Err(message) => Task::Refuse(file, message),
                 }
@@ -286,7 +291,7 @@ impl Types {
         &mut self,
         request: usize,
         file: &str,
-        content: &[u8],
+        (content, encoding): Content,
         from: usize,
         of: Declared,
     ) -> Result<Vec<Frame>, String> {
@@ -296,6 +301,7 @@ impl Types {
         let scan = Scan {
             file: file.to_owned(),
             content: Some(content.to_vec()),
+            encoding,
             text: String::new(),
             size: content.len(),
             judging: Judging::new(of),
