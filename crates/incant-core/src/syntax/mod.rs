@@ -6,21 +6,27 @@ mod headers;
 mod languages;
 mod lexer;
 mod literals;
+mod parts;
 mod scripts;
 mod spans;
 
 pub use headers::JUDGED;
 pub use languages::{Comment as BlockComment, Grammar, Language, Shape, all as languages, fenced, for_fence, for_file};
 pub use lexer::{Lexer, State};
+pub(crate) use parts::LONG_LINE;
 pub use scripts::{for_content, is_header};
 pub(crate) use spans::is_columns;
 
 use crate::document::LineEdit;
 use crate::text::{Text, floor_char_boundary};
+use parts::Long;
+use std::ops::Range;
 
-/// Bytes of a line that decide how the next line starts. What a longer line opens after them is not seen, so that a
-/// keystroke in a file on one line does not read all of it.
-const LONG_LINE: usize = 100_000;
+/// Bytes of a line that have colors and decide how the next line starts. What a longer line opens after them is not seen,
+/// so that a keystroke in a file on one line does not read all of it.
+pub const COLORED: usize = 1024 * 1024;
+/// Bytes of a line that are read at once, so that other work comes in between.
+const PART: usize = 50_000;
 /// Bytes that count as one line of work.
 const ORDINARY_LINE: usize = 100;
 
@@ -60,10 +66,12 @@ pub struct Highlighter {
     // Lines in here, past the ones the last edits replaced, still hold the state they had before those edits.
     // Once a line read again starts as it did, all of them are right.
     old: std::ops::Range<usize>,
-    // Every line starts alike in a language without colors, so nothing is kept for one.
+    // Every line starts alike in a language that opens nothing, so no starts are kept for one.
     is_plain: bool,
     // Emphasis, code and links go on over the ends of lines.
     has_spans: bool,
+    // The long lines read so far, in order.
+    long: Vec<Long>,
 }
 
 impl Highlighter {
@@ -71,7 +79,7 @@ impl Highlighter {
         let is_plain = std::ptr::eq(language, for_file(""));
         let states = if is_plain { Vec::new() } else { vec![State::default(); text.line_count()] };
         let has_spans = language.grammar == Grammar::Markdown;
-        Self { lexer: Lexer::new(language), states, known: 1, old: 0..0, is_plain, has_spans }
+        Self { lexer: Lexer::new(language), states, known: 1, old: 0..0, is_plain, has_spans, long: Vec::new() }
     }
 
     /// The language of the document. Code inside it may be of another one.
@@ -81,12 +89,13 @@ impl Highlighter {
 
     /// Follows the edits of a change, in the order it returned them, with the text already changed.
     pub fn edited(&mut self, edits: &[LineEdit]) {
+        self.move_long(edits);
         if self.is_plain {
             return;
         }
         // Edits come from the last line to the first, once for each undone or repeated change. Those that lie apart
         // hold in the list as it is before all of them.
-        for run in edits.chunk_by(|below, above| above.first + above.removed <= below.first) {
+        for run in edits.chunk_by(lie_apart) {
             run.iter().for_each(|edit| self.follow(*edit));
             // No line moves, so what was known stays as a guess.
             if run.iter().all(|edit| edit.removed == edit.inserted) {
@@ -109,6 +118,21 @@ impl Highlighter {
             }
             states.extend_from_slice(&self.states[from..]);
             self.states = states;
+        }
+    }
+
+    /// Keeps what is known of the long lines that no edit touches.
+    fn move_long(&mut self, edits: &[LineEdit]) {
+        for run in edits.chunk_by(lie_apart) {
+            let (mut above, mut added, mut removed) = (run.iter().rev().peekable(), 0, 0);
+            self.long.retain_mut(|long| {
+                while let Some(edit) = above.next_if(|edit| edit.first + edit.removed < long.line) {
+                    (added, removed) = (added + edit.inserted, removed + edit.removed);
+                }
+                let is_left = above.peek().is_none_or(|edit| long.line < edit.first);
+                long.line = long.line + added - removed;
+                is_left
+            });
         }
     }
 
@@ -143,13 +167,19 @@ impl Highlighter {
         let mut line = String::new();
         let mut read = 0;
         while read < lines {
-            reader.next_start(&mut line, LONG_LINE);
-            line.truncate(floor_char_boundary(&line, LONG_LINE));
-            read += 1 + line.len() / ORDINARY_LINE;
+            reader.next_start(&mut line, COLORED);
+            line.truncate(floor_char_boundary(&line, COLORED));
             let state = self.states[self.known - 1];
-            let next = if self.has_spans {
+            let next = if line.len() > LONG_LINE {
+                let long = Self::long_line(&mut self.long, self.known - 1, state);
+                read += 1 + long.go_on(&self.lexer, &line, lines - read);
+                let Some(next) = long.next else { return false };
+                if self.has_spans { Lexer::below_long(&line, state, next, &reader) } else { next }
+            } else if self.has_spans {
+                read += 1 + line.len() / ORDINARY_LINE;
                 self.lexer.skim_with_spans(&line, state, self.known == 1, &reader)
             } else {
+                read += 1 + line.len() / ORDINARY_LINE;
                 self.lexer.skim(&line, state)
             };
             let same = self.old.contains(&self.known) && self.states[self.known] == next;
@@ -168,6 +198,17 @@ impl Highlighter {
         false
     }
 
+    /// What is known of a long line that starts as `start`.
+    fn long_line(all: &mut Vec<Long>, line: usize, start: State) -> &mut Long {
+        let at = all.partition_point(|long| long.line < line);
+        if all.get(at).is_none_or(|long| long.line != line) {
+            all.insert(at, Long::new(line, start));
+        } else if all[at].start != start {
+            all[at] = Long::new(line, start);
+        }
+        &mut all[at]
+    }
+
     /// Whether the start of `line` is known. Tokens of other lines are a guess until [`Self::advance`] reaches them.
     pub fn is_known(&self, line: usize) -> bool {
         // The start of the line below a mark says whether that opens something.
@@ -178,6 +219,11 @@ impl Highlighter {
     /// started above, which end by themselves and hold nothing back.
     pub fn start(&self, line: usize) -> State {
         if self.is_plain { State::default() } else { self.states[line].without_span() }
+    }
+
+    /// The same with all that started above.
+    fn whole_start(&self, line: usize) -> State {
+        if self.is_plain { State::default() } else { self.states[line] }
     }
 
     /// Whether `line`, whose text is `text`, is text of a Markdown document, and not code in it. What a color covers
@@ -215,5 +261,109 @@ impl Highlighter {
         }
         let goes_on = self.states.get(line + 1).and_then(State::span);
         self.lexer.line_with_spans(text, self.states[line], goes_on, out);
+    }
+
+    /// Puts the tokens of `line` that touch `range` in `out`, where the first and the last one may go on beyond it.
+    /// `body` is the text of the line up to [`COLORED`] bytes. A long line is read on for that by `left` bytes at most,
+    /// which are taken from it. Says whether these are the right ones: they may be a guess, or be missing.
+    pub fn read_in(
+        &mut self,
+        line: usize,
+        body: &str,
+        range: Range<usize>,
+        left: &mut usize,
+        out: &mut Vec<Token>,
+    ) -> bool {
+        if body.len() <= LONG_LINE {
+            self.tokens(line, body, out);
+            keep_in(range, out);
+            return self.is_known(line);
+        }
+        out.clear();
+        let start = self.whole_start(line);
+        let long = Self::long_line(&mut self.long, line, start);
+        let from = long.known();
+        let to = range.end.min(body.len());
+        if from < to {
+            if to - from > *left {
+                return false;
+            }
+            // Reading them once is enough when little is in front of them.
+            let is_new = (from..from + LONG_LINE).contains(&range.start);
+            long.read_to(&self.lexer, body, to, is_new.then_some(&mut *out));
+            *left -= long.known().min(body.len()).saturating_sub(from).min(*left);
+            if is_new {
+                keep_in(range, out);
+                return self.is_plain || line < self.known;
+            }
+        }
+        long.tokens(&self.lexer, body, range.clone(), out);
+        keep_in(range, out);
+        self.is_plain || line < self.known
+    }
+
+    /// The same without keeping what was read. Of a long line that is not known up to `range` nothing is read but a
+    /// part.
+    pub(crate) fn tokens_in(&self, line: usize, body: &str, range: Range<usize>, out: &mut Vec<Token>) -> bool {
+        if body.len() <= LONG_LINE {
+            self.tokens(line, body, out);
+        } else {
+            out.clear();
+            let start = self.whole_start(line);
+            let known = self.long.binary_search_by_key(&line, |long| long.line).ok().map(|at| &self.long[at]);
+            let new = Long::new(line, start);
+            let long = known.filter(|long| long.start == start).unwrap_or(&new);
+            if range.end.min(body.len()) > long.known().saturating_add(PART) {
+                return false;
+            }
+            long.tokens(&self.lexer, body, range.clone(), out);
+        }
+        keep_in(range, out);
+        // Nothing of the line below goes into such a line.
+        self.is_known(line) || body.len() > LONG_LINE && line < self.known
+    }
+
+    /// Reads the last line whose start is known to its end when it is a long one and not below `line`, by `left` bytes
+    /// at most, which are taken from it.
+    pub fn finish_line(&mut self, text: &Text, line: usize, left: &mut usize) {
+        let last = if self.is_plain { line } else { self.known - 1 };
+        if last > line {
+            return;
+        }
+        let (start, end) = (text.line_start(last), text.line_end(last));
+        if end - start <= LONG_LINE || *left == 0 {
+            return;
+        }
+        let bytes = (end - start).min(COLORED).min(*left);
+        if !self.is_plain && self.known < self.states.len() {
+            *left -= bytes;
+            self.advance(text, 2 + bytes / ORDINARY_LINE);
+            return;
+        }
+        // Nothing below goes by it, so it is only read for what is asked about places in it.
+        let state = self.whole_start(last);
+        let long = Self::long_line(&mut self.long, last, state);
+        if long.next.is_none() {
+            *left -= bytes;
+            let body = text.slice(start..text.clamp(end.min(start + COLORED)));
+            long.go_on(&self.lexer, &body, bytes.div_ceil(ORDINARY_LINE));
+        }
+    }
+}
+
+/// Whether an edit above another one leaves it at its place in the list of lines before both.
+fn lie_apart(below: &LineEdit, above: &LineEdit) -> bool {
+    above.first + above.removed <= below.first
+}
+
+/// Leaves the tokens that have a part in `range`, so none when it is empty.
+fn keep_in(range: Range<usize>, tokens: &mut Vec<Token>) {
+    if range.is_empty() {
+        tokens.clear();
+    }
+    tokens.truncate(tokens.partition_point(|token| (token.start as usize) < range.end));
+    let first = tokens.partition_point(|token| token.end as usize <= range.start);
+    if first > 0 {
+        tokens.drain(..first);
     }
 }

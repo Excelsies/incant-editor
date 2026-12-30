@@ -76,7 +76,7 @@ fn starts_name(line: &[u8], at: usize) -> bool {
 impl Lexer {
     /// Whether the `<` at `at`, where a value may start, opens an element. It may also stand before the parameters of
     /// a type, as in `<T,>(a: T) => a` and `<T>(a: T) => void`, or compare at the start of a line.
-    pub(super) fn starts_element(&self, line: &[u8], at: usize, state: &State, sink: &Sink) -> bool {
+    pub(super) fn starts_element(&self, line: &[u8], at: usize, state: &State, sink: &mut Sink) -> bool {
         // `i--<n`, `1<<n` and `class<T> {}`
         if [&b"--"[..], b"++", b"<", b"class"].iter().any(|before| line[..at].ends_with(before))
             || !state.has_room_for_element(sink.outer + 1 + LEFT)
@@ -95,7 +95,10 @@ impl Lexer {
         let next = end + near[end..].iter().take_while(|b| b.is_ascii_whitespace()).count();
         match near.get(next) {
             None | Some(b'{' | b'/') => true,
-            Some(b'>') if near.get(next + 1) == Some(&b'(') => near[next..].windows(2).any(|w| w == b"</"),
+            Some(b'>') if near.get(next + 1) == Some(&b'(') => {
+                let last = near.len() - 1;
+                sink.near.end_tag.find(next..last, |at| near[at..].starts_with(b"</")) < last
+            }
             Some(b'>') => true,
             Some(_) => {
                 let word = &near[next..self.name_end(near, next)];

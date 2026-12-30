@@ -102,6 +102,11 @@ with the code in them, and so do two elements with code around another one.
 line that starts as it did before. `advance` takes a number of lines, so a frontend spreads a large file over several
 frames; until a line is reached its tokens are a guess. The engine reads only as far as the rows a host shows.
 
+A line over 8 KiB is read in parts. `parts.rs` keeps all that the lexer goes by at a place about every 8 KiB of it,
+always between two tokens. The tokens of a row in the middle are read on from the place before it, and are those that
+reading from the start gives. An edit in the line forgets its places, as what is behind a mark may decide what it is, so
+a key reads the line once: 5 to 10 ms for 1 MB, as the language goes. A step of `advance` ends within such a line.
+
 Emphasis in Markdown may end on a later line, and is none when it does not. So `spans.rs` looks at the lines below, at
 most eight, before the state of the next line says that one goes on, and an edit makes that many lines above it be read
 again. The tokens of a line go by the start of the next one as well. Front matter and the rows of a table are a state
@@ -192,14 +197,15 @@ time and never holds up typing.
 
 ## Memory
 
-An open file takes its own size plus about 1 MiB for the program and 13 bytes per line. Nothing that can be computed
-again on request is kept: an outline is read anew each time, and takes four to five times the file while it is read. A
-layout takes 1 byte more per line, and as much again while the next one is counted. A text in an older encoding is held
-as UTF-8, where most letters beyond ASCII take 2 or 3 bytes. Opening at once takes twice the file for a moment, as the
-request holds it too; opening and saving in parts takes a few MiB more than the document. A reload in parts takes the
-rest of the file from the first difference on, and the lines that differ about five times while they change, of which
-the text before stays as the undo step. The blocks of a screen of Markdown take about 100 KiB while they are read, and
-those of a whole document two to seven times the file, the reply included.
+An open file takes its own size plus about 1 MiB for the program and 13 bytes per line, and in lines over 8 KiB about 1%
+of their size once their colors were read. Nothing else that can be computed again on request is kept: an outline is
+read anew each time, and takes four to five times the file while it is read. A layout takes 1 byte more per line, and as
+much again while the next one is counted. A text in an older encoding is held as UTF-8, where most letters beyond ASCII
+take 2 or 3 bytes. Opening at once takes twice the file for a moment, as the request holds it too; opening and saving in
+parts takes a few MiB more than the document. A reload in parts takes the rest of the file from the first difference on,
+and the lines that differ about five times while they change, of which the text before stays as the undo step. The
+blocks of a screen of Markdown take about 100 KiB while they are read, and those of a whole document two to seven times
+the file, the reply included.
 
 A reload or `replace all` with very many selections takes much more for a moment: up to about 160 MiB for a file of 7
 MiB with 100,000 of them when all of its lines change. A third to almost half of that is for keeping text from elsewhere
@@ -323,9 +329,10 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
 
 ### Size and time
 
-- What a line opens after its first 100,000 bytes, such as a comment, is not seen by the lines below it.
-- Names to complete with may be missing where a search is cut short: far away in a file with many long lines, and past
-  the first 100,000 bytes of a line. Names over 1,000 bytes are not offered.
+- Colors end 1 MiB into a line. What it opens after that, such as a comment, is not seen by the lines below it.
+- Names to complete with may be missing where a search is cut short: far away in a file with many long lines, past the
+  first 100,000 bytes of another line, and more than 50,000 bytes away in the same one. Names over 1,000 bytes are not
+  offered.
 - `tidy` on a large file that was just opened and `take` of many thousand lines in a document with many marks hold up
   other requests in proportion to their size.
 - Outline steps are short except on one very long line: its tokens are read at once, 15 to 30 ms for 1 MB.
@@ -334,7 +341,10 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
   that move by rows, as many hidden ranges, or an edit that adds lines to millions of others.
 - A change anywhere in a Markdown document means going through its lines again from the start, and a long table or block
   of code is sent whole when any line of it is asked for.
-- A key gets no partner past the first 20,000 bytes of a line, and none at cursors after the first 32 KiB of lines read.
+- A key gets no partner past the first 1 MiB of a line, and none at cursors after the first 32 KiB of lines read, of
+  which a long line counts as 9 KiB and a bit more for each cursor. Behind a colon in Python and YAML, a new line is
+  indented when the line before it is no longer than what is left of that. Over 20,000 blanks in front of a line are not
+  taken over to the next one.
 
 ### Names and search
 
@@ -351,8 +361,8 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
 - A character is a letter with its marks, a flag or a joined emoji; Indic conjuncts count as several.
 - Whatever stands behind a zero width joiner belongs to the character before it, also a blank or a comma: the caret
   passes over both at once, and erasing backward takes them together.
-- Without a layout, up and down keep the column in characters, so a tab or a wide character counts as one, and rows are
-  cut at 20,000 bytes, so the rest of a longer line is not shown. With one, only the colors end there.
+- Without a layout, up and down keep the column in characters, so a tab or a wide character counts as one, and a row
+  holds a part of its line, the first 20,000 bytes for a host that asks for no other and never more than 1 MiB.
 - Rows end after blanks and beside wide characters, not after hyphens or slashes, and not by the rules of Thai or other
   languages without blanks. The rows of a list's item hang by its blanks only.
 - Behind the last character of a row that breaks inside a word or beside a wide character, the caret is shown at the

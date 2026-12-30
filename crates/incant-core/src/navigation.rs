@@ -12,7 +12,7 @@ use crate::syntax::{Grammar, Highlighter, Kind, Language, Shape};
 use crate::text::Text;
 use reader::{Scope, ScopeKind};
 use std::ops::Range;
-pub(crate) use words::tokens_of;
+pub(crate) use words::{tokens_in, tokens_of};
 
 /// Bytes of a line that show whether it is in a quote of Markdown.
 const MAX_HEAD: usize = 1000;

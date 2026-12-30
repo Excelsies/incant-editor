@@ -1,6 +1,6 @@
 use incant_core::document::Document;
 use incant_core::navigation::{Found, Outline, OutlineReader, Symbol, SymbolKind, name_at, scan, uses};
-use incant_core::syntax::{Highlighter, fenced, for_file};
+use incant_core::syntax::{COLORED, Highlighter, fenced, for_file};
 use std::collections::HashMap;
 
 #[path = "support/clock.rs"]
@@ -121,11 +121,11 @@ fn code_in_a_document_has_the_same_uses() {
 
 #[test]
 fn what_opens_far_into_a_line_is_not_seen_in_a_file_that_is_not_open_either() {
-    for blanks in [99_990, 100_010] {
+    for blanks in [COLORED - 10, COLORED + 10] {
         let source = " ".repeat(blanks) + "/* a\nint a;\n";
         let found = scan(&source, for_file("a.java"), "a", 0, usize::MAX);
         assert_eq!(found, found_when_open("a.java", &source, "a"));
-        assert_eq!(found.len(), usize::from(blanks > 100_000));
+        assert_eq!(found.len(), usize::from(blanks > COLORED));
     }
 }
 
@@ -444,11 +444,11 @@ fn a_comment_goes_on_over_lines_without_the_name() {
     let found = scan(source, for_file("a.nix"), "foo", 0, usize::MAX);
     assert_eq!(found, found_when_open("a.nix", source, "foo"));
     assert_eq!(found.iter().map(|found| found.line).collect::<Vec<_>>(), [3]);
-    for blanks in [99_990, 100_010] {
+    for blanks in [COLORED - 10, COLORED + 10] {
         let source = " ".repeat(blanks) + "/* a\nfoo { }\n";
         let found = scan(&source, for_file("a.nix"), "foo", 0, usize::MAX);
         assert_eq!(found, found_when_open("a.nix", &source, "foo"));
-        assert_eq!(found.len(), usize::from(blanks > 100_000));
+        assert_eq!(found.len(), usize::from(blanks > COLORED));
     }
 }
 

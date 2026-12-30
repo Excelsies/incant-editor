@@ -29,7 +29,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 |---|---|---|
 | 1 open | file name, content as a string | opened |
 | 2 close | | done |
-| 3 view | first line, line count | rows |
+| 3 view | first line, line count, optionally first byte and byte count | rows |
 | 4 select | list of anchor and head, list of selections at the end of a row | rows |
 | 5 insert | text | rows |
 | 6 line break | | rows |
@@ -58,7 +58,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 30 hello | | hello |
 | 31 mark | layer, list of start, end and id | rows |
 | 32 marks | layer | marks |
-| 33 read | list of first line and line count | lines |
+| 33 read | list of first line and line count, optionally first byte and byte count | lines |
 | 34 compare | the older document, options `u8` (bit 0: ignore blanks) | changes |
 | 35 changed words | the older document, first line and line count in it, first line and line count in the newer one, options `u8` as in compare | words |
 | 36 reload | content as a string | rows |
@@ -90,8 +90,11 @@ what is in it. `scan` goes by the same rules. The language stays as chosen until
 looks at a `.h` file again, and so do `undo` and `redo` once a reload changed the language: a host that wants another
 one, as after a rename, opens the text again. Only UTF-8 opens this way, and no text with a zero byte in it.
 
-`view` sets the lines that every later reply of rows holds, at most 2,000; before the first one, replies hold none.
-After `save`, the host writes the content and sends `saved`; edits made meanwhile stay unsaved.
+`view` sets the lines that every later reply of rows holds, at most 2,000; before the first one, replies hold none. A
+row is the first 20,000 bytes of its line. A host that shows longer ones asks for the part of every line that is in
+view, or a bit more, by its first byte and how many, at most 1,048,576; replies then say how long the lines are. That
+holds until the next `view`. In a reply with 8 MiB of text, further rows have 20,000 bytes at most. After `save`, the
+host writes the content and sends `saved`; edits made meanwhile stay unsaved.
 
 `follow` answers with the declarations of the name at the position, or with its uses when it is a declaration itself or
 is declared elsewhere. Uses are places in code: a name in a comment or in the text of a string is none, and neither is
@@ -346,7 +349,7 @@ edit, it goes there, as long as one of them is on each side only once. They are 
 100,000.
 
 `read` gives rows without changing the view, for anything a host shows beside an editor, and reads colors as far as it
-needs. It gives at most 2,000 lines, with every part counted as one at least.
+needs. It gives at most 2,000 lines, with every part counted as one at least, and the same part of each as `view` does.
 
 `compare` tells how the text of an older document became that of this one. Both are open documents, so both have colors,
 and either may be edited. Lines are compared with their breaks. `changed words` gives the ranges that differ in the
@@ -498,7 +501,7 @@ A fold is its first line, its last line and a kind `u8` (0 block, 1 comment, 2 i
 hides the lines after the first through the last. A closing bracket or tag stays in view below. Folds ascend, no two
 start on one line, and one that starts inside another ends in it.
 
-A row is its position, its text, a `u8` (bit 0: colors are known, bit 1: the text was cut at 20,000 bytes), and a list
+A row is its position, its text, a `u8` (bit 0: colors are known, bit 1: the line goes on behind the text), and a list
 of tokens: start, end, kind `u8`, in bytes from the row's start. What no token covers is plain text. A place is start,
 end, line, depth, kind `u8`, and the line's text up to 400 bytes. The depth of a declaration counts the types,
 functions, objects and modules around it; that of a use or a match is 0.
@@ -506,8 +509,13 @@ functions, objects and modules around it; that of a use or a match is 0.
 A laid out row is its line, its position, its indent in cells, its text, a `u8` (bit 0: colors are known, bit 1: the
 line goes on in the next row, bit 2: the row goes on from the one before), a list of tokens as in a row, and a list of
 characters, each its bytes `u8` and its cells `u8`. That list is empty when every character is one byte and one cell. A
-token that goes over a row's end is cut there. Only the first 20,000 bytes of a line have tokens. The list of marks
-holds those that touch one of the rows, and is there without any as well.
+token that goes over a row's end is cut there. Only the first 1 MiB of a line has tokens. The list of marks holds those
+that touch one of the rows, and is there without any as well.
+
+When `view` or `read` asked for a part of every line, a row's position is that of its text, which starts and ends at the
+edge of a code point, and tokens are cut to it. The list of marks is there without any as well, and the reply ends with
+a list that has two numbers for each row, in the order of all rows: the byte of the line where its text starts, and how
+many the line has. An engine that does not know these fields gives rows from the first byte on, without that list.
 
 After the rows of a document that has marks comes the list of the marks that touch them. A mark is its layer, start, end
 and id, and a `u8` that is 1 when text inside it changed since `mark`.

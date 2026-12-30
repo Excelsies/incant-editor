@@ -1,8 +1,8 @@
 //! Names of the document that start like the one at the cursor, and putting one of them there.
 
 use crate::document::{Document, Kind as Step, LineEdit, is_word, outgrows};
-use crate::navigation::{is_name, tokens_of};
-use crate::syntax::{Grammar, Highlighter, Kind, Language, Token};
+use crate::navigation::{is_name, tokens_in, tokens_of};
+use crate::syntax::{COLORED, Grammar, Highlighter, Kind, Language, Token};
 use crate::text::{MAX_CHAR, Text, ceil_char_boundary, floor_char_boundary};
 use crate::typing::is_in_words;
 use std::collections::HashMap;
@@ -12,14 +12,14 @@ use std::ops::Range;
 const MAX_NAMES: usize = 50;
 /// Bytes looked at before the position, and as many behind it.
 const REACH: usize = 1024 * 1024;
-/// Bytes of a line that are read, as for the colors of the lines below it.
+/// Bytes of a line that are read: around the position in its own line, and else from its start.
 const MAX_LINE: usize = 100_000;
 /// Steps of one search, about 10 ns each, so that nobody waits for it.
 const MAX_STEPS: usize = 600_000;
 /// Steps for a line, for a place where a name may be, and for each byte of a line whose tokens are read.
 const LINE: usize = 10;
 const PLACE: usize = 6;
-const COLORED: usize = 2;
+const READ: usize = 2;
 /// Bytes of a line that are searched, or of a part that is searched for, in one step.
 const SEARCHED: usize = 4;
 /// Bytes in front of a name that may be marks it has itself.
@@ -88,6 +88,8 @@ struct Line {
     start: usize,
     text: String,
     tokens: Vec<Token>,
+    // The part that was read.
+    part: Range<usize>,
     is_text: bool,
     language: Option<&'static Language>,
 }
@@ -95,13 +97,28 @@ struct Line {
 impl Line {
     fn go_to(&mut self, text: &Text, highlighter: &Highlighter, at: usize) {
         let number = text.line_of(at);
-        if self.number != Some(number) {
+        let is_new = self.number != Some(number);
+        if is_new {
             (self.number, self.start) = (Some(number), text.line_start(number));
-            text.lines_from(number).next_start(&mut self.text, MAX_LINE);
-            self.text.truncate(floor_char_boundary(&self.text, MAX_LINE));
-            tokens_of(highlighter, number, &self.text, &mut self.tokens);
+            text.lines_from(number).next_start(&mut self.text, COLORED);
+            self.text.truncate(floor_char_boundary(&self.text, COLORED));
             self.is_text = highlighter.is_text(number, &self.text);
             self.language = Some(highlighter.language_of(number, &self.text));
+        }
+        let local = (at - self.start).min(self.text.len());
+        let least = if self.part.start == 0 { 0 } else { self.part.start + MAX_NAME };
+        if self.text.len() <= MAX_LINE {
+            if is_new {
+                self.part = 0..self.text.len();
+                tokens_of(highlighter, number, &self.text, &mut self.tokens);
+            }
+        } else if is_new || !(least..=self.part.end).contains(&local) {
+            // No word is cut.
+            let start = floor_char_boundary(&self.text, local.saturating_sub(MAX_LINE / 2));
+            let end = floor_char_boundary(&self.text, local + MAX_LINE / 2);
+            let start = start + if start == 0 { 0 } else { self.text[start..].find(ends_name).unwrap_or(0) };
+            self.part = start..end.max(start);
+            tokens_in(highlighter, number, &self.text, self.part.clone(), &mut self.tokens);
         }
     }
 
@@ -294,20 +311,20 @@ impl Search<'_> {
         }
         let mut tokens = std::mem::take(&mut self.tokens);
         tokens_of(self.highlighter, number, line, &mut tokens);
-        self.take_all(line, start, &tokens, self.highlighter.is_text(number, line));
+        self.take_all(line, 0..line.len(), start, &tokens, self.highlighter.is_text(number, line));
         self.tokens = tokens;
     }
 
-    /// Takes the names among the tokens of a line.
-    fn take_all(&mut self, line: &str, start: usize, tokens: &[Token], is_text: bool) {
-        self.steps += COLORED * line.len();
-        let (mut end, mut next) = (0, 0);
+    /// Takes the names among the tokens of `part` of a line.
+    fn take_all(&mut self, line: &str, part: Range<usize>, start: usize, tokens: &[Token], is_text: bool) {
+        self.steps += READ * part.len();
+        let (mut end, mut next) = (part.start, 0);
         for (i, token) in tokens.iter().enumerate() {
             // In the text of a document a color may cover a sentence, or a part of a word.
             if is_text && token.kind == Kind::Annotation {
                 continue;
             }
-            let range = token.start as usize..token.end as usize;
+            let range = (token.start as usize).max(part.start)..(token.end as usize).min(part.end);
             if self.words {
                 self.take_words(line, end..range.start, start, Kind::Name, &tokens[next..i]);
             }
@@ -325,7 +342,7 @@ impl Search<'_> {
             (end, next) = (range.end, i + 1);
         }
         if self.words {
-            self.take_words(line, end..line.len(), start, Kind::Name, &tokens[next..]);
+            self.take_words(line, end..part.end, start, Kind::Name, &tokens[next..]);
         }
         self.forget_far_ones();
     }
@@ -372,7 +389,7 @@ pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion
         steps: 0,
     };
     let own = text.line_of(at);
-    search.take_all(&line.text, line.start, &line.tokens, line.is_text);
+    search.take_all(&line.text, line.part.clone(), line.start, &line.tokens, line.is_text);
     let first = text.clamp(at.saturating_sub(REACH)).min(line.start);
     let before = text.slice(first..line.start);
     let mut left = before.as_str();

@@ -17,8 +17,8 @@ described in the [architecture](architecture.md#syntax).
   in one in a code block of Markdown. From where deeper code starts, every word of the line counts as a name, also in
   quotes and comments, so that `uses` and `scan` miss none of them. The rest of that code, and the lines after the first
   that it goes over, have the color of the string.
-- On one line, regular expressions in slashes are looked for until 32,000 bytes were searched in vain. Behind that, a
-  slash divides.
+- On one line, regular expressions in slashes are looked for until 32,000 bytes were searched in vain, and 4 more for
+  each byte of the line after the first 20,000. Behind that, a slash divides.
 - Names declared by macros are not declared.
 - Markup, build files, Nix and formats for data have no outline.
 - A regular expression is colored when it ends within 2,000 bytes.
@@ -89,7 +89,7 @@ described in the [architecture](architecture.md#syntax).
 - The rendered view of Markdown differs from CommonMark and GitHub in these ways: math and emoji names stay text, and
   Markdown inside HTML blocks is not read. Of the named characters, those of HTML 4 and some punctuation are known.
 - In the rendered view, quotes and items are at most 32 deep, a paragraph over 4 MiB is plain text, and code has colors
-  in the first 20,000 bytes of a line, or 4,000 for a host that does not ask for more.
+  in the first 1 MiB of a line, or 4,000 bytes for a host that does not ask for more.
 - A heading underlined with `=` or `-` makes a section when neither its first line nor the one above that is indented,
   and has no color of its own. Below a line of text, one of dashes with a bar or a colon makes a table, however many
   columns it has. Where a link leads has to stand on the line of its name, or its next line may be taken for a heading.

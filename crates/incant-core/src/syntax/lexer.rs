@@ -2,8 +2,9 @@
 
 use super::languages::{Dialect, Grammar, Interpolation, Language, fenced};
 use super::literals::{END, NAMED_FIRST, POD, after_character, is_text, is_word};
+use super::parts::{Near, Parts};
 use super::spans::Spans;
-use super::{Kind, LONG_LINE, Token, elements};
+use super::{COLORED, Kind, Token, elements};
 use crate::text::floor_char_boundary;
 use std::sync::OnceLock;
 
@@ -245,15 +246,27 @@ pub(super) struct Sink<'a> {
     /// Frames of the document that the code stands in. With any, all lines of the code may be indented.
     pub(super) outer: usize,
     // Where code starts that is nested too deep to be read.
-    deep: Option<usize>,
+    pub(super) deep: Option<usize>,
     // Bytes in which a regular expression was looked for in vain.
-    looked: usize,
+    pub(super) looked: usize,
     pub(super) spans: Spans,
+    pub(super) parts: Parts,
+    pub(super) near: Near,
 }
 
 impl<'a> Sink<'a> {
     pub(super) fn new(out: Option<&'a mut Vec<Token>>) -> Self {
-        Self { out, previous: None, after: State::default(), outer: 0, deep: None, looked: 0, spans: Spans::default() }
+        Self {
+            out,
+            previous: None,
+            after: State::default(),
+            outer: 0,
+            deep: None,
+            looked: 0,
+            spans: Spans::default(),
+            parts: Parts::default(),
+            near: Near::default(),
+        }
     }
 
     pub(super) fn is_after_dot(&self) -> bool {
@@ -335,7 +348,7 @@ impl Lexer {
 
     /// How the next line starts, by the start of a line that is very long; its tokens go into `out`.
     pub(crate) fn follow(&self, line: &str, state: State, out: Option<&mut Vec<Token>>) -> State {
-        let start = &line[..floor_char_boundary(line, LONG_LINE)];
+        let start = &line[..floor_char_boundary(line, COLORED)];
         match out {
             None => self.skim(start, state),
             Some(out) => {
@@ -376,7 +389,7 @@ impl Lexer {
     pub(super) fn read_code(&self, text: &str, mut at: usize, mut state: State, sink: &mut Sink) -> State {
         let line = text.as_bytes();
         // Every pass moves `at` forward, or changes the state in a way that makes the next one do so.
-        while at < line.len() {
+        while sink.goes_on(line, at, &state) {
             at = match state.top() {
                 None if self.language.tagged => in_markup(line, at, &mut state, sink),
                 Some((tag, value)) if tag != TAGGED && state.code().is_none() => {
@@ -516,6 +529,10 @@ impl Lexer {
                 sink.add(line, at, end, Kind::Escape);
                 at = end;
                 from = end;
+                // Nothing of the string is left behind, so it is read on from here like from its start.
+                if sink.parts.is_due(at) {
+                    return at;
+                }
             } else if rest.starts_with(close)
                 && rest[close.len()..].iter().take(hashes).filter(|&&b| b == b'#').count() == hashes
             {
@@ -958,7 +975,7 @@ impl Lexer {
                 sink.add(line, at, end, Kind::Annotation);
                 end
             }
-            b'#' if self.language.directives && line[..at].iter().all(|b| matches!(b, b' ' | b'\t')) => {
+            b'#' if self.language.directives && line[..at].iter().rev().all(|b| matches!(b, b' ' | b'\t')) => {
                 let word = at + 1 + line[at + 1..].iter().take_while(|b| matches!(b, b' ' | b'\t')).count();
                 let end = self.name_end(line, word);
                 sink.add(line, at, end, Kind::Directive);
@@ -1075,11 +1092,14 @@ pub(super) fn starts_value(previous: Option<(Kind, u8)>) -> bool {
 
 /// Bytes a regular expression may take. Without a limit, a line of slashes would be searched once for each.
 const MAX_REGEX: usize = 2000;
-/// Bytes of a line that are searched in vain at most. Slashes behind them divide.
+/// Bytes that are searched in vain at most in the first [`FIRST`] of a line, and for each of the others. Slashes behind
+/// them divide.
 const MAX_LOOKED: usize = 16 * MAX_REGEX;
+const FIRST: usize = 20_000;
+const LOOKED_FOR_EACH: usize = 4;
 
 pub(super) fn regex_end(line: &[u8], at: usize, sink: &mut Sink) -> Option<usize> {
-    if sink.looked >= MAX_LOOKED {
+    if sink.looked >= MAX_LOOKED + LOOKED_FOR_EACH * at.saturating_sub(FIRST) {
         return None;
     }
     let line = &line[..line.len().min(at + MAX_REGEX)];

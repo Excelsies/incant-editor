@@ -437,8 +437,10 @@ impl Lexer {
                     return None;
                 }
                 // `[x|x<-xs]` is a list.
-                let near = &line[body..line.len().min(body + NEAR)];
-                let list = find(near, 0, b"|]").is_none() && (near.contains(&b']') || near.len() == NEAR);
+                let near = &line[..line.len().min(body + NEAR)];
+                let last = body.max(near.len() - 1);
+                let is_quote = sink.near.quote.find(body..last, |at| near[at..].starts_with(b"|]")) < last;
+                let list = !is_quote && (near[body..].contains(&b']') || near.len() == body + NEAR);
                 if list || !state.push(QUASI, 0) {
                     return None;
                 }

@@ -56,11 +56,29 @@ pub(super) fn entity(line: &[u8], at: usize) -> Option<usize> {
 impl Lexer {
     pub(super) fn read_document(&self, text: &str, state: State, sink: &mut Sink) -> State {
         match self.language.grammar {
-            Grammar::Markup => self.markup(text, state, sink),
+            Grammar::Markup => self.markup(text, 0, state, sink),
             Grammar::Markdown => self.markdown(text, state, sink),
             Grammar::Yaml => self.yaml(text, state, sink),
             Grammar::Diff => diff(text.as_bytes(), state, sink),
             Grammar::Code | Grammar::Style => self.read_code(text, 0, state, sink),
+        }
+    }
+
+    /// Reads on at `at`, where a part of the line ended. `state` is that of the code there, when the line holds some of
+    /// another language, which `around` is the state of the document for.
+    pub(super) fn read_on(&self, text: &str, at: usize, state: State, around: Option<State>, sink: &mut Sink) -> State {
+        if around.is_some() {
+            sink.parts.inner = Some(state);
+        }
+        let state = around.unwrap_or(state);
+        match self.language.grammar {
+            Grammar::Markup => self.markup(text, at, state, sink),
+            Grammar::Markdown if around.is_some() => self.embedded(text, at, 2, state, sink),
+            Grammar::Markdown => self.markdown_text(text.as_bytes(), at, state, sink),
+            Grammar::Yaml => self.yaml_items(text, at, state, sink),
+            // A line of a diff has one color.
+            Grammar::Diff => state,
+            Grammar::Code | Grammar::Style => self.read_code(text, at, state, sink),
         }
     }
 
@@ -71,7 +89,11 @@ impl Lexer {
             return state;
         };
         sink.outer = depth;
-        state.with_above(depth, lexer.read_code(text, at, state.above(depth), sink))
+        let inner = sink.parts.inner.take().unwrap_or_else(|| state.above(depth));
+        sink.parts.around = Some(state);
+        let inner = lexer.read_code(text, at, inner, sink);
+        sink.parts.around = None;
+        if sink.parts.is_paused() { state } else { state.with_above(depth, inner) }
     }
 
     /// The language of the code a line that starts as `state` is in, and the state in that code.
@@ -116,17 +138,16 @@ impl Lexer {
         }
     }
 
-    fn markup(&self, text: &str, mut state: State, sink: &mut Sink) -> State {
+    fn markup(&self, text: &str, mut at: usize, mut state: State, sink: &mut Sink) -> State {
         let line = text.as_bytes();
-        let mut at = 0;
         if line.is_empty() && state.depth() > 0 && state.frame(0).0 == EMBED {
             return self.embedded(text, 0, 1, state, sink);
         }
-        while at < line.len() {
+        while sink.goes_on(line, at, &state) {
             if state.depth() > 0 && state.frame(0).0 == EMBED {
                 let end = find(line, at, CLOSES[state.frame(0).1 as usize]);
                 state = self.embedded(&text[..end.unwrap_or(line.len())], at, 1, state, sink);
-                let Some(end) = end else { return state };
+                let Some(end) = end.filter(|_| !sink.parts.is_paused()) else { return state };
                 (state, at) = (State::default(), end);
             }
             at = match state.top() {
@@ -282,7 +303,12 @@ impl Lexer {
                 return state;
             }
         }
-        while at < line.len() {
+        self.markdown_text(line, at, state, sink)
+    }
+
+    /// Reads the text of a line behind the marks of quotes and lists.
+    fn markdown_text(&self, line: &[u8], mut at: usize, mut state: State, sink: &mut Sink) -> State {
+        while sink.goes_on(line, at, &state) {
             at = match state.top() {
                 Some((tag, value)) => self.in_open(line, at, tag, value, &mut state, sink),
                 None => self.inline(line, at, &mut state, sink),
@@ -387,7 +413,7 @@ impl Lexer {
 
     fn yaml(&self, text: &str, mut state: State, sink: &mut Sink) -> State {
         let line = text.as_bytes();
-        let mut at = blanks(line);
+        let at = blanks(line);
         if let Some((BLOCK, indent)) = state.top() {
             if at == line.len() || at > indent as usize {
                 // The blanks of a line without anything else are text too.
@@ -400,12 +426,19 @@ impl Lexer {
             sink.add(line, 0, 3, Kind::Directive);
             return state;
         }
-        // Where the innermost list item or key of the line stands, and brackets open on the line.
-        let (mut indent, mut depth, mut value) = (0, 0usize, true);
-        while at < line.len() {
+        self.yaml_items(text, at, state, sink)
+    }
+
+    fn yaml_items(&self, text: &str, mut at: usize, mut state: State, sink: &mut Sink) -> State {
+        let line = text.as_bytes();
+        // Where the innermost list item or key of the line stands, brackets open on the line, and whether a value may
+        // start.
+        let (mut indent, mut depth, mut value) = sink.parts.items;
+        while sink.goes_on(line, at, &state) {
             if let Some((tag, frame)) = state.top() {
                 at = self.in_open(line, at, tag, frame, &mut state, sink);
                 value = false;
+                sink.parts.items.2 = false;
                 continue;
             }
             let byte = line[at];
@@ -473,6 +506,7 @@ impl Lexer {
                 }
             };
             at = end;
+            sink.parts.items = (indent, depth, value);
         }
         state
     }
@@ -481,21 +515,21 @@ impl Lexer {
     pub(super) fn style(&self, line: &[u8], at: usize, sink: &mut Sink) -> Option<usize> {
         let byte = line[at];
         let next = line.get(at + 1).copied().unwrap_or(b' ');
-        let mut add = |end: usize, kind: Kind| {
+        let add = |end: usize, kind: Kind, sink: &mut Sink| {
             sink.add(line, at, end, kind);
             Some(end)
         };
         if matches!(byte, b'-' | b'+') && (next.is_ascii_digit() || next == b'.') {
-            return add(at + 1, Kind::Operator);
+            return add(at + 1, Kind::Operator, sink);
         }
         let class = self.classes[byte as usize];
         if matches!(byte, b'#' | b'.') && matches!(self.classes[next as usize], Class::Name | Class::Digit) {
             let end = self.name_end(line, at + 1);
             let hex = matches!(end - at, 4 | 5 | 7 | 9) && line[at + 1..end].iter().all(u8::is_ascii_hexdigit);
             if byte == b'#' && hex && line[at.saturating_sub(NEAR)..at].contains(&b':') {
-                return add(end, Kind::Number);
+                return add(end, Kind::Number, sink);
             }
-            return if next.is_ascii_digit() { None } else { add(end, Kind::Type) };
+            return if next.is_ascii_digit() { None } else { add(end, Kind::Type, sink) };
         }
         if class != Class::Name {
             return None;
@@ -507,10 +541,11 @@ impl Lexer {
             return None;
         }
         // `a:hover {` chooses elements; `color: red;` sets a property.
-        let value = &line[colon + 1..line.len().min(colon + 1 + NEAR)];
-        let value = &value[..value.iter().position(|&b| b == b';').unwrap_or(value.len())];
-        let selects = value.contains(&b'{') || (!is_blank(line, colon + 1) && value.trim_ascii_end().ends_with(b","));
-        if selects && before != Some(&b'(') { None } else { add(end, Kind::Property) }
+        let near = colon + 1..line.len().min(colon + 1 + NEAR);
+        let near = near.start..sink.near.semicolon.find(near, |at| line[at] == b';');
+        let selects = sink.near.brace.find(near.clone(), |at| line[at] == b'{') < near.end
+            || (!is_blank(line, colon + 1) && line[near].trim_ascii_end().ends_with(b","));
+        if selects && before != Some(&b'(') { None } else { add(end, Kind::Property, sink) }
     }
 }
 

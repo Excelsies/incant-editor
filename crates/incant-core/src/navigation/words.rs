@@ -288,7 +288,22 @@ impl Words {
 
 /// The tokens of a line, with the kind of a name where they stand for one, and only there.
 pub(crate) fn tokens_of(highlighter: &Highlighter, number: usize, line: &str, tokens: &mut Vec<Token>) {
-    highlighter.tokens(number, line, tokens);
+    tokens_in(highlighter, number, line, 0..usize::MAX, tokens);
+}
+
+/// The same of `part` of a line, of which some are left out while its colors are not known.
+pub(crate) fn tokens_in(
+    highlighter: &Highlighter,
+    number: usize,
+    line: &str,
+    part: Range<usize>,
+    tokens: &mut Vec<Token>,
+) {
+    if part.end >= line.len() && part.start == 0 {
+        highlighter.tokens(number, line, tokens);
+    } else {
+        highlighter.tokens_in(number, line, part, tokens);
+    }
     let code = behind_quotes(highlighter.language(), line, tokens);
     soften_all(highlighter.language_of(number, line).name, highlighter.is_text(number, line), line, code);
 }

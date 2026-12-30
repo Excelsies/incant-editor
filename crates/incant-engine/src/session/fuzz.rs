@@ -5,6 +5,7 @@
 //! round first. The texts are cut from the files of this repository, so that holds for the same commit only.
 
 mod laid_out;
+mod rows;
 
 use super::*;
 use incant_core::document::HISTORY_BYTES;
@@ -150,6 +151,13 @@ impl Random {
             large.push_str(&piece.repeat(size / piece.len().max(1)));
         }
         large
+    }
+
+    /// The first byte of the rows' part of each line, and how many.
+    fn columns(&mut self) -> Vec<u8> {
+        let (furthest, most) = (*self.of(&[1, 40, 150_000]), *self.of(&[60, 30_000, usize::MAX >> 32]));
+        let (first, count) = (self.below(furthest), self.below(most));
+        [number(first), number(count)].concat()
     }
 
     /// The name of a file in any language.
@@ -654,7 +662,11 @@ impl Round {
             }
         }
         self.check_reload(operation, &reply, odd || ends_early)?;
+        if reply.kind == 2 {
+            self.check_rows(&reply)?;
+        }
         match operation {
+            33 if reply.kind != 0 && !odd && !ends_early => self.check_read(&fields, &reply)?,
             4 if reply.kind != 0 => self.check_sides(&fields)?,
             46 if reply.kind != 0 && Self::has_too_many(&fields) => return Err("a list was too long".to_owned()),
             10..=12 if reply.kind != 0 && !odd && !ends_early => self.check_places(operation, &fields, &reply)?,
@@ -841,7 +853,8 @@ impl Round {
     fn length_needed(operation: u8, fields: &[u8]) -> usize {
         let count = |at: usize| Fields(fields.get(at..).unwrap_or_default()).number().unwrap_or_default();
         match operation {
-            4 => 4 + 8 * count(0),
+            3 => 8,
+            4 | 33 => 4 + 8 * count(0),
             10 | 11 => 4,
             12 => 0,
             16 => 6,
@@ -888,6 +901,9 @@ impl Round {
                 // The options of `blocks`, which a host may leave out.
                 if operation == 24 && random.one_in(2) {
                     out.push(random.below(4) as u8);
+                }
+                if operation == 3 && random.one_in(2) {
+                    out.extend(random.columns());
                 }
             }
             4 => {
@@ -1020,6 +1036,9 @@ impl Round {
             33 => {
                 out.extend(number(2));
                 (0..2).for_each(|_| out.extend([number(random.below(50)), number(random.below(20))].concat()));
+                if random.one_in(2) {
+                    out.extend(random.columns());
+                }
             }
             34 | 35 => {
                 out.extend(number(other));

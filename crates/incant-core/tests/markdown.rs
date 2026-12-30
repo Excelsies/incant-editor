@@ -376,11 +376,11 @@ fn hostile_text_takes_time_in_proportion_to_its_length() {
 
 #[test]
 fn a_long_line_of_code_is_colored_in_part() {
-    let text = Text::new(&format!("```js\n{}\n```", "1 ".repeat(20_000)));
-    for (extras, colored) in [(false, 2_000), (true, 10_000)] {
+    let text = Text::new(&format!("```js\n{}\n```", "1 ".repeat(600_000)));
+    for (extras, colored) in [(false, 2_000), (true, 512 * 1024)] {
         let mut content = Content::default();
         Markdown::read(&text, 0..usize::MAX, extras).unwrap().content(0, &mut content);
-        assert_eq!((content.tokens.len(), content.text.len()), (colored, "JavaScript".len() + 40_000));
+        assert_eq!((content.tokens.len(), content.text.len()), (colored, "JavaScript".len() + 1_200_000));
     }
 }
 

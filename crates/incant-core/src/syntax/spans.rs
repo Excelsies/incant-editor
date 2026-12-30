@@ -190,7 +190,7 @@ impl State {
     }
 
     /// Front matter and tables are read as any other line.
-    fn as_read(self) -> Self {
+    pub(super) fn as_read(self) -> Self {
         if self.lines().is_some_and(|value| value >= TABLE) { Self::default() } else { self }
     }
 
@@ -210,24 +210,14 @@ impl Lexer {
 
     /// How the next line starts, which is the first of those `below`; `first` is the first line of the text.
     pub(super) fn skim_with_spans(&self, line: &str, state: State, first: bool, below: &Lines) -> State {
-        let within = state.lines().filter(|&value| value >= TABLE);
+        let start = state;
         let mut sink = Sink::new(None);
         sink.spans.notes = true;
-        let mut state = self.read_document(line, state.as_read(), &mut sink);
+        let mut state = self.read_document(line, start.as_read(), &mut sink);
         if state.depth() > 0 {
             return state;
         }
-        let text = line.trim_start_matches(['>', ' ', '\t']).trim_end();
-        let next = match within {
-            Some(FRONT) => (!matches!(line.trim_end(), "---" | "...")).then_some(FRONT),
-            Some(_) => (!text.is_empty()).then_some(TABLE),
-            None if first && line.trim_end() == "---" => {
-                let (mut lines, mut line) = (below.clone(), String::new());
-                (lines.next_start(&mut line, LONG) && !line.trim_end().is_empty()).then_some(FRONT)
-            }
-            None => is_columns(text.as_bytes()).then_some(TABLE),
-        };
-        if let Some(value) = next {
+        if let Some(value) = Self::lines_below(line, start, first, below) {
             state.push(SPAN, value);
             return state;
         }
@@ -249,6 +239,32 @@ impl Lexer {
             false
         };
         if let Some(value) = sink.spans.found.iter().copied().find(|&value| closes(value)) {
+            state.push(SPAN, value);
+        }
+        state
+    }
+
+    /// The front matter or table that goes on below `line`, which starts as `start` and leaves nothing else open.
+    fn lines_below(line: &str, start: State, first: bool, below: &Lines) -> Option<u8> {
+        let within = start.lines().filter(|&value| value >= TABLE);
+        let text = line.trim_start_matches(['>', ' ', '\t']).trim_end();
+        match within {
+            Some(FRONT) => (!matches!(line.trim_end(), "---" | "...")).then_some(FRONT),
+            Some(_) => (!text.is_empty()).then_some(TABLE),
+            None if first && line.trim_end() == "---" => {
+                let (mut lines, mut line) = (below.clone(), String::new());
+                (lines.next_start(&mut line, LONG) && !line.trim_end().is_empty()).then_some(FRONT)
+            }
+            None => is_columns(text.as_bytes()).then_some(TABLE),
+        }
+    }
+
+    /// How the line behind a long one starts, which is `state` but for front matter and tables: no span goes over the
+    /// end of a line of such a length.
+    pub(super) fn below_long(line: &str, start: State, mut state: State, below: &Lines) -> State {
+        if state.depth() == 0
+            && let Some(value) = Self::lines_below(line, start, false, below)
+        {
             state.push(SPAN, value);
         }
         state

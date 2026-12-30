@@ -784,7 +784,7 @@ fn braces_in_a_long_string_do_not_take_long() {
 fn long_lines_count_as_many() {
     let text = Text::new(&("x ".repeat(30_000) + "\n").repeat(20));
     let mut highlighter = Highlighter::new(for_file("a.js"), &text);
-    assert!(!highlighter.advance(&text, 500));
+    assert!(!highlighter.advance(&text, 700));
     assert!(highlighter.is_known(1) && !highlighter.is_known(3));
 }
 
