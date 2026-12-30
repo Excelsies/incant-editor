@@ -295,8 +295,8 @@ pub(crate) fn tokens_of(highlighter: &Highlighter, number: usize, line: &str, to
     soften_all(highlighter.language_of(number, line).name, highlighter.is_text(number, line), line, code);
 }
 
-/// The same with the names that the attributes of elements hold.
-pub(super) fn names_of(highlighter: &Highlighter, number: usize, line: &str, tokens: &mut Vec<Token>) {
+/// The same with the names that the attributes of elements hold, but not those of the attributes.
+pub(crate) fn names_of(highlighter: &Highlighter, number: usize, line: &str, tokens: &mut Vec<Token>) {
     tokens_of(highlighter, number, line, tokens);
     markup::show_names(highlighter.language(), highlighter.language_of(number, line), line, tokens);
 }

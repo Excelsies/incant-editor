@@ -88,8 +88,14 @@ described in the [architecture](architecture.md#syntax).
   Those that refer in some elements only, such as `type`, count in every one whose name stands on a line above.
 - `${name}`, expressions of XPath, `page.html#name` and names that are the text of an element refer to nothing. `follow`
   gives all elements of the name, wherever they stand.
-- In HTML, names of attributes are names too, as scripts use them: the uses of an `id` called `content` have the
-  attribute `content` among them. In XML they are none.
+- Attributes themselves are no names, so that a new name for the `id` `content` leaves `<meta content="a">` as it is.
+  `follow` and `uses` say that there is no name on one, and the uses of a name in a script or style sheet leave out the
+  attributes that it means: `size="3"` for a property `size` of a component, `<meta content="a">` for `[content]` and
+  `.content`. Who renames such a property looks for the attribute with `find`. `complete` offers attributes in a tag,
+  and names of elements in values and in the code of a page. The words in `<!DOCTYPE ...>` and `<?...?>`, such as the
+  class in `<?import a.b.Card?>`, are no names either.
+- What a script or style sheet on the page calls by the same word as an `id` counts as a use of it, whatever it means
+  there: `a.content`, `[content]` and the property in `content: none`. A list for renaming has to be checked for these.
 - Scripts and style sheets in HTML declare nothing: `follow` gives the uses of a name there, also of one that an element
   has. `.card` and `#card` in a style sheet are other names than `card` in a `class` or an `id`.
 - An element of HTML that needs no end tag, such as `<li>` and `<p>`, ends where the next one starts.

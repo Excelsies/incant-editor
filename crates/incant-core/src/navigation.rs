@@ -1,7 +1,7 @@
 //! Where a name is declared and where it is used in one file. It goes by names and scopes, not by types: members of
 //! the same name in different classes are all found.
 
-mod markup;
+pub(crate) mod markup;
 mod reader;
 mod scan;
 mod words;
@@ -13,8 +13,7 @@ use crate::syntax::{Grammar, Highlighter, Kind, Language, Shape};
 use crate::text::Text;
 use reader::{Scope, ScopeKind};
 use std::ops::Range;
-use words::names_of;
-pub(crate) use words::tokens_of;
+pub(crate) use words::{names_of, tokens_of};
 
 /// Bytes of a line that show whether it is in a quote of Markdown.
 const MAX_HEAD: usize = 1000;

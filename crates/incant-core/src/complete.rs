@@ -1,7 +1,8 @@
 //! Names of the document that start like the one at the cursor, and putting one of them there.
 
 use crate::document::{Document, Kind as Step, LineEdit, is_word, outgrows};
-use crate::navigation::{is_name, tokens_of};
+use crate::navigation::markup::is_at_attribute;
+use crate::navigation::{is_name, names_of, tokens_of};
 use crate::syntax::{Grammar, Highlighter, Kind, Language, Token};
 use crate::text::{MAX_CHAR, Text, ceil_char_boundary, floor_char_boundary};
 use crate::typing::is_in_words;
@@ -99,7 +100,7 @@ impl Line {
             (self.number, self.start) = (Some(number), text.line_start(number));
             text.lines_from(number).next_start(&mut self.text, MAX_LINE);
             self.text.truncate(floor_char_boundary(&self.text, MAX_LINE));
-            tokens_of(highlighter, number, &self.text, &mut self.tokens);
+            names_of(highlighter, number, &self.text, &mut self.tokens);
             self.is_text = highlighter.is_text(number, &self.text);
             self.language = Some(highlighter.language_of(number, &self.text));
         }
@@ -107,13 +108,13 @@ impl Line {
 
     /// Where the part of a name before `at`, a place in this line, starts: `at` itself when there is none, and nothing
     /// in a number, where no name can be, and behind too long a name.
-    fn part(&self, text: &Text, at: usize) -> Option<usize> {
-        let start = self.name_before(text, at).filter(|start| at - start <= MAX_NAME)?;
+    fn part(&self, text: &Text, highlighter: &Highlighter, at: usize) -> Option<usize> {
+        let start = self.name_before(text, highlighter, at).filter(|start| at - start <= MAX_NAME)?;
         Some(self.with_mark(start - self.start, at - self.start) + self.start)
     }
 
     /// The same, where a name that is too long starts anywhere that shows it.
-    fn name_before(&self, text: &Text, at: usize) -> Option<usize> {
+    fn name_before(&self, text: &Text, highlighter: &Highlighter, at: usize) -> Option<usize> {
         let local = at - self.start;
         // One character more than a name has.
         let reach = MAX_NAME + MAX_CHAR;
@@ -124,7 +125,10 @@ impl Line {
             if let Some(token) = self.tokens.get(next).filter(named) {
                 let start = ceil_char_boundary(&self.text, local.saturating_sub(reach)).max(token.start as usize);
                 let name = &self.text[start..local];
-                let from = name.char_indices().rfind(|&(_, c)| ends_name(c)).map_or(0, |(at, c)| at + c.len_utf8());
+                // An element may be called `First name`, but who types in it may mean the word.
+                let in_markup = highlighter.language().grammar == Grammar::Markup;
+                let ends = |c: char| ends_name(c) || in_markup && c.is_whitespace();
+                let from = name.char_indices().rfind(|&(_, c)| ends(c)).map_or(0, |(at, c)| at + c.len_utf8());
                 let is_number = from > 0 && name[from..].starts_with(char::is_numeric);
                 return (!is_number).then_some(self.start + start + from);
             }
@@ -196,6 +200,8 @@ struct Search<'a> {
     before: String,
     // Whether words of comments, strings and running text count as well.
     words: bool,
+    // Whether the names of attributes count as well.
+    attributes: bool,
     found: HashMap<String, Found>,
     // Names as far away as this are not among the nearest.
     limit: usize,
@@ -293,7 +299,8 @@ impl Search<'_> {
             return;
         }
         let mut tokens = std::mem::take(&mut self.tokens);
-        tokens_of(self.highlighter, number, line, &mut tokens);
+        let read = if self.attributes { tokens_of } else { names_of };
+        read(self.highlighter, number, line, &mut tokens);
         self.take_all(line, start, &tokens, self.highlighter.is_text(number, line));
         self.tokens = tokens;
     }
@@ -314,6 +321,11 @@ impl Search<'_> {
             if is_name(token.kind) {
                 for name in names_in(&line[range.clone()]) {
                     self.take(line, range.start + name.start..range.start + name.end, start, token.kind);
+                }
+                // `id="first name"` is one name, and words of a string.
+                let in_markup = self.highlighter.language().grammar == Grammar::Markup;
+                if in_markup && self.words && line[range.clone()].contains(char::is_whitespace) {
+                    self.take_words(line, range.clone(), start, Kind::String, &[]);
                 }
                 // PHP declares a property as `$name`, and with it a variable where it is a parameter as well.
                 if self.part.starts_with('$') && line[..range.start].ends_with('$') {
@@ -359,19 +371,27 @@ pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion
     let at = text.clamp(at);
     let mut line = Line::default();
     line.go_to(text, highlighter, at);
-    let Some(from) = line.part(text, at) else { return Completion { part: at..at, names: Vec::new() } };
+    let Some(from) = line.part(text, highlighter, at) else { return Completion { part: at..at, names: Vec::new() } };
+    let words = is_in_words(text, highlighter, at);
+    let own = text.line_of(at);
+    let before = &line.text[..floor_char_boundary(&line.text, from - line.start)];
+    let language = highlighter.language_of(own, &line.text);
+    let attributes = !words && is_at_attribute(highlighter.language(), language, before, &line.tokens);
+    if attributes {
+        tokens_of(highlighter, own, &line.text, &mut line.tokens);
+    }
     let mut search = Search {
         highlighter,
         at,
         part: text.slice(from..at),
         before: text.slice(text.clamp(from.saturating_sub(MAX_LEAD)).max(line.start)..from),
-        words: is_in_words(text, highlighter, at),
+        words,
+        attributes,
         found: HashMap::new(),
         limit: usize::MAX,
         tokens: Vec::new(),
         steps: 0,
     };
-    let own = text.line_of(at);
     search.take_all(&line.text, line.start, &line.tokens, line.is_text);
     let first = text.clamp(at.saturating_sub(REACH)).min(line.start);
     let before = text.slice(first..line.start);
@@ -424,7 +444,7 @@ impl Document {
         let mut ranges: Vec<Range<usize>> = Vec::with_capacity(self.selections().len());
         for range in self.selections().iter().map(|s| s.range()) {
             line.go_to(self.text(), highlighter, range.start);
-            let start = line.part(self.text(), range.start).unwrap_or(range.start);
+            let start = line.part(self.text(), highlighter, range.start).unwrap_or(range.start);
             // Two cursors may be in one name.
             let done = ranges.last().map_or(0, |last| last.end);
             let next = || self.text().slice(range.end..self.text().clamp(range.end + MAX_CHAR));

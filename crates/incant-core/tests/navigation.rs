@@ -468,7 +468,7 @@ fn names_in_attributes_are_used_as_a_whole() {
         ("a.html", html, "a", &[7, 35, 70, 76, 83, 119][..]),
         ("a.html", html, "a b", &[107]),
         ("a.html", html, "a-b", &[72]),
-        ("a.html", html, "title", &[10]),
+        ("a.html", html, "title", &[]),
         ("a.html", "<script>name = 'a'\nid = 'a'\n</script><p id='a'>", "a", &[44]),
         ("a.xml", xml, "a", &[13, 23, 42, 56, 79, 101]),
         ("a.xml", xml, "ref", &[]),
@@ -481,6 +481,37 @@ fn names_in_attributes_are_used_as_a_whole() {
         for at in starts {
             assert_eq!(name_at(doc.text(), &highlighter, at), Some(at..at + name.len()), "{at} in {source}");
         }
+    }
+}
+
+/// An attribute is no name, so that renaming an element leaves it as it is. What the code of a page says is one.
+#[test]
+fn a_new_name_for_an_element_leaves_attributes_alone() {
+    let html = "<!DOCTYPE content><meta content='content' name=content>\n<p id='content'\ncontent='1'></p content>\n\
+                <a href='#content' content></a><style>[content] { top: 0 }</style>\n\
+                <script>a.content = content;\nb.content; '<i content=1>';</script><i content for=content>";
+    let xml = "<?a content='1'?><a content='content' id='content'\ncontent='1'/><b ref='content'/>";
+    let cases = [
+        (
+            "a.html",
+            html,
+            "<!DOCTYPE content><meta content='content' name=new>\n<p id='new'\ncontent='1'></p content>\n\
+             <a href='#new' content></a><style>[new] { top: 0 }</style>\n\
+             <script>a.new = new;\nb.new; '<i content=1>';</script><i content for=new>",
+        ),
+        ("a.xml", xml, "<?a content='1'?><a content='content' id='new'\ncontent='1'/><b ref='new'/>"),
+    ];
+    for (file, source, expected) in cases {
+        let (doc, highlighter) = open(file, source);
+        let found = uses(doc.text(), &highlighter, "content");
+        let mut text = source.to_owned();
+        found.iter().rev().for_each(|place| text.replace_range(place.start..place.end, "new"));
+        assert_eq!(text, expected, "{file}");
+        let named = (0..source.len())
+            .filter_map(|at| name_at(doc.text(), &highlighter, at))
+            .filter(|name| &source[name.clone()] == "content");
+        assert!(named.clone().all(|name| found.iter().any(|place| place.start == name.start)), "{file}");
+        assert_eq!(scan(source, for_file(file), "content", 0, usize::MAX), found_when_open(file, source, "content"));
     }
 }
 

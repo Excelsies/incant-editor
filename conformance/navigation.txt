@@ -742,7 +742,7 @@ mapfile -t ⟦5⟧rows < <(sort $file); echo "${⟦?5⟧rows[0]}"
   <INPUT ID="⟦2⟧size" name="⟦?⟧count" LIST="⟦?5⟧sizes" aria-labelledby="⟦?4⟧label ⟦?1⟧main	⟦?⟧other">
   <datalist id="⟦5⟧sizes"></datalist> <!-- <p id="other"> -->
   <h2>total</h2> <output for="⟦?⟧total ⟦?2⟧size"></output>
-  <input type="text" ⟦?⟧size="3" value='a' ⟦?⟧main>
+  <input type="text" size="3" value='a' main>
   <a name="⟦3⟧last"></a> <p id="Size" title="size">
   <img usemap="#⟦?6⟧areas"> <map name="⟦6⟧areas">
   <svg><path id="⟦7⟧edge"/><use xlink:href="#⟦?7⟧edge" fill="url(#⟦?7⟧edge)"/></svg>

@@ -5,9 +5,8 @@ use crate::syntax::{Grammar, Kind, Language, Token};
 use crate::text::Text;
 use std::ops::Range;
 
-/// Bytes in front of a name in which the attribute it belongs to is looked for, and equals signs there that are tried.
+/// Bytes in front of a name in which the attribute it belongs to is looked for.
 const NEAR: usize = 1000;
-const MAX_TRIED: usize = 8;
 
 /// How an attribute holds names.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,9 +75,8 @@ pub(super) fn local(name: &str) -> &str {
     name.rsplit(':').next().unwrap_or(name)
 }
 
-/// Makes names of what stands in the values of attributes, given all tokens of a line of a document. In HTML the names
-/// of attributes are names as well, as scripts use them; in XML they are none. `start` is the language that the line
-/// starts in.
+/// Makes names of what stands in the values of attributes, given all tokens of a line of a document, and none of the
+/// attributes themselves. `start` is the language that the line starts in.
 pub(super) fn show_names(document: &Language, start: &Language, line: &str, tokens: &mut Vec<Token>) {
     if document.grammar != Grammar::Markup {
         return;
@@ -88,6 +86,8 @@ pub(super) fn show_names(document: &Language, start: &Language, line: &str, toke
     let lower = |name: &str| if is_html { name.to_ascii_lowercase() } else { name.to_owned() };
     // The element whose tag is being read. Its name is empty when it stands on a line above.
     let mut element = (start.grammar == Grammar::Markup).then(String::new);
+    // What follows a tag may be a script, whose properties are names.
+    let mut in_code = start.grammar != Grammar::Markup;
     // `@name="f()"` and `[id]="a.b"` hold code.
     let has_mark = |tokens: &[Token], at: usize| {
         at > 0
@@ -98,12 +98,13 @@ pub(super) fn show_names(document: &Language, start: &Language, line: &str, toke
     for at in 0..tokens.len() {
         let t = tokens[at];
         match t.kind {
-            Kind::Punctuation if text(&t) == ">" => element = None,
+            Kind::Punctuation if text(&t) == ">" => (element, in_code) = (None, true),
             Kind::Punctuation if text(&t).starts_with('<') => {
+                in_code = false;
                 let name = tokens.get(at + 1).filter(|next| next.kind == Kind::Keyword && text(&t) == "<");
                 element = name.map(|name| lower(local(text(name))));
             }
-            Kind::Property if !is_html => tokens[at].kind = Kind::Keyword,
+            Kind::Property if !in_code => tokens[at].kind = Kind::Keyword,
             Kind::String if at > 1 && text(&tokens[at - 1]) == "=" && !has_mark(tokens, at - 2) => {
                 let Some(element) = &element else { continue };
                 let attribute = text(&tokens[at - 2]);
@@ -121,6 +122,16 @@ pub(super) fn show_names(document: &Language, start: &Language, line: &str, toke
         tokens.append(&mut more);
         tokens.sort_by_key(|t| t.start);
     }
+}
+
+/// Whether what is typed at the end of `before`, the start of a line, may be the name of an attribute. The place is in a
+/// tag or in code. `tokens` are those of the line.
+pub(crate) fn is_at_attribute(document: &Language, start: &Language, before: &str, tokens: &[Token]) -> bool {
+    let tokens = &tokens[..tokens.partition_point(|t| t.end as usize <= before.len())];
+    let is = |t: &Token, mark: &str| before[t.start as usize..t.end as usize].starts_with(mark);
+    let is_mark = |t: &&Token| t.kind == Kind::Punctuation && (is(t, "<") || is(t, ">"));
+    let in_tag = tokens.iter().rfind(is_mark).map_or(start.grammar == Grammar::Markup, |t| is(t, "<"));
+    document.grammar == Grammar::Markup && in_tag && !tokens.last().is_some_and(|t| is(t, "="))
 }
 
 /// Finds the names in the value of an attribute, given with its quotes. One that goes on below has none.
@@ -186,21 +197,16 @@ fn parts(value: &str) -> impl Iterator<Item = Range<usize>> {
     })
 }
 
-/// The attribute whose value the place `at` is in, by what stands before it on its line.
+/// The attribute whose value a name at `at` is in, by what stands before it on its line.
 fn attribute_of(text: &Text, at: usize) -> Option<String> {
     let start = text.line_start(text.line_of(at)).max(text.clamp(at.saturating_sub(NEAR)));
     let before = text.slice(start..at);
-    let is_open = |value: &str| match value.chars().next() {
-        Some(quote @ ('"' | '\'')) => !value[1..].contains(quote),
-        _ => !value.contains(char::is_whitespace),
-    };
-    let equals = before.rmatch_indices('=').take(MAX_TRIED).find(|(i, _)| is_open(before[i + 1..].trim_start()))?.0;
-    before[..equals].split_whitespace().next_back().map(str::to_ascii_lowercase)
+    before.rsplit_once('=')?.0.split_whitespace().next_back().map(str::to_ascii_lowercase)
 }
 
 impl Outline {
-    /// The elements that a name in the value of an attribute may refer to. Other names, of attributes and in scripts,
-    /// mean none.
+    /// The elements that a name in the value of an attribute may refer to. Names in scripts and style
+    /// sheets mean none.
     pub(super) fn elements(&self, text: &Text, word: &Range<usize>) -> Vec<usize> {
         // The scopes are the scripts and style sheets.
         if self.scopes[1..].iter().any(|code| (code.start as usize..code.end as usize).contains(&word.start)) {
@@ -209,7 +215,6 @@ impl Outline {
         if let Ok(own) = self.symbols.binary_search_by_key(&word.start, |s| s.start) {
             return vec![own];
         }
-        let Some(attribute) = attribute_of(text, word.start) else { return Vec::new() };
         let name = text.slice(word.clone());
         let hash = hash(&name);
         // Headings are called by no name.
@@ -221,7 +226,8 @@ impl Outline {
         };
         let named: Vec<_> = (0..self.symbols.len()).filter(|&i| is_named(&self.symbols[i])).collect();
         // In a schema an element and its type often have the same name.
-        let wants_type = matches!(local(&attribute), "type" | "base" | "itemtype" | "membertypes");
+        let is_type = |name: String| matches!(local(&name), "type" | "base" | "itemtype" | "membertypes");
+        let wants_type = attribute_of(text, word.start).is_some_and(is_type);
         let fits = |&i: &usize| (self.symbols[i].kind == SymbolKind::Type) == wants_type;
         if named.iter().any(fits) { named.into_iter().filter(fits).collect() } else { named }
     }
