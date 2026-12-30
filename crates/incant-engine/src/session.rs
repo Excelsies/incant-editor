@@ -830,8 +830,11 @@ impl Session {
         };
         let done = catch_unwind(AssertUnwindSafe(|| open.step()));
         let replies = done.map(|reply| reply.into_iter().collect()).unwrap_or_else(|_| {
+        // All that waited before are answered, also the one that the step took out.
+        let waiting: Vec<_> = open.jobs.iter().map(|job| job.request).collect();
             open.fail();
-            open.dropped.drain(..).map(|(request, why)| error(request, why)).collect()
+            open.dropped.clear();
+            waiting.into_iter().map(|request| error(request, BROKEN)).collect()
         });
         (replies, true)
     }

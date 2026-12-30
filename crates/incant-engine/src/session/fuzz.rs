@@ -1364,3 +1364,29 @@ fn a_failure_answers_what_waits_for_the_document() {
     let closed = session.answer(&[&number(5)[..], &[2], &number(1)].concat()).unwrap();
     assert_eq!(of(closed), [5, 4]);
 }
+
+/// Also in the last step, in which the answer is written.
+#[test]
+fn a_failure_in_the_last_step_answers_too() {
+    for operation in [10, 11] {
+        let mut session = Session::new();
+        let mut ask = |request: usize, operation: u8, fields: &[u8]| {
+            session.answer(&[&number(request)[..], &[operation], &number(1), fields].concat()).unwrap()
+        };
+        ask(1, 1, &[text("a.rs"), text("fn a() {}")].concat());
+        assert!(ask(2, operation, &number(3)).is_empty(), "{operation} is answered later");
+        assert!(ask(3, 12, &[]).is_empty());
+        // The declarations are those of a longer text.
+        let longer = Text::new(&("\n".repeat(50) + "fn a() {}"));
+        let mut colors = Highlighter::new(for_file("a.rs"), &longer);
+        colors.advance(&longer, SLICE);
+        let mut reader = OutlineReader::new(&longer, &colors);
+        while !reader.advance(&longer, &colors, SLICE) {}
+        session.documents.get_mut(&1).unwrap().jobs[0].reader = Some(reader);
+        let (replies, more) = session.read_on();
+        let mut found: Vec<_> = replies.iter().map(Frame::request).collect();
+        found.sort_unstable();
+        assert_eq!((found, more), (vec![2, 3], true), "{operation}");
+        assert!(session.documents[&1].broken && !session.read_on().1);
+    }
+}
