@@ -339,8 +339,8 @@ answer does too.
 
 `conformance/` holds the expected colors, declarations, Markdown blocks and results of edits as text, apart from the
 tests that read them. The tests of `incant-engine` talk to the program named by `INCANT_ENGINE` when it is set. Together
-they are what another implementation of the engine has to pass. `frames.txt` and `files.txt` hold whole frames, byte by
-byte with what each means, for the tests of hosts as well; `answers.txt` holds those of a host that lays nothing out.
+they are what another implementation of the engine has to pass. `frames.txt`, `files.txt` and `types.txt` hold whole
+frames, byte by byte with what each means, for the tests of hosts as well; `answers.txt` holds those of a host that lays nothing out.
 `layout.txt` shows where rows end. `encodings.txt` holds texts and their bytes in many encodings, `codepages.txt`
 the characters of those with one byte for each, and `pairs.txt` sums of those of the others.
 

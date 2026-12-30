@@ -404,6 +404,10 @@ fn extensions_go_by_what_they_extend() {
         ("Sizes.kt", &sizes.replace('»', "").replace("most", "»most")),
         ("Use.kt", "import sizes.*\nimport shop.*\nfun use(c: C) = c.«most\n"),
     ]);
+    // One of another file may be only for that file.
+    let private = "private fun »most() = 1\nfun use() = «most()\n";
+    known(&[("Own.kt", private)]);
+    unknown(&[("Own.kt", &private.replace(['»', '«'], "")), ("Use.kt", "fun use() = «most()\n")]);
     // Not without its import.
     unknown(&[shop, ("Sizes.kt", &sizes.replace('»', "")), ("Use.kt", "import shop.*\nfun use(a: A) = a.«least()\n")]);
     // A member and an extension take as many arguments: either may be meant.

@@ -421,3 +421,27 @@ fn a_million_small_files_and_the_hardest_questions_leave_time_for_others() {
     let found = uses(&engine.scan("Use.java", text.as_bytes(), (7, start), DOCUMENT));
     assert_eq!(found.0, [(0, 255, 1), (0, 255, 0)]);
 }
+
+#[test]
+fn uses_go_by_the_index_as_it_is_now() {
+    let above = ("Base.java", "interface Base { int size(); }");
+    let mut engine = Engine::with(&[above, ("A.java", "class A { public int size() { return 1; } }")]);
+    let size = (1, 21);
+    let text = "class Use { int a(Base b) { return b.size(); } }";
+    let scan = |engine: &mut Engine| uses(&engine.scan("Use.java", text.as_bytes(), size, DOCUMENT)).0;
+    assert_eq!(scan(&mut engine), []);
+    engine.give(2, "B.java", b"class B extends A implements Base { }");
+    assert_eq!(scan(&mut engine), [(0, 255, 0)]);
+    engine.ask(57, 2, &[]);
+    assert_eq!(scan(&mut engine), []);
+}
+
+/// A reply holds 10,000 places, and those of other declarations do not take their room.
+#[test]
+fn a_use_behind_very_many_of_another_type_is_found() {
+    let mut engine = Engine::with(&[SHELF, CRATE]);
+    let others = format!("void a(Crate b) {{{}}}\n", " b.size();".repeat(10)).repeat(11_000);
+    let text = format!("class Use {{\n{others}void a(Shelf a) {{ a.size(); }}\n}}");
+    let size = (0, SHELF.1.find("size").unwrap() as u32);
+    assert_eq!(uses(&engine.scan("Use.java", text.as_bytes(), size, DOCUMENT)), (vec![(11_001, 255, 1)], 0));
+}

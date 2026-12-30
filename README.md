@@ -93,7 +93,7 @@ the interpreter that a script names in its first line; anything else is plain te
 
 | | |
 |---|---|
-| The program | 1.9 MB, needs only the system's C runtime |
+| The program | 2.3 MB, needs only the system's C runtime |
 | Memory with a 1 MB source file open | about 4.5 MB, of which 2.5 MB is its own and the rest shared program code |
 | Memory with a 32 MB source file open | about 45 MB |
 | Memory with a 1 GB log open | about its size, and 5 s to open |

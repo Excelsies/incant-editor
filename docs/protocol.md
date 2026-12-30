@@ -18,8 +18,8 @@ in bytes, then UTF-8. A list is its count, then its items. Positions are byte of
 mark; lines count from 0.
 
 The [README](../README.md#how-it-fits-into-an-application) has a small host in Python, and
-[conformance/frames.txt](../conformance/frames.txt) and [conformance/files.txt](../conformance/files.txt) spell out
-conversations byte by byte.
+[conformance/frames.txt](../conformance/frames.txt), [conformance/files.txt](../conformance/files.txt) and
+[conformance/types.txt](../conformance/types.txt) spell out conversations byte by byte.
 
 ## Requests
 
@@ -291,8 +291,9 @@ in the request does not count then. The reply leaves out the places that surely 
   names that `follow` gives.
 
 A declaration that the index does not know gets an error, as after its file was given anew: the host asks `follow`
-again. What is sure is right but for the [limits](architecture.md#types); a host that renames shows which places are not
-sure.
+again. A variable, a parameter and what a type in a function declares always get it, as their uses are in their own file
+only: the host asks for the uses there by name. What is sure is right but for the [limits](architecture.md#types); a
+host that renames shows which places are not sure.
 
 If the engine fails on a file or a question, the index is empty afterwards, and the error says so.
 

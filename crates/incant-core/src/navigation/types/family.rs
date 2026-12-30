@@ -4,7 +4,7 @@
 use super::code::{Code, Meaning, Place};
 use super::find::{Finder, Named, Ty, other_names};
 use super::record::{ANY_COUNT, Member, MemberKind, Tongue, TypeKind};
-use super::{CodeReader, NO_FILE, TypeIndex, WORK, Work, tongue_of};
+use super::{CodeReader, TypeIndex, WORK, Work, tongue_of};
 use crate::syntax::Language;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
@@ -305,7 +305,7 @@ fn key(finder: &Finder, ty: Ty) -> Key {
 impl TypeIndex {
     /// Tells of places at which one of the names of a declaration stands in the code of a file whether they mean it, in
     /// their order. Stops when that took about `amount` steps, which it takes from it, but tells of one at least.
-    /// `file` is the number of the file in the index, or [`NO_FILE`].
+    /// `file` is the number of the file in the index, or [`NO_FILE`](super::NO_FILE).
     pub fn judge(
         &mut self,
         code: &CodeReader,
@@ -333,10 +333,6 @@ impl TypeIndex {
 
 impl Family {
     fn judge(&self, code: &Code, place: Range<usize>) -> Verdict {
-        let own = code.finder.own;
-        if own != NO_FILE && self.is_of(own, place.start) {
-            return Verdict::Meant;
-        }
         match code.meaning_of(place) {
             Meaning::Known(places, true) => {
                 let own = places.iter().filter(|&place| self.is_it(code, place)).count();
