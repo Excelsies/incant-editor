@@ -469,6 +469,14 @@ fn only_declarations_are_in_the_outline() {
         ("a.swift", "struct §A { init(§b: Int) { super.init(c: b) } }"),
         // Braces in the head of a class or a function are types.
         ("a.ts", "class §A<T = {}> { §m() {} }\nclass §B<T extends { a: 1 }> extends C<{ b: 1 }> { §n() {} }"),
+        (
+            "a.cpp",
+            "template <int §N = 4>\nclass §A { int §a; };\ntemplate <int §N = 4>\nint §f(int §b) { int §c = 1; }",
+        ),
+        (
+            "a.ts",
+            "class §A<T = \"a\"> { §m() {} }\nclass §B<T = 'a'> extends C<T> { §n() {} }\ntype §D<T = 'a'> = C & { §c: 1 }",
+        ),
         ("a.ts", "type §A =\n | { §a: 1 }\n | { b: 2 }\nconst §c = { §d: 1 }\ntype §B<T = { §a: 1 }> = C<{ §b: 1 }>"),
         ("a.ts", "function §f(§a): { b: 1 } { let §c = a; }\nclass §H { §x(§a): A | { b: 1 } { let §y = a } }"),
     ];

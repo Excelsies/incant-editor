@@ -281,6 +281,12 @@ impl OutlineReader {
         if at == 0 { 0 } else { self.words.mark(at - 1) }
     }
 
+    /// Whether the `>` at `at` ends an arrow, and no angle bracket: `=>` or `->`.
+    fn ends_arrow(&self, at: usize) -> bool {
+        // Of `<T = 1>` the number is not among the words.
+        matches!(self.mark_before(at), b'-' | b'=') && self.words.touch(at - 1)
+    }
+
     fn is(&self, at: usize, text: &str) -> bool {
         self.words.is(at, text)
     }
@@ -513,7 +519,7 @@ impl OutlineReader {
         match self.words.kind(before) {
             _ if self.words.follows_literal(at) => true,
             Some(Kind::Punctuation) => matches!(self.mark(before), b')' | b']' | b'}' | b';'),
-            Some(Kind::Operator) => self.mark(before) == b'>' && self.mark_before(before) != b'=',
+            Some(Kind::Operator) => self.mark(before) == b'>' && !self.ends_arrow(before),
             _ => true,
         }
     }
@@ -631,8 +637,8 @@ impl OutlineReader {
             match self.mark(at) {
                 b'<' if depth == 0 => is_inside = true,
                 b'<' => depth -= 1,
-                b'>' if self.mark_before(at) != b'=' => depth += 1,
-                b'=' if depth == 0 && self.mark(at + 1) != b'>' => is_inside = false,
+                b'>' if !self.ends_arrow(at) => depth += 1,
+                b'=' if depth == 0 && !self.words.is_pair(at, "=>") => is_inside = false,
                 b')' | b']' | b'}' => at = self.words.partner(at).unwrap_or(at),
                 b';' | b'{' | b'(' => break,
                 0 if declares(self.keyword(at)).is_some() => break,
@@ -931,7 +937,7 @@ impl OutlineReader {
             match self.mark(i) {
                 b'<' => depth += 1,
                 // `->` and `=>` in a type.
-                b'>' if !matches!(self.mark(i - 1), b'-' | b'=') => {
+                b'>' if !self.ends_arrow(i) => {
                     depth -= 1;
                     if depth == 0 {
                         return i + 1;
@@ -1314,8 +1320,8 @@ impl OutlineReader {
                 b',' if angles == 0 || value => return at,
                 b'(' | b'[' | b'{' => at = self.words.partner(at).unwrap_or(at),
                 b'<' => angles += 1,
-                b'>' if at > 0 && !matches!(self.mark(at - 1), b'-' | b'=') => angles = angles.saturating_sub(1),
-                b'=' if self.mark(at + 1) != b'>' => value = true,
+                b'>' if !self.ends_arrow(at) => angles = angles.saturating_sub(1),
+                b'=' if !self.words.is_pair(at, "=>") => value = true,
                 _ => {}
             }
             at += 1;
@@ -2035,7 +2041,7 @@ impl OutlineReader {
             let before = from - 1;
             match self.mark(before) {
                 b',' | b';' | b'{' | b'(' | b'[' => break,
-                b'>' if self.mark_before(before) == b'=' => break,
+                b'>' if self.ends_arrow(before) => break,
                 b')' | b']' | b'}' => {
                     let Some(open) = self.words.partner(before) else { break };
                     // The body of the arm before, unless a name with a capital is before the brace.
@@ -2063,7 +2069,7 @@ impl OutlineReader {
         let before = self.mark_before(bar);
         let starts = matches!(before, b'(' | b',' | b'=' | b'{' | b';' | b'&')
             || self.is_keyword_before(bar)
-            || (before == b'>' && self.mark_before(bar - 1) == b'=')
+            || (before == b'>' && self.ends_arrow(bar - 1))
             // `if (x) |y| {`
             || (self.zig && before == b')' && self.words.touch(bar));
         // A number or a string before the bar is not among the words.
