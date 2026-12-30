@@ -5,7 +5,7 @@ use super::Kind;
 use super::dollars;
 use super::elements::LAST_PAIR;
 use super::languages::{Dialect, Interpolation};
-use super::lexer::{Class, JOINED, Lexer, PARENS, Sink, State, hash, is_called, regex_end, starts_value};
+use super::lexer::{Class, JOINED, Lexer, PARENS, Sink, State, WITH_CODE, hash, is_called, regex_end, starts_value};
 
 // Frame tags, below those of `lexer.rs` and above every index of a quote.
 const DELIMITED: u8 = PARENS - 1; // `q{...}` and `~w(...)`; value: the mark in DELIMITERS, with the depth of brackets
@@ -56,6 +56,9 @@ const MAX_CHARACTER: usize = 16;
 
 /// Bytes searched for what tells a quotation from a list in Haskell.
 const NEAR: usize = 1000;
+
+/// The bits that hold how many quotes more than three a string of C# has.
+const MORE_QUOTES: u8 = 0x0F;
 
 fn closing(open: u8) -> u8 {
     match open {
@@ -108,6 +111,7 @@ impl Lexer {
         let byte = line[at];
         match self.language.dialect {
             Dialect::None | Dialect::Batch | Dialect::Nix | Dialect::Sql => None,
+            Dialect::CSharp => self.csharp(line, at, state, sink),
             Dialect::Haskell => self.haskell(line, at, state, sink),
             // `is empty` between two of them is one name.
             Dialect::Kotlin | Dialect::Swift if byte == b'`' => {
@@ -200,6 +204,62 @@ impl Lexer {
         let tag = self.language.quotes.iter().position(|quote| rest.starts_with(quote.open.as_bytes()))?;
         let open = at + hashes + self.language.quotes[tag].open.len();
         (hashes <= 0x3F).then(|| self.open_quote(line, at, open, tag, 0x80 | hashes as u8, state, sink))
+    }
+
+    /// `@"a\"`, `$@"a\{b}"`, `"""a"b"""` and `$$"""{a {{b}}}"""`; the tables know the others.
+    fn csharp(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
+        let marks = line[at..].iter().take_while(|b| matches!(b, b'$' | b'@')).count();
+        let (open, dollars) = (at + marks, line[at..at + marks].iter().filter(|&&b| b == b'$').count());
+        let quotes = line[open..].iter().take_while(|&&b| b == b'"').count();
+        if dollars < marks && quotes > 0 {
+            return Some(self.open_quote(line, at, open + 1, 1, u8::from(dollars > 0) * WITH_CODE, state, sink));
+        }
+        if quotes < 3 {
+            return None;
+        }
+        // As many as a state can tell apart.
+        let code = if dollars > 0 { WITH_CODE | ((dollars - 1).min(3) as u8) << 4 } else { 0 };
+        let value = (quotes - 3).min(usize::from(MORE_QUOTES)) as u8 | code;
+        Some(self.open_quote(line, at, open + quotes, 0, value, state, sink))
+    }
+
+    /// Reads on in a string of C# between three quotes or more, which as many end. As many braces as it has dollars in
+    /// front open code, and those before them are text.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn in_raw_quotes(
+        &self,
+        line: &[u8],
+        mut from: usize,
+        mut at: usize,
+        value: u8,
+        state: &mut State,
+        sink: &mut Sink,
+    ) -> usize {
+        let quotes = usize::from(value & MORE_QUOTES) + 3;
+        let braces = if value & WITH_CODE == 0 { usize::MAX } else { usize::from(value >> 4 & 3) + 1 };
+        while let Some(length) = line[at..].iter().position(|b| matches!(b, b'"' | b'{')) {
+            at += length;
+            let mark = line[at];
+            let run = line[at..].iter().take_while(|&&b| b == mark).count();
+            at += run;
+            if mark == b'"' && run >= quotes {
+                state.pop();
+                sink.add(line, from, at, Kind::String);
+                return at;
+            }
+            if mark == b'{'
+                && run >= braces
+                && let Some((end, opened)) =
+                    self.interpolated(Interpolation::Braces, true, line, from, at - 1, state, sink)
+            {
+                if opened {
+                    return end;
+                }
+                from = end;
+            }
+        }
+        sink.add(line, from, line.len(), Kind::String);
+        line.len()
     }
 
     /// Reads on in what is open; what came before on this line starts at `from`.

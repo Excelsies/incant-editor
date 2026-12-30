@@ -32,7 +32,7 @@ pub(super) const JOINED: u8 = 192;
 pub(super) const JOINED_QUOTES: u8 = 6;
 /// Behind those of [`joined`].
 pub(super) const AFTER_JOINED: u8 = JOINED + JOINED_QUOTES * 4;
-const WITH_CODE: u8 = 0x40;
+pub(super) const WITH_CODE: u8 = 0x40;
 
 /// Bytes a placeholder in a string may take.
 const MAX_PLACEHOLDER: usize = 200;
@@ -519,6 +519,9 @@ impl Lexer {
         state: &mut State,
         sink: &mut Sink,
     ) -> usize {
+        if tag == 0 && self.language.dialect == Dialect::CSharp {
+            return self.in_raw_quotes(line, from, at, value, state, sink);
+        }
         let quote = &self.language.quotes[tag as usize];
         let (raw, code, hashes) = (value & 0x80 != 0, value & 0x40 != 0, (value & 0x3F) as usize);
         let close = quote.close.as_bytes();
@@ -563,10 +566,11 @@ impl Lexer {
                     continue;
                 }
                 at += close.len() + hashes;
+                at += line[at..].iter().take(quote.more).take_while(|&&b| b == close[0]).count();
                 state.pop();
                 sink.add(line, from, at, Kind::String);
                 return at;
-            } else if style == Interpolation::Format && rest.starts_with(b"{{") {
+            } else if code && rest.starts_with(b"{{") {
                 at += 2;
             } else if let Some((end, opened)) = self.interpolated(style, code, line, from, at, state, sink) {
                 if opened {

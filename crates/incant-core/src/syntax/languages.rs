@@ -52,6 +52,7 @@ impl Interpolation {
 pub enum Dialect {
     None,
     Batch,
+    CSharp,
     Elixir,
     Docker,
     Haskell,
@@ -75,6 +76,7 @@ impl Dialect {
     pub(super) fn opens(self) -> &'static [u8] {
         match self {
             Self::None | Self::Batch | Self::Nix | Self::Sql => b"",
+            Self::CSharp => b"\"$@",
             Self::Elixir => b":?~",
             Self::Haskell => b"-'{[#",
             Self::Perl => b"$@%&*<=/",
@@ -98,6 +100,8 @@ pub struct Quote {
     pub multiline: bool,
     /// The closing mark twice stands for itself.
     pub doubles: bool,
+    /// So many more quotes at most may stand before the closing mark and belong to the string: `"""a""""`.
+    pub more: usize,
     pub interpolation: Interpolation,
 }
 
@@ -199,6 +203,7 @@ const fn quote(mark: &'static str) -> Quote {
         escape: Some(b'\\'),
         multiline: false,
         doubles: false,
+        more: 0,
         interpolation: Interpolation::None,
     }
 }
@@ -213,6 +218,10 @@ const fn literal(mark: &'static str) -> Quote {
 
 const fn with(quote: Quote, interpolation: Interpolation) -> Quote {
     Quote { interpolation, ..quote }
+}
+
+const fn before(more: usize, quote: Quote) -> Quote {
+    Quote { more, ..quote }
 }
 
 const SLASH: Comment = Comment { open: "/*", close: "*/", nests: false };
@@ -368,7 +377,11 @@ static LANGUAGES: &[Language] = &[
         arrow: "->",
         extensions: "kt kts",
         block_comment: Some(&NESTED),
-        quotes: &[with(literal("\"\"\""), Interpolation::Dollar), with(quote("\""), Interpolation::Dollar), quote("'")],
+        quotes: &[
+            before(usize::MAX, with(literal("\"\"\""), Interpolation::Dollar)),
+            with(quote("\""), Interpolation::Dollar),
+            quote("'"),
+        ],
         keywords: "abstract actual annotation as break by catch class companion const constructor continue crossinline \
             data do else enum expect external final finally for fun if import in infix init inline inner interface \
             internal is lateinit noinline object open operator out override package private protected public reified \
@@ -385,8 +398,8 @@ static LANGUAGES: &[Language] = &[
         file_names: "jenkinsfile",
         line_comments: SCRIPT_COMMENTS,
         quotes: &[
-            with(block("\"\"\""), Interpolation::Dollar),
-            block("'''"),
+            before(2, with(block("\"\"\""), Interpolation::Dollar)),
+            before(2, block("'''")),
             with(quote("\""), Interpolation::Dollar),
             quote("'"),
         ],
@@ -470,12 +483,13 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "C#",
+        dialect: Dialect::CSharp,
         shape: Shape::TypeFirst,
         arrow: "=>",
         extensions: "cs csx",
         quotes: &[
-            Quote { multiline: true, ..literal("\"\"\"") },
-            Quote { open: "@\"", close: "\"", doubles: true, ..literal("\"") },
+            literal("\"\"\""),
+            with(Quote { open: "@\"", doubles: true, ..literal("\"") }, Interpolation::PrefixedBraces),
             with(Quote { open: "$\"", close: "\"", ..quote("\"") }, Interpolation::Braces),
             quote("\""),
             quote("'"),
@@ -888,7 +902,12 @@ static LANGUAGES: &[Language] = &[
         name: "TOML",
         extensions: "toml",
         file_names: "cargo.lock uv.lock poetry.lock",
-        quotes: &[block("\"\"\""), literal("'''"), quote("\""), Quote { escape: None, ..quote("'") }],
+        quotes: &[
+            before(2, block("\"\"\"")),
+            before(2, literal("'''")),
+            quote("\""),
+            Quote { escape: None, ..quote("'") },
+        ],
         constants: "true false inf nan",
         name_marks: "-",
         ..HASH

@@ -3070,3 +3070,132 @@ Directive ```
 Directive ```
 Annotation bat
 Keyword echo
+
+=== a.kt the last three of a run of quotes end a string
+val a = """say "hi""""; val b = """"c"""""""; val d = """"""""; e
+f = """
+"g"""" + h
+---
+Keyword val
+Name a
+String """say "hi""""
+Keyword val
+Name b
+String """"c"""""""
+Keyword val
+Name d
+String """"""""
+Name e
+Name f
+String """
+String "g""""
+Name h
+
+=== a.groovy up to five quotes end a string
+a = """b"""" + '''c''''' + e
+---
+Name a
+String """b""""
+String '''c'''''
+Name e
+
+=== a.toml up to five quotes end a string
+a = """b"""""
+c = ''''d''''
+---
+Name a
+String """b"""""
+Name c
+String ''''d''''
+
+=== a.java the first three quotes end a string
+a = """
+b"""" + c";
+---
+Name a
+String """
+String b"""
+String " + c"
+
+=== a.py the first three quotes end a string
+a = """b"""" + c"
+---
+Name a
+String """b"""
+String " + c"
+
+=== a.swift the first three quotes end a string
+a = """
+b"""" + c"
+---
+Name a
+String """
+String b"""
+String " + c"
+
+=== a.cs as many quotes as open a string end it
+a = """b "c" ""d"" \""" + e + """"f """ g"""" + h;
+i = """"
+ """ j
+ """" + k + """l{m}""";
+n = @"o\" + @"p""q" + @"""r""" + s;
+---
+Name a
+String """b "c" ""d"" \"""
+Name e
+String """"f """ g""""
+Name h
+Name i
+String """"
+String  """ j
+String  """"
+Name k
+String """l{m}"""
+Name n
+String @"o\"
+String @"p""q"
+String @"""r"""
+Name s
+
+=== a.cs as many braces as a string has dollars open code
+a = $"{b}{{c}}{{{d}}}" + $"""{e.F("g")} "h" """ + $$"""{i}{{j}}{{{k}}}""" + $$$""""{{l}}""" {{{m}}}"""";
+n = $@"o\{p}""q" + @$"r
+{s}" + x;
+---
+Name a
+String $"
+Name b
+String {{c}}{{
+Name d
+String }}"
+String $"""
+Name e
+Function F
+String "g"
+String  "h" """
+String $$"""{i}{
+Name j
+String }{{
+Name k
+String }}"""
+String $$$""""{{l}}""" {{
+Name m
+String }}""""
+Name n
+String $@"o\
+Name p
+String ""q"
+String @$"r
+Name s
+String "
+Name x
+
+=== a.py two braces in a string are text
+f"{{a}} {b} {{{c}}} {{{{d}}}}" + e
+---
+String f"{{a}} 
+Name b
+String  {{
+Name c
+String }} {{{{d}}}}"
+Name e

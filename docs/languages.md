@@ -42,6 +42,11 @@ described in the [architecture](architecture.md#syntax).
   as C, also when it includes one from a folder, as in `#include <a/vector>`.
 - In C and C++, `a * b;` alone on a line reads as a pointer named `b`, as only the types could tell.
 
+## C#
+
+- In front of a string between three quotes or more, up to four `$` are counted, and up to 18 quotes around it. In
+  `$$"""{{a}}"""`, the inner braces are marks, and the outer ones have the color of the string.
+
 ## CSS, SCSS and Less
 
 - A rule is declared by its whole selector, so `.a` finds `.a {` and `.a, .b {`, but not `.a:hover {`. Custom
