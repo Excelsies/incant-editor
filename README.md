@@ -170,6 +170,11 @@ Or in a container, with Docker as the only requirement; the first run builds the
 tools/cargo.sh build --release
 ```
 
+The build writes `THIRD-PARTY-NOTICES` beside the program: the notices of Rust's standard library, taken from the
+compiler that built it, and of Unicode's data. Whoever passes the program on includes that file and `LICENSE`. Some
+compilers leave out a few crates; the file and a warning of the build then name them. Where cargo has a build folder
+apart from the target folder, the file is in that one, and `cargo install` does not copy it.
+
 The program is then `target/release/incant-engine`.
 
 ### Trying it in Luciole
@@ -223,4 +228,4 @@ Every week, GitHub does this for ten minutes from a new seed.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The tables made from Unicode's data are under the [Unicode License](licenses/Unicode-3.0.txt).
