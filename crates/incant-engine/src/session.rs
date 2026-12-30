@@ -19,7 +19,7 @@ use incant_core::lines::LineAction;
 use incant_core::marks::Mark;
 use incant_core::motion::{Motion, Pick};
 use incant_core::navigation::{self, Outline, OutlineReader, Symbol, SymbolKind, name_at, uses};
-use incant_core::opening::Opening;
+use incant_core::opening::{Opening, Reloading};
 use incant_core::replace::{ReplaceError, Search};
 use incant_core::search::Finding;
 use incant_core::syntax::{Highlighter, Kind, for_content, languages};
@@ -31,9 +31,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 /// Every operation there is.
-const OPERATIONS: [u8; 52] = [
+const OPERATIONS: [u8; 54] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32,
-    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53,
+    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
 ];
 const MAX_ROW: usize = 20_000;
 const MAX_ROWS: usize = 2_000;
@@ -63,6 +63,8 @@ const NO_LINES: &str = "no such lines";
 const TOO_LARGE: &str = "the document would grow too large";
 const TOO_LARGE_FOR_THIS: &str = "the document is too large for this";
 const TOO_LARGE_FILE: &str = "the file is too large";
+const NO_PARTS: &str = "no parts are due for this document";
+const TOO_LONG: &str = "the parts are longer than the file";
 /// How much of a file is looked at to tell what it is.
 const MAX_START: usize = 1024 * 1024;
 /// What a language may be told by when the name of the file says nothing.
@@ -89,6 +91,8 @@ struct Open {
     // Most documents have no layout.
     laid_out: Option<Box<LaidOut>>,
     saves: Vec<StateId>,
+    // The file as it is now, on its way.
+    reload: Reload,
     // Requests that are answered once enough was read, the first one first.
     jobs: Vec<Job>,
     // Those that get no answer, and why.
@@ -158,6 +162,15 @@ struct Coming {
     left: usize,
 }
 
+/// The parts of a file that take the place of the text once all are there.
+enum Reload {
+    None,
+    /// With the bytes of the parts to come.
+    Coming(Box<Reloading>, usize),
+    /// The document changed, which the next part is told.
+    Ended,
+}
+
 /// A save whose parts are being sent.
 struct Saving {
     request: usize,
@@ -209,6 +222,7 @@ impl Session {
             replies.extend(closed.dropped.iter().map(|&(request, why)| error(request, why)));
         }
         if let Some(open) = self.documents.get_mut(&number) {
+            open.end_old_reload();
             replies.extend(open.dropped.drain(..).map(|(request, why)| error(request, why)));
         }
         Ok(replies)
@@ -241,7 +255,7 @@ impl Session {
 
     /// Takes in a part of a file, and opens it once that was the last one.
     fn take_part(&mut self, request: usize, number: usize, mut coming: Coming, part: &[u8]) -> Result<Frame, String> {
-        coming.left = coming.left.checked_sub(part.len()).ok_or("the parts are longer than the file")?;
+        coming.left = coming.left.checked_sub(part.len()).ok_or(TOO_LONG)?;
         coming.opening.push(part, coming.left == 0).map_err(not_text)?;
         // Some texts take more bytes than their files.
         if coming.opening.len() > MAX_LARGE {
@@ -381,9 +395,9 @@ impl Session {
             let coming = Coming { opening: Opening::new(encoding), name: name.to_owned(), left: length };
             return self.take_part(request, number, coming, part);
         }
-        if operation == 50 {
+        if operation == 50 && !self.documents.contains_key(&number) {
             // A file whose part is refused is not opened any more.
-            let coming = self.coming.remove(&number).ok_or("no parts are due for this document")?;
+            let coming = self.coming.remove(&number).ok_or(NO_PARTS)?;
             let part = fields.bytes()?;
             return self.take_part(request, number, coming, part);
         }
@@ -638,12 +652,9 @@ impl Session {
                 if content.len() > MAX_FILE {
                     return Err(TOO_LARGE_FILE.to_owned());
                 }
-                let file = open.doc.read_again(content).map_err(not_text)?;
                 // Some texts take more bytes than their files.
-                if file.text().len() > open.most {
-                    return Err(TOO_LARGE_FILE.to_owned());
-                }
-                let edits = open.doc.take_over(file, now);
+                let edits = open.doc.reload_within(content, open.most, now).map_err(not_text)?;
+                let edits = edits.ok_or(TOO_LARGE_FILE)?;
                 open.follow_edits(edits);
             }
             37 => match fields.byte()? {
@@ -719,6 +730,24 @@ impl Session {
                 frame.byte(u8::from(open.doc.is_modified()));
                 return Ok(frame);
             }
+            50 | 54 => {
+                // One whose part is refused does not go on.
+                let mut coming = std::mem::replace(&mut open.reload, Reload::None);
+                if operation == 54 {
+                    let length = fields.number()?;
+                    if length > MAX_LARGE {
+                        return Err(TOO_LARGE_FILE.to_owned());
+                    }
+                    coming = Reload::Coming(Box::new(open.doc.begin_reload()), length);
+                }
+                if !open.reload_part(coming, fields.bytes()?, now)? {
+                    return Ok(Frame::new(request, 5));
+                }
+            }
+            55 => {
+                open.reload = Reload::None;
+                return Ok(Frame::new(request, 5));
+            }
             46 => open.lay_out(fields)?,
             47 => open.look(fields)?,
             // Tests see what a failure does.
@@ -751,6 +780,7 @@ impl Session {
             guessed: false,
             laid_out: None,
             saves: Vec::new(),
+            reload: Reload::None,
             jobs: Vec::new(),
             dropped: Vec::new(),
             broken: false,
@@ -1091,6 +1121,41 @@ impl Open {
         room(&self.doc, self.most)
     }
 
+    /// Takes in a part of the file as it is now, and says whether that was the last one. Then the file takes the place
+    /// of the text.
+    fn reload_part(&mut self, coming: Reload, part: &[u8], now: u64) -> Result<bool, String> {
+        let (mut coming, left) = match coming {
+            Reload::Coming(coming, left) => (coming, left),
+            Reload::Ended => return Err(CHANGED.to_owned()),
+            Reload::None => return Err(NO_PARTS.to_owned()),
+        };
+        let left = left.checked_sub(part.len()).ok_or(TOO_LONG)?;
+        self.doc.reload_part(&mut coming, part, left == 0).map_err(not_text)?;
+        // Some texts take more bytes than their files.
+        if coming.len() > MAX_LARGE {
+            return Err(TOO_LARGE_FILE.to_owned());
+        }
+        if left > 0 {
+            self.reload = Reload::Coming(coming, left);
+            return Ok(false);
+        }
+        let edits = self.doc.finish_reload(*coming, MAX_LARGE, now).map_err(not_text)?;
+        let edits = edits.ok_or(TOO_LARGE_FILE)?;
+        // The host has shown that it knows how to handle a file in parts.
+        self.most = MAX_LARGE;
+        self.follow_edits(edits);
+        Ok(true)
+    }
+
+    /// Lets go of a reload that began with another text.
+    fn end_old_reload(&mut self) {
+        if let Reload::Coming(coming, _) = &self.reload
+            && !self.doc.is_as_before(coming)
+        {
+            self.reload = Reload::Ended;
+        }
+    }
+
     fn can_outline(&self) -> Result<(), String> {
         let small = self.doc.text().len() <= MAX_OUTLINE;
         small.then_some(()).ok_or_else(|| "the file is too large to look for declarations".to_owned())
@@ -1204,6 +1269,7 @@ impl Open {
     fn fail(&mut self) {
         self.broken = true;
         self.laid_out = None;
+        self.reload = Reload::None;
         self.drop_jobs(BROKEN);
     }
 

@@ -1,4 +1,4 @@
-Frames of a host that asks what a file is, opens it in parts and saves it in parts, and of the engine that answers, in
+Frames of a host that asks what a file is, opens, saves and reloads it in parts, and of the engine that answers, in
 order, as described in docs/protocol.md. Each line holds the bytes of one field in hexadecimal and what they mean, from
 column 49 on. A host's tests read and write these, and the engine's own test sends the requests and expects each reply to
 the byte. The file is in windows-1252, where `ä` and `ü` are one byte each:
@@ -239,3 +239,65 @@ ef bb bf 4b c3 a4 73 65 0d 0a 66 c3 bc 72 20 35 `a byte order mark, Käse\r\nfü
 20 66 6f 72 20 74 68 69 73 20 64 6f 63 75 6d 65
 6e 74
 00                                              reason: refused
+
+=== request: another program changed the file; send it again in parts
+16 00 00 00                                     bytes that follow
+0d 00 00 00                                     number of the request
+36                                              operation: reload in parts
+01 00 00 00                                     document
+0a 00 00 00                                     length of the file in bytes
+05 00 00 00                                     part, its length in bytes
+ef bb bf 4b c3                                  a byte order mark, `K` and half of `ä`
+
+=== reply: done, as more is to come
+05 00 00 00                                     bytes that follow
+0d 00 00 00                                     number of the request
+05                                              kind: done
+
+=== request: the last part
+12 00 00 00                                     bytes that follow
+0e 00 00 00                                     number of the request
+32                                              operation: part
+01 00 00 00                                     document
+05 00 00 00                                     part, its length in bytes
+a4 73 65 0d 0a                                  the other half and `se\r\n`
+
+=== reply: rows of the text that the file holds now
+2a 00 00 00                                     bytes that follow
+0e 00 00 00                                     number of the request
+02                                              kind: rows
+01 00 00 00                                     document
+02 00 00 00                                     line count
+00                                              modified: no
+01 00 00 00                                     selections
+07 00 00 00                                     anchor
+07 00 00 00                                     head
+01 00 00 00                                     caret, its line
+00 00 00 00                                     caret, its column in bytes
+00 00 00 00                                     first line
+00 00 00 00                                     rows
+
+=== request: begin again
+12 00 00 00                                     bytes that follow
+0f 00 00 00                                     number of the request
+36                                              operation: reload in parts
+01 00 00 00                                     document
+02 00 00 00                                     length of the file in bytes
+01 00 00 00                                     part, its length in bytes
+78                                              `x`
+
+=== reply: done, as more is to come
+05 00 00 00                                     bytes that follow
+0f 00 00 00                                     number of the request
+05                                              kind: done
+
+=== request: give that up
+09 00 00 00                                     bytes that follow
+10 00 00 00                                     number of the request
+37                                              operation: end reload
+01 00 00 00                                     document
+
+=== reply: done
+05 00 00 00                                     bytes that follow
+10 00 00 00                                     number of the request
+05                                              kind: done

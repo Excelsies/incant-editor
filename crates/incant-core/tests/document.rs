@@ -409,7 +409,7 @@ fn steps_in_a_long_line_are_those_of_a_line_read_whole() {
 fn many_cursors_step_as_each_would_alone() {
     let runs = ["é".repeat(700), "🇫🇷".repeat(300), " ".repeat(1200), "\u{301}".repeat(700), "=".repeat(1100)];
     let more = ["x".repeat(1500), "\u{200D}🇫".repeat(200), "a\u{301}".repeat(500), "\u{e31}\u{301}".repeat(300)];
-    let short = [" ", "a", "\u{301}", "🇫", "\u{200D}", "-", "one two "].map(str::to_owned);
+    let short = [" ", "a", "\u{301}", "🇫", "\u{200D}", "-", "one two ", "\r"].map(str::to_owned);
     let runs: Vec<String> = runs.into_iter().chain(more).chain(short).collect();
     let mut random = Random(41);
     for round in 0..30 {

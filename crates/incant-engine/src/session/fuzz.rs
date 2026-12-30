@@ -75,6 +75,7 @@ const ASKED: &[u8] = &[
     3, 4, 4, 5, 5, 6, 7, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 22, 23, 24, 25, 26, 27, 27,
     27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 41, 41, 42,
     43, 43, 39, 39, 40, 40, 44, 44, 45, 46, 46, 46, 47, 47, 48, 51, 51, 52, 52, 53,
+    54, 54, 50, 50, 50, 50, 55,
 ];
 /// Those that change nothing. Some are sent before others are done, so that they wait or go by guessed colors.
 const READING: &[u8] = &[3, 3, 10, 10, 11, 11, 12, 12, 17, 18, 18, 18, 24, 25, 26, 32, 33, 34, 35, 39, 39, 47];
@@ -299,6 +300,16 @@ struct Edited {
     history: usize,
 }
 
+/// A file of which this many bytes were sent, and the text that it is to take the place of.
+struct Again {
+    file: Vec<u8>,
+    sent: usize,
+    old: (String, Encoding, bool),
+    changed: bool,
+    // Whether nothing was asked since but what reads.
+    quiet: bool,
+}
+
 struct Round {
     session: Session,
     random: Random,
@@ -316,6 +327,8 @@ struct Round {
     saved: Vec<u8>,
     /// The operations that were done while the document was laid out.
     laid_out: BTreeSet<u8>,
+    /// The files that are being reloaded in parts.
+    coming: [Option<Again>; 2],
 }
 
 impl Round {
@@ -358,6 +371,7 @@ impl Round {
             clock: Clock::start(),
             saved: Vec::new(),
             laid_out: BTreeSet::new(),
+            coming: [None, None],
         }
     }
 
@@ -562,6 +576,8 @@ impl Round {
         let mut fields = self.fields(operation, sources);
         let (mut ends_early, mut odd) = (false, false);
         if self.random.one_in(40) {
+            // A part that was made for it is not sent.
+            self.coming[self.own] = None;
             // Also reaches operations that are not known here yet. A document that was closed has nothing to check.
             operation = *self.random.of(&OPERATIONS);
             operation = if operation == 2 { 30 } else { operation };
@@ -605,6 +621,7 @@ impl Round {
                 return Err(format!("the other document failed, and the answer is {:?}", reply.fields.escape_ascii()));
             }
         }
+        self.check_reload(operation, &reply, odd || ends_early)?;
         match operation {
             4 if reply.kind != 0 => self.check_sides(&fields)?,
             46 if reply.kind != 0 && Self::has_too_many(&fields) => return Err("a list was too long".to_owned()),
@@ -742,6 +759,38 @@ impl Round {
     }
 
     /// Whether only what a host may leave out is cut off.
+    /// Whether a file that comes in parts takes the place of the text with the last of them, and of no other text.
+    /// `is_cut` is when the request was not what the round thinks it is.
+    fn check_reload(&mut self, operation: u8, reply: &Reply, is_cut: bool) -> Result<(), String> {
+        let is_part = matches!(operation, 50 | 54);
+        let Some(mut again) = self.coming[self.own].take_if(|_| !(is_cut && is_part) && operation != 55) else {
+            self.coming[self.own] = None;
+            return Ok(());
+        };
+        if is_part && again.changed {
+            return if reply.kind == 0 { Ok(()) } else { Err("a part came in place of another text".to_owned()) };
+        }
+        let is_last = again.sent == again.file.len();
+        if is_part && !(if is_last { [2, 17] } else { [5; 2] }).contains(&reply.kind) {
+            // The text may have changed to what it was.
+            let is_told = reply.kind == 0 && Fields(&reply.fields).text()? == CHANGED && !again.quiet;
+            return if is_told {
+                Ok(())
+            } else {
+                Err(format!("a part of {} gets {}", again.file.escape_ascii(), reply.fields.escape_ascii()))
+            };
+        }
+        let doc = self.document();
+        if is_part && is_last {
+            let is_file = self.file().as_ref() == Some(&again.file) && !doc.is_modified();
+            return if is_file { Ok(()) } else { Err("the document is not the file that came in parts".to_owned()) };
+        }
+        again.changed |= again.old != (self.text(), doc.encoding(), doc.has_byte_order_mark());
+        again.quiet &= is_part || READING.contains(&operation);
+        self.coming[self.own] = Some(again);
+        Ok(())
+    }
+
     fn has_all_it_needs(operation: u8, fields: &[u8]) -> bool {
         let count = |at: usize| Fields(fields.get(at..).unwrap_or_default()).number().unwrap_or_default();
         match operation {
@@ -845,8 +894,21 @@ impl Round {
                     out.extend(number(random.below(past)));
                 }
             }
-            23 | 36 => {
-                let mut new = current;
+            // Mostly one goes on, and without one a part is not due.
+            50 => {
+                let part = match &mut self.coming[self.own] {
+                    Some(again) => {
+                        let left = again.file.len() - again.sent;
+                        let most = if random.one_in(2) { left } else { random.below(left + 1) };
+                        again.sent += most;
+                        again.file[again.sent - most..again.sent].to_vec()
+                    }
+                    None => b"a".to_vec(),
+                };
+                out = [number(part.len()).to_vec(), part].concat();
+            }
+            23 | 36 | 54 => {
+                let mut new = current.clone();
                 for _ in 0..random.below(4) {
                     let start = random.place(&new);
                     if random.one_in(2) {
@@ -865,10 +927,16 @@ impl Round {
                 // Another program writes the file in the encoding it is in.
                 let doc = self.session.documents[&EDITED[self.own]].doc.encoding();
                 let mut file = if random.one_in(3) { doc.mark().to_vec() } else { Vec::new() };
-                if operation == 36 && Encoder::new(doc).push(&new, &mut file).is_ok() {
-                    out = [number(file.len()).to_vec(), file].concat();
-                } else {
-                    out = text(&new);
+                let is_whole = operation != 23 && Encoder::new(doc).push(&new, &mut file).is_ok();
+                let file = if is_whole { file } else { new.into_bytes() };
+                out = [number(file.len()).to_vec(), file.clone()].concat();
+                if operation == 54 {
+                    let sent = random.below(file.len() + 1);
+                    out = [&number(file.len())[..], &number(sent), &file[..sent]].concat();
+                    let own = &self.session.documents[&EDITED[self.own]].doc;
+                    let old = (current, own.encoding(), own.has_byte_order_mark());
+                    // A file in another encoding is refused, or is what its bytes are in this one.
+                    self.coming[self.own] = is_whole.then_some(Again { file, sent, old, changed: false, quiet: true });
                 }
             }
             48 => {

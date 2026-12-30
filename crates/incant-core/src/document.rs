@@ -9,7 +9,7 @@ use crate::lines::Place;
 use crate::long_runs::LongRuns;
 use crate::marks::{Mark, Moved};
 use crate::motion::Goals;
-use crate::opening::Opening;
+use crate::opening::Newer;
 use crate::packed::Packed;
 use crate::reader::Reader;
 use crate::text::Text;
@@ -245,11 +245,28 @@ struct Step {
 
 /// How a file writes its text.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Form {
+pub(crate) struct Form {
     encoding: Encoding,
     has_mark: bool,
     // What most lines end with.
     line_break: &'static str,
+}
+
+impl Form {
+    /// That of a text which has so many line breaks, `crlf` of them `\r\n`.
+    pub(crate) fn of(encoding: Encoding, has_mark: bool, crlf: usize, breaks: usize) -> Self {
+        Self { encoding, has_mark, line_break: if crlf * 2 > breaks { "\r\n" } else { "\n" } }
+    }
+}
+
+/// The text of a file in UTF-8 without its byte order mark, and whether it has one.
+pub(crate) fn as_text(bytes: &[u8]) -> Result<(&str, bool), OpenError> {
+    let text = std::str::from_utf8(bytes).map_err(|e| OpenError::NotUtf8(e.valid_up_to()))?;
+    if let Some(at) = bytes.iter().position(|&b| b == 0) {
+        return Err(OpenError::Binary(at));
+    }
+    let body = text.strip_prefix(BOM).unwrap_or(text);
+    Ok((body, body.len() < text.len()))
 }
 
 pub struct Document {
@@ -282,21 +299,16 @@ pub struct Document {
 impl Document {
     /// Opens the bytes of a file. Every byte is kept: a byte order mark and mixed line breaks are saved as they were.
     pub fn open(bytes: &[u8]) -> Result<Self, OpenError> {
-        let text = std::str::from_utf8(bytes).map_err(|e| OpenError::NotUtf8(e.valid_up_to()))?;
-        if let Some(at) = bytes.iter().position(|&b| b == 0) {
-            return Err(OpenError::Binary(at));
-        }
-        let body = text.strip_prefix(BOM).unwrap_or(text);
-        let crlf = body.matches("\r\n").count();
-        Ok(Self::of(Text::new(body), UTF_8, body.len() < text.len(), crlf))
+        let (body, has_mark) = as_text(bytes)?;
+        let (text, crlf) = (Text::new(body), body.matches("\r\n").count());
+        let form = Form::of(UTF_8, has_mark, crlf, text.line_count() - 1);
+        Ok(Self::of(text, form))
     }
 
-    /// The document of a text that so many lines of end with `\r\n`.
-    pub(crate) fn of(text: Text, encoding: Encoding, has_mark: bool, crlf: usize) -> Self {
-        let line_break = if crlf * 2 > text.line_count() - 1 { "\r\n" } else { "\n" };
+    pub(crate) fn of(text: Text, form: Form) -> Self {
         Self {
             text,
-            form: Form { encoding, has_mark, line_break },
+            form,
             selections: vec![Selection::cursor(0)],
             primary: 0,
             row_ends: Vec::new(),
@@ -498,6 +510,10 @@ impl Document {
         self.saved = state;
     }
 
+    pub(crate) fn state(&self) -> StateId {
+        self.state
+    }
+
     pub fn is_modified(&self) -> bool {
         self.state != self.saved
     }
@@ -561,37 +577,27 @@ impl Document {
         self.apply(edits, Kind::Other, now_ms)
     }
 
-    /// Takes over what the file holds now, byte for byte, as one undo step, and counts as saved. Only what differs
-    /// changes, so marks and selections stay on their text.
-    pub fn reload(&mut self, bytes: &[u8], now_ms: u64) -> Result<Vec<LineEdit>, OpenError> {
-        Ok(self.take_over(self.read_again(bytes)?, now_ms))
-    }
-
-    /// The same with the file read by [`Self::read_again`].
-    pub fn take_over(&mut self, file: Self, now_ms: u64) -> Vec<LineEdit> {
-        let mut changes = self.changes_to(&mut Reader::new(&file.text), true);
+    /// Takes over what the file holds now, as one undo step, and counts as saved.
+    pub(crate) fn take_over(&mut self, file: Newer, now_ms: u64) -> Vec<LineEdit> {
+        let form = file.form;
+        let mut changes = {
+            let mut pieces = self.text.pieces(file.same);
+            pieces.extend(file.rest.chunks());
+            self.changes_to(&mut Reader::over(pieces), file.same, true)
+        };
+        drop(file);
         let mut lines = Vec::new();
         // A mark or a line break alone is a step, too: with that taken back, each step before it finds the file it was
         // made in.
         if !changes.is_empty() {
             changes.finish();
             lines = self.change(changes, true, now_ms);
-            self.note_form(file.form);
-        } else if self.form != file.form {
-            self.change_form(file.form, now_ms);
+            self.note_form(form);
+        } else if self.form != form {
+            self.change_form(form, now_ms);
         }
         self.saved = self.save_point();
         lines
-    }
-
-    /// The file as a document of its own, in the encoding of this one.
-    pub fn read_again(&self, bytes: &[u8]) -> Result<Self, OpenError> {
-        if self.form.encoding == UTF_8 {
-            return Self::open(bytes);
-        }
-        let mut opening = Opening::new(Some(self.form.encoding));
-        opening.push(bytes, true)?;
-        opening.finish()
     }
 
     /// Puts other text in place of whole lines, as one undo step. At least one must change. The selections go where most

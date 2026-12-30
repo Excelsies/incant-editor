@@ -234,3 +234,22 @@ fn word_at(line: &str, at: usize) -> (usize, usize) {
     let (start, kind) = run_before(line, next);
     (start, run_after(line, next, kind))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_are_counted_in_any_order() {
+        let text = Text::new("above\ne\u{301}xé日\nbelow");
+        let mut columns = Columns::default();
+        columns.go_to(&text, 1);
+        let places = [6, 9, 10, 12, 15];
+        for i in [3, 1, 4, 0, 2, 2] {
+            assert_eq!(columns.place_of(i), places[i]);
+            let i = 4 - i;
+            assert_eq!(columns.column_of(places[i]), i);
+        }
+        assert_eq!((columns.place_of(9), columns.column_of(100)), (15, 4));
+    }
+}

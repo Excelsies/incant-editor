@@ -21,7 +21,10 @@ order mark and mixed line breaks are kept, so saving writes back every byte that
 most lines use. How the file is written is part of an undo step where that step changes it.
 
 `opening.rs` takes a file in parts, so only the document is held and not the file beside it. It waits for 64 KiB before
-it decides on an encoding, so how the file is cut makes no difference. `write` gives a file in parts in the same way.
+it decides on an encoding, so how the file is cut makes no difference. `write` gives a file in parts in the same way. A
+file that is read again is compared with the text while it comes: what both start with is only counted, and the parts
+from the first difference on are kept until all are there. `version.rs` then reads the new text from the pieces of the
+old one and those.
 
 Every edit is a transaction over all cursors. Typing and erasing join the previous undo step until a pause of one
 second, a cursor move or a save, and are stored as one change per cursor. History takes at most 8 MiB, and always keeps
@@ -182,9 +185,10 @@ An open file takes its own size plus about 1 MiB for the program and 13 bytes pe
 again on request is kept: an outline is read anew each time, and takes four to five times the file while it is read. A
 layout takes 1 byte more per line, and as much again while the next one is counted. A text in an older encoding is held
 as UTF-8, where most letters beyond ASCII take 2 or 3 bytes. Opening at once takes twice the file for a moment, as the
-request holds it too; opening and saving in parts takes a few MiB more than the document. The blocks of a screen of
-Markdown take about 100 KiB while they are read, and those of a whole document two to seven times the file, the reply
-included.
+request holds it too; opening and saving in parts takes a few MiB more than the document. A reload in parts takes the
+rest of the file from the first difference on, and the lines that differ about five times while they change, of which
+the texts before and after stay as the undo step. The blocks of a screen of Markdown take about 100 KiB while they are
+read, and those of a whole document two to seven times the file, the reply included.
 
 A reload or `replace all` with very many selections takes much more for a moment: up to about 160 MiB for a file of 7
 MiB with 100,000 of them when all of its lines change. A third to almost half of that is for keeping text from elsewhere
@@ -226,7 +230,8 @@ file is reloaded or lines are taken, tied to the character beside them, and the 
 and last one. Any line may have a blank or a break like that one, so for these the letters around them tell which it is.
 Words are compared without the blanks between them and in any case for these, and as many words that took the place of
 others are paired one by one, so that a cursor whose character is gone keeps its place in its word. The time for all of
-this is limited; past it lines are paired in order. In changes over 8 MiB, lines are matched without their blanks only.
+this is limited; past it lines are paired in order. In changes over 8 MiB, lines are matched without their blanks only,
+and in one that takes away and puts in more than 512 MiB together, what starts or ends in it goes by its place there.
 When many lines are in another order, the search between those that each text holds once has a limit for all of them
 together; past it they count as changed.
 
@@ -236,7 +241,8 @@ does not hold for the words that lines have in common: of `import a` and `import
 `import` alone. So a line that text was put in is first looked up among those of the text before. When it is there once
 and is no longer in its place, it is that line, and the ends of a selection in it go with it. Only then do letters that
 are still in their place count, and else a word that each of the two texts has once. Nothing is looked up in changes
-over 8 MiB, and no line over 4,096 bytes, on either side.
+over 8 MiB, and no line over 4,096 bytes, on either side. In a text over 256 MiB, which would have to be copied for
+this, a selection keeps all that is between its ends.
 
 Many selections may have their ends on one long line or around the same lines. So where a long line ends and how far
 blank and new lines go is only looked for once, by `Runs` in `reader.rs`.

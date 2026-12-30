@@ -1,8 +1,9 @@
-//! Reading a file part by part, so that its bytes and its text are not held at the same time.
+//! Reading a file part by part, so that its bytes and its text are not held at the same time, and reading one again
+//! beside the text it had before.
 
-use crate::document::{Document, OpenError};
+use crate::document::{Document, Form, LineEdit, OpenError, StateId, as_text};
 use crate::encoding::{Decoder, Encoding, UTF_8, by_content, of_unicode};
-use crate::text::Text;
+use crate::text::{Text, floor_char_boundary};
 
 /// Bytes that an encoding is found by. With fewer, more are waited for, so that it is the same however a file is cut.
 const SAMPLE: usize = 1 << 16;
@@ -33,9 +34,24 @@ pub struct Opening {
     // Bytes read before those that the decoder counts from.
     before: usize,
     piece: String,
+    // All of it but for what is at the start of the text at hand, too, when there is one.
     text: Text,
+    same: usize,
     crlf: usize,
     ends_with_cr: bool,
+}
+
+/// A file as it is now, with what its start has in common with the text of a document left out.
+pub(crate) struct Newer {
+    pub(crate) same: usize,
+    pub(crate) rest: Text,
+    pub(crate) form: Form,
+}
+
+/// A document's file on its way to be read again. It holds nothing of what is as it was up to the first difference.
+pub struct Reloading {
+    opening: Opening,
+    state: StateId,
 }
 
 impl Opening {
@@ -51,6 +67,7 @@ impl Opening {
             before: 0,
             piece: String::new(),
             text: Text::new(""),
+            same: 0,
             crlf: 0,
             ends_with_cr: false,
         }
@@ -58,7 +75,7 @@ impl Opening {
 
     /// Bytes of text so far.
     pub fn len(&self) -> usize {
-        self.text.len() + self.piece.len()
+        self.same + self.text.len() + self.piece.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -67,18 +84,23 @@ impl Opening {
 
     /// Takes in the next bytes, of which those of the last part end the file. Only an empty file has an empty last part.
     pub fn push(&mut self, bytes: &[u8], is_last: bool) -> Result<(), OpenError> {
+        self.push_beside(None, bytes, is_last)
+    }
+
+    /// The same beside the text the file had before.
+    fn push_beside(&mut self, old: Option<&Text>, bytes: &[u8], is_last: bool) -> Result<(), OpenError> {
         if self.waiting.is_empty() {
-            return self.read(bytes, is_last);
+            return self.read(old, bytes, is_last);
         }
         self.waiting.extend_from_slice(bytes);
         if self.waiting.len() < SAMPLE && !is_last {
             return Ok(());
         }
         let all = std::mem::take(&mut self.waiting);
-        self.read(&all, is_last)
+        self.read(old, &all, is_last)
     }
 
-    fn read(&mut self, mut bytes: &[u8], is_last: bool) -> Result<(), OpenError> {
+    fn read(&mut self, old: Option<&Text>, mut bytes: &[u8], is_last: bool) -> Result<(), OpenError> {
         if matches!(self.reading, Reading::Start) {
             if bytes.len() < SAMPLE && !is_last {
                 self.waiting = bytes.to_vec();
@@ -108,7 +130,7 @@ impl Opening {
             }
             for part in bytes[..plain].chunks(PIECE) {
                 self.piece.push_str(std::str::from_utf8(part).unwrap_or_default());
-                self.take_in(false);
+                self.take_in(old, false);
             }
             self.before += plain;
             self.last.extend_from_slice(&bytes[plain.saturating_sub(BEFORE)..plain]);
@@ -131,7 +153,7 @@ impl Opening {
             bytes = rest;
         }
         for part in bytes.chunks(PIECE) {
-            self.decode(part)?;
+            self.decode(old, part)?;
         }
         Ok(())
     }
@@ -141,7 +163,7 @@ impl Opening {
         self.reading = Reading::As(Decoder::new(encoding));
     }
 
-    fn decode(&mut self, bytes: &[u8]) -> Result<(), OpenError> {
+    fn decode(&mut self, old: Option<&Text>, bytes: &[u8]) -> Result<(), OpenError> {
         let Reading::As(decoder) = &mut self.reading else { return Ok(()) };
         // No other character has such a byte where ASCII is one byte each. What is wrong before it goes first, as it does
         // when the file is cut there.
@@ -155,31 +177,124 @@ impl Opening {
         if let Some(at) = zero {
             return Err(OpenError::Binary(self.before + taken + at));
         }
-        self.take_in(false);
+        self.take_in(old, false);
         Ok(())
     }
 
     /// Puts what was read in the text once it is a piece, or in any case.
-    fn take_in(&mut self, is_last: bool) {
+    fn take_in(&mut self, old: Option<&Text>, is_last: bool) {
         if self.piece.len() < PIECE && !is_last {
             return;
         }
         self.crlf +=
             self.piece.matches("\r\n").count() + usize::from(self.ends_with_cr && self.piece.starts_with('\n'));
         self.ends_with_cr = self.piece.ends_with('\r');
-        self.text.append(&self.piece);
+        let mut new = &self.piece[..];
+        if let Some(old) = old
+            && self.text.is_empty()
+        {
+            let same = floor_char_boundary(new, old.same_from(self.same, new.as_bytes()));
+            self.same += same;
+            new = &new[same..];
+        }
+        self.text.append(new);
         self.piece.clear();
     }
 
     /// The document, once the last part was taken in.
-    pub fn finish(mut self) -> Result<Document, OpenError> {
+    pub fn finish(self) -> Result<Document, OpenError> {
+        let new = self.finish_beside(None)?;
+        Ok(Document::of(new.rest, new.form))
+    }
+
+    fn finish_beside(mut self, old: Option<&Text>) -> Result<Newer, OpenError> {
         if let Reading::As(decoder) = &self.reading {
             decoder.finish().map_err(|at| self.encoding.refuses(self.before + at))?;
             if !decoder.is_exact() {
                 return Err(OpenError::NotExact(self.encoding));
             }
         }
-        self.take_in(true);
-        Ok(Document::of(self.text, self.encoding, self.has_mark, self.crlf))
+        self.take_in(old, true);
+        let breaks = old.map_or(0, |old| old.line_of(self.same)) + self.text.line_count() - 1;
+        let form = Form::of(self.encoding, self.has_mark, self.crlf, breaks);
+        Ok(Newer { same: self.same, rest: self.text, form })
+    }
+}
+
+impl Newer {
+    /// Bytes of its text.
+    fn len(&self) -> usize {
+        self.same + self.rest.len()
+    }
+}
+
+impl Document {
+    /// Takes over what the file holds now, byte for byte, as one undo step, and counts as saved. Only what differs
+    /// changes, so marks and selections stay on their text.
+    pub fn reload(&mut self, bytes: &[u8], now_ms: u64) -> Result<Vec<LineEdit>, OpenError> {
+        self.reload_within(bytes, usize::MAX, now_ms).map(Option::unwrap_or_default)
+    }
+
+    /// The same, but nothing when the text would be larger than `most`.
+    pub fn reload_within(
+        &mut self,
+        bytes: &[u8],
+        most: usize,
+        now_ms: u64,
+    ) -> Result<Option<Vec<LineEdit>>, OpenError> {
+        let mut coming = self.begin_reload();
+        if self.encoding() == UTF_8 {
+            let (text, has_mark) = as_text(bytes)?;
+            coming.opening.has_mark = has_mark;
+            let mut rest = text;
+            while !rest.is_empty() {
+                let (piece, behind) = rest.split_at(floor_char_boundary(rest, PIECE));
+                coming.opening.piece.push_str(piece);
+                coming.opening.take_in(Some(self.text()), true);
+                rest = behind;
+            }
+        } else {
+            self.reload_part(&mut coming, bytes, true)?;
+        }
+        self.finish_reload(coming, most, now_ms)
+    }
+
+    /// Begins to read the file again in the encoding of the document, part by part.
+    pub fn begin_reload(&self) -> Reloading {
+        Reloading { opening: Opening::new(Some(self.encoding())), state: self.state() }
+    }
+
+    /// Whether the document is as it was when that began. If not, it has to begin anew.
+    pub fn is_as_before(&self, coming: &Reloading) -> bool {
+        self.state() == coming.state
+    }
+
+    /// Takes in the next bytes of the file, as [`Opening::push`] does. The document stays as it is.
+    pub fn reload_part(&self, coming: &mut Reloading, bytes: &[u8], is_last: bool) -> Result<(), OpenError> {
+        debug_assert!(self.is_as_before(coming), "the text is another one");
+        coming.opening.push_beside(Some(self.text()), bytes, is_last)
+    }
+
+    /// Takes over the file once its last part is there, as [`Self::reload`] does. Nothing when its text is larger than
+    /// `most`.
+    pub fn finish_reload(
+        &mut self,
+        coming: Reloading,
+        most: usize,
+        now_ms: u64,
+    ) -> Result<Option<Vec<LineEdit>>, OpenError> {
+        let new = coming.opening.finish_beside(Some(self.text()))?;
+        Ok((new.len() <= most).then(|| self.take_over(new, now_ms)))
+    }
+}
+
+impl Reloading {
+    /// Bytes of text so far.
+    pub fn len(&self) -> usize {
+        self.opening.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.opening.is_empty()
     }
 }

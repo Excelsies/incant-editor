@@ -1,6 +1,6 @@
 //! Reads text byte by byte where it is stored, so that a pass over a file needs no copy of it.
 
-use crate::text::Text;
+use crate::text::{Text, count_breaks};
 use std::collections::BTreeMap;
 
 pub(crate) struct Reader<'a> {
@@ -44,6 +44,32 @@ impl<'a> Reader<'a> {
         self.low = self.starts[found];
         self.piece = self.pieces[found].as_bytes();
         self.piece[at - self.low]
+    }
+
+    /// The line breaks from `at` on.
+    pub(crate) fn breaks_from(&self, at: usize) -> usize {
+        let first = self.starts.partition_point(|&start| start <= at).saturating_sub(1);
+        let from = |piece: usize| at.saturating_sub(self.starts[piece]).min(self.pieces[piece].len());
+        (first..self.pieces.len()).map(|piece| count_breaks(&self.pieces[piece].as_bytes()[from(piece)..])).sum()
+    }
+
+    /// How many of the last bytes, `most` at most, are the same in both texts.
+    pub(crate) fn same_end(&self, other: &Self, most: usize) -> usize {
+        let piece = |text: &Self, end: usize| {
+            let found = text.starts.partition_point(|&start| start < end) - 1;
+            &text.pieces[found].as_bytes()[..end - text.starts[found]]
+        };
+        let mut same = 0;
+        while same < most {
+            let (a, b) = (piece(self, self.len - same), piece(other, other.len - same));
+            let both = a.len().min(b.len()).min(most - same);
+            let (a, b) = (&a[a.len() - both..], &b[b.len() - both..]);
+            if a != b {
+                return same + a.iter().rev().zip(b.iter().rev()).take_while(|(a, b)| a == b).count();
+            }
+            same += both;
+        }
+        same
     }
 
     pub(crate) fn starts_with(&mut self, at: usize, what: &str) -> bool {
