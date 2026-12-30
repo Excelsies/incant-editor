@@ -100,10 +100,10 @@ described in the [architecture](architecture.md#syntax).
 
 ## Markdown
 
-- A link, emphasis or tag is colored when it ends within 1,000 bytes. Brackets in a link count up to 32 deep, and a tag
+- A link, emphasis or tag is colored when it ends within 4,000 bytes. Brackets in a link count up to 32 deep, and a tag
   with a `<` in it is no tag.
 - Emphasis, code and the text of a link go on over the lines of a paragraph, for up to eight lines below the first and
-  in lines of up to 1,000 bytes. The marks have to be plain: only the first four of a line that nothing on it closes
+  in lines of up to 4,000 bytes. The marks have to be plain: only the first four of a line that nothing on it closes
   are looked at, a mark that ends emphasis does not stand before a letter, and emphasis with another one of its own
   kind or with code over a line end in it stays within its line. The target of a link stands on the line that its text
   ends on. Blocks made by indentation, and text inside HTML, are read as text of a paragraph.

@@ -180,7 +180,7 @@ fn completing() {
 
 #[test]
 fn coloring_marks_that_nothing_closes() {
-    for mark in ["(", "[", "<", "<a ", "[a", "&", "**a", "`a``"] {
+    for mark in ["(", "[", "<", "<a ", "[a", "&", "**a", "`a``", "*a", "[a](", "~~a ", "_a "] {
         let ready = |n: usize| (Highlighter::new(for_file("a.md"), open("").text()), mark.repeat(n));
         let ask = |(highlighter, line): &mut (Highlighter, String)| highlighter.tokens(0, line, &mut Vec::new());
         grows(&format!("many {mark}"), 20_000, ready, ask);

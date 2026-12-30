@@ -838,7 +838,7 @@ fn a_long_line_of_opening_marks_is_read_once() {
 #[test]
 fn many_lines_of_opening_marks_take_time_in_proportion() {
     for piece in ["*a _b [c `", "*a", "`", "``", "[", "*a [b _c ~~d ", "> *a", "*a `*`"] {
-        for length in [1, 8, 90, 990] {
+        for length in [1, 8, 90, 990, 3990] {
             let line = piece.repeat((length / piece.len()).max(1)) + "\n";
             let ready = |n: usize| {
                 let text = Text::new(&line.repeat(n / line.len()));
@@ -853,11 +853,11 @@ fn many_lines_of_opening_marks_take_time_in_proportion() {
 
 #[test]
 fn emphasis_goes_on_for_some_lines_of_some_length() {
-    for (lines, length, found) in [(7, 5, true), (8, 5, false), (1, 1000, true), (1, 1001, false)] {
+    for (lines, length, found) in [(7, 5, true), (8, 5, false), (1, 4000, true), (1, 4001, false)] {
         let source = format!("*a\n{}b*", ("x".repeat(length) + "\n").repeat(lines));
         assert_eq!(!read("a.md", &source).is_empty(), found, "{lines} lines of {length}");
     }
-    for (length, found) in [(1000, true), (1001, false)] {
+    for (length, found) in [(4000, true), (4001, false)] {
         let source = format!("*{}\nb* c", "x".repeat(length - 1));
         assert_eq!(!read("a.md", &source).is_empty(), found, "{length}");
         let source = format!("*a\n{}* c", "x".repeat(length - 3));

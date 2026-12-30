@@ -31,6 +31,9 @@ const CLOSES: [&[u8]; 2] = [b"</script", b"</style"];
 /// Bytes searched for the mark that ends a link, emphasis or a tag. Without a limit, a line of opening marks would be
 /// searched once for each.
 const NEAR: usize = 1000;
+/// The same in Markdown, where a paragraph is often one line. A longer line neither opens emphasis for the lines below
+/// nor goes on with it.
+pub(super) const NEAR_IN_TEXT: usize = 4000;
 /// Quotes and lists inside each other in front of a line.
 const MAX_MARKS: usize = 32;
 /// Brackets inside each other in a link.
@@ -339,7 +342,7 @@ impl Lexer {
     /// Reads one piece of Markdown text: emphasis, code, a link or a run of plain characters.
     fn inline(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> usize {
         let byte = line[at];
-        let near = &line[..line.len().min(at + NEAR)];
+        let near = &line[..line.len().min(at + NEAR_IN_TEXT)];
         let run = match byte {
             b'`' | b'*' | b'_' | b'~' => near[at..].iter().take_while(|&&b| b == byte).count(),
             _ => 1,
