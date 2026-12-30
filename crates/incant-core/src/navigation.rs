@@ -8,7 +8,7 @@ mod words;
 pub use reader::OutlineReader;
 pub use scan::{Found, scan};
 
-use crate::syntax::{Highlighter, Kind, Language};
+use crate::syntax::{Highlighter, Kind, Language, Shape};
 use crate::text::Text;
 use reader::{Scope, ScopeKind};
 use std::ops::Range;
@@ -91,6 +91,9 @@ impl Outline {
         if let Some(own) = matching.iter().find(|&&i| self.symbols[i].start == word.start) {
             return vec![*own];
         }
+        if self.language.shape == Shape::Blocks {
+            return matching.into_iter().filter(|&i| self.is_block(text, i, owner.as_deref())).collect();
+        }
         let members = || matching.iter().copied().filter(|&i| self.is_member(i));
         if let Some(owner) = &owner {
             if matches!(owner.as_str(), "this" | "self" | "cls" | "Self" | "This" | "$this") {
@@ -126,6 +129,20 @@ impl Outline {
             return vec![*last.unwrap_or(&near[0])];
         }
         near
+    }
+
+    /// Whether a declaration in Terraform is of the kind that `owner` stands for: `var.a`, `local.a`, `type.a`.
+    fn is_block(&self, text: &Text, symbol: usize, owner: Option<&str>) -> bool {
+        let s = &self.symbols[symbol];
+        match owner {
+            Some("var") => s.kind == SymbolKind::Variable,
+            // An output has its name in quotes.
+            Some("local") => {
+                s.kind == SymbolKind::Member && !text.slice(text.line_start(s.line)..s.start).ends_with('"')
+            }
+            Some("module") | None => s.kind == SymbolKind::Module,
+            Some(_) => s.kind == SymbolKind::Type,
+        }
     }
 
     fn is_member(&self, symbol: usize) -> bool {

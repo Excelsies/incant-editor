@@ -69,7 +69,8 @@ pub fn scan(text: &str, language: &'static Language, name: &str, from: usize, mo
         let symbols = OutlineReader::declared(language, words);
         for place in &mut found {
             let declared = symbols.binary_search_by_key(&place.start, |s: &Symbol| s.start);
-            place.declares = declared.ok().map(|i| symbols[i].kind);
+            // A rule is declared by all of its selector, not by the name it starts with.
+            place.declares = declared.ok().filter(|&i| symbols[i].end == place.end).map(|i| symbols[i].kind);
         }
     }
     found

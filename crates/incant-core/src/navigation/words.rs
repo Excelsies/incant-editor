@@ -3,6 +3,7 @@
 use super::is_name;
 use crate::syntax::{Highlighter, Kind, Language, Token};
 use crate::text::{Text, floor_char_boundary};
+use std::ops::Range;
 
 /// A token of the file; comments, strings and numbers are left out. There are millions of them in a large file, so it
 /// is small: a file is under 4 GiB, as its size on the wire is.
@@ -171,6 +172,10 @@ impl Words {
         if at < self.list.len() { &self.all[self.start(at)..self.end(at)] } else { "" }
     }
 
+    pub(super) fn slice(&self, range: Range<usize>) -> &str {
+        &self.all[range]
+    }
+
     pub(super) fn start(&self, at: usize) -> usize {
         self.list[at].start as usize
     }
@@ -227,6 +232,11 @@ impl Words {
         self.all.as_bytes()[..self.start(at)].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1)
     }
 
+    /// `end`, or where the line of `start` ends before it.
+    pub(super) fn end_of_line(&self, start: usize, end: usize) -> usize {
+        self.all[start..end].lines().next().map_or(end, |line| start + line.trim_ascii_end().len())
+    }
+
     /// Whether a string or a number is right before a word, which is not among the words.
     pub(super) fn follows_literal(&self, at: usize) -> bool {
         self.list.get(at).is_some_and(|w| w.literal)
@@ -281,11 +291,27 @@ fn soften(language: &str, line: &str, tokens: &mut [Token], at: usize) {
     let name = match tokens[at].kind {
         Kind::Keyword => (Neighbors { line, tokens, at }).show_a_name(language),
         // `...rest` is a name after dots, not a member.
+        Kind::String if language == "Terraform" => return soften_label(line, tokens, at),
         Kind::Property => at > 1 && is_dot(&tokens[at - 1]) && is_dot(&tokens[at - 2]),
         _ => false,
     };
     if name {
         tokens[at].kind = Kind::Name;
+    }
+}
+
+/// Makes a name of the last label of a block: `web` in `resource "aws_instance" "web" {`.
+fn soften_label(line: &str, tokens: &mut [Token], at: usize) {
+    let text = |t: &Token| &line[t.start as usize..t.end as usize];
+    let is_block = matches!(at, 1..=3)
+        && tokens[1..at].iter().all(|t| t.kind == Kind::String)
+        && tokens.get(at + 1).is_some_and(|t| text(t) == "{");
+    let label = text(&tokens[at]).strip_prefix('"').and_then(|rest| rest.strip_suffix('"'));
+    let is_word =
+        |label: &str| !label.is_empty() && label.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'));
+    if is_block && label.is_some_and(is_word) {
+        let t = &mut tokens[at];
+        (t.start, t.end, t.kind) = (t.start + 1, t.end - 1, Kind::Name);
     }
 }
 

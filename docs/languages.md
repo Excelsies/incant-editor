@@ -16,7 +16,7 @@ described in the [architecture](architecture.md#syntax).
 - On one line, regular expressions in slashes are looked for until 32,000 bytes were searched in vain. Behind that, a
   slash divides.
 - Names declared by macros are not declared.
-- Markup, style sheets, build files and formats for data have no outline.
+- Markup, build files, Nix and formats for data have no outline.
 - A regular expression is colored when it ends within 2,000 bytes.
 
 ## C and C++
@@ -25,6 +25,11 @@ described in the [architecture](architecture.md#syntax).
   `std::string` or `#include <vector>`, also behind `#ifdef __cplusplus`. A C++ header that shows none of this is read
   as C.
 - In C and C++, `a * b;` alone on a line reads as a pointer named `b`, as only the types could tell.
+
+## CSS, SCSS and Less
+
+- A rule is declared by its whole selector, so `.a` finds `.a {` and `.a, .b {`, but not `.a:hover {`. Custom
+  properties and variables declare nothing.
 
 ## Dart
 
@@ -37,7 +42,8 @@ described in the [architecture](architecture.md#syntax).
 
 ## Haskell
 
-- There is no outline: a function has no word before its name.
+- Only the start of a line declares: signatures, equations and types. Operators, functions in backticks, constructors,
+  methods, parameters and what stands behind `where` or `let` are not declared.
 - `[name|` opens a quotation unless a `]` without a bar follows on its line. Template Haskell's quotes are marks.
 
 ## HTML
@@ -129,7 +135,9 @@ described in the [architecture](architecture.md#syntax).
 
 ## Terraform
 
-- There is no outline: names are strings.
+- The last label of a block is its name, which `var.name`, `module.name` and `type.name` mean; `local.name` means what
+  stands in `locals`. Values in a `.tfvars` file declare nothing, and `type.name` finds a resource and a `data` block of
+  the same name.
 
 ## YAML
 

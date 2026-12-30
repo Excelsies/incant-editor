@@ -1,9 +1,12 @@
 //! Finds the declarations of a file from its words, in one pass that can stop anywhere and go on later.
 
+mod unnamed;
+
 use super::words::Words;
 use super::{Outline, Symbol, SymbolKind, hash, is_name};
 use crate::syntax::{Highlighter, Kind, Language, Shape};
 use crate::text::Text;
+use std::ops::Range;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ScopeKind {
@@ -309,11 +312,14 @@ impl OutlineReader {
         self.pending.last().is_some_and(|&(_, depth)| depth == self.brackets)
     }
 
-    fn add(&mut self, at: usize, kind: SymbolKind, mut scope: u32) {
+    fn add(&mut self, at: usize, kind: SymbolKind, scope: u32) {
+        self.add_range(self.words.start(at)..self.words.end(at), kind, scope);
+    }
+
+    fn add_range(&mut self, Range { start, end }: Range<usize>, kind: SymbolKind, mut scope: u32) {
         while self.scopes[scope as usize].kind == ScopeKind::Unnamed {
             scope = self.scopes[scope as usize].parent;
         }
-        let (start, end) = (self.words.start(at), self.words.end(at));
         let symbol = Symbol {
             start,
             end,
@@ -321,7 +327,7 @@ impl OutlineReader {
             kind,
             depth: self.top().depth as usize,
             scope,
-            hash: hash(self.words.text(at)),
+            hash: hash(self.words.slice(start..end)),
         };
         // Nearly all of them come in order.
         let near = self.symbols.iter().rev().take(NEAR).take_while(|s| s.start > start).count();
@@ -567,6 +573,12 @@ impl OutlineReader {
     }
 
     fn word(&mut self, at: usize) {
+        match self.language.shape {
+            Shape::Rules => return self.rule(at),
+            Shape::Blocks => return self.block(at),
+            Shape::Equations => return self.equation(at),
+            _ => {}
+        }
         match self.words.kind(at) {
             Some(Kind::Keyword) => return self.keyword_word(at),
             Some(Kind::Directive) => return self.directive(at),
@@ -592,7 +604,7 @@ impl OutlineReader {
             Shape::TypeFirst => self.typed(at),
             Shape::Named => self.member_or_assignment(at),
             Shape::Indented => self.assignment(at),
-            Shape::Create | Shape::None => {}
+            _ => {}
         }
         if self.scope_kind() == ScopeKind::Enum && self.at_bracket_depth() {
             let first = at > 0

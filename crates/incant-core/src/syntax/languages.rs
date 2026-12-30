@@ -111,6 +111,12 @@ pub enum Shape {
     Indented,
     /// `create table size`.
     Create,
+    /// `.size:hover {`: what stands before a brace.
+    Rules,
+    /// `variable "size" {`: the last label before a brace.
+    Blocks,
+    /// `size x = 1` and `size :: Int` at the start of a line.
+    Equations,
 }
 
 /// How the lines of a language are read.
@@ -277,6 +283,7 @@ const MARKUP: Language = Language {
 
 const STYLE: Language = Language {
     name: "CSS",
+    shape: Shape::Rules,
     grammar: Grammar::Style,
     extensions: "css",
     line_comments: &[],
@@ -717,6 +724,7 @@ static LANGUAGES: &[Language] = &[
     // A function has no word before its name, so there is no outline.
     Language {
         name: "Haskell",
+        shape: Shape::Equations,
         dialect: Dialect::Haskell,
         extensions: "hs hs-boot hsc",
         line_comments: &["--"],
@@ -787,6 +795,7 @@ static LANGUAGES: &[Language] = &[
     // The names of its blocks are strings, so there is no outline.
     Language {
         name: "Terraform",
+        shape: Shape::Blocks,
         dialect: Dialect::Terraform,
         extensions: "tf tfvars hcl tofu",
         file_names: ".terraformrc terraform.rc",

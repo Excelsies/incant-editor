@@ -533,3 +533,60 @@ int ⟦4⟧copy(char *restrict ⟦5⟧new, const char * restrict ⟦6⟧this) {
   char *restrict ⟦8⟧delete = ⟦?5⟧new;
   return ⟦?7⟧template.⟦?2⟧class + *⟦?8⟧delete;
 }
+
+=== a.css rules, their selectors and names of animations
+⟦1⟧.card { color: red; animation: ⟦?2⟧grow 1s; }
+⟦3⟧.card, main > ⟦?1,3,6⟧.card:hover { margin: 0 }
+@keyframes ⟦2⟧grow { from { width: 0 } 50% { width: 2px } to { width: 3px } }
+@media (min-width: 10px) { ⟦6⟧.card { color: blue } ⟦?⟧.other:hover, ⟦?⟧.other p { top: 0 } }
+
+=== a.scss mixins, functions and code in names
+@use "sizes";
+@mixin ⟦1⟧round($size: 2px) { border-radius: $size; &:hover { @content; } }
+@function ⟦2⟧twice($n) { @return $n * 2; }
+.box-#{$kind} { @include ⟦?1⟧round(⟦?2⟧twice(3px)); font: { size: 2px; } }
+%⟦3⟧base { top: 0 }
+.a { @extend %⟦?3⟧base; }
+
+=== a.tf blocks by their last label
+variable "⟦1⟧region" { default = "north" }
+variable "⟦2⟧size" {
+  type = object({ region = string })
+}
+locals {
+  ⟦3⟧region = var.⟦?1⟧region
+  ⟦4⟧tags = { size = var.⟦?2⟧size, region = "${local.⟦?3⟧region}-1" }
+}
+provider "⟦5⟧cloud" { ⟦?⟧region = local.⟦?3⟧region }
+data "cloud_image" "⟦6⟧base" {}
+resource "cloud_server" "⟦7⟧web" {
+  provider = ⟦?5⟧cloud
+  image    = data.cloud_image.⟦?6⟧base.⟦?⟧id
+  dynamic "⟦8⟧disk" { for_each = local.⟦?4⟧tags }
+  name = module.⟦?9⟧net.⟦?⟧region
+}
+module "⟦9⟧net" { source = "./net" }
+output "⟦10⟧region" { value = cloud_server.⟦?7⟧web.name }
+
+=== a.hs signatures, equations and types
+module Main (main, area) where
+import Data.List (sort)
+data ⟦1⟧Shape = Circle Double | Box { side :: Double }
+newtype (Eq a) => ⟦2⟧Wrap a = Wrap a
+class (Eq a, Show a) => ⟦3⟧Sized a where
+  size :: a -> Int
+type family ⟦4⟧Elem c
+instance ⟦?3⟧Sized Int where size = id
+⟦5⟧area, ⟦6⟧border :: ⟦?1⟧Shape -> Double
+⟦7⟧area (Circle r) | r > 0 = pi * r * r
+                | otherwise = 0
+area (Box s) = s * s
+⟦8⟧border _ = 0
+⟦9⟧main = print (⟦?5,7⟧area (Circle 1)) >> ⟦?10⟧loop' 3
+⟦10⟧loop' !n xs@(x : _)
+  | n == 0 = return ()
+  | otherwise = loop' (n - 1) xs
+a <+> b = a
+x `plus` y = x
+makeLenses ''Shape
+pattern Two a b = (a, b)

@@ -40,7 +40,7 @@ fn unmark(marked: &str) -> (String, HashMap<u32, usize>, Vec<Reference>) {
 fn found_when_open(file: &str, source: &str, name: &str) -> Vec<Found> {
     let (doc, highlighter) = open(file, source);
     let (text, outline) = (doc.text(), Outline::read(doc.text(), &highlighter));
-    let kinds: HashMap<_, _> = outline.symbols().iter().map(|s| (s.start, s.kind)).collect();
+    let kinds: HashMap<_, _> = outline.symbols().iter().map(|s| ((s.start, s.end), s.kind)).collect();
     let around = |line: usize| text.line_start(line)..text.line_start(line) + text.line(line).len();
     let found = uses(text, &highlighter, name).into_iter();
     found
@@ -49,7 +49,7 @@ fn found_when_open(file: &str, source: &str, name: &str) -> Vec<Found> {
             end: u.end,
             line: u.line,
             around: around(u.line),
-            declares: kinds.get(&u.start).copied(),
+            declares: kinds.get(&(u.start, u.end)).copied(),
         })
         .collect()
 }
@@ -182,7 +182,31 @@ fn an_outline_shows_kinds_and_depths() {
         ),
         ("a.ts", js, "Variable o\n Member a\n  Member b\n Function c\n  Variable e\nVariable w\nVariable p\n"),
     ];
-    for (file, source, expected) in cases {
+    let css = "@import url(a.css);\n/* a */ .a:not(.b, .c) > p,\na[href=\"b,c\"],\n.d\n  .e /* e */ {}\n@media print {\n  .f { color: red }\n}\n@font-face { }\n@keyframes g { from { top: 0 } to { top: 2px } 50%, 60% { top: 1px } }\n:root{--h:1}p{}@keyframes{}{.z{}}";
+    let scss = "$a: 1;\n.b { @include c(1px) { .d { top: 0 } } @if $a { &:hover { top: 1px } } font: { size: 1px } }\n.e-#{$a} .f { width: calc(1px + #{$a}); .g & { top: 0 } }\n%l .m { } @mixin h { p { top: 0 } }\n";
+    let less = ".a() { @r: { top: 0 }; .b-@{c} { top: 0 } }\n";
+    let tf = "locals {\n  a = { b = 1 }\n}\nterraform {\n  backend \"c\" {}\n  required_providers { d = {} }\n}\nresource \"e\" \"f\" {\n  lifecycle { }\n  provisioner \"g\" { h = 1 }\n}\nvariable \"i j\" {}\nk = { l = 1 }\n\"m\" {}\nn = \"o\" { }\noutput \"\" { }\n";
+    let hs = "infixl 5 +++\na :: Int\na = 1\n{-# INLINE a #-}\nb x\n  | x = c\n  where c = 1\ndata D = E\nb = 2\nx +++ y = x\nf <$> g\nh == i = j\nk (l) [m] = \"\"\nn 1 'a' = 2\no @p q = 1\ntype r :~: s = t\nu\nv w = 1\npattern P x = y\nclass F where\n  z :: Eq a => G\ntype H = Eq a => I\ndata J\nk :: Eq a => K\n";
+    let more = [
+        (
+            "a.css",
+            css,
+            "Type .a:not(.b, .c) > p\nType a[href=\"b,c\"]\nType .d\nModule @media print\n Type .f\nModule @font-face\nFunction g\nType :root\nType p\nModule @keyframes\nType .z\n",
+        ),
+        (
+            "a.scss",
+            scss,
+            "Type .b\n Type .d\n Type &:hover\nType .e-#{$a} .f\n Type .g &\nType %l .m\nFunction h\n Type p\n",
+        ),
+        ("a.less", less, "Type .a()\n Type .b-@{c}\n"),
+        ("a.tf", tf, "Module locals\n Member a\nModule terraform\n Type c\nType f\n Type g\n"),
+        (
+            "a.hs",
+            hs,
+            "Function a\nFunction b\nType D\nFunction b\nFunction k\nFunction n\nFunction o\nFunction v\nType F\nType H\nType J\nFunction k\n",
+        ),
+    ];
+    for (file, source, expected) in cases.into_iter().chain(more) {
         let (doc, highlighter) = open(file, source);
         assert_eq!(shown(&Outline::read(doc.text(), &highlighter), source), expected, "{file}");
     }
@@ -234,6 +258,17 @@ fn time_grows_with_the_input_and_not_with_its_square() {
         ("a.java", "int a, b"),
         ("a.php", "<?php foreach(["),
         ("a.sh", "export a "),
+        ("a.css", "a,"),
+        ("a.css", "a{"),
+        ("a.css", "a(b{"),
+        ("a.scss", "#{a}"),
+        ("a.scss", "}a{b"),
+        ("a.tf", "\"a\" "),
+        ("a.tf", "a \"a\" {\n"),
+        ("a.hs", "a (\n"),
+        ("a.hs", "a ("),
+        ("a.hs", "a,"),
+        ("a.hs", "\na b"),
     ];
     for (file, piece) in pieces {
         let read = |(doc, highlighter): &mut (Document, Highlighter)| drop(Outline::read(doc.text(), highlighter));
@@ -247,13 +282,13 @@ fn time_grows_with_the_input_and_not_with_its_square() {
 #[test]
 fn a_comment_goes_on_over_lines_without_the_name() {
     let source = "/* a\n b\n foo */\nfoo { }\n";
-    let found = scan(source, for_file("a.css"), "foo", 0, usize::MAX);
-    assert_eq!(found, found_when_open("a.css", source, "foo"));
+    let found = scan(source, for_file("a.nix"), "foo", 0, usize::MAX);
+    assert_eq!(found, found_when_open("a.nix", source, "foo"));
     assert_eq!(found.iter().map(|found| found.line).collect::<Vec<_>>(), [3]);
     for blanks in [99_990, 100_010] {
         let source = " ".repeat(blanks) + "/* a\nfoo { }\n";
-        let found = scan(&source, for_file("a.css"), "foo", 0, usize::MAX);
-        assert_eq!(found, found_when_open("a.css", &source, "foo"));
+        let found = scan(&source, for_file("a.nix"), "foo", 0, usize::MAX);
+        assert_eq!(found, found_when_open("a.nix", &source, "foo"));
         assert_eq!(found.len(), usize::from(blanks > 100_000));
     }
 }
