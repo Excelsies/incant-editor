@@ -107,7 +107,8 @@ name. `outline` gives every declaration but parameters and imports.
 `identify` needs no document and tells what a file is before it is opened, so that a host knows how to show it: as text
 in the editor, or as a picture, a PDF or something else with means of its own, as the engine draws none of these. The
 first 64 KiB are enough for that. The encoding of a text shows in its first letters beyond ASCII, so a host that asks
-for it gives more; no more than 1 MiB is looked at. A drawing in SVG is a text with a media type of its own.
+for it gives more, and as long as there are none it is the one that the file names, or UTF-8; no more than 1 MiB is
+looked at. A drawing in SVG is a text with a media type of its own.
 
 `open in parts` and `part` open a file of up to 1 GiB, one part after another, each at most 256 MiB; parts of 1 to 4 MiB
 let other requests in between. The file may be cut anywhere. The last part is the one that completes the length, and its
@@ -115,13 +116,17 @@ reply says what was opened. Until then the number is taken, and `close` gives it
 shorter. When a part is refused, so is the file, and its number is free again. An empty file has one empty part.
 
 With an encoding given, the file is read in it. Without one it is told by a byte order mark, by the zeros of UTF-16 and
-UTF-32, or, when the first 64 KiB from the first letter beyond ASCII on are not UTF-8, by the name that the file gives
-itself, as in `<?xml version="1.0" encoding="ISO-8859-2"?>`, `<meta charset="koi8-r">`, `@charset "koi8-r";` or
-`# coding: koi8-r`. The name counts when it is within the first 1,024 bytes and those 64 KiB are text in that encoding.
-`iso-8859-1` and `us-ascii` are then `windows-1252`, as in browsers. Without a name that counts, it goes by how well the
-text reads. That is a guess, right for most texts of a sentence or more: a host shows the encoding, and to read the file
-in another one, such as those that `identify` lists, it closes the document and opens the file again. `encodings` lists
-all there are. Their names count in any case.
+UTF-32, or, when the first 64 KiB from the first letter beyond ASCII on are not UTF-8 or there is no such letter at all,
+by the name that the file gives itself, as in `<?xml version="1.0" encoding="ISO-8859-2"?>`, `<meta charset="koi8-r">`,
+`@charset "koi8-r";` or `# coding: koi8-r`. The name counts when it is within the first 1,024 bytes and is that of an
+older encoding in which those 64 KiB are text. Where bytes behind them are not, the file is read again as if it had no
+name, up to 4 MiB of text; one with more is refused. `iso-8859-1` and `us-ascii` are then `windows-1252`, as in
+browsers. Without a name that counts, it goes by how well the text reads. A file of ASCII alone that names UTF-8, UTF-16
+or nothing is UTF-8. In one that names another encoding, what is typed is saved in that, as other programs read it so;
+it is known only with the last part. `open` takes such a file as UTF-8. How a text reads is a guess, right for most
+texts of a sentence or more: a host shows the encoding, and to read the file in another one, such as those that
+`identify` lists, it closes the document and opens the file again. `encodings` lists all there are. Their names count in
+any case.
 
 A document stays in its encoding: `save` and `save in parts` write it, `reload` and `reload in parts` read it, and
 `rescue` gives UTF-8 always. Another program may have written the file anew in UTF-8, which UTF-16 and most of the older
@@ -265,8 +270,9 @@ undo step, and the selections and marks stay on their text, as a mark around the
 cursor inside of it goes as with `replace`. `rewrite` does the same to a file that is not open and answers with all of
 it, with save number 0; its document number means nothing, and without a file name case matters in every file. Every
 byte beside the places stays, and starts count from behind a byte order mark, as those of `scan` do. New line breaks are
-those most lines of the file have. It takes UTF-8 only; a file in another encoding is opened in parts, changed with
-`change places` and saved.
+those most lines of the file have. It takes UTF-8 only: a file that is not gets an error with reason 6, and so does one
+of ASCII alone that names an older encoding when the new text is not ASCII. The host opens that one in parts, changes it
+with `change places` and saves it.
 
 A mark that belongs to a name, as in `#size` of JavaScript, `@limit` of Elixir, `r#type` of Rust or in backticks, is in
 the places of `follow`, `uses` and `scan`, so it is part of the old text, and a host puts it in the new one. In PHP,
@@ -466,7 +472,7 @@ guess are sent again once they are known, and a layout that takes long to count 
 
 | Kind | Fields |
 |---|---|
-| 0 error | message, reason `u8` (0: refused, 1: the engine failed on this document, 2: the text changed, 3: a later request took its place, 4: the document was closed, 5: the encoding lacks a character); with reason 5, its position |
+| 0 error | message, reason `u8` (0: refused, 1: the engine failed on this document, 2: the text changed, 3: a later request took its place, 4: the document was closed, 5: the encoding lacks a character, 6: the file to `rewrite` has to be opened in parts); with reason 5, its position |
 | 1 opened | language name, line break `u8` (0 LF, 1 CRLF) |
 | 2 rows | document, line count, modified `u8`, list of anchor and head, caret line, caret column, first line, list of rows |
 | 3 places | what `u8` (0 declarations, 1 uses, 2 outline, 3 matches), name, list of places |

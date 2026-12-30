@@ -318,7 +318,9 @@ pub(crate) fn by_bytes(named: Option<Encoding>, sample: &[u8], is_whole: bool) -
         Err(e) => e.error_len().is_none() && !is_whole,
     };
     if is_utf8 {
-        return Some(UTF_8);
+        // ASCII is the same in all of them, but what is typed in it is not.
+        let older = named.filter(|encoding| encoding.is_older() && sample.is_ascii());
+        return Some(older.unwrap_or(UTF_8));
     }
     if has_controls(sample) {
         return None;

@@ -395,6 +395,46 @@ fn a_file_is_written_in_its_encoding() {
 }
 
 #[test]
+fn a_file_of_ascii_alone_is_in_the_encoding_that_it_names() {
+    let mut host = Host::start();
+    let file = b"# coding: latin-1\nsize = 1\n";
+    // Before the last part nobody knows.
+    assert_eq!(host.open(1, "a.py", "", file, 5), ("Python".into(), 0, "windows-1252".into(), 0));
+    host.ask(4, 1, &[number(1), number(18), number(22)].concat());
+    host.ask(5, 1, &text("größe"));
+    let saved = b"# coding: latin-1\ngr\xF6\xDFe = 1\n";
+    assert_eq!(host.save(1, 0).1, saved);
+    // A reload stays in it, and what is not open is found in it.
+    host.ask(36, 1, &bytes(file));
+    assert_eq!(host.encoding(1, "", false), ("windows-1252".into(), 0, 0));
+    let scanned = |host: &mut Host, content: &[u8]| {
+        let (kind, reply) = host.ask(20, 0, &[text("größe"), text("a.py"), bytes(content)].concat());
+        assert_eq!(kind, 3);
+        Fields(&reply[5 + "größe".len()..]).number()
+    };
+    assert_eq!((scanned(&mut host, saved), scanned(&mut host, file)), (1, 0));
+    host.ask(4, 1, &[number(1), number(18), number(22)].concat());
+    host.ask(5, 1, &text("日"));
+    assert_eq!(host.error(13, 1, &[]).1, 5);
+    // `open` takes text, which is saved as UTF-8.
+    host.ask(1, 2, &[text("a.py"), bytes(file)].concat());
+    assert_eq!(host.encoding(2, "", false).0, "UTF-8");
+    // `rewrite` gives a file in ASCII, or none.
+    let change = |new: &str, file: &[u8]| {
+        [&text("size")[..], &text(new), &number(1), &number(18), &bytes(file), &text("a.py")].concat()
+    };
+    let (kind, reply) = host.ask(42, 0, &change("width", file));
+    assert_eq!((kind, &reply[8..]), (4, &b"# coding: latin-1\nwidth = 1\n"[..]));
+    let refused = "the file says that it is in windows-1252: it has to be opened in parts";
+    assert_eq!(host.error(42, 0, &change("größe", file)), (refused.to_owned(), 6, vec![]));
+    assert_eq!(host.error(42, 0, &change("größe", saved)), ("not UTF-8 text (byte 20)".to_owned(), 6, vec![]));
+    for other in ["# coding: utf-8  \nsize = 1\n", "# coding: utf-16 \nsize = 1\n", "# coding: latin-1\nsize = 'é'"] {
+        let (kind, reply) = host.ask(42, 0, &change("größe", other.as_bytes()));
+        assert_eq!((kind, &reply[8..]), (4, other.replace("size", "größe").as_bytes()));
+    }
+}
+
+#[test]
 fn a_host_asks_what_a_file_is() {
     let mut host = Host::start();
     let mut ask = |start: &[u8]| {

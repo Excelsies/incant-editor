@@ -72,7 +72,8 @@ const PIECES: &[&str] = &[
     "as $a$ ", "do $$ ", "$a$", "declare foo int;", "delimiter $$\n",
     "%foo%", "%%~nxf", "\nset foo=", "goto foo", "\n:foo\n", "if a==b (\n", "^", "^\n",
     "set /", "set /é=", "if /", "if /日 ", "set /a ", "%~", "%%~", "!",
-    "$", "€", "😀", "<?xml version='1.0'?>", "<html>",
+    "$", "€", "😀", "<?xml version='1.0'?>", "<html>", "# coding: koi8-r\n",
+    "<meta charset=shift_jis>",
     "\n```bat\nset Foo=", "\n```ps1\nFoo ", "\n> ```ps1\n> Foo ", "\n```js\nthis.#",
 ];
 #[rustfmt::skip]
@@ -500,6 +501,8 @@ impl Round {
         let all: Vec<_> = Encoding::all().collect();
         let encoding = Some(*self.random.of(&all)).filter(|&own| Encoder::new(own).check(content).is_ok());
         let encoding = encoding.unwrap_or(UTF_8);
+        // One that says itself what it is in, or that it is UTF-8.
+        let name = if encoding == UTF_8 { "" } else { encoding.name() };
         let mut file = if self.random.one_in(2) { encoding.mark().to_vec() } else { Vec::new() };
         Encoder::new(encoding).push(content, &mut file).unwrap();
         let mut rest = &file[..];
@@ -507,7 +510,7 @@ impl Round {
         loop {
             let most = if self.random.one_in(2) { 9 } else { rest.len() + 1 };
             let (part, next) = rest.split_at(self.random.below(most.min(rest.len() + 1)));
-            let start = [text(&self.name), text(encoding.name()), number(file.len()).to_vec()].concat();
+            let start = [text(&self.name), text(name), number(file.len()).to_vec()].concat();
             let fields =
                 [if is_first { start } else { Vec::new() }, number(part.len()).to_vec(), part.to_vec()].concat();
             let reply = self.ask(if is_first { 49 } else { 50 }, document, &fields)?;
@@ -707,7 +710,11 @@ impl Round {
                 let is_named = Self::length_needed(42, &fields) < fields.len();
                 let own_language = if is_named { language(&self.name, &Text::new(body)) } else { for_file("") };
                 let any_case = ignores_case(body, own_language);
-                if given != changed_places(body, own, any_case, &fields).map(|text| mark.to_owned() + &text) {
+                let wanted = changed_places(body, own, any_case, &fields).map(|text| mark.to_owned() + &text);
+                // What is not ASCII is not written into a file whose name of an encoding counts.
+                let (encoding, _) = by_content(before.0.as_bytes(), true).unwrap_or((UTF_8, 0));
+                let is_kept = |text: &String| text.is_ascii() || !before.0.is_ascii() || !encoding.is_older();
+                if given != wanted.filter(is_kept) {
                     return Err(format!("the rewritten file is {given:?}"));
                 }
             }

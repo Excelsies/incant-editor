@@ -329,12 +329,69 @@ fn a_name_counts_wherever_the_letters_are() {
     assert_eq!([at(1004), at(1005)], ["ISO-8859-15", "windows-1252"]);
     // What is UTF-8, or has a mark, is that whatever it says.
     let ascii = Document::open(b"<meta charset=KOI8-R>a").unwrap();
-    assert_eq!(ascii.encoding().name(), "UTF-8");
+    assert_eq!(ascii.encoding().name(), "UTF-8", "a host that opens text says so");
     assert_eq!(found("<meta charset=KOI8-R>\u{E4}".as_bytes()), "UTF-8");
     assert_eq!(found(b"\xFF\xFE<\0a\0"), "UTF-16LE");
     // A host may say another one.
     let doc = open(Some("ISO-8859-5"), b"<meta charset=KOI8-R>\xE4", 9, &mut Random(3)).unwrap();
     assert_eq!(doc.encoding().name(), "ISO-8859-5");
+}
+
+#[test]
+fn a_file_of_ascii_alone_is_in_what_it_names() {
+    let mut random = Random(5);
+    for encoding in Encoding::all().filter(|encoding| encoding.is_older()) {
+        let ascii: String = (0..=127u8).filter(|b| *b != 0).map(char::from).collect();
+        assert_eq!(write(encoding, &ascii).as_deref(), Ok(ascii.as_bytes()), "{}", encoding.name());
+        assert_eq!(open(Some(encoding.name()), ascii.as_bytes(), 9, &mut random).unwrap().text().to_string(), ascii);
+    }
+    for (start, name) in [
+        ("<meta charset=KOI8-R>", "KOI8-R"),
+        ("# coding: latin-1\n", "windows-1252"),
+        ("<?xml version='1.0' encoding='Shift_JIS'?>", "Shift_JIS"),
+        ("<?xml version='1.0' encoding='UTF-8'?>", "UTF-8"),
+        ("<?xml version='1.0' encoding='UTF-16'?>", "UTF-8"),
+        ("# coding: nothing\n", "UTF-8"),
+        ("a", "UTF-8"),
+    ] {
+        for behind in [0, 200, 70_000, 200_000] {
+            let file = [start, &"b\n".repeat(behind / 2)].concat();
+            assert_eq!(found(file.as_bytes()), name, "{start} and {behind}");
+            // The first of what may still come is the likeliest.
+            let found = identify(file.as_bytes(), false).encodings;
+            assert_eq!((found[0].name(), found[found.len() - 1].name()), (name, "UTF-8"));
+            // A letter of UTF-8 at the end shows that the name is wrong.
+            assert_eq!(self::found((file + "\u{E9}\u{65E5}").as_bytes()), "UTF-8");
+        }
+    }
+    // What is typed is saved in it, or refused.
+    let mut doc = open(None, b"<meta charset=KOI8-R>", 5, &mut random).unwrap();
+    doc.insert("\u{44F}", 0);
+    assert_eq!(saved(&doc, 100).unwrap(), b"\xD1<meta charset=KOI8-R>");
+    doc.reload(b"\xD1b", 0).unwrap();
+    assert_eq!((doc.text().to_string(), doc.encoding().name()), ("\u{44F}b".to_owned(), "KOI8-R"));
+    doc.insert("\u{E9}", 0);
+    assert!(saved(&doc, 100).is_err());
+}
+
+#[test]
+fn a_name_that_later_bytes_show_to_be_wrong_does_not_count() {
+    let mut random = Random(6);
+    let head = b"<?xml version='1.0' encoding='windows-1253'?>";
+    // 0xAA is nothing in windows-1253.
+    for between in [0, 70_000, 200_000, 1_000_000] {
+        let file = [head, &b" \xE4\xF6 \xDF"[..], &b"a \xE4\r\n".repeat(between / 5), b"\xAA"].concat();
+        assert_ne!(found(&file), "windows-1253", "{between}");
+    }
+    // Half a character at the end.
+    let file = [&b"# coding: euc-kr\n"[..], &b"f\xE4\xF6 ".repeat(40_000), b"\xE4"].concat();
+    let doc = open(None, &file, 100_000, &mut random).unwrap();
+    assert_ne!(doc.encoding().name(), "EUC-KR");
+    assert_eq!(saved(&doc, 4000), Ok(file));
+    // The host is told where the one that it asks for is wrong.
+    let file = [head, &b"\xE4 ".repeat(50_000)[..], b"\xAA"].concat();
+    let error = open(Some("windows-1253"), &file, 100_000, &mut random).err();
+    assert_eq!(error, Some(OpenError::NotIn(Encoding::named("windows-1253").unwrap(), file.len() - 1)));
 }
 
 #[test]

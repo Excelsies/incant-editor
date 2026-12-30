@@ -2,13 +2,16 @@
 //! beside the text it had before.
 
 use crate::document::{Document, Form, LineEdit, OpenError, StateId, as_text};
-use crate::encoding::{Decoder, Encoding, UTF_8, by_bytes, by_name, of_unicode};
+use crate::encoding::{Decoder, Encoder, Encoding, UTF_8, by_bytes, by_name, of_unicode};
 use crate::text::{Text, floor_char_boundary};
 
 /// Bytes that an encoding is found by. With fewer, more are waited for, so that it is the same however a file is cut.
 const SAMPLE: usize = 1 << 16;
 /// Bytes that stand before those an encoding is found by, as a letter is judged by those beside it.
 const BEFORE: usize = 64;
+/// The most text that is read again when the encoding that a file names turns out wrong. That takes the same again in
+/// memory for a moment, and nothing else is done meanwhile.
+const MOST_AGAIN: usize = 1 << 22;
 /// Text is taken in by pieces of about this size.
 const PIECE: usize = 1 << 16;
 
@@ -24,8 +27,9 @@ enum Reading {
 pub struct Opening {
     // What the host said it is in.
     given: Option<Encoding>,
-    // What the file says itself.
+    // What the file says itself, unless that turned out wrong.
     named: Option<Encoding>,
+    names_wrong: bool,
     reading: Reading,
     encoding: Encoding,
     has_mark: bool,
@@ -62,6 +66,7 @@ impl Opening {
         Self {
             given: encoding,
             named: None,
+            names_wrong: false,
             reading: Reading::Start,
             encoding: encoding.unwrap_or(UTF_8),
             has_mark: false,
@@ -124,7 +129,7 @@ impl Opening {
                 self.before = mark;
                 bytes = &bytes[mark..];
                 self.read_as(encoding);
-            } else {
+            } else if !self.names_wrong {
                 self.named = by_name(sample);
             }
         }
@@ -158,9 +163,45 @@ impl Opening {
             self.read_as(encoding);
             bytes = rest;
         }
-        for part in bytes.chunks(PIECE) {
-            self.decode(old, part)?;
+        for (i, part) in bytes.chunks(PIECE).enumerate() {
+            let (text, held) = (self.piece.len(), self.held());
+            if let Err(error) = self.decode(old, part) {
+                self.piece.truncate(text);
+                return self.guess_again(&held, &bytes[i * PIECE..], is_last, error);
+            }
         }
+        match &self.reading {
+            Reading::As(decoder) if is_last => match decoder.finish() {
+                Ok(()) => Ok(()),
+                Err(at) => self.guess_again(&self.held(), &[], true, self.encoding.refuses(self.before + at)),
+            },
+            _ => Ok(()),
+        }
+    }
+
+    /// The start of a character that the next bytes end.
+    fn held(&self) -> Vec<u8> {
+        if let Reading::As(decoder) = &self.reading { decoder.held().to_vec() } else { Vec::new() }
+    }
+
+    /// Reads the file again as if it named no encoding, when it is not text in the one that it names. What was read is
+    /// written as it was in that: the text, and the bytes `held` behind it.
+    fn guess_again(&mut self, held: &[u8], rest: &[u8], is_last: bool, error: OpenError) -> Result<(), OpenError> {
+        let is_exact = matches!(&self.reading, Reading::As(decoder) if decoder.is_exact());
+        let is_other = matches!(error, OpenError::NotIn(..)) && self.named == Some(self.encoding);
+        if !is_other || !is_exact || self.len() > MOST_AGAIN {
+            return Err(error);
+        }
+        let encoder = Encoder::new(self.encoding);
+        let mut again = Self { names_wrong: true, ..Self::new(None) };
+        let mut bytes = Vec::new();
+        for text in self.text.chunks().chain([&self.piece[..]]) {
+            encoder.push(text, &mut bytes).map_err(|_| OpenError::NotText)?;
+            again.push(&bytes, false)?;
+            bytes.clear();
+        }
+        again.push(&[held, rest].concat(), is_last)?;
+        *self = again;
         Ok(())
     }
 
@@ -214,6 +255,11 @@ impl Opening {
     }
 
     fn finish_beside(mut self, old: Option<&Text>) -> Result<Newer, OpenError> {
+        if matches!(self.reading, Reading::Ascii)
+            && let Some(encoding) = by_bytes(self.named, b"", true)
+        {
+            self.encoding = encoding;
+        }
         if let Reading::As(decoder) = &self.reading {
             decoder.finish().map_err(|at| self.encoding.refuses(self.before + at))?;
             if !decoder.is_exact() {

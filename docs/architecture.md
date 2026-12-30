@@ -80,16 +80,16 @@ from the mappings that come with Python; EUC-JP has the characters that Windows 
 several rows of bytes for a few characters; a file that holds one that would be written as another is refused, as saving
 it would change it.
 
-Text that is not UTF-8 is in the encoding that it names itself in its first 1,024 bytes, as long as it can be read in
-that. `named.rs` looks for the name in the first line of XML, in a `<meta>` of HTML, in the `@charset` of a style sheet
-and in a comment of the first two lines with `coding:`, as Python, Ruby and Emacs know it. As in browsers, ISO-8859-1
-and ASCII are windows-1252 there.
+Text that is not UTF-8, or is ASCII alone, is in the older encoding that it names itself in its first 1,024 bytes, as
+long as it can be read in that. `named.rs` looks for the name in the first line of XML, in a `<meta>` of HTML, in the
+`@charset` of a style sheet and in a comment of the first two lines with `coding:`, as Python, Ruby and Emacs know it.
+As in browsers, ISO-8859-1 and ASCII are windows-1252 there.
 
 `guess.rs` finds the encoding of text that does not say it. Of those in which the bytes are text at all, it takes the
 one that reads best: letters that go together as those of one language, no capitals or signs inside of words, and in
-East Asian text the characters in daily use. It judges by 8 KiB of words that are not all ASCII. Texts of a few lines are
-mostly read in the right encoding. Single words, texts in capitals and the frames that DOS programs draw often are not,
-and the right one may then be missing among the six that a host is told of.
+East Asian text the characters in daily use. It judges by 8 KiB of words that are not all ASCII. Texts of a few lines
+are mostly read in the right encoding. Single words, texts in capitals and the frames that DOS programs draw often are
+not, and the right one may then be missing among the six that a host is told of.
 
 `files.rs` knows other kinds of files by the bytes they start with, and reads the size of a picture from its header.
 
@@ -193,9 +193,8 @@ counts as a name.
 searched for it before anything else is done; for a name in ASCII and a file without zero bytes, even before it is known
 what encoding a file that is not UTF-8 is in. The rest is one pass: the tokens of each line say how the next one starts,
 are looked through for the name, and become the words that the declarations are read from. Those take several times the
-memory of the text, so after 1 MiB without a use they are not kept, and are read again if one comes after all. A
-project is searched by a second engine process, which reads one file at a
-time and never holds up typing.
+memory of the text, so after 1 MiB without a use they are not kept, and are read again if one comes after all. A project
+is searched by a second engine process, which reads one file at a time and never holds up typing.
 
 ## Memory
 
@@ -345,7 +344,11 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
 
 ### Encodings
 
-- A file of ASCII characters alone is UTF-8, whatever it says of itself, and so is what is typed in it.
+- A file of ASCII alone that names an older encoding is in that only when it is opened in parts. `open` takes it as
+  UTF-8, and what is typed in it is saved so.
+- Where bytes far into a file show that the encoding that it names is wrong, what was read is written back in that and
+  read again, with the same memory once more and while other documents wait: up to 0.4 s for 4 MiB. Behind more text, or
+  behind a pair of bytes that would be written as another one, the file is refused.
 - `set encoding` leaves the name that a file gives itself as it is. Characters of windows-1252 that ISO-8859-1 has not,
   such as `€`, are written into a file that names ISO-8859-1 as well: browsers read them, strict readers of XML do not.
 
