@@ -1578,7 +1578,8 @@ impl OutlineReader {
                 continue;
             } else if self.words.around(at).0 != b'-' {
                 // `"$a[1]"` is no word, so what is behind it is the value.
-                if self.is_blank(self.words.end(before), at) {
+                let between = self.words.slice(self.words.end(before)..self.words.start(at));
+                if matches!(between.trim_ascii(), "" | "--") {
                     self.add(at, SymbolKind::Variable, 0);
                 }
                 return;
@@ -1620,16 +1621,18 @@ impl OutlineReader {
     /// The end of an option of `read` or `mapfile` when its value is the next word, as in `-rd ,`.
     fn end_before_value(&self, command: usize, option: usize) -> Option<usize> {
         const LONG: [&str; 6] = ["command", "delimiter", "nchars", "prompt", "prompt-str", "right-prompt"];
-        let letters = match self.words.text(command) {
-            "read" if self.fish => "cdnpPR",
-            "read" => "dinNptu",
-            _ => "cCdnOsu",
-        };
         let start = self.words.start(option);
         let length = self.words.after(start, MAX_OPTION).iter().position(|b| b.is_ascii_whitespace())?;
         let word = self.words.slice(start..start + length);
+        let letters = match self.words.text(command) {
+            "read" if self.fish => "cdnpPR",
+            // Only Zsh has these, and no number behind `n`.
+            "read" if word.contains(['c', 'l']) => "du",
+            "read" => "dinNptu",
+            _ => "cCdnOsu",
+        };
         let takes = if option > 1 && self.words.is_pair(option - 2, "--") {
-            self.fish && LONG.contains(&word)
+            LONG.contains(&word)
         } else {
             // What is behind such a letter is its value.
             word.find(|c| letters.contains(c)) == Some(length - 1)

@@ -471,6 +471,9 @@ fn a_header_keeps_its_language_while_it_is_edited() {
     };
     host.ask(5, 1, &text(cpp));
     assert!(reads_as(&mut host, 1, "a.c") && !reads_as(&mut host, 1, "a.cpp"));
+    host.ask(23, 1, &text(&[cpp, "int b;"].concat()));
+    host.ask(8, 1, &[]);
+    assert!(reads_as(&mut host, 1, "a.c") && !reads_as(&mut host, 1, "a.cpp"));
     // Reading the file again decides anew.
     host.ask(36, 1, &text(&[cpp, c].concat()));
     assert!(reads_as(&mut host, 1, "a.cpp") && !reads_as(&mut host, 1, "a.c"));
@@ -481,6 +484,19 @@ fn a_header_keeps_its_language_while_it_is_edited() {
     assert!(reads_as(&mut host, 2, "a.cpp") && !reads_as(&mut host, 2, "a.c"));
     host.ask(9, 2, &[]);
     assert!(reads_as(&mut host, 2, "a.c") && !reads_as(&mut host, 2, "a.cpp"));
+    // A file that comes in parts does the same.
+    for (old, new, languages) in [(c, cpp, ["a.c", "a.cpp"]), (cpp, c, ["a.cpp", "a.c"])] {
+        host.open(5, "a.h", old);
+        let half = new.len() / 2;
+        let part = |bytes: &str| text(bytes);
+        assert_eq!(host.ask(54, 5, &[&number(new.len())[..], &part(&new[..half])].concat()).0, 5);
+        assert_eq!(host.ask(50, 5, &part(&new[half..])).0, 2);
+        for (operation, now) in [(8, 1), (9, 0), (8, 1)] {
+            assert!(reads_as(&mut host, 5, languages[now]) && !reads_as(&mut host, 5, languages[1 - now]));
+            host.ask(operation, 5, &[]);
+        }
+        host.ask(2, 5, &[]);
+    }
     // Other names say all.
     host.open(4, "a.rs", "fn a() {}");
     host.ask(36, 4, &text("use a::{b as c, d};"));

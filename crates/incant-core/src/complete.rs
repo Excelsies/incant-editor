@@ -97,11 +97,11 @@ impl Line {
         let number = text.line_of(at);
         if self.number != Some(number) {
             (self.number, self.start) = (Some(number), text.line_start(number));
-            self.language = Some(highlighter.language());
             text.lines_from(number).next_start(&mut self.text, MAX_LINE);
             self.text.truncate(floor_char_boundary(&self.text, MAX_LINE));
             tokens_of(highlighter, number, &self.text, &mut self.tokens);
             self.is_text = highlighter.is_text(number, &self.text);
+            self.language = Some(highlighter.language_of(number, &self.text));
         }
     }
 

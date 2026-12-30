@@ -1,7 +1,7 @@
 //! The words of a file as the outline reads them: names, keywords and marks, with each bracket joined to its partner.
 
 use super::is_name;
-use crate::syntax::{Highlighter, Kind, Lexer, State, Token};
+use crate::syntax::{Grammar, Highlighter, Kind, Language, Lexer, State, Token};
 use crate::text::{Text, floor_char_boundary};
 use std::ops::Range;
 
@@ -289,14 +289,23 @@ impl Words {
 /// The tokens of a line, with the kind of a name where they stand for one, and only there.
 pub(crate) fn tokens_of(highlighter: &Highlighter, number: usize, line: &str, tokens: &mut Vec<Token>) {
     highlighter.tokens(number, line, tokens);
-    soften_all(highlighter.language().name, highlighter.is_text(number, line), line, tokens);
+    let code = behind_quotes(highlighter.language(), line, tokens);
+    soften_all(highlighter.language_of(number, line).name, highlighter.is_text(number, line), line, code);
 }
 
 /// The same of a line that is read by itself. Gives how the next one starts.
 pub(super) fn follow(lexer: &Lexer, line: &str, state: State, tokens: &mut Vec<Token>) -> State {
     let next = lexer.follow(line, state, Some(tokens));
-    soften_all(lexer.language().name, lexer.is_text(line, state), line, tokens);
+    let code = behind_quotes(lexer.language(), line, tokens);
+    soften_all(lexer.language_of(line, state).name, lexer.is_text(line, state), line, code);
     next
+}
+
+/// The tokens of a line behind the marks of quotes in Markdown, where a line of code starts.
+fn behind_quotes<'a>(document: &Language, line: &str, tokens: &'a mut [Token]) -> &'a mut [Token] {
+    let is_mark = |t: &&Token| line.as_bytes()[t.start as usize..t.end as usize] == *b">";
+    let marks = tokens.iter().take_while(is_mark).count();
+    if document.grammar == Grammar::Markdown { &mut tokens[marks..] } else { tokens }
 }
 
 fn soften_all(language: &str, is_text: bool, line: &str, tokens: &mut [Token]) {

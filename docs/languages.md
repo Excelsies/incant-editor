@@ -39,7 +39,9 @@ described in the [architecture](architecture.md#syntax).
 
 - What a clause, `with` or `for` binds is known up to the end of the function around it. `#{}` in a sigil is code only
   in those with a small letter, and brackets inside a sigil end it as they do in Elixir.
-- `@limit -1` sets an attribute, and `@limit - 1` uses it.
+- `@limit -1` sets an attribute, and `@limit - 1` uses it. An arm such as `@limit ->` in `receive`, `after` or `case`
+  counts as a declaration too.
+- `<<n, rest::binary>> = x` declares nothing, unlike the same pattern in parameters and arms, and behind `<-`.
 
 ## Haskell
 
@@ -51,6 +53,8 @@ described in the [architecture](architecture.md#syntax).
 
 - HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text.
 - In the code blocks of Markdown and the scripts of HTML, quotes get partners by the rules of the document around them.
+  So a new line there is not indented further behind the `:` of Python.
+- A `.` alone completes no classes when the `<style>` starts on the same line.
 
 ## JavaScript and TypeScript
 
@@ -59,7 +63,9 @@ described in the [architecture](architecture.md#syntax).
 - Elements in the code of others are read seven deep, five in the script of a page and three in a code block of
   Markdown. They share the room with strings that have code in them, of which one, with a string in its code, always
   fits. Around each of them eight elements and three braces may be open; with more, only about half as many are read.
-  Deeper ones are read as code: an apostrophe in their text opens a string.
+  Deeper ones are read as code: an apostrophe in their text opens a string. In a code block of Markdown, so are
+  elements in the code of a template string inside an element, and in the script of a page those with one more element
+  with code around them.
 - `//` toggles comments in the text of an element too, where it is no comment.
 
 ## Kotlin
@@ -107,7 +113,8 @@ described in the [architecture](architecture.md#syntax).
 
 ## PowerShell
 
-- Names are the same in any case. What stands behind a dot ends before a dash, so `$a.Count-1` calculates.
+- Names are the same in any case. What stands behind a dot ends before a dash, so `$a.Count-1` calculates. A bare
+  argument such as `a.b-c` is split there too.
 
 ## Python
 

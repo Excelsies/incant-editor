@@ -2,8 +2,9 @@
 //! would color the rest of a file as a string, so where a mark may mean two things, it opens nothing.
 
 use super::Kind;
+use super::elements::LAST_PAIR;
 use super::languages::{Dialect, Interpolation};
-use super::lexer::{Class, Lexer, PARENS, Sink, State, hash, is_called, regex_end, starts_value};
+use super::lexer::{Class, JOINED, Lexer, PARENS, Sink, State, hash, is_called, regex_end, starts_value};
 
 // Frame tags, below those of `lexer.rs` and above every index of a quote.
 const DELIMITED: u8 = PARENS - 1; // `q{...}` and `~w(...)`; value: the mark in DELIMITERS, with the depth of brackets
@@ -22,6 +23,8 @@ const TEXT: u8 = 64;
 const INDENTED: u8 = 64; // blanks may stand before the word
 const PLAIN: u8 = 32; // no code and no names are in the lines
 const LAST_TEXT: u8 = TEXT + (INDENTED | PLAIN | (PLAIN - 1));
+// Those of `elements.rs` end below, and those of strings with code start above.
+const _: () = assert!(LAST_PAIR < TEXT && LAST_TEXT < JOINED);
 
 /// Whether a frame with this tag is a text up to a line with a word on it.
 pub(super) fn is_text(tag: u8) -> bool {

@@ -25,9 +25,10 @@ const TAGGED: u8 = 248; // code between tags in markup; the numbers between are 
 pub(super) const PARENS: u8 = 247; // code inside a string up to a round bracket; value: open ones
 // Code in a string and the string itself in one frame, which leaves room for twice as many; value: open brackets. The
 // tags hold the string's quote, whether it is one with a letter in front that takes code, and whether the code is round.
-const JOINED: u8 = 192;
+pub(super) const JOINED: u8 = 192;
 /// The quotes that fit below the numbers of `literals.rs`. No language has as many. Those of `elements.rs` follow.
 pub(super) const JOINED_QUOTES: u8 = 11;
+/// Behind those of [`joined`].
 pub(super) const AFTER_JOINED: u8 = JOINED + JOINED_QUOTES * 4;
 const WITH_CODE: u8 = 0x40;
 
@@ -1095,4 +1096,29 @@ pub(super) fn regex_end(line: &[u8], at: usize, sink: &mut Sink) -> Option<usize
     }
     sink.looked += line.len() - at;
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{languages, literals, spans};
+    use super::*;
+
+    /// A frame with a number that means two things would be read as the wrong one.
+    #[test]
+    fn a_frame_is_of_one_kind() {
+        for tag in 0..=u8::MAX {
+            let kinds = [
+                tag < JOINED_QUOTES,
+                elements::is_element(tag) || elements::parted((tag, 0)).is_some(),
+                is_text(tag),
+                joined(tag).is_some(),
+                tag == spans::SPAN,
+                tag >= literals::LOWEST,
+            ];
+            assert!(kinds.iter().filter(|&&is| is).count() <= 1, "{tag}: {kinds:?}");
+        }
+        for language in languages() {
+            assert!(language.quotes.len() <= JOINED_QUOTES as usize, "{}", language.name);
+        }
+    }
 }

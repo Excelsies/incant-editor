@@ -98,7 +98,7 @@ impl OutlineReader {
         if self.mark(at + 1) == b'{' {
             let mut first = at;
             let is_word = |at: usize| self.is_plain(at) || self.is_keyword(at);
-            while is_word(at) && !self.words.is_first(first) && is_word(first - 1) && at - first < 4 {
+            while is_word(at) && !self.words.is_first(first) && is_word(first - 1) && at - first < 3 {
                 first -= 1;
             }
             let is_quoted = !self.words.is_first(at) && self.words.around(at).0 == b'"';

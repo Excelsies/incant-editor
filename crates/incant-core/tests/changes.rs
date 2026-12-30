@@ -217,7 +217,7 @@ fn marks_stay_on_their_text() {
 fn marks_follow_each_place_that_changes() {
     let mut doc = Document::open(b"f;x;f").unwrap();
     doc.set_marks(1, &[mark(0, 1, 1), mark(2, 3, 2)]);
-    doc.change_places("f", "a\nb", vec![0, 4], false, usize::MAX, 0).unwrap();
+    doc.change_places("f", "a\nb", vec![0, 4], |_, _| false, usize::MAX, 0).unwrap();
     assert_eq!(held(&doc), [(1, "a\nb".to_owned(), true), (2, "x".to_owned(), false)]);
     doc.undo();
     assert_eq!(held(&doc), [(1, "f".to_owned(), true), (2, "x".to_owned(), false)]);
@@ -237,7 +237,7 @@ fn marks_follow_each_place_that_changes() {
         assert!(doc.set_marks(1, &marks));
         // Asked for by their places, or found by a search.
         let places = if round % 2 == 0 {
-            doc.change_places(old, new, some.clone(), false, usize::MAX, 0).unwrap();
+            doc.change_places(old, new, some.clone(), |_, _| false, usize::MAX, 0).unwrap();
             some
         } else {
             let search = Search { pattern: old, match_case: true, whole_words: false, regex: false };
@@ -2070,7 +2070,7 @@ fn no_cursor_lands_inside_of_a_joined_character() {
                     match way {
                         "replace" => drop(doc.replace_matches(search, &new, false, usize::MAX, 0).unwrap()),
                         "change places" => {
-                            drop(doc.change_places("abcdefgh", &new, vec![2], false, usize::MAX, 0).unwrap());
+                            drop(doc.change_places("abcdefgh", &new, vec![2], |_, _| false, usize::MAX, 0).unwrap());
                         }
                         _ => become_by(way, &mut doc, &format!("q {new} q\n")),
                     }

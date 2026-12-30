@@ -15,7 +15,7 @@ const CODE: u8 = TEXT + 5; // in `{code}`, of which every second one is in a tag
 const LAST: u8 = PAIR - 1;
 // Two frames of code in one, below the frame on top; the four low bits and the value hold six bits of each.
 const PAIR: u8 = 48;
-const LAST_PAIR: u8 = 63;
+pub(super) const LAST_PAIR: u8 = 63;
 /// Braces inside each other that are counted.
 const MAX_BRACES: u8 = (LAST - CODE - 1) / 2;
 /// Frames that an element leaves for the code in it: a string, the code in that and a string there.

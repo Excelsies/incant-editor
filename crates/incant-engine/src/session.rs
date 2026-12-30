@@ -22,7 +22,7 @@ use incant_core::navigation::{self, Outline, OutlineReader, Symbol, SymbolKind, 
 use incant_core::opening::{Opening, Reloading};
 use incant_core::replace::{ReplaceError, Search};
 use incant_core::search::Finding;
-use incant_core::syntax::{Highlighter, JUDGED, Kind, Language, for_content, is_header, languages};
+use incant_core::syntax::{Highlighter, JUDGED, Kind, Language, for_content, for_file, is_header, languages};
 use incant_core::text::{Text, floor_char_boundary};
 use laid_out::LaidOut;
 use std::collections::HashMap;
@@ -659,9 +659,7 @@ impl Session {
                 }
                 // Some texts take more bytes than their files.
                 let edits = open.doc.reload_within(content, open.most, now).map_err(not_text)?;
-                let edits = edits.ok_or(TOO_LARGE_FILE)?;
-                open.follow_edits(edits);
-                open.judge_again();
+                open.take_file(edits.ok_or(TOO_LARGE_FILE)?);
             }
             37 => match fields.byte()? {
                 action @ (0 | 1) => open.doc.add_occurrence(action == 1),
@@ -682,8 +680,7 @@ impl Session {
                 open.follow_edits(edits);
             }
             41 => {
-                let edits =
-                    PlaceChange::read(fields)?.make(&mut open.doc, open.highlighter.language(), open.most, now)?;
+                let edits = PlaceChange::read(fields)?.make(&mut open.doc, &mut open.highlighter, open.most, now)?;
                 open.follow_edits(edits);
             }
             43 => {
@@ -1035,7 +1032,7 @@ fn is_ascii_text(content: &[u8], name: &str) -> bool {
 
 /// Whether a name of ASCII characters stands in a file, whatever its other characters are.
 fn holds(file: &str, content: &[u8], name: &str) -> bool {
-    navigation::holds(for_content(file, b""), &String::from_utf8_lossy(content), name)
+    navigation::holds(navigation::may_ignore_case(for_content(file, content)), &String::from_utf8_lossy(content), name)
 }
 
 /// The text of a file that is not in UTF-8, as it opens in parts.
@@ -1069,13 +1066,31 @@ impl<'a> PlaceChange<'a> {
         Ok(Self { old, new, starts })
     }
 
-    /// Takes the places that `uses` and `scan` give in the language.
-    fn make(self, doc: &mut Document, language: &Language, most: usize, now: u64) -> Result<Vec<LineEdit>, String> {
+    /// Takes the places that `uses` and `scan` give.
+    fn make(
+        self,
+        doc: &mut Document,
+        colors: &mut Highlighter,
+        most: usize,
+        now: u64,
+    ) -> Result<Vec<LineEdit>, String> {
         if self.new.contains('\0') {
             return Err("text cannot hold a zero byte".to_owned());
         }
-        let any_case = navigation::names_ignore_case(language);
+        let any_case = |text: &Text, at: usize| {
+            navigation::may_ignore_case(colors.language()) && {
+                read_to_line(colors, text, text.line_of(at));
+                navigation::ignores_case_at(text, colors, at)
+            }
+        };
         doc.change_places(self.old, self.new, self.starts, any_case, room(doc, most), now).map_err(refusal)
+    }
+}
+
+/// Reads as far as it takes to know how a line starts.
+fn read_to_line(colors: &mut Highlighter, text: &Text, line: usize) {
+    while !colors.is_known(line) {
+        colors.advance(text, SLICE);
     }
 }
 
@@ -1090,7 +1105,9 @@ fn rewrite(request: usize, fields: &mut Fields) -> Result<Frame, String> {
     let change = PlaceChange::read(fields)?;
     let mut doc = read(fields.bytes()?)?;
     let file = if fields.is_empty() { "" } else { fields.text()? };
-    change.make(&mut doc, for_content(file, b""), MAX_FILE, 0)?;
+    let language = if file.is_empty() { for_file("") } else { language(file, doc.text()) };
+    let mut colors = Highlighter::new(language, doc.text());
+    change.make(&mut doc, &mut colors, MAX_FILE, 0)?;
     content(request, 0, &doc, UTF_8)
 }
 
@@ -1161,8 +1178,14 @@ impl Open {
         let edits = edits.ok_or(TOO_LARGE_FILE)?;
         // The host has shown that it knows how to handle a file in parts.
         self.most = MAX_LARGE;
-        self.follow_edits(edits);
+        self.take_file(edits);
         Ok(true)
+    }
+
+    /// Follows a file that took the place of the text, however it came.
+    fn take_file(&mut self, edits: Vec<LineEdit>) {
+        self.follow_edits(edits);
+        self.judge_again();
     }
 
     /// Lets go of a reload that began with another text.
@@ -1420,9 +1443,7 @@ impl Open {
         if language.line_comments.is_empty() && language.block_comment.is_some() {
             let last = self.doc.selections().iter().map(|s| s.range().end).max().unwrap_or(0);
             let last = self.doc.text().line_of(last);
-            while !self.highlighter.is_known(last) {
-                self.highlighter.advance(self.doc.text(), SLICE);
-            }
+            read_to_line(&mut self.highlighter, self.doc.text(), last);
         }
     }
 

@@ -7,7 +7,7 @@ use incant_core::navigation::name_at;
 use incant_core::regex::{Matcher, Pattern};
 use incant_core::replace::{ReplaceError, Search, find_pattern};
 use incant_core::search::{Finding, find};
-use incant_core::syntax::{Highlighter, Language, for_file, languages};
+use incant_core::syntax::{Highlighter, Language, fenced, for_file, languages};
 use incant_core::text::Text;
 use std::rc::Rc;
 
@@ -953,6 +953,22 @@ fn starts(name: &str) -> impl Iterator<Item = &str> {
     name.char_indices().skip(1).map(|(at, _)| &name[..at])
 }
 
+/// Documents that hold code of a language: their own language, what stands before the code and before each of its lines.
+fn documents_of(language: &'static Language) -> Vec<(&'static Language, String, &'static str)> {
+    let mut all = vec![(language, String::new(), "")];
+    if fenced().any(|l| std::ptr::eq(l, language)) {
+        let word = language.name.to_lowercase();
+        all.push((for_file("a.md"), format!("a\n\n```{word}\n"), ""));
+        all.push((for_file("a.md"), format!("> ```{word}\n"), "> "));
+    }
+    match language.name {
+        "JavaScript" => all.push((for_file("a.vue"), "<p></p>\n<script>\n".to_owned(), "")),
+        "CSS" => all.push((for_file("a.vue"), "<p></p>\n<style>\n".to_owned(), "")),
+        _ => {}
+    }
+    all
+}
+
 /// Names that start with a mark in any language, found by trying all marks.
 #[test]
 fn a_completion_does_not_repeat_the_mark_of_a_name() {
@@ -972,7 +988,9 @@ fn a_completion_does_not_repeat_the_mark_of_a_name() {
                 continue;
             }
             tried.push(format!("{} {name}", language.name));
-            for start in starts(name) {
+            let documents = documents_of(language);
+            for (start, (language, head, mark)) in starts(name).flat_map(|s| documents.iter().map(move |d| (s, d))) {
+                let first = format!("{head}{mark}{first}{mark}");
                 // What was typed with its partner has that behind it.
                 let partner = if start.starts_with(lead.as_str()) { close } else { "" };
                 for after in ["", "\n", partner] {
@@ -1002,6 +1020,9 @@ fn a_completion_fits_what_stands_before_it() {
         ("a.ex", ex, "def f, do: ", "@limit", "\n"),
         ("a.ex", ex, "def f, do: {1,", "@limit", "}\n"),
         ("a.ex", "size = 1\n", "<<a::", "size", ">>"),
+        ("a.ex", "size = 1\n", "\"#{a}:", "size", "\""),
+        ("a.html", "<p>size</p>\n", "<a href=#", "size", ">"),
+        ("a.html", "<p>size</p>\n", "<!-- #", "size", " -->"),
         ("a.rs", "let r#type = 1;\n", "x + ", "r#type", ";"),
         ("a.kt", "val `my val` = 1\n", "f(", "`my val`", ")"),
         ("a.swift", "let `my val` = 1\n", "f(", "`my val`", ")"),

@@ -8,11 +8,14 @@ mod words;
 pub use reader::OutlineReader;
 pub use scan::{Found, scan};
 
-use crate::syntax::{Highlighter, Kind, Language, Shape};
+use crate::syntax::{Grammar, Highlighter, Kind, Language, Shape};
 use crate::text::Text;
 use reader::{Scope, ScopeKind};
 use std::ops::Range;
 pub(crate) use words::tokens_of;
+
+/// Bytes of a line that show whether it is in a quote of Markdown.
+const MAX_HEAD: usize = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SymbolKind {
@@ -239,7 +242,8 @@ pub fn name_at(text: &Text, highlighter: &Highlighter, at: usize) -> Option<Rang
     let content = text.line(line);
     tokens_of(highlighter, line, &content, &mut tokens);
     let local = (at - start) as u32;
-    let is_before_property = highlighter.language().name == "PHP" && content.as_bytes().get(at - start) == Some(&b'$');
+    let is_php = highlighter.language_of(line, &content).name == "PHP";
+    let is_before_property = is_php && content.as_bytes().get(at - start) == Some(&b'$');
     let mut names = tokens.iter().filter(|t| is_name(t.kind) && t.start <= local && local <= t.end);
     // The dollar of a property in PHP is no part of its name, but belongs to it.
     let marked = || tokens.iter().find(|t| is_name(t.kind) && t.start == local + 1).filter(|_| is_before_property);
@@ -255,20 +259,27 @@ pub fn names_ignore_case(language: &Language) -> bool {
     language.name == "PowerShell"
 }
 
-/// The last place `name` stands at in `text`, be it code or not.
-fn last_of(language: &Language, text: &str, name: &str) -> Option<usize> {
-    if names_ignore_case(language) {
-        return in_any_case(text, name, |text, name| text.rfind(name));
-    }
-    text.rfind(name)
+/// The same of any line of a document. In Markdown code may be of every language.
+pub fn may_ignore_case(language: &Language) -> bool {
+    names_ignore_case(language) || language.grammar == Grammar::Markdown
 }
 
-/// Whether `name` stands in a line, be it code or not. Looking for the last place takes longer.
-pub fn holds(language: &Language, line: &str, name: &str) -> bool {
-    if names_ignore_case(language) {
-        return in_any_case(line, name, |line, name| line.find(name)).is_some();
-    }
-    line.contains(name)
+/// The same of the line of `at`, once its colors are known.
+pub fn ignores_case_at(text: &Text, highlighter: &Highlighter, at: usize) -> bool {
+    let line = text.line_of(at);
+    let start = text.line_start(line);
+    let head = text.slice(start..text.clamp(text.line_end(line).min(start + MAX_HEAD)));
+    names_ignore_case(highlighter.language_of(line, &head))
+}
+
+/// The last place `name` stands at in `text`, be it code or not.
+fn last_of(any_case: bool, text: &str, name: &str) -> Option<usize> {
+    if any_case { in_any_case(text, name, |text, name| text.rfind(name)) } else { text.rfind(name) }
+}
+
+/// Whether `name` stands in a text, be it code or not. Looking for the last place takes longer.
+pub fn holds(any_case: bool, text: &str, name: &str) -> bool {
+    if any_case { in_any_case(text, name, |text, name| text.find(name)).is_some() } else { text.contains(name) }
 }
 
 /// Looks for a name in a text, both with small letters where ASCII has them. Comparing at every place takes far longer
@@ -281,12 +292,12 @@ fn in_any_case(text: &str, name: &str, look: impl Fn(&str, &str) -> Option<usize
 pub fn uses(text: &Text, highlighter: &Highlighter, name: &str) -> Vec<Use> {
     let (mut found, mut line, mut tokens) = (Vec::new(), String::new(), Vec::new());
     let mut lines = text.lines_from(0);
-    let language = highlighter.language();
     let mut start = 0;
     for number in 0..text.line_count() {
         lines.next_into(&mut line);
+        let language = highlighter.language_of(number, &line);
         // Most lines do not hold the name, and looking for it costs less than reading tokens.
-        if holds(language, &line, name) {
+        if holds(names_ignore_case(language), &line, name) {
             tokens_of(highlighter, number, &line, &mut tokens);
             for t in &tokens {
                 let (from, to) = (t.start as usize, t.end as usize);

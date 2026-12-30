@@ -184,6 +184,31 @@ fn places_in_any_case_are_changed_where_names_have_any() {
         let other = [change("Get-Sizé", "x", &starts), text(script), text(file)].concat();
         assert_eq!(host.error(42, 0, &other), refused);
     }
+    // The first line of a file may say its language too, and in a document each line has its own.
+    let run = format!("#!/usr/bin/env pwsh\n{script}");
+    let pages = ["a\n\n```powershell\nGet-Size\n```\n", "> ```pwsh\n> Get-Size\n> ```\n"];
+    for (file, content) in [("run", run.as_str()), ("a.md", pages[0]), ("a.md", pages[1])] {
+        let starts: Vec<_> = content.to_lowercase().match_indices("get-size").map(|(at, _)| at).collect();
+        let fields = change("GET-SIZE", "Get-Area", &starts);
+        let wanted = content.replace("Get-Size", "Get-Area").replace("get-size", "Get-Area");
+        host.open(9, file, content);
+        assert_eq!(host.ask(41, 9, &fields).0, 2, "{content}");
+        assert_eq!(host.rescued(9), wanted);
+        let closed = [&fields[..], &text(content), &text(file)].concat();
+        assert_eq!(host.ask(42, 0, &closed), (4, [number(0).to_vec(), text(&wanted)].concat()));
+        host.ask(2, 9, &[]);
+        assert_eq!(host.ask(42, 0, &[&fields[..], &text(content)].concat()).0, 0);
+    }
+    let page = "```sh\nget-size\n```\n> ```ps1\n> a\nget-size\n```ps1\nget-size\n```\nget-size\n";
+    host.open(9, "a.md", page);
+    let at = |nth: usize| page.match_indices("get-size").nth(nth).unwrap().0;
+    let is_changed = [0, 1, 2, 3].map(|nth| {
+        let fields = [change("Get-Size", "b", &[at(nth)]), text(page), text("a.md")].concat();
+        host.ask(42, 0, &fields).0 == 4
+    });
+    assert_eq!(is_changed, [false, false, true, false]);
+    let refused = format!("the text at byte {} is not the one to change", at(3));
+    assert_eq!(host.error(41, 9, &change("Get-Size", "b", &[at(2), at(3)])), refused);
 }
 
 #[test]

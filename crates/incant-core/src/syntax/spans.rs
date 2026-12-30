@@ -9,7 +9,7 @@ use crate::text::Lines;
 
 /// Frame tag, the one that is left between those of `lexer.rs` and `literals.rs`; value: a place in [`MARKS`] and the
 /// length of the mark, or one of the next two.
-const SPAN: u8 = AFTER_JOINED;
+pub(super) const SPAN: u8 = AFTER_JOINED;
 const _: () = assert!(SPAN < LOWEST);
 /// Front matter and the rows of a table. Nothing goes on over the end of a line there.
 const FRONT: u8 = 0xFF;

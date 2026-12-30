@@ -1,6 +1,6 @@
 use incant_core::document::Document;
 use incant_core::navigation::{Found, Outline, OutlineReader, Symbol, SymbolKind, name_at, scan, uses};
-use incant_core::syntax::{Highlighter, for_file};
+use incant_core::syntax::{Highlighter, fenced, for_file};
 use std::collections::HashMap;
 
 #[path = "support/clock.rs"]
@@ -81,6 +81,42 @@ fn a_file_that_is_not_open_has_the_same_uses() {
         }
     }
     assert!(names > 2000 && declared > 1000, "{names} names, {declared} declarations");
+}
+
+/// Code in a document has the names it has in a file of its own.
+#[test]
+fn code_in_a_document_has_the_same_uses() {
+    let data = include_str!("../../../conformance/navigation.txt");
+    let mut names = 0;
+    for case in data.split("\n=== ").skip(1) {
+        let (head, marked) = case.split_once('\n').unwrap();
+        let (file, source) = (head.split(' ').next().unwrap(), unmark(marked).0);
+        let word = file.rsplit('.').next().unwrap();
+        // A block of PHP starts without `<?php`, and what a header is depends on all of it.
+        if source.contains("<?") || word == "h" || fenced().all(|l| !std::ptr::eq(l, for_file(file))) {
+            continue;
+        }
+        let quoted: String = source.split_inclusive('\n').map(|line| format!("> {line}")).collect();
+        let mut documents = vec![
+            ("a.md", format!("a\n\n```{word}\n{source}\n```\n"), 3, 0),
+            ("a.md", format!("a\n\n> ```{word}\n{quoted}\n> ```\n"), 3, 2),
+        ];
+        documents.extend((word == "js").then(|| ("a.vue", format!("<script>\n{source}\n</script>\n"), 1, 0)));
+        let mut words: Vec<&str> = source.split(|c: char| !(c.is_alphanumeric() || "_$@-#".contains(c))).collect();
+        words.sort_unstable();
+        words.dedup();
+        for (name, (page, text, lines, marks)) in words.iter().flat_map(|name| documents.iter().map(move |d| (name, d)))
+        {
+            let place = |f: &Found| (f.line, f.start - f.around.start, f.end - f.around.start);
+            let own = scan(&source, for_file(file), name, 0, usize::MAX);
+            let expected: Vec<_> = own.iter().map(place).map(|(l, a, b)| (l + lines, a + marks, b + marks)).collect();
+            let found = scan(text, for_file(page), name, 0, usize::MAX);
+            assert_eq!(found, found_when_open(page, text, name), "{name:?} in {head}, {page}");
+            assert_eq!(found.iter().map(place).collect::<Vec<_>>(), expected, "{name:?} in {head}, {page}");
+            names += usize::from(!found.is_empty());
+        }
+    }
+    assert!(names > 1000, "{names} names");
 }
 
 #[test]
@@ -177,6 +213,9 @@ fn a_name_is_found_on_both_sides_of_its_mark() {
         ("a.php", "<?php a::", "$size", "size"),
         ("a.php", "<?php class A { private int ", "$size", "size"),
         ("a.php", "<?php ", "$size", "$size"),
+        ("a.md", "```php\na::", "$size", "size"),
+        ("a.md", "> ```php\n> a::", "$size", "size"),
+        ("a.ts", "a = b\n > ", "type", "type"),
     ];
     for (file, before, written, name) in cases {
         let source = format!("{before}{written} ");
@@ -233,7 +272,7 @@ fn an_outline_shows_kinds_and_depths() {
     let css = "@import url(a.css);\n/* a */ .a:not(.b, .c) > p,\na[href=\"b,c\"],\n.d\n  .e /* e */ {}\n@media print {\n  .f { color: red }\n}\n@font-face { }\n@keyframes g { from { top: 0 } to { top: 2px } 50%, 60% { top: 1px } }\n:root{--h:1}p{}@keyframes{}{.z{}}";
     let scss = "$a: 1;\n.b { @include c(1px) { .d { top: 0 } } @if $a { &:hover { top: 1px } } font: { size: 1px } }\n.e-#{$a} .f { width: calc(1px + #{$a}); .g & { top: 0 } }\n%l .m { } @mixin h { p { top: 0 } }\n";
     let less = ".a() { @r: { top: 0 }; .b-@{c} { top: 0 } }\n.d; .e(@f; @g: 1) when (@f) { .h(1; 2); .i { top: 0 } }\n";
-    let tf = "locals {\n  a = { b = 1 }\n}\nterraform {\n  backend \"c\" {}\n  required_providers { d = {} }\n}\nresource \"e\" \"f\" {\n  lifecycle { }\n  provisioner \"g\" { h = 1 }\n}\nvariable \"i j\" {}\nk = { l = 1 }\n\"m\" {}\nn = \"o\" { }\noutput \"\" { }\n";
+    let tf = "locals {\n  a = { b = 1 }\n}\nterraform {\n  backend \"c\" {}\n  required_providers { d = {} }\n}\nresource \"e\" \"f\" {\n  lifecycle { }\n  provisioner \"g\" { h = 1 }\n}\nvariable \"i j\" {}\nk = { l = 1 }\n\"m\" {}\nn = \"o\" { }\noutput \"\" { }\np q r s {}\nt u v w x {}\n";
     let hs = "infixl 5 +++\na :: Int\na = 1\n{-# INLINE a #-}\nb x\n  | x = c\n  where c = 1\ndata D = E\nb = 2\nx +++ y = x\nf <$> g\nh == i = j\nk (l) [m] = \"\"\nn 1 'a' = 2\no @p q = 1\ntype r :~: s = t\nu\nv w = 1\npattern P x = y\nclass F where\n  z :: Eq a => G\ntype H = Eq a => I\ndata J\nk :: Eq a => K\n";
     let more = [
         ("a.R", "a <- \\(x) x\nb <- function(y) y\nc <- 1\n", "Function a\nFunction b\nVariable c\n"),
@@ -248,7 +287,7 @@ fn an_outline_shows_kinds_and_depths() {
             "Type .b\n Type .d\n Type &:hover\nType .e-#{$a} .f\n Type .g &\nType %l .m\nFunction h\n Type p\n",
         ),
         ("a.less", less, "Type .a()\n Type .b-@{c}\nType .e(@f; @g: 1) when (@f)\n Type .i\n"),
-        ("a.tf", tf, "Module locals\n Member a\nModule terraform\n Type c\nType f\n Type g\n"),
+        ("a.tf", tf, "Module locals\n Member a\nModule terraform\n Type c\nType f\n Type g\nType s\n"),
         (
             "a.hs",
             hs,
@@ -257,22 +296,22 @@ fn an_outline_shows_kinds_and_depths() {
     ];
     let sh = "read -d , a\nread -n1 -t 5 -rp \"b c\" d _ e\nread -a f -u $g h\nIFS=, read i\nwhile IFS=: J='k l' read -r m; do n; done\n\
               o=1 p read q\nmapfile -t -O 1 -C r -c 2 s\ngetopts tu:v w\ngetopts hvx h1\nread -p -a j1\ngetopts :x y \"$@\"\nz=; read b1\nread -du c1\n\
-              J=\"\\\" x\" read d1\nJ='\\' read e1\nJ=a\\ b read f1\necho a='b c' read g1\nJ='\\' b read g1\n";
+              J=\"\\\" x\" read d1\nJ='\\' read e1\nJ=a\\ b read f1\necho a='b c' read g1\nJ='\\' b read g1\nread -cn k1\nread -ln l1\n";
     let fish = "set -gx \"$a[1]\" (b c)\nset -e d\nset -l --query e\nset -Ux f g\nset $h i\nset --erase j\nset k[1] l\nread -P m -l n o\n\
-                read --prompt-str p q\nread -d , -a r\nread -u s\n";
+                read --prompt-str p q\nread -d , -a r\nread -u s\nset -- t\nset -l -- u v\nset \"$a[1]\" -- w\n";
     let ex = "@a 5\n@b - 1\n@c -> 1\n@d-1\n@e [1]\nwith <<f::8, g::binary-size(f), h::size(i)-unit(8)>> <- j,\n<<k::size(k)>> <- l, {<<m, n::8>>, o} <- p, do: 1\n\
-              case q do\n  <<r::8>> <> s -> 1\nend\n";
+              case q do\n  <<r::8>> <> s -> 1\nend\nfor <<t, u::8>> <- v, do: 1\n";
     let more = more.into_iter().chain([
         (
             "a.sh",
             sh,
-            "Variable a\nVariable d\nVariable e\nVariable f\nVariable h\nVariable IFS\nVariable i\nVariable m\nVariable o\nVariable s\nVariable w\nVariable h1\nVariable j1\nVariable y\nVariable z\nVariable b1\nVariable c1\nVariable J\nVariable d1\nVariable J\nVariable e1\nVariable J\nVariable f1\nVariable J\n",
+            "Variable a\nVariable d\nVariable e\nVariable f\nVariable h\nVariable IFS\nVariable i\nVariable m\nVariable o\nVariable s\nVariable w\nVariable h1\nVariable j1\nVariable y\nVariable z\nVariable b1\nVariable c1\nVariable J\nVariable d1\nVariable J\nVariable e1\nVariable J\nVariable f1\nVariable J\nVariable k1\nVariable l1\n",
         ),
-        ("a.fish", fish, "Variable f\nVariable k\nVariable n\nVariable o\nVariable q\nVariable r\nVariable s\n"),
+        ("a.fish", fish, "Variable f\nVariable k\nVariable n\nVariable o\nVariable q\nVariable r\nVariable s\nVariable t\nVariable u\n"),
         (
             "a.ex",
             ex,
-            "Variable @a\nVariable @e\nVariable f\nVariable g\nVariable h\nVariable k\nVariable m\nVariable n\nVariable o\nVariable r\nVariable s\n",
+            "Variable @a\nVariable @e\nVariable f\nVariable g\nVariable h\nVariable k\nVariable m\nVariable n\nVariable o\nVariable r\nVariable s\nVariable t\nVariable u\n",
         ),
     ]);
     for (file, source, expected) in cases.into_iter().chain(more) {

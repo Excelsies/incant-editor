@@ -1,7 +1,7 @@
 //! Finds a name in the text of a file that is not open, in one pass over it.
 
 use super::words::{Words, follow};
-use super::{Symbol, SymbolKind, is_name, is_same, last_of, reader::OutlineReader};
+use super::{Symbol, SymbolKind, is_name, is_same, last_of, may_ignore_case, names_ignore_case, reader::OutlineReader};
 use crate::syntax::{Language, Lexer, Shape, State, Token};
 use std::ops::Range;
 
@@ -25,7 +25,7 @@ const PATIENCE: usize = 1024 * 1024;
 /// [`super::uses`] finds in a document, with what the outline says of them.
 pub fn scan(text: &str, language: &'static Language, name: &str, from: usize, most: usize) -> Vec<Found> {
     let mut found: Vec<Found> = Vec::new();
-    let Some(last) = last_of(language, text, name).filter(|_| !name.is_empty()) else { return found };
+    let Some(last) = last_of(may_ignore_case(language), text, name).filter(|_| !name.is_empty()) else { return found };
     let has_outline = language.shape != Shape::None;
     let lexer = Lexer::new(language);
     let (mut words, mut tokens) = (has_outline.then(|| Words::over(text)), Vec::new());
@@ -36,7 +36,8 @@ pub fn scan(text: &str, language: &'static Language, name: &str, from: usize, mo
             break;
         }
         let line = without_break(whole);
-        let holds = found.len() < most && start + line.len() > from && super::holds(language, line, name);
+        let own = lexer.language_of(line, state);
+        let holds = found.len() < most && start + line.len() > from && super::holds(names_ignore_case(own), line, name);
         if holds || words.is_some() {
             state = follow(&lexer, line, state, &mut tokens);
         } else {
@@ -45,7 +46,7 @@ pub fn scan(text: &str, language: &'static Language, name: &str, from: usize, mo
         if holds {
             let is_use = |t: &&Token| {
                 let (at, end) = (t.start as usize, t.end as usize);
-                start + at >= from && is_name(t.kind) && is_same(language, &line[at..end], name)
+                start + at >= from && is_name(t.kind) && is_same(own, &line[at..end], name)
             };
             found.extend(tokens.iter().filter(is_use).take(most - found.len()).map(|t| Found {
                 start: start + t.start as usize,

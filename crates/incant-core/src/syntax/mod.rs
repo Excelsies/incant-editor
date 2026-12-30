@@ -74,6 +74,7 @@ impl Highlighter {
         Self { lexer: Lexer::new(language), states, known: 1, old: 0..0, is_plain, has_spans }
     }
 
+    /// The language of the document. Code inside it may be of another one.
     pub fn language(&self) -> &'static Language {
         self.lexer.language()
     }
@@ -183,6 +184,11 @@ impl Highlighter {
     /// there is no name.
     pub(crate) fn is_text(&self, line: usize, text: &str) -> bool {
         self.lexer.is_text(text, self.start(line))
+    }
+
+    /// The language of what stands on `line`, whose text is `text`: that of the code there, or of the document.
+    pub(crate) fn language_of(&self, line: usize, text: &str) -> &'static Language {
+        self.lexer.language_of(text, self.start(line))
     }
 
     /// The language `line` starts in, which may be that of code inside a document, and what that leaves open there.

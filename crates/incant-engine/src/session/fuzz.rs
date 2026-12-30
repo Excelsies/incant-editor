@@ -69,6 +69,7 @@ const PIECES: &[&str] = &[
     "error{foo}!", "(foo) {", "read foo ", "\nset foo ", "__END__\n", "    return foo", "# foo",
     "\nclass foo {\n", "this.#foo", "r#foo", "`foo`", "@\"foo\"", "self::$foo", "$this->foo", "\"$a->foo", "Foo", ".foo ",
     "<a>{", "a={`${", "`}", "}</a>)",
+    "\n```ps1\nFoo ", "\n> ```ps1\n> Foo ", "\n```js\nthis.#",
 ];
 #[rustfmt::skip]
 const PATTERNS: &[&str] = &[
@@ -262,7 +263,7 @@ fn places(text: &str, old: &str) -> Vec<usize> {
 
 /// The text after `change places` or `rewrite` with these fields, in which case may matter; nothing when they have to be
 /// refused.
-fn changed_places(text: &str, own: &str, any_case: bool, fields: &[u8]) -> Option<String> {
+fn changed_places(text: &str, own: &str, any_case: impl Fn(usize) -> bool, fields: &[u8]) -> Option<String> {
     let mut fields = Fields(fields);
     let (old, new) = (fields.text().ok()?, fields.text().ok()?);
     let mut starts = (0..fields.number().ok()?).map(|_| fields.number()).collect::<Result<Vec<_>, _>>().ok()?;
@@ -272,7 +273,7 @@ fn changed_places(text: &str, own: &str, any_case: bool, fields: &[u8]) -> Optio
     let (mut out, mut last) = (String::new(), 0);
     for at in starts {
         let end = at + old.len();
-        let is_old = |there: &str| there == old || any_case && there.eq_ignore_ascii_case(old);
+        let is_old = |there: &str| there == old || there.eq_ignore_ascii_case(old) && any_case(at);
         if at < last || old.is_empty() || !text.get(at..end).is_some_and(is_old) || inside(at) || inside(end) {
             return None;
         }
@@ -280,6 +281,14 @@ fn changed_places(text: &str, own: &str, any_case: bool, fields: &[u8]) -> Optio
         last = end;
     }
     (!old.is_empty() && !new.contains('\0')).then(|| out + &text[last..])
+}
+
+/// Whether names are the same in any case in the line of a place.
+fn ignores_case(text: &str, language: &'static Language) -> impl Fn(usize) -> bool {
+    let text = Text::new(text);
+    let mut colors = Highlighter::new(language, &text);
+    colors.advance(&text, usize::MAX);
+    move |at| navigation::ignores_case_at(&text, &colors, at)
 }
 
 /// The text with every line indented by `blanks`, or with these for all others too, which changes it in many places.
@@ -558,7 +567,8 @@ impl Round {
         // Where the whole text may be another one, what is in it says the language as when it is opened.
         let open = self.session.documents.get(&document).filter(|_| answer.kind != 0 && operation != 2);
         if let Some(open) = open
-            && (matches!(operation, 1 | 36) || open.changes_language && matches!(operation, 8 | 9))
+            && (matches!(operation, 1 | 36 | 50 | 54) && answer.kind != 5
+                || open.changes_language && matches!(operation, 8 | 9))
             && !std::ptr::eq(open.highlighter.language(), language(&self.name, open.doc.text()))
         {
             return Err(format!("the language is still {}", open.highlighter.language().name));
@@ -675,7 +685,9 @@ impl Round {
             }
             43 if reply.kind != 0 => self.check_taken(&before.0, &after.0, &fields)?,
             41 if !ends_early && fields.len() >= 12 => {
-                let wanted = changed_places(&before.0, self.document().line_break(), self.ignores_case(), &fields);
+                let colors = &self.session.documents[&own].highlighter;
+                let any_case = ignores_case(&before.0, colors.language());
+                let wanted = changed_places(&before.0, self.document().line_break(), any_case, &fields);
                 if (reply.kind != 0) != wanted.is_some() || after.0 != wanted.unwrap_or(before.0.clone()) {
                     return Err(format!("places were changed to {:?}", after.0));
                 }
@@ -688,7 +700,9 @@ impl Round {
                 let mark = &before.0[..before.0.len() - body.len()];
                 let crlf = body.matches("\r\n").count() * 2 > body.matches('\n').count();
                 let own = if crlf { "\r\n" } else { "\n" };
-                let any_case = Self::length_needed(42, &fields) < fields.len() && self.ignores_case();
+                let is_named = Self::length_needed(42, &fields) < fields.len();
+                let own_language = if is_named { language(&self.name, &Text::new(body)) } else { for_file("") };
+                let any_case = ignores_case(body, own_language);
                 if given != changed_places(body, own, any_case, &fields).map(|text| mark.to_owned() + &text) {
                     return Err(format!("the rewritten file is {given:?}"));
                 }
@@ -847,10 +861,6 @@ impl Round {
             }
             _ => usize::MAX,
         }
-    }
-
-    fn ignores_case(&self) -> bool {
-        navigation::names_ignore_case(for_file(&self.name))
     }
 
     /// What a request of this kind takes, with places and numbers a little past the end now and then.
@@ -1151,6 +1161,8 @@ impl Round {
         if now == before {
             return Ok(());
         }
+        // A file that comes in parts may have ended with that.
+        self.coming[self.own].iter_mut().for_each(|again| again.quiet = false);
         self.ask(8, own, &[])?;
         if self.text() != before { Err("undo does not take the name away".to_owned()) } else { Ok(()) }
     }

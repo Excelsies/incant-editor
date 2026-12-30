@@ -87,6 +87,16 @@ impl Lexer {
         Some((inner.language, state.above(depth)))
     }
 
+    /// The language of what stands on `line`, which starts as `state`: that of the code there, or of the document.
+    pub(crate) fn language_of(&self, line: &str, state: State) -> &'static Language {
+        let code = match (state.depth() > 0).then(|| state.frame(0)) {
+            Some((EMBED, code)) => code,
+            Some((FENCE, _)) if !self.is_text(line, state) => state.frame(1).1,
+            _ => return self.language,
+        };
+        self.inner.get(code as usize).map_or(self.language, |inner| inner.language)
+    }
+
     /// Whether `line` is text of a Markdown document, and not code in it or a line of another language.
     pub(crate) fn is_text(&self, line: &str, state: State) -> bool {
         let Some((FENCE, mark)) = (state.depth() > 0).then(|| state.frame(0)) else {
