@@ -6,6 +6,7 @@ use crate::config::{LineBreak, Style};
 use crate::encoding::{Encoder, Encoding, UTF_8};
 use crate::journey::{self, Ends, Journey};
 use crate::lines::Place;
+use crate::long_runs::LongRuns;
 use crate::marks::{Mark, Moved};
 use crate::motion::Goals;
 use crate::opening::Opening;
@@ -128,7 +129,7 @@ pub(crate) enum Kind {
     Other,
 }
 
-/// Bytes read on either side of a cursor, and more only where they do not show what is asked.
+/// Bytes read on either side of a cursor. Where they do not show what is asked, [`LongRuns`] do.
 const REACH: usize = 1024;
 
 /// Part of a line, kept while cursors near each other are read one after another.
@@ -142,6 +143,7 @@ pub(crate) struct Stretch {
     starts: bool,
     ends: bool,
     read: bool,
+    pub(crate) long: LongRuns,
 }
 
 pub(crate) struct Change {
@@ -687,15 +689,19 @@ impl Document {
         at
     }
 
-    /// Reads up to `reach` bytes of the line on either side of `at`.
-    fn read_near(&self, near: &mut Stretch, at: usize, reach: usize) {
+    /// Reads some of the line on either side of `at`.
+    fn read_near(&self, near: &mut Stretch, at: usize) {
         let (number, first) = self.text.line_at(at);
-        let mut from = at.saturating_sub(reach).max(first);
+        let mut from = at.saturating_sub(REACH).max(first);
         while !self.text.is_char_boundary(from) {
             from -= 1;
         }
-        let to = self.text.clamp(at.saturating_add(reach)).max(at);
-        *near = Stretch { number, start: from, text: self.text.slice(from..to), ..Stretch::default() };
+        // What a joiner brings is told by that.
+        if let Some((joiner, '\u{200D}')) = self.text.chars_before(from).next() {
+            from = joiner;
+        }
+        let to = self.text.clamp(at.saturating_add(REACH)).max(at);
+        (near.number, near.start, near.text) = (number, from, self.text.slice(from..to));
         let end = near.text[at - from..].find('\n').map(|end| at - from + end);
         if let Some(end) = end {
             near.text.truncate(end);
@@ -704,24 +710,38 @@ impl Document {
         (near.starts, near.ends, near.read) = (from == first, end.is_some() || to == self.text.len(), true);
     }
 
-    /// What `look` finds in a stretch of the line around `at`, given `at` in it. The stretch grows until `look` finds
-    /// something.
-    pub(crate) fn look_near<T>(&self, near: &mut Stretch, at: usize, look: impl Fn(&Stretch, usize) -> Option<T>) -> T {
-        let mut reach = REACH;
-        if !near.read || at < near.start || at > near.start + near.text.len() {
-            self.read_near(near, at, reach);
+    /// What `look` finds in the stretch of the line around `at`, given `at` in it; nothing when that goes on too far.
+    pub(crate) fn look_near<T>(
+        &self,
+        near: &mut Stretch,
+        at: usize,
+        look: impl Fn(&Stretch, usize) -> Option<T>,
+    ) -> Option<T> {
+        if near.read
+            && at >= near.start
+            && at <= near.start + near.text.len()
+            && let Some(found) = look(near, at - near.start)
+        {
+            return Some(found);
         }
-        loop {
-            if let Some(found) = look(near, at - near.start) {
-                return found;
-            }
-            assert!(!(near.starts && near.ends), "a whole line shows everything");
-            self.read_near(near, at, reach);
-            reach = reach.saturating_mul(4);
-        }
+        self.read_near(near, at);
+        look(near, at - near.start)
     }
 
     fn step_back(&self, near: &mut Stretch, at: usize, unit: Unit) -> usize {
+        if !near.long.knows(at, false, unit)
+            && let Some(start) = self.near_start(near, at, unit)
+        {
+            return start;
+        }
+        match unit {
+            Unit::Word => near.long.word_before(&self.text, at),
+            _ => near.long.character_before(&self.text, at),
+        }
+    }
+
+    /// Where the unit before `at` starts when that is near.
+    fn near_start(&self, near: &mut Stretch, at: usize, unit: Unit) -> Option<usize> {
         self.look_near(near, at, |near, local| {
             if local == 0 && near.starts {
                 return Some(if near.number == 0 { 0 } else { self.text.line_end(near.number - 1) });
@@ -744,6 +764,19 @@ impl Document {
     }
 
     fn step_on(&self, near: &mut Stretch, at: usize, unit: Unit) -> usize {
+        if !near.long.knows(at, true, unit)
+            && let Some(end) = self.near_end(near, at, unit)
+        {
+            return end;
+        }
+        match unit {
+            Unit::Word => near.long.word_after(&self.text, at),
+            _ => near.long.character_after(&self.text, at),
+        }
+    }
+
+    /// Where the unit after `at` ends when that is near.
+    fn near_end(&self, near: &mut Stretch, at: usize, unit: Unit) -> Option<usize> {
         self.look_near(near, at, |near, local| {
             if local == near.text.len() {
                 return near.ends.then(|| self.text.line_start(near.number + 1));
@@ -1044,10 +1077,10 @@ fn normalized(mut selections: Vec<Selection>) -> Vec<Selection> {
 
 impl Stretch {
     /// What `find` finds around a place in it, a start and an end; nothing when it may go on outside.
-    pub(crate) fn whole(&self, at: usize, find: impl Fn(&str, usize) -> (usize, usize)) -> Option<(usize, usize)> {
+    pub(crate) fn whole(&self, at: usize, find: impl Fn(&str, usize) -> (usize, usize)) -> Option<Range<usize>> {
         let (start, end) = find(&self.text, at);
         let whole = (start > 0 || self.starts) && (end < self.text.len() || self.ends);
-        whole.then_some((self.start + start, self.start + end))
+        whole.then_some(self.start + start..self.start + end)
     }
 }
 

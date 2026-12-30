@@ -40,7 +40,7 @@ fn steers(c: char) -> bool {
         | 0x13430..=0x1343F | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0001)
 }
 
-fn is_flag_half(c: char) -> bool {
+pub(crate) fn is_flag_half(c: char) -> bool {
     matches!(c as u32, 0x1F1E6..=0x1F1FF)
 }
 

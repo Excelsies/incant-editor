@@ -359,7 +359,8 @@ fn in_whole_line(line: &str, at: usize, unit: Unit, forward: bool) -> usize {
             while before.pop_if(|start| is_blank(*start)).is_some() {}
             let Some(&last) = before.last() else { return 0 };
             let first = before.iter().rposition(|&start| kind(start) != kind(last)).map_or(0, |i| before[i + 1]);
-            if line[..first].chars().all(|c| c == '\u{301}') { 0 } else { first }
+            let starts_with_marks = line.starts_with(['\u{301}', '\u{e31}', '\u{200D}']);
+            if starts_with_marks && cluster::next(line, 0) == first { 0 } else { first }
         }
         (Unit::Line, true) => line.len(),
         (Unit::Line, false) => 0,
@@ -399,6 +400,160 @@ fn steps_in_a_long_line_are_those_of_a_line_read_whole() {
         }
         for unit in [Unit::Character, Unit::Word, Unit::Line] {
             assert_eq!((doc.before(7, unit), doc.after(7 + line.len(), unit)), (5, 9 + line.len()));
+        }
+    }
+}
+
+/// What one cursor read of a long word or character serves the others, whichever way they go and wherever they start.
+#[test]
+fn many_cursors_step_as_each_would_alone() {
+    let runs = ["é".repeat(700), "🇫🇷".repeat(300), " ".repeat(1200), "\u{301}".repeat(700), "=".repeat(1100)];
+    let more = ["x".repeat(1500), "\u{200D}🇫".repeat(200), "a\u{301}".repeat(500), "\u{e31}\u{301}".repeat(300)];
+    let short = [" ", "a", "\u{301}", "🇫", "\u{200D}", "-", "one two "].map(str::to_owned);
+    let runs: Vec<String> = runs.into_iter().chain(more).chain(short).collect();
+    let mut random = Random(41);
+    for round in 0..30 {
+        let line: String = (0..7).map(|_| runs[random.below(runs.len())].as_str()).collect();
+        let text = format!("above\r\n{line}\r\nbelow");
+        let own = 7..7 + line.len();
+        let mut at: Vec<_> = (0..40).map(|_| boundary(&text, 7 + random.below(line.len() + 1))).collect();
+        at.sort_unstable();
+        at.dedup();
+        let cursors: Vec<_> = at.iter().map(|&at| Selection::cursor(at)).collect();
+        let open = || {
+            let mut doc = Document::open(text.as_bytes()).unwrap();
+            doc.select(&cursors);
+            doc
+        };
+        let step = |at: usize, unit: Unit, forward: bool| match (forward, at) {
+            (false, 7) => 5,
+            (true, at) if at == own.end => own.end + 2,
+            _ => 7 + in_whole_line(&line, at - 7, unit, forward),
+        };
+        for (unit, motion) in [(Unit::Character, Motion::Character), (Unit::Word, Motion::Word)] {
+            for forward in [false, true] {
+                let wanted: Vec<_> = at.iter().map(|&at| step(at, unit, forward)).collect();
+                let mut doc = open();
+                doc.move_heads(forward, motion, 1, false);
+                let mut places = open();
+                places.select(&wanted.iter().map(|&at| Selection::cursor(at)).collect::<Vec<_>>());
+                assert_eq!(doc.selections(), places.selections(), "round {round}, {unit:?}, forward {forward}");
+                // The same in steps of which each starts where the one before it ended.
+                let mut many = open();
+                many.move_heads(forward, motion, 3, false);
+                doc.move_heads(forward, motion, 2, false);
+                assert_eq!(many.selections(), doc.selections(), "round {round}, {unit:?}, forward {forward}");
+                if unit == Unit::Word {
+                    let mut doc = open();
+                    if forward {
+                        doc.erase_forward(unit, 0)
+                    } else {
+                        doc.erase_backward(unit, 0)
+                    };
+                    let (mut left, mut done) = (String::new(), 0);
+                    for (&at, &to) in at.iter().zip(&wanted) {
+                        left.push_str(&text[done..at.min(to).max(done)]);
+                        done = done.max(at.max(to));
+                    }
+                    left.push_str(&text[done..]);
+                    assert_eq!(whole(&doc), left, "round {round}, forward {forward}");
+                }
+            }
+        }
+        // A word that a cursor is in or touches is the same for each of them alone.
+        let alone = |&at: &usize| {
+            let mut doc = Document::open(text.as_bytes()).unwrap();
+            doc.select(&[Selection::cursor(at)]);
+            doc.add_occurrence(false);
+            doc.selections()[0]
+        };
+        let wanted: Vec<_> = at.iter().map(alone).collect();
+        let mut doc = open();
+        doc.add_occurrence(false);
+        let found = doc.selections().to_vec();
+        doc.select(&wanted);
+        assert_eq!(found, doc.selections(), "round {round}");
+    }
+}
+
+/// What a joiner brings belongs to the sign before it, wherever what is read around a cursor starts.
+#[test]
+fn a_joined_letter_parts_no_word_far_away() {
+    for behind in 1000..1050 {
+        let line = format!("==\u{200D}a{}", "=".repeat(behind));
+        let doc = Document::open(line.as_bytes()).unwrap();
+        assert_eq!(doc.before(line.len(), Unit::Word), 0, "{behind} signs behind it");
+    }
+}
+
+#[test]
+fn a_flag_with_very_many_marks_is_one_character() {
+    let (flag, marks) = ("🇫🇷", "\u{301}".repeat(1000));
+    let line = format!("{flag}{flag}{marks}a");
+    let mut doc = Document::open(line.as_bytes()).unwrap();
+    doc.select(&[0, 8].map(Selection::cursor));
+    doc.move_heads(true, Motion::Character, 1, false);
+    assert_eq!(doc.selections(), [8, line.len() - 1].map(Selection::cursor));
+    doc.move_heads(false, Motion::Character, 1, false);
+    assert_eq!(doc.selections(), [0, 8].map(Selection::cursor));
+}
+
+#[test]
+fn what_is_picked_or_touched_is_that_of_a_line_read_whole() {
+    let class = |c: char| if c.is_whitespace() { 0 } else { 1 + usize::from(!(c.is_alphanumeric() || c == '_')) };
+    // Without marks, so that each character has a class of its own.
+    let runs = ["é".repeat(700), " ".repeat(1200), "=".repeat(1100), "x".repeat(1500), "日".repeat(400), "a".into()];
+    let mut random = Random(5);
+    for _ in 0..40 {
+        let line: String = (0..5).map(|_| runs[random.below(runs.len())].as_str()).collect();
+        let at = boundary(&line, random.below(line.len() + 1));
+        let run = |from: usize, own: usize| {
+            let start = line[..from].char_indices().rev().take_while(|&(_, c)| class(c) == own).last();
+            let end = line[from..].find(|c| class(c) != own).map_or(line.len(), |end| from + end);
+            (start.map_or(from, |(start, _)| start), end)
+        };
+        let own = line[at..].chars().next().or(line[..at].chars().next_back()).map_or(0, class);
+        let mut doc = Document::open(line.as_bytes()).unwrap();
+        doc.pick(at, Pick::Word, false, false);
+        assert_eq!((doc.selections()[0].anchor, doc.caret()), run(at, own), "{at}");
+        doc.select(&[Selection::cursor(at)]);
+        doc.add_occurrence(false);
+        let wanted = run(at, 1);
+        assert_eq!((doc.selections()[0].anchor, doc.caret()), if wanted.0 < wanted.1 { wanted } else { (at, at) });
+    }
+}
+
+/// Up and down count the characters in front of each cursor on a line, and the line edge passes its blanks.
+#[test]
+fn many_cursors_on_one_line_go_up_and_down_as_each_would_alone() {
+    let mut random = Random(9);
+    for _ in 0..30 {
+        let mut line = || (0..random.below(30)).map(|_| PIECES[random.below(PIECES.len())]).collect::<String>();
+        let lines = [line(), line(), " ".repeat(1500) + &line()].map(|line| line.replace(['\r', '\n'], "e\u{301}"));
+        let text = lines.join("\n") + "\n" + &lines[random.below(3)];
+        let mut at: Vec<_> = (0..12).map(|_| boundary(&text, random.below(text.len() + 1))).collect();
+        at.sort_unstable();
+        at.dedup();
+        for motion in [Motion::Line, Motion::LineEdge] {
+            for forward in [false, true] {
+                let step = |doc: &mut Document| {
+                    let once = |doc: &mut Document| {
+                        doc.move_heads(forward, motion, 1, false);
+                        doc.selections().to_vec()
+                    };
+                    [once(doc), once(doc)]
+                };
+                let alone = at.iter().map(|&at| {
+                    let mut doc = Document::open(text.as_bytes()).unwrap();
+                    doc.select(&[Selection::cursor(at)]);
+                    step(&mut doc)[0][0]
+                });
+                let mut doc = Document::open(text.as_bytes()).unwrap();
+                doc.select(&alone.collect::<Vec<_>>());
+                let wanted = doc.selections().to_vec();
+                doc.select(&at.iter().map(|&at| Selection::cursor(at)).collect::<Vec<_>>());
+                assert_eq!(step(&mut doc)[0], wanted, "{motion:?}, forward {forward}, {text:?}");
+            }
         }
     }
 }

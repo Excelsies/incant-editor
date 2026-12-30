@@ -157,6 +157,32 @@ impl Text {
         self.chunks.get(number).map(String::as_str)
     }
 
+    /// The characters in front of `offset` with their places, the nearest first.
+    pub(crate) fn chars_before(&self, offset: usize) -> impl Iterator<Item = (usize, char)> {
+        let (last, local) = self.locate(offset);
+        let (mut start, mut end) = (offset - local, local);
+        (0..=last).rev().flat_map(move |chunk| {
+            if chunk < last {
+                end = self.sizes[chunk].bytes;
+                start -= end;
+            }
+            let start = start;
+            self.chunks[chunk][..end].char_indices().rev().map(move |(at, c)| (start + at, c))
+        })
+    }
+
+    /// The characters from `offset` on with their places.
+    pub(crate) fn chars_from(&self, offset: usize) -> impl Iterator<Item = (usize, char)> {
+        let (first, mut from) = self.locate(offset);
+        let mut start = offset;
+        self.chunks[first..].iter().flat_map(move |chunk| {
+            let own = start;
+            let rest = &chunk[std::mem::take(&mut from)..];
+            start += rest.len();
+            rest.char_indices().map(move |(at, c)| (own + at, c))
+        })
+    }
+
     /// The first chunk whose end is not `before` what is looked for; the last one when all are.
     fn find(&self, before: impl Fn(Spot) -> bool) -> Spot {
         let mut at = self.near.get();

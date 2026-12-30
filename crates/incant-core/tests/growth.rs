@@ -2,7 +2,7 @@
 
 use incant_core::complete::complete;
 use incant_core::config::Style;
-use incant_core::document::{Document, Selection};
+use incant_core::document::{Document, Selection, Unit};
 use incant_core::layout::Layout;
 use incant_core::lines::LineAction;
 use incant_core::motion::Motion;
@@ -237,6 +237,62 @@ fn moving_by_rows() {
             grows(name, 30_000, ready, |(doc, layout)| doc.move_by_rows(layout, true, motion, 1, extend));
         }
     }
+}
+
+/// A word, a character or a line is read once for all cursors in it.
+#[test]
+fn stepping_in_long_words_and_characters() {
+    const N: usize = 1500;
+    let cursors = |unit: &str, n: usize| {
+        let line = unit.repeat(8 * n);
+        let places = (1..n).map(|i| i * 8 * unit.len()).map(|at| (at, at)).collect::<Vec<_>>();
+        selected(&line, places.into_iter())
+    };
+    let steps = |unit| {
+        move |doc: &mut Document| {
+            for forward in [true, false] {
+                doc.move_heads(forward, unit, 1, false);
+            }
+        }
+    };
+    for unit in ["ab", " ", "=", "\u{301}", "🇫🇷", "🇫", "\u{200D}🇫"] {
+        // Those that stay apart come back to one place, so each way starts with all of them.
+        for forward in [true, false] {
+            for (name, motion, by) in
+                [("word", Motion::Word, Unit::Word), ("character", Motion::Character, Unit::Character)]
+            {
+                let what = format!("{name} of {unit:?}, forward {forward}");
+                grows(&what, N, |n| cursors(unit, n), |doc| doc.move_heads(forward, motion, 1, false));
+                let erase = |doc: &mut Document| {
+                    drop(if forward { doc.erase_forward(by, 0) } else { doc.erase_backward(by, 0) });
+                };
+                grows(&format!("erasing a {what}"), N, |n| cursors(unit, n), erase);
+            }
+        }
+        grows(&format!("the words at {unit:?}"), N, |n| cursors(unit, n), |doc| doc.add_occurrence(false));
+    }
+    // Several steps for each cursor, in words that are all long.
+    let words = |n: usize| {
+        let doc = cursors("a", n);
+        let mut line = doc.text().slice(0..doc.text().len());
+        (1..40).for_each(|i| line.replace_range(i * line.len() / 40..i * line.len() / 40 + 1, " "));
+        selected(&line, (0..500).map(|i| (i * 4, i * 4)))
+    };
+    grows("many words at once", 20 * N, words, |doc| doc.move_heads(true, Motion::Word, 30, false));
+    grows("up and down", N, |n| cursors("é", n), |doc| (0..2).for_each(|_| steps(Motion::Line)(doc)));
+    let two = |n: usize| {
+        let line = "é".repeat(8 * n);
+        selected(&format!("{line}\n{line}"), (0..n).map(|i| (i * 16, i * 16)))
+    };
+    grows("down and up again", N, two, steps(Motion::Line));
+    grows(
+        "the start of a blank line",
+        N,
+        |n| cursors(" ", n),
+        |doc| {
+            doc.move_heads(false, Motion::LineEdge, 1, true);
+        },
+    );
 }
 
 #[test]

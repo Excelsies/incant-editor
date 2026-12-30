@@ -33,7 +33,8 @@ Edits return `LineEdit`s, which the highlighter and the layout follow.
 `motion.rs` moves cursors and picks words and lines, `lines.rs` edits whole lines and keeps the selections on their
 text, `search.rs` finds text, and `occurrence.rs` selects one place after another that holds the same. The step of an
 indent is what the project says, else it is read from the file's first 2,000 lines. The caret is the head of the
-selection that moved last.
+selection that moved last. For a step, 1 KiB on each side of a cursor is read. A word or character that goes on beyond
+that is read once for all cursors in it, by `long_runs.rs`.
 
 `comments.rs` toggles comments. Where a language has only comments with an end, these do not nest, so each line gets its
 own, and lines that hold a mark of another one are refused. The state at the first line of a run of lines says which
@@ -312,10 +313,7 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
 - Outline steps are short except on one very long line: its tokens are read at once, 15 to 30 ms for 1 MB.
 - An edit that touches most of a large laid out text counts it again in its own turn, about as long as a layout takes.
 - What goes by every cursor, hidden range or line is done in one go, and other documents wait for it: 100,000 cursors
-  that move by rows, as many hidden ranges, or an edit that adds lines to millions of others. Cursors inside of one
-  character of very many marks each read all of it: 1,000 cursors in 1 MB of marks take 5 to 20 s for a step. In the
-  same way, a step by words reads the whole word for each cursor: 1,000 cursors in one word of 18 KB take about 1 s, and
-  16,000 in one of 280 KB up to 40 s.
+  that move by rows, as many hidden ranges, or an edit that adds lines to millions of others.
 - A change anywhere in a Markdown document means going through its lines again from the start, and a long table or block
   of code is sent whole when any line of it is asked for.
 - A key gets no partner past the first 20,000 bytes of a line, and none at cursors after the first 32 KiB of lines read.
