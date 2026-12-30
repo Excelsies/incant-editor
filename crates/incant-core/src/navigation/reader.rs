@@ -1,5 +1,6 @@
 //! Finds the declarations of a file from its words, in one pass that can stop anywhere and go on later.
 
+mod bodies;
 mod unnamed;
 
 use super::words::Words;
@@ -46,6 +47,8 @@ struct Open {
     list: Option<u32>,
     /// Whether an arrow was seen right in it.
     arrow: bool,
+    /// Whether it counts as a bracket, as what it stands in still waits for its own body or end.
+    nested: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,6 +78,7 @@ pub struct OutlineReader {
     language: &'static Language,
     // Which languages it is, as far as their declarations differ from others of their shape.
     script: bool,
+    java: bool,
     go: bool,
     rust: bool,
     php: bool,
@@ -136,6 +140,7 @@ impl OutlineReader {
         Self {
             language,
             script: is(&["JavaScript", "TypeScript"]),
+            java: is(&["Java"]),
             go: is(&["Go"]),
             rust: is(&["Rust", "Sigil"]),
             php: is(&["PHP"]),
@@ -157,7 +162,7 @@ impl OutlineReader {
             symbols: Vec::new(),
             sorted: true,
             scopes: vec![file],
-            open: vec![Open { scope: 0, brackets: 0, depth: 0, body: 0, list: None, arrow: false }],
+            open: vec![Open { scope: 0, brackets: 0, depth: 0, body: 0, list: None, arrow: false, nested: false }],
             pending: Vec::new(),
             brackets: 0,
             arms: Vec::new(),
@@ -371,7 +376,10 @@ impl OutlineReader {
         let kind = self.scopes[scope as usize].kind;
         let counts = !matches!(kind, ScopeKind::Block | ScopeKind::Lambda | ScopeKind::Unnamed);
         let depth = self.top().depth + u32::from(counts);
-        self.open.push(Open { scope, brackets: self.brackets, depth, body: body as u32, list: None, arrow: false });
+        let nested = kind != ScopeKind::Lambda && self.is_pending_here();
+        self.brackets += u32::from(nested);
+        let (brackets, body) = (self.brackets, body as u32);
+        self.open.push(Open { scope, brackets, depth, body, list: None, arrow: false, nested });
     }
 
     /// Declares something with a body, which starts at the next brace or is what is indented below.
@@ -491,7 +499,8 @@ impl OutlineReader {
                     // `fn f() error{A}!T {`
                     || (self.zig && self.is_keyword_before(at) && self.is(at - 1, "error"));
                 let pending = if self.is_pending_here() && !inline { self.pending.pop() } else { None };
-                if pending.is_some() {
+                // The body of a class without a name belongs to the lambda it is in.
+                if pending.is_some_and(|p| self.scopes[p.0 as usize].parent != self.scope()) {
                     self.end_lambdas(at);
                 }
                 let closure = if self.dart && pending.is_none() { self.dart_closure(at) } else { None };
@@ -527,7 +536,7 @@ impl OutlineReader {
         }
         while self.open.len() > 1 {
             let own = self.top().body as usize == partner && self.scope_kind() != ScopeKind::Lambda;
-            self.brackets = self.top().brackets;
+            self.brackets = self.top().brackets - u32::from(self.top().nested);
             self.leave(if own { end } else { start });
             if own {
                 break;
@@ -563,6 +572,8 @@ impl OutlineReader {
         let nested = self.mark(before) == b':' && self.scope_kind() == ScopeKind::Object && self.at_bracket_depth();
         if nested || (self.script && self.mark(before) == b'=' && !self.is_typed(before)) {
             ScopeKind::Object
+        } else if self.leads_unnamed_class(before) {
+            ScopeKind::Type
         } else {
             ScopeKind::Block
         }
@@ -626,13 +637,9 @@ impl OutlineReader {
             _ => {}
         }
         if self.scope_kind() == ScopeKind::Enum && self.at_bracket_depth() {
-            let first = at > 0
-                && (matches!(self.mark(at - 1), b'{' | b',' | b';')
-                    || self.keyword(at - 1) == "case"
-                    || (self.powershell && self.words.is_first(at)));
             let ends =
                 matches!(self.mark(at + 1), b',' | b'}' | b'(' | b'=' | b';' | b'{') || self.words.is_first(at + 1);
-            if first && ends {
+            if ends && self.starts_constant(at) {
                 let scope = if self.is_open_enum() { self.scopes[self.scope() as usize].parent } else { self.scope() };
                 self.add(at, SymbolKind::Member, scope);
             }
@@ -658,6 +665,10 @@ impl OutlineReader {
             // `for` walks a list here, and what it binds is not read.
             "for" if self.elixir || self.zig || self.perl => {}
             "alias" if self.elixir => self.import(at),
+            _ if self.is_unnamed_class(at) => {
+                let scope = self.new_scope(self.words.start(at), ScopeKind::Type);
+                self.pending.push((scope, self.brackets));
+            }
             "fn" if self.elixir => {
                 self.elixir_block(at);
                 self.elixir_lambda(at);

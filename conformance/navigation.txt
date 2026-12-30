@@ -694,3 +694,68 @@ read -r ⟦1⟧first _ ⟦2⟧second < file
 while IFS= read -r -p "a b" ⟦3⟧line; do echo "$⟦?3⟧line $⟦?1⟧first"; done
 read $⟦?⟧other; cat list | read ⟦4⟧last; echo read ⟦?⟧nothing "$⟦?4⟧last $⟦?2⟧second"
 mapfile -t ⟦5⟧rows < <(sort $file); echo "${⟦?5⟧rows[0]}"
+
+=== A.java classes without a name
+class A {
+  private final Task<String, Row> ⟦1⟧task = new Task<String, Row>() {
+    private int ⟦2⟧count = 0, ⟦3⟧rest;
+    { ⟦?2⟧count = 1; }
+    @Override public Row ⟦4⟧load(String ⟦5⟧key) throws IOException { ⟦?3⟧rest++; return ⟦?6⟧find(⟦?5⟧key, ⟦?2⟧count); }
+    <T> T ⟦6⟧find(T ⟦7⟧one, int ⟦8⟧two) { int ⟦9⟧three = ⟦?8⟧two; return ⟦?7⟧one; }
+  };
+  void ⟦10⟧run(int ⟦11⟧size) {
+    add(new a.@Quick Entry.Key<Map<String, int[]>>(1, ⟦?11⟧size) {
+      void ⟦12⟧done(int ⟦13⟧size) { new Thread(() -> new Timer() { int ⟦14⟧ticks; void ⟦15⟧go() { ⟦?14⟧ticks++; } }); ⟦?13⟧size++; }
+    });
+    if (more()) { int ⟦16⟧done = ⟦?11⟧size; ⟦?16⟧done++; }
+    synchronized (this) { ⟦?11⟧size++; }
+  }
+}
+
+=== A.java constants with a body
+enum ⟦1⟧Step {
+  ⟦2⟧ADD { int ⟦3⟧go(int ⟦4⟧by) { int ⟦5⟧sum = ⟦?4⟧by; return ⟦?5⟧sum; } },
+  @Old @a.Name("x") ⟦6⟧TAKE(1, "a") { private int ⟦7⟧seen; int ⟦8⟧go(int ⟦9⟧by) { return ⟦?7⟧seen + ⟦?9⟧by; } };
+  { int ⟦10⟧here = 1; use(⟦?10⟧here); }
+  ⟦11⟧Step(int... ⟦12⟧all) { int ⟦13⟧n = ⟦?12⟧all.length; }
+  Step ⟦14⟧next() { return ⟦?6⟧TAKE; }
+}
+
+=== A.groovy classes without a name
+class A {
+  Task<Row> ⟦1⟧task = new Task<Row>() { int ⟦2⟧count = 0; void ⟦3⟧load(String ⟦4⟧key) { ⟦?2⟧count++; ⟦?4⟧key } }
+}
+enum ⟦5⟧Step { ⟦6⟧ADD { int ⟦7⟧go(int ⟦8⟧by) { ⟦?8⟧by } }, ⟦9⟧TAKE }
+
+=== A.kt objects without a name and constants with a body
+enum class ⟦1⟧Step(val ⟦2⟧rate: Int) {
+  @Old ⟦3⟧ADD(1) { override fun ⟦4⟧go(⟦5⟧n: Int) = ⟦?5⟧n },
+  @a.Name("x") ⟦6⟧TAKE(2) { private val ⟦7⟧seen = 1; override fun ⟦8⟧go(⟦9⟧n: Int) = ⟦?7⟧seen + ⟦?9⟧n };
+  val ⟦10⟧late by lazy { val ⟦11⟧x = 1; ⟦?11⟧x }
+}
+fun ⟦12⟧make(⟦13⟧size: Int) = object : Task<Row>(⟦?13⟧size), Other {
+  val ⟦14⟧count = ⟦?13⟧size
+  override fun ⟦15⟧load(⟦16⟧key: String): Row { return f(⟦?16⟧key, ⟦?14⟧count, ⟦?13⟧size) }
+}
+fun ⟦17⟧all() { on(object : Task { override fun ⟦18⟧load() { val ⟦19⟧n = 1; ⟦?19⟧n } }); use(Task::class) }
+
+=== a.ts classes without a name
+const ⟦1⟧make = (⟦2⟧size: number) => class extends mixin(Base) implements Other {
+  ⟦3⟧count = ⟦?2⟧size;
+  ⟦4⟧load(⟦5⟧key: string) { return this.⟦?3⟧count + ⟦?5⟧key + ⟦?2⟧size; }
+};
+const ⟦6⟧Box = class<T> { ⟦7⟧item?: T; ⟦8⟧get() { return this.⟦?7⟧item; } };
+
+=== a.php classes without a name
+<?php
+$⟦?⟧nothing;
+⟦1⟧$task = new class($size) extends Base implements Other {
+  private int $⟦2⟧count = 1;
+  public function ⟦3⟧load(string ⟦4⟧$key) { return $this->⟦?2⟧count . ⟦?4⟧$key; }
+};
+
+=== A.cs constants behind attributes
+enum ⟦1⟧Step { [Name("a")] ⟦2⟧Add, [Old] [Name("b, c")] ⟦3⟧Take = 2 }
+
+=== a.rs variants behind attributes
+enum ⟦1⟧Step { #[name = "a"] ⟦2⟧Add, #[old] #[serde(rename = "b")] ⟦3⟧Take(u8) }
