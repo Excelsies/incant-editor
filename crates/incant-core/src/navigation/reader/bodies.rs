@@ -111,6 +111,20 @@ impl OutlineReader {
         first
     }
 
+    /// The word behind the annotation at `at`, as behind `@A`, `@a.B(1)` and `@field:B`.
+    pub(super) fn after_annotation(&self, at: usize) -> usize {
+        let mut next = at + 1;
+        for _ in 0..REACH {
+            let joins = self.mark(next) == b'.' || (self.kotlin && self.mark(next) == b':' && self.words.touch(at));
+            if !joins || !self.is_name(next + 1) || !self.words.touch(next) {
+                break;
+            }
+            next += 2;
+        }
+        next = self.after_angles(next);
+        self.words.partner(next).filter(|_| self.mark(next) == b'(').map_or(next, |end| end + 1)
+    }
+
     /// Where the annotation starts whose name ends at `last`: `@A`, `@a.b.C`.
     fn annotation(&self, last: usize) -> Option<usize> {
         let mut at = last;

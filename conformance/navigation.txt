@@ -924,3 +924,51 @@ function ⟦8⟧f({ ⟦9⟧Part }, ⟦10⟧By) { return ⟦?9⟧Part + ⟦?10⟧
 
 === c.c parameters with capitals
 int ⟦1⟧f(int ⟦2⟧ID, unsigned long, const struct row *⟦3⟧Row, int ⟦4⟧a UNUSED) { return ⟦?2⟧ID + ⟦?3⟧Row->n + ⟦?4⟧a; }
+
+=== d.kt parameters of constructors
+class ⟦1⟧E<T>(⟦2⟧text: String, @field:Name("a, b") @b.C vararg ⟦3⟧rest: Int, val ⟦4⟧kept: Int = ⟦?2⟧text.length) : F(⟦?2⟧text), G by ⟦?2⟧text {
+  val ⟦5⟧size = ⟦?2⟧text.length
+  val ⟦6⟧rest = ⟦?3⟧rest.map { ⟦7⟧r -> ⟦?7⟧r + ⟦?3⟧rest }
+  val ⟦8⟧last: Int get() = ⟦?6⟧rest + ⟦?⟧text
+  var ⟦9⟧first = ⟦?3⟧rest
+    set(⟦10⟧kept) { field = ⟦?10⟧kept + ⟦?6⟧rest }
+  val ⟦11⟧made = object : H(⟦?2⟧text) { fun ⟦12⟧f() = ⟦?3⟧rest }
+  init { ⟦?2⟧text; fun ⟦13⟧g() = ⟦?2⟧text }
+  constructor(⟦14⟧text: Int) : this(⟦?14⟧text.toString()) { ⟦?14⟧text; ⟦?6⟧rest }
+  fun ⟦15⟧h(⟦16⟧a: Int) = ⟦?⟧text + this.⟦?6⟧rest + ⟦?16⟧a
+  val ⟦17⟧a = ⟦?2⟧text
+  class ⟦18⟧I { val ⟦19⟧b = ⟦?⟧text }
+}
+class ⟦20⟧J @Inject internal constructor(private val ⟦21⟧c: Int, ⟦22⟧d: Int)
+val ⟦23⟧e = ⟦?⟧d
+enum class ⟦24⟧K(⟦25⟧n: Int) { @Name("0") ⟦26⟧X(1), @A @b.C(2) ⟦27⟧Y(2) { override fun ⟦28⟧g() = 1 }; val ⟦29⟧m = ⟦?25⟧n }
+
+=== e.kt keywords that are names
+class ⟦1⟧A {
+  val ⟦2⟧constructor = 1; val ⟦3⟧internal = ⟦?2⟧constructor
+  var ⟦4⟧public: Int = ⟦?3⟧internal
+  val (⟦5⟧private, ⟦6⟧suspend) = f(⟦?4⟧public)
+  fun ⟦7⟧init() { ⟦?7⟧init(); ⟦?8⟧by(⟦?3⟧internal, ⟦?6⟧suspend) }
+  fun ⟦8⟧by(⟦9⟧where: Int, ⟦10⟧import: Int) = ⟦?9⟧where + ⟦?10⟧import
+  private suspend fun ⟦11⟧catch(⟦12⟧by: suspend () -> Int) { ⟦?11⟧catch(⟦?12⟧by); try { ⟦?12⟧by() } catch (⟦13⟧e: E) { ⟦?13⟧e } finally { } }
+  private
+  val ⟦14⟧last by lazy { 1 }
+  init { for (⟦15⟧it in a) { ⟦?15⟧it } }
+}
+
+=== f.kt accessors, and declarations that end with their line
+class ⟦1⟧A(⟦2⟧by: Int) {
+  val ⟦3⟧one = get(⟦?2⟧by)
+  val ⟦4⟧two: Map<Int, Row?>?
+    get() = ⟦?⟧by
+  var ⟦5⟧three: Row?
+    get() { val ⟦6⟧by = 1; return ⟦?6⟧by }
+    private set(⟦7⟧by) = f(⟦?7⟧by)
+  val ⟦8⟧four = ⟦?2⟧by
+  fun ⟦9⟧five(⟦10⟧by: Int): Row?
+  @B(1) private val ⟦11⟧six = ⟦?2⟧by
+  fun ⟦12⟧seven(⟦13⟧by: Int) =
+    object : C(⟦?13⟧by) { val ⟦14⟧eight = ⟦?13⟧by }
+}
+class ⟦15⟧D(⟦16⟧by: Int)
+@B(⟦?⟧by) val ⟦17⟧nine = ⟦?⟧by

@@ -57,6 +57,9 @@ pub struct Outline {
     scopes: Vec<Scope>,
 }
 
+/// What a class without a name starts with in Kotlin.
+const OBJECT: &str = "object";
+
 fn hash(name: &str) -> u16 {
     let name = name.trim_start_matches('$').bytes();
     // Some languages ignore case.
@@ -134,7 +137,16 @@ impl Outline {
             let (start, end) = (scope(i).start as usize, scope(i).end as usize);
             start <= word.start && word.start < end.max(start + 1)
         };
-        let visible: Vec<_> = matching.iter().copied().filter(|&i| sees(i)).collect();
+        let mut visible: Vec<_> = matching.iter().copied().filter(|&i| sees(i)).collect();
+        // Kotlin: a parameter of a class is known before a property of the same name, but only while an object is made.
+        let of_class = |i: usize| {
+            let is_parameter = self.symbols[i].kind == SymbolKind::Parameter;
+            is_parameter && self.language.name == "Kotlin" && scope(i).kind == ScopeKind::Type
+        };
+        if let Some(class) = visible.iter().filter(|&&i| of_class(i)).map(|&i| self.symbols[i].scope).max() {
+            let is_known = self.makes_object(text, class, word.start);
+            visible.retain(|&i| if of_class(i) { is_known } else { !is_known || self.symbols[i].scope != class });
+        }
         let Some(nearest) = visible.iter().map(|&i| distance(i)).min() else { return Vec::new() };
         let near: Vec<_> = visible.into_iter().filter(|&i| distance(i) == nearest).collect();
         let variable = |i: usize| matches!(self.symbols[i].kind, SymbolKind::Variable | SymbolKind::Parameter);
@@ -144,6 +156,24 @@ impl Outline {
             return vec![*last.unwrap_or(&near[0])];
         }
         near
+    }
+
+    /// Whether `at` in the class of `scope` runs while an object of the class is made, and not in a method, an accessor or
+    /// a class inside. An object without a name that a property holds knows the same as the property.
+    fn makes_object(&self, text: &Text, scope: u32, at: usize) -> bool {
+        let is_around = |s: &Scope| s.parent == scope && s.start as usize <= at && at < s.end as usize;
+        // Scopes are in the order they start, and the class itself may be the first one.
+        let inside = self.scopes.iter().skip(scope as usize + 1).filter(|s| is_around(s));
+        let is_apart = |s: &Scope| match s.kind {
+            ScopeKind::Function => true,
+            ScopeKind::Type | ScopeKind::Enum => {
+                let start = s.start as usize;
+                let word = text.slice(start..text.clamp(start + OBJECT.len() + 1));
+                !word.strip_prefix(OBJECT).is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+            }
+            _ => false,
+        };
+        !inside.into_iter().any(is_apart)
     }
 
     /// Whether a declaration in Terraform is the one that the words before a name lead to: `var.a`, `local.a`,
@@ -167,6 +197,9 @@ impl Outline {
 
     fn is_member(&self, symbol: usize) -> bool {
         let s = &self.symbols[symbol];
+        if s.kind == SymbolKind::Parameter {
+            return false;
+        }
         let inside = self.has_members(s.scope as usize) || self.scopes[s.scope as usize].kind == ScopeKind::Module;
         s.kind == SymbolKind::Member || inside || matches!(s.kind, SymbolKind::Function | SymbolKind::Type)
     }

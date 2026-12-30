@@ -178,7 +178,8 @@ in JavaScript, which have members as types do. Names in `namespace {` and `exter
 
 `definitions` looks outward through the scopes around a name; after a dot it gives every member of that name, or only
 those of the class around it after `this` or `self`. Imports count only when nothing else declares the name, and so do
-members in languages that reach them through a dot only. `uses` finds a name in code, not in comments and strings,
+members in languages that reach them through a dot only. In Kotlin a parameter of a class counts while an object is
+made, so not in methods and accessors. `uses` finds a name in code, not in comments and strings,
 except for code inside strings such as `"$name"`. A token in the text of Markdown may cover a sentence, so none there
 counts as a name. An annotation such as `@Name` keeps its color, and counts as the name behind the mark.
 Words that only look like names, such as `null` and, where types are keywords, `int`, are kept in one place

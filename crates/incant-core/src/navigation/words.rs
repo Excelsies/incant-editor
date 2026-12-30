@@ -442,6 +442,34 @@ fn soften_method(line: &str, tokens: &mut [Token], at: usize) {
     }
 }
 
+/// Keywords of Kotlin that are never names; it has others where their place says so.
+const HARD: &[&str] = &[
+    "as",
+    "break",
+    "class",
+    "continue",
+    "do",
+    "else",
+    "for",
+    "fun",
+    "if",
+    "in",
+    "interface",
+    "is",
+    "object",
+    "package",
+    "return",
+    "super",
+    "this",
+    "throw",
+    "try",
+    "typealias",
+    "val",
+    "var",
+    "when",
+    "while",
+];
+
 /// A keyword and what stands around it on its line.
 struct Neighbors<'a> {
     line: &'a str,
@@ -476,6 +504,11 @@ impl<'a> Neighbors<'a> {
         })
     }
 
+    /// Whether something that has a value is due at the keyword.
+    fn is_value(&self) -> bool {
+        matches!(self.before(1), "=" | "(" | "," | "[" | "?" | ":" | "!" | "&" | "|" | "+" | "-" | "*" | "/" | "return")
+    }
+
     /// Whether the keyword is a name in this place. Only words that are common names are looked at.
     fn show_a_name(&self, language: &str) -> bool {
         let (word, next) = (self.token(self.at), self.token(self.at + 1));
@@ -498,6 +531,7 @@ impl<'a> Neighbors<'a> {
                 "type" => !(first && name_follows),
                 _ => false,
             },
+            "Kotlin" if matches!(self.before(1), "fun" | "val" | "var") => !HARD.contains(&word),
             "Kotlin" => match word {
                 "abstract" | "actual" | "annotation" | "companion" | "data" | "enum" | "expect" | "external"
                 | "final" | "infix" | "inline" | "inner" | "lateinit" | "open" | "operator" | "sealed" | "tailrec"
@@ -506,7 +540,13 @@ impl<'a> Neighbors<'a> {
                     !(leads || (first && kind.is_none())) && kind != Some(Kind::Annotation)
                 }
                 "out" | "where" => !name_follows || matches!(next, "as" | "in" | "is" | "else"),
-                _ => false,
+                _ if HARD.contains(&word) => false,
+                "by" if kind.is_none() || next == "(" => !first && !self.after_value(),
+                "suspend" if next == "(" => false,
+                "catch" if next == "(" => !first && self.before(1) != "}",
+                "constructor" if next == "(" => self.is_value(),
+                _ if kind.is_none() => self.is_value(),
+                _ => ends || next == "(" || matches!(next, "as" | "in" | "is" | "else"),
             },
             "JavaScript" | "TypeScript" => self.shows_a_script_name(word, next, kind, ends),
             "Java" => matches!(word, "record" | "sealed" | "permits" | "with") && !name_follows,

@@ -2,6 +2,7 @@
 
 mod bodies;
 mod groovy;
+mod kotlin;
 mod unnamed;
 
 use super::reserved::is_reserved;
@@ -464,6 +465,9 @@ impl OutlineReader {
         if self.r && self.is_pending_here() && self.starts_statement(at) && !self.follows_parameters(at) {
             self.end_pending(self.words.start(at));
         }
+        if self.kotlin && self.is_pending_here() && self.starts_declaration(at) {
+            self.end_pending(self.words.start(at));
+        }
     }
 
     /// Whether the parameters of the function that waits for its body end right before `at`.
@@ -726,6 +730,10 @@ impl OutlineReader {
                 self.dart_word(at, &word);
             }
             "import" | "use" | "using" | "invoke" => self.import(at),
+            "constructor" if self.kotlin && next == b'(' && self.in_type() && !self.is_pending_here() => {
+                self.start_pending(self.words.start(at), ScopeKind::Function);
+                self.parameters(at + 1);
+            }
             "create" if self.language.shape == Shape::Create => self.create(at),
             "typedef" => self.typedef(at),
             "catch" if next == b'(' && !self.zig => {
@@ -888,6 +896,9 @@ impl OutlineReader {
                     _ => ScopeKind::Type,
                 };
                 self.add_owner(at, kind, body);
+                if self.kotlin {
+                    return self.class_parameters(at);
+                }
                 // `record Point(int x)` and, in C#, `class Point(int x)`
                 let is_record = self.is(keyword, "record") || self.is(keyword.wrapping_sub(1), "record");
                 let open = self.after_angles(at + 1);
@@ -1215,8 +1226,7 @@ impl OutlineReader {
         let (mut at, mut promoted) = (from, false);
         while at < to {
             match self.words.kind(at) {
-                Some(Kind::Annotation) if self.mark(at + 1) == b'(' => at = self.words.partner(at + 1).unwrap_or(at),
-                Some(Kind::Annotation) => {}
+                Some(Kind::Annotation) => at = self.after_annotation(at) - 1,
                 Some(Kind::Keyword) => match self.words.text(at) {
                     "public" | "private" | "protected" | "readonly" => promoted = true,
                     "mut" | "ref" | "Δ" | "vary" | "val" | "var" | "const" | "override" | "vararg" | "noinline"
@@ -2224,7 +2234,10 @@ impl OutlineReader {
             self.add_owner(at, SymbolKind::Function, ScopeKind::Function);
             return self.parameters(at + 1);
         }
-        if self.kotlin || self.powershell {
+        if self.kotlin {
+            return self.accessor(at);
+        }
+        if self.powershell {
             return;
         }
         let after = first
