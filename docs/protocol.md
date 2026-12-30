@@ -157,11 +157,12 @@ be more or less than the text.
 
 `reload in parts` does what `reload` does with a file of up to 1 GiB, whose other parts follow as `part`. Until the last
 one is there the document stays as it is, and any request for it may come in between. One that changes it ends the
-reload, also when it is undone: the next part gets an error with reason 2, and the host begins again. A part that is
-refused ends it too, and so does `end reload`, which is no error when there is none. Another `reload in parts` takes the
-place of one that is not complete. The last part is answered once the file is compared and the text changed, and every
-other request waits for that: 5 to 20 seconds for 250 MiB with 2 million lines that all changed, and longer with a
-selection than without. A document that was reloaded in parts may grow like one that was opened in parts.
+reload, also when it is undone, and so does one that settles its encoding, as `saved` or `set encoding` may: the next
+part gets an error with reason 2, and the host begins again. A part that is refused ends it too, and so does `end
+reload`, which is no error when there is none. Another `reload in parts` takes the place of one that is not complete.
+The last part is answered once the file is compared and the text changed, and every other request waits for that: 5 to
+20 seconds for 250 MiB with 2 million lines that all changed, and longer with a selection than without. A document that
+was reloaded in parts may grow like one that was opened in parts.
 
 What the file has in common with the text up to the first difference is not held, so a log that grew takes a few times
 as much as it grew by. From there on the rest of the file is held beside the document until it is compared. When more
