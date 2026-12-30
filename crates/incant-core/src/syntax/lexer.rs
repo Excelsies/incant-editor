@@ -28,6 +28,7 @@ pub(super) const PARENS: u8 = 247; // code inside a string up to a round bracket
 const JOINED: u8 = 192;
 /// The quotes that fit below the numbers of `literals.rs`. No language has as many. Those of `elements.rs` follow.
 pub(super) const JOINED_QUOTES: u8 = 11;
+pub(super) const AFTER_JOINED: u8 = JOINED + JOINED_QUOTES * 4;
 const WITH_CODE: u8 = 0x40;
 
 /// Bytes a placeholder in a string may take.

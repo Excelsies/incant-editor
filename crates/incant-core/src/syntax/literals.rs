@@ -16,6 +16,7 @@ const QUASI: u8 = PARENS - 7; // Haskell's `[name|...|]`
 pub(super) const POD: u8 = PARENS - 8; // documentation between `=word` and `=cut`, or `=begin` and `=end`
 pub(super) const END: u8 = PARENS - 9; // what follows `__END__`
 pub(super) const NAMED_FIRST: u8 = PARENS - 10; // the same as FIRST with `$name` inside, before a NAMED
+pub(super) const LOWEST: u8 = NAMED_FIRST; // of those above
 // Lines up to one with a word on it. The tags from here on hold a part of the word's hash, whose rest is the value, and:
 const TEXT: u8 = 64;
 const INDENTED: u8 = 64; // blanks may stand before the word
