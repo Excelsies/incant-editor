@@ -10,7 +10,7 @@ use incant_core::brackets::{Partner, bracket_at};
 use incant_core::changes::{Change, ChangeKind, changed_words, changes};
 use incant_core::complete::complete;
 use incant_core::config::{LineBreak, MAX_FILES, Style, TooMuch};
-use incant_core::document::{Document, LineEdit, LinesError, OpenError, Selection, StateId, Unit};
+use incant_core::document::{Document, LineEdit, LinesError, OpenError, SavePoint, Selection, Unit};
 use incant_core::encoding::{Encoder, Encoding, UTF_8, by_content};
 use incant_core::files::{Class, identify};
 use incant_core::folds::{FoldKind, folds};
@@ -94,7 +94,7 @@ struct Open {
     guessed: bool,
     // Most documents have no layout.
     laid_out: Option<Box<LaidOut>>,
-    saves: Vec<StateId>,
+    saves: Vec<SavePoint>,
     // The file as it is now, on its way.
     reload: Reload,
     // Requests that are answered once enough was read, the first one first.
@@ -512,8 +512,8 @@ impl Session {
                 return Ok(frame);
             }
             14 => {
-                let state = *open.saves.get(fields.number()?).ok_or("no such save")?;
-                open.doc.saved(state);
+                let point = *open.saves.get(fields.number()?).ok_or("no such save")?;
+                open.doc.saved(point);
                 return Ok(Frame::new(request, 5));
             }
             15 => {

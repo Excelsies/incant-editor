@@ -34,7 +34,8 @@ described in the [architecture](architecture.md#syntax).
   ends in `^`, the next one needs a `rem` of its own.
 - In `%name%` a name with a blank is not read. Brackets count as they do for the program that runs the file: in a block,
   the `)` of `echo (a)` ends it. Blocks are counted up to 24 deep. A label that stands alone in the line behind `goto ^`
-  is not known to be one, and `call ^` before `:name` makes it a label of its own.
+  is not known to be one, and `call ^` before `:name` makes it a label of its own. So is a name that stands in the line
+  behind `if defined ^` not known to be one.
 
 ## C and C++
 

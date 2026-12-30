@@ -18,7 +18,8 @@ without searching for each.
 
 `Document` is an open file. Its text is UTF-8, whatever the file is in, and has no zero bytes. The encoding, a byte
 order mark and mixed line breaks are kept, so saving writes back every byte that was not edited; new lines get the break
-most lines use. How the file is written is part of an undo step where that step changes it.
+most lines use. How the file is written is part of an undo step where that step changes it. That includes whether the
+encoding is only presumed: nobody chose it, and the file never held more than ASCII. A reload then finds it anew.
 
 `opening.rs` takes a file in parts, so only the document is held and not the file beside it. It waits for 64 KiB before
 it decides on an encoding, so how the file is cut makes no difference. `write` gives a file in parts in the same way. A
@@ -347,7 +348,7 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
 - A file of ASCII alone that names an older encoding is in that only when it is opened in parts. `open` takes it as
   UTF-8, and what is typed in it is saved so.
 - Where bytes far into a file show that the encoding that it names is wrong, what was read is written back in that and
-  read again, with the same memory once more and while other documents wait: up to 0.4 s for 4 MiB. Behind more text, or
+  read again, with the same memory once more and while other documents wait: up to 0.5 s for 4 MiB. Behind more text, or
   behind a pair of bytes that would be written as another one, the file is refused.
 - `set encoding` leaves the name that a file gives itself as it is. Characters of windows-1252 that ISO-8859-1 has not,
   such as `€`, are written into a file that names ISO-8859-1 as well: browsers read them, strict readers of XML do not.

@@ -303,7 +303,7 @@ fn a_reload_in_parts_ends_with_a_part_that_is_refused_or_another_text() {
     };
     let none = "no parts are due for this document";
     assert_eq!(refused(host.error(54, 1, &again(1, b"a"))), "no such document");
-    host.open(1, "a", "", b"a file\n", 9);
+    host.open(1, "a", "UTF-8", b"a file\n", 9);
     assert_eq!(refused(host.error(50, 1, &bytes(b"a"))), none);
     assert_eq!(host.ask(55, 1, &[]), (DONE, vec![]), "there may be none");
     assert_eq!(refused(host.error(54, 1, &again((1 << 30) + 1, b"a"))), "the file is too large");
@@ -432,6 +432,42 @@ fn a_file_of_ascii_alone_is_in_the_encoding_that_it_names() {
         let (kind, reply) = host.ask(42, 0, &change("größe", other.as_bytes()));
         assert_eq!((kind, &reply[8..]), (4, other.replace("size", "größe").as_bytes()));
     }
+}
+
+/// Another program may write a file of ASCII anew in UTF-8, whatever its first line goes on to say.
+#[test]
+fn a_reload_finds_the_encoding_that_no_letter_has_shown() {
+    let mut host = Host::start();
+    let old = [&b"# coding: latin-1\n"[..], &b"size = 1\n".repeat(10_000)].concat();
+    let new = [&old[..], "é".as_bytes()].concat();
+    let again = |host: &mut Host, file: &[u8]| {
+        let (first, last) = file.split_at(70_000);
+        assert_eq!(host.ask(54, 1, &[&number(file.len())[..], &bytes(first)].concat()).0, 5);
+        assert_eq!(host.ask(50, 1, &bytes(last)).0, ROWS);
+    };
+    host.open(1, "a.py", "", &old, 50_000);
+    for in_parts in [true, false] {
+        // An empty name only asks.
+        assert_eq!(host.encoding(1, "", false).0, "windows-1252");
+        if in_parts {
+            again(&mut host, &new)
+        } else {
+            _ = host.ask(36, 1, &bytes(&new))
+        }
+        assert_eq!(host.encoding(1, "", false), ("UTF-8".into(), 0, 0));
+        host.ask(4, 1, &[number(1), number(0), number(0)].concat());
+        host.ask(5, 1, &text("ü"));
+        assert_eq!(host.save(1, 0).1, ["ü".as_bytes(), &new].concat());
+        host.ask(8, 1, &[]);
+        host.ask(8, 1, &[]);
+    }
+    // Once a letter was saved, the file shows it.
+    host.ask(5, 1, &text("ü"));
+    let (kind, saved) = host.ask(13, 1, &[]);
+    assert_eq!(kind, 4);
+    host.ask(14, 1, &saved[..4]);
+    again(&mut host, &new);
+    assert_eq!(host.encoding(1, "", false), ("windows-1252".into(), 0, 0));
 }
 
 #[test]

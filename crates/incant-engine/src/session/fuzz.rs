@@ -332,6 +332,10 @@ struct Again {
     file: Vec<u8>,
     sent: usize,
     old: (String, Encoding, bool),
+    // How it is read, and nothing when it is refused.
+    form: Option<(Encoding, bool)>,
+    // Whether that text did not show its encoding.
+    is_presumed: bool,
     changed: bool,
     // Whether nothing was asked since but what reads.
     quiet: bool,
@@ -356,6 +360,16 @@ struct Round {
     laid_out: BTreeSet<u8>,
     /// The files that are being reloaded in parts.
     coming: [Option<Again>; 2],
+    /// How many files took the place of a text whose encoding was only presumed: with ASCII alone, and with more.
+    found_again: [usize; 2],
+}
+
+/// How a file is read whose encoding nobody knows, and nothing when it is refused.
+fn form_of(file: &[u8]) -> Option<(Encoding, bool)> {
+    let mut opening = Opening::new(None);
+    opening.push(file, true).ok()?;
+    let doc = opening.finish().ok()?;
+    Some((doc.encoding(), doc.has_byte_order_mark()))
 }
 
 impl Round {
@@ -399,6 +413,7 @@ impl Round {
             saved: Vec::new(),
             laid_out: BTreeSet::new(),
             coming: [None, None],
+            found_again: [0; 2],
         }
     }
 
@@ -411,7 +426,10 @@ impl Round {
     }
 
     fn run(&mut self, sources: &Sources) -> Result<(), String> {
-        let [first, second] = [0, 1].map(|i| self.edited[i].first.clone());
+        let [first, mut second] = [0, 1].map(|i| self.edited[i].first.clone());
+        if self.random.one_in(2) {
+            second.retain(|c| c.is_ascii());
+        }
         for (document, content) in [(EDITED[0], &first), (EDITED[1], &second), (OLDER, &first), (FAILED, &first)] {
             if document == EDITED[1] {
                 self.open_in_parts(document, content)?;
@@ -434,6 +452,9 @@ impl Round {
             let format = i == 0 && has_formatter(language(&self.name, &Text::new(&first)).name);
             let operation = if format { 22 } else { *self.random.of(ASKED) };
             self.own = usize::from(!format && self.random.one_in(4));
+            let is_presumed = self.document().settled_encoding().is_none();
+            let operation =
+                if is_presumed && self.random.one_in(2) { *self.random.of(&[36, 54, 50]) } else { operation };
             if format && self.random.one_in(2) {
                 self.step(46, sources)?;
             }
@@ -502,9 +523,12 @@ impl Round {
         let encoding = Some(*self.random.of(&all)).filter(|&own| Encoder::new(own).check(content).is_ok());
         let encoding = encoding.unwrap_or(UTF_8);
         // One that says itself what it is in, or that it is UTF-8.
-        let name = if encoding == UTF_8 { "" } else { encoding.name() };
+        let mut name = if encoding == UTF_8 { "" } else { encoding.name() };
         let mut file = if self.random.one_in(2) { encoding.mark().to_vec() } else { Vec::new() };
         Encoder::new(encoding).push(content, &mut file).unwrap();
+        if file.is_ascii() && !file.contains(&0) && !self.random.one_in(4) {
+            name = "";
+        }
         let mut rest = &file[..];
         let mut is_first = true;
         loop {
@@ -634,6 +658,7 @@ impl Round {
         let (before, marks, view) = (state(self), self.document().marks().to_vec(), self.view());
         let form = |round: &Self| (round.document().encoding(), round.document().has_byte_order_mark());
         let old_form = form(self);
+        let is_presumed = self.document().settled_encoding().is_none();
         let counted = self.session.documents[&own].is_counting();
         let reply = self.ask(operation, own, &fields)?;
         let after = state(self);
@@ -754,6 +779,12 @@ impl Round {
                 if self.file().as_deref() != Some(file) || self.document().is_modified() {
                     return Err("the document is not the file that was reloaded".to_owned());
                 }
+                if is_presumed {
+                    self.check_found_again(file, form_of(file))?;
+                }
+            }
+            36 if is_presumed && !odd && !ends_early && form_of(Fields(&fields).bytes()?).is_some() => {
+                return Err("a file that opens is not read again".to_owned());
             }
             _ => {}
         }
@@ -824,6 +855,9 @@ impl Round {
             return if reply.kind == 0 { Ok(()) } else { Err("a part came in place of another text".to_owned()) };
         }
         let is_last = again.sent == again.file.len();
+        if is_part && again.form.is_none() && reply.kind == 0 {
+            return Ok(());
+        }
         if is_part && !(if is_last { [2, 17] } else { [5; 2] }).contains(&reply.kind) {
             // The text may have changed to what it was.
             let is_told = reply.kind == 0 && Fields(&reply.fields).text()? == CHANGED && !again.quiet;
@@ -836,11 +870,25 @@ impl Round {
         let doc = self.document();
         if is_part && is_last {
             let is_file = self.file().as_ref() == Some(&again.file) && !doc.is_modified();
-            return if is_file { Ok(()) } else { Err("the document is not the file that came in parts".to_owned()) };
+            if !is_file {
+                return Err("the document is not the file that came in parts".to_owned());
+            }
+            return if again.is_presumed { self.check_found_again(&again.file, again.form) } else { Ok(()) };
         }
         again.changed |= again.old != (self.text(), doc.encoding(), doc.has_byte_order_mark());
         again.quiet &= is_part || READING.contains(&operation);
         self.coming[self.own] = Some(again);
+        Ok(())
+    }
+
+    /// A document whose encoding was only presumed is now as if its file had been opened.
+    fn check_found_again(&mut self, file: &[u8], wanted: Option<(Encoding, bool)>) -> Result<(), String> {
+        let doc = self.document();
+        let (form, is_settled) = ((doc.encoding(), doc.has_byte_order_mark()), doc.settled_encoding().is_some());
+        if Some(form) != wanted || is_settled == (file.is_ascii() && !file.contains(&0)) {
+            return Err(format!("the file is read again as {form:?} and not {wanted:?}, settled: {is_settled}"));
+        }
+        self.found_again[usize::from(is_settled)] += 1;
         Ok(())
     }
 
@@ -995,18 +1043,39 @@ impl Round {
                     new = with_blanks(&new, random.of::<&str>(&["", " ", "    ", "\t"]), random.one_in(3));
                 }
                 // Another program writes the file in the encoding it is in.
-                let doc = self.session.documents[&EDITED[self.own]].doc.encoding();
-                let mut file = if random.one_in(3) { doc.mark().to_vec() } else { Vec::new() };
-                let is_whole = operation != 23 && Encoder::new(doc).push(&new, &mut file).is_ok();
+                let own = &self.session.documents[&EDITED[self.own]].doc;
+                let is_presumed = own.settled_encoding().is_none();
+                let mut encoding = own.encoding();
+                if is_presumed && operation != 23 {
+                    // Or in any other, with its name or without.
+                    let all: Vec<_> = Encoding::all().collect();
+                    encoding = *random.of(&all);
+                    if random.one_in(2) {
+                        new.retain(|c| c.is_ascii());
+                    } else if random.one_in(2) {
+                        let (encoder, start) = (Encoder::new(encoding), random.below(0x3000));
+                        let letters = ('\u{A0}'..='\u{FFFF}').cycle().skip(start).take(0x10000);
+                        let has = |c: &char| encoder.check(c.encode_utf8(&mut [0; 4])).is_ok();
+                        let mut more: Vec<char> = letters.filter(has).take(200).collect();
+                        more.truncate(1 + random.below(200));
+                        new.extend(more);
+                    }
+                    if random.one_in(2) {
+                        new.insert_str(0, &format!("# coding: {}\n", encoding.name()));
+                    }
+                }
+                let mut file = if random.one_in(3) { encoding.mark().to_vec() } else { Vec::new() };
+                let is_whole = operation != 23 && Encoder::new(encoding).push(&new, &mut file).is_ok();
                 let file = if is_whole { file } else { new.into_bytes() };
                 out = [number(file.len()).to_vec(), file.clone()].concat();
                 if operation == 54 {
                     let sent = random.below(file.len() + 1);
                     out = [&number(file.len())[..], &number(sent), &file[..sent]].concat();
-                    let own = &self.session.documents[&EDITED[self.own]].doc;
                     let old = (current, own.encoding(), own.has_byte_order_mark());
+                    let form = if is_presumed { form_of(&file) } else { Some((old.1, old.2)) };
+                    let again = Again { file, sent, old, form, is_presumed, changed: false, quiet: true };
                     // A file in another encoding is refused, or is what its bytes are in this one.
-                    self.coming[self.own] = is_whole.then_some(Again { file, sent, old, changed: false, quiet: true });
+                    self.coming[self.own] = (is_whole || is_presumed).then_some(again);
                 }
             }
             48 => {
@@ -1326,7 +1395,7 @@ fn random_requests_leave_every_document_in_order() {
     let (first, time) = (setting("INCANT_FUZZ_SEED").unwrap_or(SEED), setting("INCANT_FUZZ_SECONDS"));
     println!("INCANT_FUZZ_SEED={first}");
     let (sources, started) = (Sources::read(), Instant::now());
-    let (mut rounds, mut requests, mut laid_out) = (0, 0, BTreeSet::new());
+    let (mut rounds, mut requests, mut laid_out, mut found_again) = (0, 0, BTreeSet::new(), [0; 2]);
     while time.map_or(rounds < ROUNDS, |seconds| started.elapsed() < Duration::from_secs(seconds)) {
         let seed = first.wrapping_add(rounds);
         let mut round = Round::new(seed, &sources);
@@ -1338,14 +1407,19 @@ fn random_requests_leave_every_document_in_order() {
         rounds += 1;
         requests += round.requests;
         laid_out.append(&mut round.laid_out);
+        (0..2).for_each(|i| found_again[i] += round.found_again[i]);
     }
     if time.is_none() {
         // Blocks are those of Markdown, of which there is little here, and have nothing to do with rows.
         laid_out.insert(24);
         let missing: Vec<_> = ASKED.iter().filter(|&operation| !laid_out.contains(operation)).collect();
         assert!(missing.is_empty(), "never done while a document is laid out: {missing:?}");
+        assert!(found_again.iter().all(|&count| count > 100), "encodings found again: {found_again:?}");
     }
-    println!("{rounds} rounds, {requests} requests, {:.1} s", started.elapsed().as_secs_f64());
+    println!(
+        "{rounds} rounds, {requests} requests, {found_again:?} found again, {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
 }
 
 /// As when a part of a save fails, after which no request comes for the document.

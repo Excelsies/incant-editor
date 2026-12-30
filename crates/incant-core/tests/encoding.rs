@@ -369,6 +369,8 @@ fn a_file_of_ascii_alone_is_in_what_it_names() {
     let mut doc = open(None, b"<meta charset=KOI8-R>", 5, &mut random).unwrap();
     doc.insert("\u{44F}", 0);
     assert_eq!(saved(&doc, 100).unwrap(), b"\xD1<meta charset=KOI8-R>");
+    let point = doc.save_point();
+    doc.saved(point);
     doc.reload(b"\xD1b", 0).unwrap();
     assert_eq!((doc.text().to_string(), doc.encoding().name()), ("\u{44F}b".to_owned(), "KOI8-R"));
     doc.insert("\u{E9}", 0);
@@ -502,8 +504,8 @@ fn a_change_of_encoding_is_a_step() {
     assert!(!doc.is_modified() && doc.encoding() == utf8);
     doc.redo();
     assert_eq!(doc.encoding(), windows);
-    let state = doc.save_point();
-    doc.saved(state);
+    let point = doc.save_point();
+    doc.saved(point);
     // The file is read as it was written.
     doc.reload(b"\x80 na\xEFve\n", 0).unwrap();
     assert_eq!((doc.text().to_string().as_str(), doc.encoding(), doc.is_modified()), ("€ naïve\n", windows, false));
@@ -560,6 +562,180 @@ fn a_file_is_read_again_in_the_encoding_of_the_document() {
     let wide = open(None, b"\xFF\xFEa\0", 9, &mut Random(1)).unwrap();
     assert!(wide.has_byte_order_mark());
     assert_eq!(wide.file_pieces().collect::<String>(), "a");
+}
+
+/// How a file is written, and what is in it.
+fn state(doc: &Document) -> (&'static str, bool, &'static str, String) {
+    (doc.encoding().name(), doc.has_byte_order_mark(), doc.line_break(), doc.text().to_string())
+}
+
+/// Nothing but ASCII shows no encoding, so what comes back is read as a file that is opened.
+#[test]
+fn an_encoding_that_is_only_presumed_is_found_again() {
+    let mut random = Random(11);
+    let latin = "<?xml version='1.0' encoding='ISO-8859-1'?>\n";
+    let koi = latin.replace("ISO-8859-1", "KOI8-R");
+    let write = |name: &str, text: &str| write(Encoding::named(name).unwrap(), text).unwrap();
+    for (start, presumed) in [(latin, "windows-1252"), (&koi, "KOI8-R"), ("", "UTF-8")] {
+        for before in [0, 70_000, 200_000] {
+            let old = [start, &"a b\n".repeat(before / 4)].concat();
+            let german = "Der M\u{FC}ller k\u{E4}me gern fr\u{FC}her\r\n";
+            let wide = ("\u{FEFF}".to_owned() + &old).encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+            for (new, name) in [
+                ((old.clone() + "\u{E9}\n").into_bytes(), "UTF-8"),
+                (("\u{FEFF}".to_owned() + &old).into_bytes(), "UTF-8"),
+                ([koi.as_bytes(), old.as_bytes(), &write("KOI8-R", "Привет, мир: старый текст")].concat(), "KOI8-R"),
+                ([latin.as_bytes(), old.as_bytes(), &write("windows-1252", german)].concat(), "windows-1252"),
+                // Named, and found wrong late.
+                ([koi.as_bytes(), old.as_bytes(), "\u{65E5}".as_bytes()].concat(), "UTF-8"),
+                (wide, "UTF-16LE"),
+                (old.replace("1.0", "1.1").into_bytes(), presumed),
+                ((koi.clone() + &old).into_bytes(), "KOI8-R"),
+                (b"a".to_vec(), "UTF-8"),
+                (Vec::new(), "UTF-8"),
+            ] {
+                let mut doc = open(None, old.as_bytes(), 50_000, &mut random).unwrap();
+                doc.select(&[Selection::cursor(doc.text().len())]);
+                // Letters that are in no file.
+                doc.insert("\u{E9}", 0);
+                let first = state(&doc);
+                assert_eq!(first.0, presumed);
+                let anew = open(None, &new, 50_000, &mut random).map(|doc| state(&doc));
+                if let Ok(anew) = &anew
+                    && before == 0
+                {
+                    assert_eq!(anew.0, name);
+                }
+                for whole in [true, false, true] {
+                    let read = if whole { doc.reload(&new, 0) } else { reload_in_parts(&mut doc, &new, &mut random) };
+                    let Ok(anew) = &anew else {
+                        assert_eq!(read.err(), open(None, &new, 50_000, &mut random).err());
+                        break;
+                    };
+                    read.unwrap();
+                    assert_eq!((&state(&doc), doc.is_modified()), (anew, false), "{presumed}, {before}, {name}");
+                    assert!(saved(&doc, 1 << 20).as_ref() == Ok(&new));
+                    doc.undo();
+                    assert_eq!(state(&doc), first);
+                    doc.redo();
+                    assert_eq!(&state(&doc), anew);
+                    // What is read again after `undo` is in what it was before.
+                    doc.undo();
+                }
+            }
+        }
+    }
+}
+
+/// What the text at hand starts with, too, is not held, and yet is read once more.
+#[test]
+fn a_file_read_again_may_be_found_to_have_a_wrong_name() {
+    let old = [&b"# coding: windows-1253\n"[..], &b"a b\n".repeat(50_000)].concat();
+    let new = [&old[..], b" \xE4\xF6 \xDF", &b"a \xE4\r\n".repeat(20_000), b"\xAA"].concat();
+    let anew = state(&open(None, &new, 50_000, &mut Random(3)).unwrap());
+    assert_ne!(anew.0, "windows-1253");
+    for seed in 1..9 {
+        let mut doc = open(None, &old, 50_000, &mut Random(seed)).unwrap();
+        assert_eq!(doc.encoding().name(), "windows-1253");
+        reload_in_parts(&mut doc, &new, &mut Random(seed)).unwrap();
+        assert!(state(&doc) == anew && saved(&doc, 1 << 20).as_ref() == Ok(&new));
+    }
+}
+
+#[test]
+fn an_encoding_that_was_shown_or_chosen_stays() {
+    let mut random = Random(12);
+    let ascii = b"# coding: latin-1\n";
+    let new = "# coding: latin-1\n\u{E9}".as_bytes();
+    let reloaded = |doc: &mut Document| {
+        doc.reload(new, 0).unwrap();
+        let read = doc.encoding().name();
+        doc.undo();
+        read
+    };
+    // Given with the file, or shown by its bytes.
+    let mut doc = open(Some("windows-1252"), ascii, 5, &mut random).unwrap();
+    assert_eq!(reloaded(&mut doc), "windows-1252");
+    let mut doc = open(None, b"# coding: latin-1\n\xE9 \xE8", 5, &mut random).unwrap();
+    assert_eq!(reloaded(&mut doc), "windows-1252");
+    let mut doc = open(None, b"\xEF\xBB\xBFa", 5, &mut random).unwrap();
+    assert_eq!(doc.reload(b"\xE9", 0), Err(OpenError::NotUtf8(0)));
+    // Text is UTF-8, as the host says.
+    let mut doc = Document::open(ascii).unwrap();
+    assert_eq!(doc.reload(b"\xE9", 0), Err(OpenError::NotUtf8(0)));
+    doc.reload(b"# coding: koi8-r\n", 0).unwrap();
+    assert_eq!(doc.encoding().name(), "UTF-8");
+    assert_eq!(doc.reload(b"\xE9", 0), Err(OpenError::NotUtf8(0)));
+    // The file has what is typed in the document already.
+    let mut doc = open(None, b"a", 5, &mut random).unwrap();
+    doc.insert("\u{E9}", 0);
+    assert_eq!(doc.reload("\u{E9}a".as_bytes(), 0), Ok(vec![]));
+    assert_eq!(doc.reload(b"\xE9", 0), Err(OpenError::NotUtf8(0)));
+
+    // A save shows it once it is written, when more than ASCII is in it.
+    let mut doc = open(None, ascii, 5, &mut random).unwrap();
+    let point = doc.save_point();
+    doc.saved(point);
+    doc.insert("\u{E9}", 0);
+    let state = doc.save_point();
+    assert_eq!(reloaded(&mut doc), "UTF-8", "the save may have failed");
+    doc.insert("a", 0);
+    doc.saved(state);
+    assert_eq!(reloaded(&mut doc), "windows-1252");
+    // Not when the text is in another one by now.
+    let mut doc = open(None, ascii, 5, &mut random).unwrap();
+    doc.insert("\u{E9}", 0);
+    let state = doc.save_point();
+    doc.reload(b"a", 0).unwrap();
+    doc.saved(state);
+    doc.reload(b"\xE9 \xE8", 0).unwrap();
+    assert_ne!(doc.encoding().name(), "UTF-8");
+
+    // The one that it is in may be chosen, too, which is no step and holds wherever `undo` and `redo` bring it back.
+    let mut doc = open(None, ascii, 5, &mut random).unwrap();
+    doc.reload(b"# coding: koi8-r\n", 0).unwrap();
+    let coming = doc.begin_reload();
+    doc.set_encoding(doc.encoding(), false, 0).unwrap();
+    assert!(!doc.is_modified() && !doc.is_as_before(&coming), "what comes is read in another way");
+    assert_eq!(reloaded(&mut doc), "KOI8-R");
+    doc.undo();
+    assert_eq!((doc.encoding().name(), reloaded(&mut doc)), ("windows-1252", "UTF-8"));
+    doc.undo();
+    let mut doc = open(None, ascii, 5, &mut random).unwrap();
+    doc.reload(b"# coding: koi8-r\n", 0).unwrap();
+    doc.set_encoding(doc.encoding(), false, 0).unwrap();
+    doc.undo();
+    doc.redo();
+    assert_eq!(reloaded(&mut doc), "KOI8-R");
+    // Another one is a step, and before it nothing was chosen.
+    let mut doc = open(None, ascii, 5, &mut random).unwrap();
+    doc.set_encoding(Encoding::named("KOI8-R").unwrap(), false, 0).unwrap();
+    assert_eq!(reloaded(&mut doc), "KOI8-R");
+    doc.undo();
+    assert_eq!(reloaded(&mut doc), "UTF-8");
+}
+
+/// Written back, some pairs of bytes would be others, and very much text is not read twice.
+#[test]
+fn a_wrong_name_is_refused_where_the_text_cannot_be_read_again() {
+    let mut random = Random(13);
+    let file = |pair: &[u8]| {
+        let words = b"\xE4\xE5 na\xE4\x76e x ".repeat(20);
+        [&b"# coding: shift_jis\n"[..], &words, pair, &b" \xE4\xE5 abc".repeat(15_000), b" \xFF x"].concat()
+    };
+    for most in [5000, 70_000, 200_000] {
+        let doc = open(None, &file(b""), most, &mut random).unwrap();
+        assert_ne!(doc.encoding().name(), "Shift_JIS");
+        assert_eq!(saved(&doc, 4000), Ok(file(b"")));
+        let twice = file(b"\xED\x40");
+        let wrong = OpenError::NotIn(Encoding::named("Shift_JIS").unwrap(), twice.len() - 3);
+        assert_eq!(open(None, &twice, most, &mut random).err(), Some(wrong));
+    }
+    for (length, is_read) in [((1 << 22) - 1000, true), ((1 << 22) + 70_000, false)] {
+        let start = b"# coding: windows-1253\n\xE4\xF6 \xDF ";
+        let file = [&start[..], &b"a b\n".repeat(length / 4), b"\xAA"].concat();
+        assert_eq!(open(None, &file, 1 << 20, &mut random).is_ok(), is_read, "{length}");
+    }
 }
 
 #[test]

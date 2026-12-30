@@ -167,13 +167,13 @@ impl Opening {
             let (text, held) = (self.piece.len(), self.held());
             if let Err(error) = self.decode(old, part) {
                 self.piece.truncate(text);
-                return self.guess_again(&held, &bytes[i * PIECE..], is_last, error);
+                return self.guess_again(old, &held, &bytes[i * PIECE..], is_last, error);
             }
         }
         match &self.reading {
             Reading::As(decoder) if is_last => match decoder.finish() {
                 Ok(()) => Ok(()),
-                Err(at) => self.guess_again(&self.held(), &[], true, self.encoding.refuses(self.before + at)),
+                Err(at) => self.guess_again(old, &self.held(), &[], true, self.encoding.refuses(self.before + at)),
             },
             _ => Ok(()),
         }
@@ -186,7 +186,14 @@ impl Opening {
 
     /// Reads the file again as if it named no encoding, when it is not text in the one that it names. What was read is
     /// written as it was in that: the text, and the bytes `held` behind it.
-    fn guess_again(&mut self, held: &[u8], rest: &[u8], is_last: bool, error: OpenError) -> Result<(), OpenError> {
+    fn guess_again(
+        &mut self,
+        old: Option<&Text>,
+        held: &[u8],
+        rest: &[u8],
+        is_last: bool,
+        error: OpenError,
+    ) -> Result<(), OpenError> {
         let is_exact = matches!(&self.reading, Reading::As(decoder) if decoder.is_exact());
         let is_other = matches!(error, OpenError::NotIn(..)) && self.named == Some(self.encoding);
         if !is_other || !is_exact || self.len() > MOST_AGAIN {
@@ -194,13 +201,18 @@ impl Opening {
         }
         let encoder = Encoder::new(self.encoding);
         let mut again = Self { names_wrong: true, ..Self::new(None) };
-        let mut bytes = Vec::new();
-        for text in self.text.chunks().chain([&self.piece[..]]) {
+        let (mut bytes, mut left) = (Vec::new(), self.same);
+        let same = old.into_iter().flat_map(Text::chunks).map_while(|text| {
+            let both = text.len().min(left);
+            left -= both;
+            (both > 0).then(|| &text[..both])
+        });
+        for text in same.chain(self.text.chunks()).chain([&self.piece[..]]) {
             encoder.push(text, &mut bytes).map_err(|_| OpenError::NotText)?;
-            again.push(&bytes, false)?;
+            again.push_beside(old, &bytes, false)?;
             bytes.clear();
         }
-        again.push(&[held, rest].concat(), is_last)?;
+        again.push_beside(old, &[held, rest].concat(), is_last)?;
         *self = again;
         Ok(())
     }
@@ -255,9 +267,8 @@ impl Opening {
     }
 
     fn finish_beside(mut self, old: Option<&Text>) -> Result<Newer, OpenError> {
-        if matches!(self.reading, Reading::Ascii)
-            && let Some(encoding) = by_bytes(self.named, b"", true)
-        {
+        let is_presumed = self.given.is_none() && !matches!(self.reading, Reading::As(_));
+        if is_presumed && let Some(encoding) = by_bytes(self.named, b"", true) {
             self.encoding = encoding;
         }
         if let Reading::As(decoder) = &self.reading {
@@ -268,7 +279,7 @@ impl Opening {
         }
         self.take_in(old, true);
         let breaks = old.map_or(0, |old| old.line_of(self.same)) + self.text.line_count() - 1;
-        let form = Form::of(self.encoding, self.has_mark, self.crlf, breaks);
+        let form = Form::of(self.encoding, is_presumed, self.has_mark, self.crlf, breaks);
         Ok(Newer { same: self.same, rest: self.text, form })
     }
 }
@@ -295,7 +306,7 @@ impl Document {
         now_ms: u64,
     ) -> Result<Option<Vec<LineEdit>>, OpenError> {
         let mut coming = self.begin_reload();
-        if self.encoding() == UTF_8 {
+        if self.settled_encoding() == Some(UTF_8) {
             let (text, has_mark) = as_text(bytes)?;
             coming.opening.has_mark = has_mark;
             let mut rest = text;
@@ -311,14 +322,15 @@ impl Document {
         self.finish_reload(coming, most, now_ms)
     }
 
-    /// Begins to read the file again in the encoding of the document, part by part.
+    /// Begins to read the file again, part by part: in the encoding of the document, or as a file that is opened when the
+    /// text shows none.
     pub fn begin_reload(&self) -> Reloading {
-        Reloading { opening: Opening::new(Some(self.encoding())), state: self.state() }
+        Reloading { opening: Opening::new(self.settled_encoding()), state: self.state() }
     }
 
     /// Whether the document is as it was when that began. If not, it has to begin anew.
     pub fn is_as_before(&self, coming: &Reloading) -> bool {
-        self.state() == coming.state
+        self.state() == coming.state && self.settled_encoding() == coming.opening.given
     }
 
     /// Takes in the next bytes of the file, as [`Opening::push`] does. The document stays as it is.

@@ -107,8 +107,9 @@ name. `outline` gives every declaration but parameters and imports.
 `identify` needs no document and tells what a file is before it is opened, so that a host knows how to show it: as text
 in the editor, or as a picture, a PDF or something else with means of its own, as the engine draws none of these. The
 first 64 KiB are enough for that. The encoding of a text shows in its first letters beyond ASCII, so a host that asks
-for it gives more, and as long as there are none it is the one that the file names, or UTF-8; no more than 1 MiB is
-looked at. A drawing in SVG is a text with a media type of its own.
+for it gives more; no more than 1 MiB is looked at. As long as there are none, the first one listed is the one that the
+file names, or UTF-8. That is provisional when these are not all of the bytes, as a letter that comes later may show
+another one. A drawing in SVG is a text with a media type of its own.
 
 `open in parts` and `part` open a file of up to 1 GiB, one part after another, each at most 256 MiB; parts of 1 to 4 MiB
 let other requests in between. The file may be cut anywhere. The last part is the one that completes the length, and its
@@ -128,16 +129,21 @@ texts of a sentence or more: a host shows the encoding, and to read the file in 
 `identify` lists, it closes the document and opens the file again. `encodings` lists all there are. Their names count in
 any case.
 
-A document stays in its encoding: `save` and `save in parts` write it, `reload` and `reload in parts` read it, and
-`rescue` gives UTF-8 always. Another program may have written the file anew in UTF-8, which UTF-16 and most of the older
-encodings can read as other characters without an error. So before a host reloads a document that is not in UTF-8, it
-asks `identify`, and opens the file again when that says another one of UTF-8, UTF-16 and UTF-32. A file whose bytes
-would not all be written back as they were does not open. When the text has a character that the encoding lacks, a save
-gets an error with reason 5 and the place of the first one, and nothing is saved. `set encoding` then chooses another,
-for the text as it is; with an empty name it changes nothing and says what is set. This is an undo step, and so is a
-`reload` that changes the encoding, so a host that shows the encoding or the byte order mark asks again after `undo`,
-`redo` and `reload`. The byte order mark counts only in UTF-8, UTF-16 and UTF-32. A text near the limits may make a file
-in UTF-16 or UTF-32 that is too large to be opened again, so a host may refuse to save one over 1 GiB.
+`save` and `save in parts` write a document in its encoding, and `rescue` gives UTF-8 always. `reload` and `reload in
+parts` read the file in that encoding, too, once it is settled. It is when the host gave it, with `open in parts` or
+with `set encoding`, where it may be the one that is set already; when the bytes of the file showed it, by a byte order
+mark or by more than ASCII; and when `saved` says that more than ASCII was written in it. A text from `open` is settled
+as UTF-8. Any other encoding is only presumed, and a reload finds it anew as `open in parts` does.
+
+Another program may have written the file anew in UTF-8, which UTF-16 and most of the older encodings can read as other
+characters without an error. So before a host reloads a document that is not in UTF-8, it asks `identify`, and opens the
+file again when that says another one of UTF-8, UTF-16 and UTF-32. A file whose bytes would not all be written back as
+they were does not open. When the text has a character that the encoding lacks, a save gets an error with reason 5 and
+the place of the first one, and nothing is saved. `set encoding` then chooses another, for the text as it is; with an
+empty name it changes nothing and says what is set. This is an undo step, and so is a `reload` that changes the
+encoding, so a host that shows the encoding or the byte order mark asks again after `undo`, `redo` and `reload`. The
+byte order mark counts only in UTF-8, UTF-16 and UTF-32. A text near the limits may make a file in UTF-16 or UTF-32 that
+is too large to be opened again, so a host may refuse to save one over 1 GiB.
 
 The parts of a save come one right after another, with the number of the request and at most about 1 MiB in each, and no
 other request is taken before the last one, for up to about 10 seconds at 1 GiB. The host writes them to a new file, and
