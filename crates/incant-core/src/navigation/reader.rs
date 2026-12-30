@@ -2104,7 +2104,9 @@ impl OutlineReader {
         if self.kotlin || self.powershell {
             return;
         }
-        let after = first || matches!(before, b'{' | b',' | b';' | b'}' | b')' | b']') || self.is_keyword_before(at);
+        let after = first
+            || matches!(before, b'{' | b',' | b';' | b'}' | b')' | b']')
+            || matches!(self.words.kind(at.wrapping_sub(1)), Some(Kind::Keyword | Kind::Annotation));
         // `#name;` declares even without a value: a private member has no other way to be there.
         let private =
             self.words.starts_with(self.words.start(at), "#") && (next == b';' || self.words.is_first(at + 1));

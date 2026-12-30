@@ -1,6 +1,6 @@
 //! The words of a file as the outline reads them: names, keywords and marks, with each bracket joined to its partner.
 
-use super::is_name;
+use super::{has_annotations, is_name};
 use crate::syntax::{Grammar, Highlighter, Kind, Language, Lexer, State, Token};
 use crate::text::{Text, floor_char_boundary};
 use std::ops::Range;
@@ -291,6 +291,31 @@ pub(crate) fn tokens_of(highlighter: &Highlighter, number: usize, line: &str, to
     highlighter.tokens(number, line, tokens);
     let code = behind_quotes(highlighter.language(), line, tokens);
     soften_all(highlighter.language_of(number, line).name, highlighter.is_text(number, line), line, code);
+}
+
+/// What `@file:Name` in Kotlin puts the annotation on.
+const TARGETS: [&str; 10] =
+    ["all", "delegate", "field", "file", "get", "param", "property", "receiver", "set", "setparam"];
+
+/// Where the name of a token stands in its line: all of it, or what is behind the mark of an annotation.
+pub(crate) fn name_in(language: &Language, line: &str, t: &Token) -> Option<Range<usize>> {
+    let (start, end) = (t.start as usize, t.end as usize);
+    if is_name(t.kind) {
+        return Some(start..end);
+    }
+    if t.kind != Kind::Annotation || !has_annotations(language) || !line[start..].starts_with('@') {
+        return None;
+    }
+    let name = &line[start + 1..end];
+    let is_word = match language.name {
+        "Java" | "Groovy" => name == "interface",
+        "Kotlin" => {
+            let leads = line[end..].starts_with(':') && !line[end..].starts_with("::");
+            leads && TARGETS.contains(&name)
+        }
+        _ => false,
+    };
+    (!is_word).then_some(start + 1..end)
 }
 
 /// The same of a line that is read by itself. Gives how the next one starts.

@@ -1035,6 +1035,11 @@ fn a_completion_fits_what_stands_before_it() {
         ("a.php", php, "", "$store", "; } }"),
         ("a.php", php, "self::$", "total", "; } }"),
         ("a.php", php, "$this->", "total", "; } }"),
+        ("a.java", "@Entry class A {}\n", "", "Entry", "\n"),
+        ("a.java", "class Entry {}\n", "@", "Entry", " class A {}\n"),
+        ("a.py", "@a.cached\n", "@", "cached", "\n"),
+        ("a.kt", "annotation class Entry\n", "@get:", "Entry", " val x = 1\n"),
+        ("a.md", "```ts\n@Entry class A {}\n", "", "Entry", "\n```\n"),
     ];
     for (file, declared, before, name, after) in cases {
         for start in starts(name) {
@@ -1058,6 +1063,8 @@ fn a_completion_fits_what_stands_before_it() {
         ("a.php", php, "self::$", "", "$store"),
         ("a.php", php, "self::", "$total; } }", "$store"),
         ("a.ex", "x = :size\n", "<<a::si", "", ":size"),
+        ("a.java", "@Entry class A {}\n", "@", "", "@Entry"),
+        ("a.java", "@interface A {}\n", "@", "", "interface"),
     ];
     for (file, declared, before, after, name) in marked {
         let (offered, _) = completed(for_file(file), &format!("{declared}{before}"), after, name);

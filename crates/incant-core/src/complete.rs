@@ -1,7 +1,7 @@
 //! Names of the document that start like the one at the cursor, and putting one of them there.
 
 use crate::document::{Document, Kind as Step, LineEdit, is_word, outgrows};
-use crate::navigation::{is_name, tokens_of};
+use crate::navigation::{is_name, name_in, tokens_of};
 use crate::syntax::{Grammar, Highlighter, Kind, Language, Token};
 use crate::text::{MAX_CHAR, Text, ceil_char_boundary, floor_char_boundary};
 use crate::typing::is_in_words;
@@ -294,12 +294,13 @@ impl Search<'_> {
         }
         let mut tokens = std::mem::take(&mut self.tokens);
         tokens_of(self.highlighter, number, line, &mut tokens);
-        self.take_all(line, start, &tokens, self.highlighter.is_text(number, line));
+        let language = self.highlighter.language_of(number, line);
+        self.take_all(language, line, start, &tokens, self.highlighter.is_text(number, line));
         self.tokens = tokens;
     }
 
     /// Takes the names among the tokens of a line.
-    fn take_all(&mut self, line: &str, start: usize, tokens: &[Token], is_text: bool) {
+    fn take_all(&mut self, language: &Language, line: &str, start: usize, tokens: &[Token], is_text: bool) {
         self.steps += COLORED * line.len();
         let (mut end, mut next) = (0, 0);
         for (i, token) in tokens.iter().enumerate() {
@@ -311,7 +312,7 @@ impl Search<'_> {
             if self.words {
                 self.take_words(line, end..range.start, start, Kind::Name, &tokens[next..i]);
             }
-            if is_name(token.kind) {
+            if let Some(range) = name_in(language, line, token) {
                 for name in names_in(&line[range.clone()]) {
                     self.take(line, range.start + name.start..range.start + name.end, start, token.kind);
                 }
@@ -372,7 +373,9 @@ pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion
         steps: 0,
     };
     let own = text.line_of(at);
-    search.take_all(&line.text, line.start, &line.tokens, line.is_text);
+    if let Some(language) = line.language {
+        search.take_all(language, &line.text, line.start, &line.tokens, line.is_text);
+    }
     let first = text.clamp(at.saturating_sub(REACH)).min(line.start);
     let before = text.slice(first..line.start);
     let mut left = before.as_str();

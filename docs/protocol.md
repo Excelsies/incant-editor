@@ -265,7 +265,8 @@ and saved.
 
 A mark that belongs to a name, as in `#size` of JavaScript, `@limit` of Elixir, `r#type` of Rust or in backticks, is in
 the places of `follow`, `uses` and `scan`, so it is part of the old text, and a host puts it in the new one. In PHP,
-`$size` holds its dollar unless it is a property: `$this->size`, `A::$size` and its declaration all give `size`.
+`$size` holds its dollar unless it is a property: `$this->size`, `A::$size` and its declaration all give `size`. The
+mark of an annotation such as `@Name` is not part of the name, but `follow` and `uses` take a position in front of it.
 
 `complete` answers with the part of a name before the position and with the names of the document that start with it,
 nearest first and 50 at most, each with what it is at its nearest place. The name at the position itself does not count,

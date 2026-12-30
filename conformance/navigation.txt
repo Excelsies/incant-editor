@@ -759,3 +759,52 @@ enum ⟦1⟧Step { [Name("a")] ⟦2⟧Add, [Old] [Name("b, c")] ⟦3⟧Take = 2 
 
 === a.rs variants behind attributes
 enum ⟦1⟧Step { #[name = "a"] ⟦2⟧Add, #[old] #[serde(rename = "b")] ⟦3⟧Take(u8) }
+
+=== A.java annotations by the name of their type
+class ⟦1⟧A {
+  enum ⟦2⟧Old { ⟦3⟧X }
+  @⟦?2⟧Old @a.b.⟦?2⟧Old(1) ⟦?2⟧@Old() void ⟦4⟧f(final @⟦?2⟧Old int ⟦5⟧x) { @⟦?2⟧Old int ⟦6⟧y = ⟦?5⟧x; }
+}
+
+=== A.kt annotations, what they are put on, and labels
+annotation class ⟦1⟧Old
+@file:⟦?1⟧Old
+class ⟦2⟧A(@get:⟦?1⟧Old @⟦?1⟧Old val ⟦3⟧file: Int) {
+  @[⟦?⟧Quick ⟦?1⟧Old] fun ⟦4⟧f() { ⟦?3⟧file; g { this@⟦?2⟧A.h(); return@⟦?⟧g } }
+}
+
+=== a.py decorators
+def ⟦1⟧old(⟦2⟧f): return ⟦?2⟧f
+class ⟦3⟧A:
+    @⟦?1⟧old
+    @⟦?⟧b.c
+    def ⟦4⟧g(self): return self.x@⟦?1⟧old
+
+=== a.ts decorators
+function ⟦1⟧old(⟦2⟧by: number) {}
+@⟦?1⟧old(1) class ⟦3⟧A { @⟦?1⟧old ⟦4⟧x = 1; ⟦?1⟧@old(2) ⟦5⟧f(@⟦?1⟧old ⟦6⟧y: number) { return ⟦?6⟧y; } }
+
+=== a.swift attributes
+struct ⟦1⟧Old { }
+struct ⟦2⟧A { @⟦?1⟧Old var ⟦3⟧x: Int; @⟦?1⟧Old(1) var ⟦4⟧y = 2 }
+
+=== a.dart metadata
+class ⟦1⟧Old { const ⟦2⟧Old(); }
+class ⟦3⟧A { @⟦?1⟧Old() int ⟦4⟧x = 1; @⟦?⟧override void ⟦5⟧f(@⟦?1⟧Old int ⟦6⟧y) {} }
+
+=== a.groovy annotations
+class ⟦1⟧Old {}
+class ⟦2⟧A { @⟦?1⟧Old int ⟦3⟧x = 1 }
+
+=== a.php attributes
+<?php
+class ⟦1⟧Old {}
+#[⟦?1⟧Old] class ⟦2⟧A { #[⟦?1⟧Old(1), b\⟦?1⟧Old] public function ⟦3⟧f() {} }
+
+=== A.cs attributes
+class ⟦1⟧Old {}
+[⟦?1⟧Old] class ⟦2⟧A { [b.⟦?1⟧Old(1), ⟦?1⟧Old] void ⟦3⟧f([⟦?1⟧Old] int ⟦4⟧x) {} }
+
+=== a.rs what is derived
+trait ⟦1⟧Old {}
+#[derive(⟦?1⟧Old, b::⟦?1⟧Old)] struct ⟦2⟧A;

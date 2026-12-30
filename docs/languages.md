@@ -12,6 +12,9 @@ described in the [architecture](architecture.md#syntax).
   in Rust, `-Path` in PowerShell, `.card` in CSS and names in backticks. `follow` and `uses` find it on both sides of
   the mark, `complete` and `put name` count a mark that is typed as the start of the name, and a new name for it has to
   hold the mark. `occurrence` goes by words and leaves the mark out.
+- `@Name` in Java, Kotlin, Groovy, Swift, Dart, JavaScript, TypeScript and Python is the name without the mark, also as a
+  part of `@a.b.Name` and `@get:Name`, and so are names in `[Name]` of C#, `#[Name]` of PHP and `#[derive(Name)]` of
+  Rust. `NameAttribute` in C# is not found from `[Name]`.
 - Code in strings is read in five strings around each other, in four in the script of a page and in three in a code
   block of Markdown. Kinds that have more to remember, such as raw strings and texts up to a word, are read in two, and
   in one in a code block of Markdown. From where deeper code starts, every word of the line counts as a name, also in

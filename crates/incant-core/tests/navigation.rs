@@ -175,7 +175,17 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
     let php = "<?php class A { private int $a = 1; function b($a) { return $this->a + $a + self::$a; } }";
     let ps = "function Get-A { }\nget-a; $b = 'Get-A' # GET-A\nGET-A $B";
     let ex = "defmodule A do\n  @doc \"a\"\n  @a 1\n  def b(a), do: a + @a\nend\n";
-    let cases: [(&str, &str, &str, &[usize]); 9] = [
+    let java = "@interface Old {}\n@Old class A { @b.Old @Oldest int old; } // @Old\n";
+    let cases: [(&str, &str, &str, &[usize]); 18] = [
+        ("a.java", java, "Old", &[11, 19, 36]),
+        ("a.java", java, "@Old", &[]),
+        ("a.java", java, "interface", &[]),
+        ("a.kt", "@file:A @get:A @field:A(get) @[A B] val x: A", "A", &[6, 13, 22, 31, 43]),
+        ("a.kt", "@file:A @get:A @field:A(get) @[A B] val x: A", "get", &[24]),
+        ("a.kt", "class get { fun f() = this@get::class }", "get", &[6, 27]),
+        ("a.py", "@a.b\n@b\ndef a(): return b@a", "a", &[1, 12, 26]),
+        ("a.css", "@media print { media { top: 0 } }", "media", &[15]),
+        ("a.zig", "const import = @import(1);", "import", &[6]),
         ("a.php", php, "a", &[29, 67, 83]),
         ("a.php", php, "$a", &[47, 71]),
         ("a.php", "<?php class A { public $a { get { $b = 1; return $b; } } }", "$b", &[34, 49]),
@@ -216,6 +226,9 @@ fn a_name_is_found_on_both_sides_of_its_mark() {
         ("a.md", "```php\na::", "$size", "size"),
         ("a.md", "> ```php\n> a::", "$size", "size"),
         ("a.ts", "a = b\n > ", "type", "type"),
+        ("a.java", "a ", "@Old", "Old"),
+        ("a.kt", "this", "@Old", "Old"),
+        ("a.md", "> ```py\n> ", "@old", "old"),
     ];
     for (file, before, written, name) in cases {
         let source = format!("{before}{written} ");
