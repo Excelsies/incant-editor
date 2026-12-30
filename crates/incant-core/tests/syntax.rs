@@ -56,11 +56,14 @@ fn every_word_ends_a_text_in_a_script() {
         for word in (0..300).map(|i| format!("END{i}")) {
             let close = if plain { "'" } else { "" };
             let script = format!("cat {open}{word}{close}\nif it\'s for me\nfi\n{word}\necho\n");
-            for (file, source) in [("a.sh", script.clone()), ("a.md", format!("a\n\n```sh\n{script}```\n"))] {
+            let quoted = format!("> ```sh\n{script}```\n").replace('\n', "\n> ");
+            let block = format!("a\n\n```sh\n{script}```\n");
+            for (file, source) in [("a.sh", script), ("a.md", block), ("a.md", quoted)] {
                 let tokens = read(file, &source);
-                let body = tokens.iter().filter(|t| t.contains("s for me") || t.as_str() == "String fi").count();
+                let body = tokens.iter().filter(|t| t.contains("s for me") || t.ends_with(" fi")).count();
                 assert_eq!(body, 2, "{file} {source:?}: {tokens:?}");
-                assert!(!tokens.iter().any(|t| t.starts_with("Keyword")), "{file} {source:?}: {tokens:?}");
+                let is_wrong = |t: &String| t.starts_with("Keyword") || t.starts_with("String") && t.ends_with("echo");
+                assert!(!tokens.iter().any(is_wrong), "{file} {source:?}: {tokens:?}");
             }
         }
     }

@@ -13,7 +13,7 @@ mod spans;
 pub use headers::JUDGED;
 pub use languages::{Comment as BlockComment, Grammar, Language, Shape, all as languages, fenced, for_fence, for_file};
 pub use lexer::{Lexer, State};
-pub(crate) use parts::LONG_LINE;
+pub use parts::LONG_LINE;
 pub use scripts::{for_content, is_header};
 pub(crate) use spans::is_columns;
 
@@ -29,6 +29,8 @@ pub const COLORED: usize = 1024 * 1024;
 const PART: usize = 50_000;
 /// Bytes that count as one line of work.
 const ORDINARY_LINE: usize = 100;
+/// Bytes of a text without a language that are read in the time that one of code takes.
+const PLAIN: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -121,17 +123,25 @@ impl Highlighter {
         }
     }
 
-    /// Keeps what is known of the long lines that no edit touches.
+    /// Keeps what is known of the long lines, but for what lies around an edit.
     fn move_long(&mut self, edits: &[LineEdit]) {
         for run in edits.chunk_by(lie_apart) {
-            let (mut above, mut added, mut removed) = (run.iter().rev().peekable(), 0, 0);
+            // Those from `left` on are above the line.
+            let (mut left, mut added, mut removed) = (run.len(), 0, 0);
             self.long.retain_mut(|long| {
-                while let Some(edit) = above.next_if(|edit| edit.first + edit.removed < long.line) {
-                    (added, removed) = (added + edit.inserted, removed + edit.removed);
+                while left > 0 && run[left - 1].first + run[left - 1].removed < long.line {
+                    left -= 1;
+                    (added, removed) = (added + run[left].inserted, removed + run[left].removed);
                 }
-                let is_left = above.peek().is_none_or(|edit| long.line < edit.first);
+                let on_line = run[..left].iter().rev().take_while(|edit| edit.first <= long.line).count();
                 long.line = long.line + added - removed;
-                is_left
+                run[left - on_line..left].iter().all(|edit| {
+                    let is_within = edit.removed == 0 && edit.inserted == 0;
+                    if is_within {
+                        long.edited(edit.column, edit.old_end, edit.new_end);
+                    }
+                    is_within
+                })
             });
         }
     }
@@ -155,25 +165,27 @@ impl Highlighter {
 
     /// Reads up to `lines` more lines of ordinary length, or fewer long ones; true when every line is known.
     pub fn advance(&mut self, text: &Text, lines: usize) -> bool {
-        if self.is_plain {
-            return true;
+        if !self.is_plain && self.known < self.states.len() {
+            self.read_lines(text, lines);
         }
+        self.is_plain || self.known >= self.states.len()
+    }
+
+    /// The same where some line is not known. Gives how many it read.
+    fn read_lines(&mut self, text: &Text, lines: usize) -> usize {
         let count = self.states.len();
         debug_assert_eq!(count, text.line_count());
-        if self.known >= count {
-            return true;
-        }
         let mut reader = text.lines_from(self.known - 1);
         let mut line = String::new();
         let mut read = 0;
-        while read < lines {
+        while read < lines && self.known < count {
             reader.next_start(&mut line, COLORED);
             line.truncate(floor_char_boundary(&line, COLORED));
             let state = self.states[self.known - 1];
             let next = if line.len() > LONG_LINE {
                 let long = Self::long_line(&mut self.long, self.known - 1, state);
                 read += 1 + long.go_on(&self.lexer, &line, lines - read);
-                let Some(next) = long.next else { return false };
+                let Some(next) = long.next else { return read };
                 if self.has_spans { Lexer::below_long(&line, state, next, &reader) } else { next }
             } else if self.has_spans {
                 read += 1 + line.len() / ORDINARY_LINE;
@@ -191,11 +203,8 @@ impl Highlighter {
                     reader = text.lines_from(self.known - 1);
                 }
             }
-            if self.known >= count {
-                return true;
-            }
         }
-        false
+        read
     }
 
     /// What is known of a long line that starts as `start`.
@@ -285,13 +294,16 @@ impl Highlighter {
         let from = long.known();
         let to = range.end.min(body.len());
         if from < to {
-            if to - from > *left {
+            // Reading them once is enough when little is in front of them.
+            let is_new = long.is_new() && (from..from + LONG_LINE).contains(&range.start);
+            let cost = if self.is_plain { PLAIN } else { 1 };
+            let most = left.saturating_mul(cost);
+            let read = long.read_to(&self.lexer, body, to, most, is_new.then_some(&mut *out));
+            *left -= read.div_ceil(cost).min(*left);
+            if long.known() < to {
+                out.clear();
                 return false;
             }
-            // Reading them once is enough when little is in front of them.
-            let is_new = (from..from + LONG_LINE).contains(&range.start);
-            long.read_to(&self.lexer, body, to, is_new.then_some(&mut *out));
-            *left -= long.known().min(body.len()).saturating_sub(from).min(*left);
             if is_new {
                 keep_in(range, out);
                 return self.is_plain || line < self.known;
@@ -334,19 +346,18 @@ impl Highlighter {
         if end - start <= LONG_LINE || *left == 0 {
             return;
         }
-        let bytes = (end - start).min(COLORED).min(*left);
+        let lines = (end - start).min(COLORED).min(*left).div_ceil(ORDINARY_LINE);
+        let used = |read: usize, left: usize| left.saturating_sub(read * ORDINARY_LINE);
         if !self.is_plain && self.known < self.states.len() {
-            *left -= bytes;
-            self.advance(text, 2 + bytes / ORDINARY_LINE);
+            *left = used(self.read_lines(text, 1 + lines), *left);
             return;
         }
         // Nothing below goes by it, so it is only read for what is asked about places in it.
         let state = self.whole_start(last);
         let long = Self::long_line(&mut self.long, last, state);
         if long.next.is_none() {
-            *left -= bytes;
             let body = text.slice(start..text.clamp(end.min(start + COLORED)));
-            long.go_on(&self.lexer, &body, bytes.div_ceil(ORDINARY_LINE));
+            *left = used(long.go_on(&self.lexer, &body, lines), *left);
         }
     }
 }

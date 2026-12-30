@@ -95,6 +95,7 @@ struct Line {
 }
 
 impl Line {
+    /// Reads what is around `at`. Places in one line come in order.
     fn go_to(&mut self, text: &Text, highlighter: &Highlighter, at: usize) {
         let number = text.line_of(at);
         let is_new = self.number != Some(number);
@@ -106,17 +107,16 @@ impl Line {
             self.language = Some(highlighter.language_of(number, &self.text));
         }
         let local = (at - self.start).min(self.text.len());
-        let least = if self.part.start == 0 { 0 } else { self.part.start + MAX_NAME };
         if self.text.len() <= MAX_LINE {
             if is_new {
                 self.part = 0..self.text.len();
                 tokens_of(highlighter, number, &self.text, &mut self.tokens);
             }
-        } else if is_new || !(least..=self.part.end).contains(&local) {
+        } else if is_new || local > self.part.end {
             // No word is cut.
             let start = floor_char_boundary(&self.text, local.saturating_sub(MAX_LINE / 2));
             let end = floor_char_boundary(&self.text, local + MAX_LINE / 2);
-            let start = start + if start == 0 { 0 } else { self.text[start..].find(ends_name).unwrap_or(0) };
+            let start = start + if start == 0 { 0 } else { self.text[start..].find(|c| !is_in_name(c)).unwrap_or(0) };
             self.part = start..end.max(start);
             tokens_in(highlighter, number, &self.text, self.part.clone(), &mut self.tokens);
         }

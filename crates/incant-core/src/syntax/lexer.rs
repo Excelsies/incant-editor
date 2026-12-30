@@ -2,7 +2,7 @@
 
 use super::languages::{Dialect, Grammar, Interpolation, Language, fenced};
 use super::literals::{END, NAMED_FIRST, POD, after_character, is_text, is_word};
-use super::parts::{Near, Parts};
+use super::parts::{LOOK, Near, Parts, ahead, before};
 use super::spans::Spans;
 use super::{COLORED, Kind, Token, elements};
 use crate::text::floor_char_boundary;
@@ -247,7 +247,7 @@ pub(super) struct Sink<'a> {
     pub(super) outer: usize,
     // Where code starts that is nested too deep to be read.
     pub(super) deep: Option<usize>,
-    // Bytes in which a regular expression was looked for in vain.
+    // Bytes in which a regular expression was looked for in vain, on top of those that cost nothing up to there.
     pub(super) looked: usize,
     pub(super) spans: Spans,
     pub(super) parts: Parts,
@@ -432,22 +432,23 @@ impl Lexer {
         state: &mut State,
         sink: &mut Sink,
     ) -> usize {
+        let from = sink.token_start(at);
         match tag {
-            COMMENT => self.in_comment(line, at, at, value, state, sink),
-            RAW => in_raw(line, at, at, value, state, sink),
+            COMMENT => self.in_comment(line, from, at, value, state, sink),
+            RAW => in_raw(line, from, at, value, state, sink),
             tag if elements::is_element(tag) => self.in_element(line, at, tag, value, state, sink),
             tag if is_text(tag) || (NAMED_FIRST..=PARENS).contains(&tag) => {
-                self.in_literal(line, at, at, tag, value, state, sink)
+                self.in_literal(line, from, at, tag, value, state, sink)
             }
-            _ => self.in_quote(line, at, at, tag, value, state, sink),
+            _ => self.in_quote(line, from, at, tag, value, state, sink),
         }
     }
 
     fn ends_with_line(&self, tag: u8, line: &[u8]) -> bool {
         let tag = joined(tag).map_or(tag, |(quote, _, _)| quote);
         self.language.quotes.get(tag as usize).is_some_and(|quote| {
-            let continues =
-                quote.escape == Some(b'\\') && line.iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 1;
+            let continues = quote.escape == Some(b'\\')
+                && line.iter().rev().take(LOOK).take_while(|&&b| b == b'\\').count() % 2 == 1;
             !quote.multiline && !continues
         })
     }
@@ -467,6 +468,10 @@ impl Lexer {
         };
         let (close, open) = (comment.close.as_bytes()[0], comment.open.as_bytes()[0]);
         while at < line.len() {
+            if sink.leaves(from, at, Kind::Comment) {
+                state.set(depth);
+                return at;
+            }
             if line[at] != close && line[at] != open {
                 at += 1;
                 continue;
@@ -513,6 +518,9 @@ impl Lexer {
         };
         let leads = style.leads();
         while at < line.len() {
+            if sink.leaves(from, at, Kind::String) {
+                return at;
+            }
             // Most bytes of a string are none of the marks that mean something in it.
             if line[at] != close[0] && Some(line[at]) != quote.escape && !leads.contains(&line[at]) {
                 at += 1;
@@ -529,10 +537,6 @@ impl Lexer {
                 sink.add(line, at, end, Kind::Escape);
                 at = end;
                 from = end;
-                // Nothing of the string is left behind, so it is read on from here like from its start.
-                if sink.parts.is_due(at) {
-                    return at;
-                }
             } else if rest.starts_with(close)
                 && rest[close.len()..].iter().take(hashes).filter(|&&b| b == b'#').count() == hashes
             {
@@ -696,8 +700,9 @@ impl Lexer {
         if self.language.formats.is_empty() || line[at] != b'(' {
             return false;
         }
-        let start = line[..at - 1].iter().rposition(|&b| !is_word(b)).map_or(0, |i| i + 1);
-        self.language.formats.iter().any(|name| name.as_bytes() == &line[start..at - 1])
+        let before = before(line, at - 1);
+        let start = before.iter().rposition(|&b| !is_word(b)).map_or(0, |i| i + 1);
+        self.language.formats.iter().any(|name| name.as_bytes() == &before[start..])
     }
 
     /// Makes a name of every word in strings and comments from `from` on. Code nested too deep to be read starts there,
@@ -1028,7 +1033,7 @@ fn nix_escape(line: &[u8], from: usize, at: usize, sink: &mut Sink) -> Option<us
 
 /// Whether a bracket follows the name that ends at `end`.
 pub(super) fn is_called(line: &[u8], end: usize) -> bool {
-    line[end..].iter().find(|b| !matches!(b, b' ' | b'\t')) == Some(&b'(')
+    ahead(line, end).iter().find(|b| !matches!(b, b' ' | b'\t')) == Some(&b'(')
 }
 
 /// Passes markup up to the next tag that starts code.
@@ -1067,7 +1072,11 @@ fn interpolation(style: Interpolation, enabled: bool, rest: &[u8]) -> Option<usi
 
 fn in_raw(line: &[u8], from: usize, mut at: usize, delimiter: u8, state: &mut State, sink: &mut Sink) -> usize {
     while let Some(close) = line[at..].iter().position(|&b| b == b')') {
-        at += close + 1;
+        at += close;
+        if sink.leaves(from, at, Kind::String) {
+            return at;
+        }
+        at += 1;
         let end = line[at..].iter().take(17).position(|&b| b == b'"');
         if let Some(end) = end
             && hash(&line[at..at + end], false) as u8 == delimiter
@@ -1090,19 +1099,13 @@ pub(super) fn starts_value(previous: Option<(Kind, u8)>) -> bool {
     }
 }
 
-/// Bytes a regular expression may take. Without a limit, a line of slashes would be searched once for each.
-const MAX_REGEX: usize = 2000;
-/// Bytes that are searched in vain at most in the first [`FIRST`] of a line, and for each of the others. Slashes behind
-/// them divide.
-const MAX_LOOKED: usize = 16 * MAX_REGEX;
-const FIRST: usize = 20_000;
-const LOOKED_FOR_EACH: usize = 4;
-
+/// Where the regular expression ends that starts at `at`. Without a limit, a line of slashes would be searched once for
+/// each.
 pub(super) fn regex_end(line: &[u8], at: usize, sink: &mut Sink) -> Option<usize> {
-    if sink.looked >= MAX_LOOKED + LOOKED_FOR_EACH * at.saturating_sub(FIRST) {
+    if !sink.may_look(at) {
         return None;
     }
-    let line = &line[..line.len().min(at + MAX_REGEX)];
+    let line = &line[..line.len().min(at + LOOK)];
     let (mut i, mut set) = (at + 1, false);
     while i < line.len() {
         match line[i] {
@@ -1114,7 +1117,7 @@ pub(super) fn regex_end(line: &[u8], at: usize, sink: &mut Sink) -> Option<usize
         }
         i += 1;
     }
-    sink.looked += line.len() - at;
+    sink.looks_in_vain(at, line.len() - at);
     None
 }
 

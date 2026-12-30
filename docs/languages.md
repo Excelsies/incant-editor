@@ -17,8 +17,10 @@ described in the [architecture](architecture.md#syntax).
   in one in a code block of Markdown. From where deeper code starts, every word of the line counts as a name, also in
   quotes and comments, so that `uses` and `scan` miss none of them. The rest of that code, and the lines after the first
   that it goes over, have the color of the string.
-- On one line, regular expressions in slashes are looked for until 32,000 bytes were searched in vain, and 4 more for
-  each byte of the line after the first 20,000. Behind that, a slash divides.
+- On one line, regular expressions in slashes are looked for until 32,000 bytes were searched in vain. Behind that, a
+  slash divides. Each byte of the line after the first 20,000 takes 4 off that number again.
+- What a mark is goes by the 2,000 bytes on each side of it. Longer names in backticks are none, and neither is a key
+  with more blanks than that before its colon.
 - Names declared by macros are not declared.
 - Markup, build files, Nix and formats for data have no outline.
 - A regular expression is colored when it ends within 2,000 bytes.

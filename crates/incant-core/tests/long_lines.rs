@@ -138,6 +138,19 @@ fn a_part_goes_by_what_its_line_starts_with() {
         ("a.c", "#include ", "<a.h> \"b\" "),
         ("a.diff", "+", "a \"b\" "),
         ("a.txt", "", "size(1) of 2.5 words, "),
+        ("a.php", "<?php \"", "$a $b "),
+        ("a.cpp", "R\"(", "a ) b "),
+        ("a.hs", "{-", "{- a -} b "),
+        ("a.sh", "\"", "$a b "),
+        ("a.rs", "r#\"", "a \" b "),
+        ("a.nix", "''", "a ''' ${b} "),
+        ("a.lua", "[[", "a ] b "),
+        ("a.rb", "x = %q(", "(a) b "),
+        ("a.pl", "q(", "(a) \\) b "),
+        ("a.ex", "~s(", "a #{b} "),
+        // So deep that code is not read any more, but its names are.
+        ("a.js", "`${`${`${`${`${`${`${`", "many words "),
+        ("a.kt", "\"${\"${\"${\"${\"${\"${\"${\"", "many words "),
     ];
     let mut random = Random(99);
     for (file, start, piece) in shapes {
@@ -147,6 +160,51 @@ fn a_part_goes_by_what_its_line_starts_with() {
         while !colors.advance(&text, 200) {}
         check(&mut colors, &text, for_file(file), &mut random);
     }
+}
+
+/// Behind a string that began on a line above no value starts, also when that is read from there on.
+#[test]
+fn a_part_starts_behind_a_string() {
+    for length in 8_180..8_200 {
+        let text = Text::new(&format!("- \"a\n{}\" *x b", "a".repeat(length)));
+        let mut colors = Highlighter::new(for_file("a.yaml"), &text);
+        while !colors.advance(&text, 200) {}
+        check(&mut colors, &text, for_file("a.yaml"), &mut Random(length as u64));
+    }
+}
+
+/// Colors end at one place whatever an edit moves there.
+#[test]
+fn an_edit_moves_what_is_at_the_end_of_the_colors() {
+    let mut random = Random(77);
+    let line = "x + 'a'; ".repeat(COLORED / 9 - 5) + &"/*a*/ `b` ".repeat(20);
+    let mut doc = Document::open((line + "\nx").as_bytes()).unwrap();
+    let language = for_file("a.js");
+    let mut colors = Highlighter::new(language, doc.text());
+    let mut seen = [0, 0];
+    for _ in 0..60 {
+        while !colors.advance(doc.text(), 3_000) {}
+        let mut body = doc.text().line(0);
+        body.truncate(COLORED);
+        let (mut whole, mut part) = (Vec::new(), Vec::new());
+        let below = Lexer::new(language).line(&body, State::default(), &mut whole);
+        assert_eq!(colors.start(1), below, "{}", body.len());
+        seen[usize::from(below.is_open())] += 1;
+        let range = body.len() - 300..body.len();
+        assert!(colors.read_in(0, &body, range.clone(), &mut COLORED.clone(), &mut part));
+        assert_eq!(cut(&range, part), cut(&range, within(&range, &whole)), "{}", body.len());
+        let end = doc.text().line(0).len();
+        for _ in 0..1 + random.below(2) {
+            doc.select(&[Selection::cursor([100_000, 600_000, end - 8_000, end][random.below(4)] - random.below(300))]);
+            let edits = match random.below(3) {
+                0 => doc.erase_backward(Unit::Character, 0),
+                1 => doc.insert("a b", 0),
+                _ => doc.insert("ab", 0),
+            };
+            colors.edited(&edits);
+        }
+    }
+    assert!(seen.iter().all(|&count| count > 5), "{seen:?}");
 }
 
 /// Tables and front matter go on below a long line as below any other.
@@ -222,6 +280,7 @@ fn a_bracket_whose_partner_is_not_seen_is_not_called_single() {
     let start = "a ".repeat(COLORED / 2 - 1000);
     let source = format!("{start}({})\n)\n", " b".repeat(2000));
     assert_eq!(partner(&source, start.len()), Partner::Unknown);
+    assert_eq!(partner(&source, source.len() - 2), Partner::Unknown);
 }
 
 /// Whatever an edit changes, no place in a long line is taken for one of the text before it.
@@ -260,6 +319,111 @@ fn parts_follow_edits() {
     }
 }
 
+/// What lies far behind an edit is read as before when it starts as it did, and else anew.
+#[test]
+fn what_is_kept_behind_an_edit_is_right() {
+    let marks: Vec<_> = PIECES.split_whitespace().chain([" ", "\\", "a"]).collect();
+    let mut kept = 0;
+    for (number, language) in languages().iter().enumerate() {
+        let mut random = Random(number as u64 * 1_299_709 + 11);
+        for _ in 0..7 {
+            let lines = [line(&mut random, [30, 9_000, 70_000]), line(&mut random, [60_000; 3]), "a b".to_owned()];
+            let mut doc = Document::open(lines.join("\n").as_bytes()).unwrap();
+            let mut colors = Highlighter::new(language, doc.text());
+            while !colors.advance(doc.text(), 100) {}
+            for _ in 0..4 {
+                // Some edits lie on top of each other before any of it is read again.
+                for _ in 0..1 + random.below(3) {
+                    let (start, length) = (doc.text().line_start(1), doc.text().line(1).len());
+                    // What a line starts with may say how all of it is read.
+                    let at_start = random.below(5) == 0;
+                    let near = 1 + random.below(if at_start { 6 } else { length - 1 });
+                    let count = 1 + random.below(2);
+                    let cursors: Vec<_> = (0..count).map(|i| start + near + i * random.below(9_000)).collect();
+                    doc.select(&cursors.iter().map(|&at| Selection::cursor(at)).collect::<Vec<_>>());
+                    let edits = match random.below(10) {
+                        0 => doc.undo(),
+                        1 => doc.redo(),
+                        2 => {
+                            // More than lies between two places.
+                            let end = start + length.min(near + random.below(20_000));
+                            doc.select(&[Selection { anchor: start + near, head: end }]);
+                            doc.insert(&"a b ".repeat(random.below(4_000)), 0)
+                        }
+                        // Only the first of these lines is the one that was long.
+                        3 => doc.insert(&("a 'b' ".repeat(random.below(8_000)) + "\n"), 0),
+                        4 => {
+                            // Several long ones that others lie between.
+                            let cursors = [0, 15_000, 40_000].map(|more| start + length.min(near + more));
+                            doc.select(&cursors.map(Selection::cursor));
+                            doc.insert(&"a 'b' ".repeat(1_500), 0)
+                        }
+                        5 | 6 => doc.erase_backward(Unit::Character, 0),
+                        _ => doc.insert(marks[random.below(marks.len())], 0),
+                    };
+                    colors.edited(&edits);
+                    if random.below(2) == 0 {
+                        colors.advance(doc.text(), random.below(300));
+                    }
+                }
+                let body = doc.text().line(1);
+                let mut left = 1_000_000;
+                while !colors.advance(doc.text(), 100) {}
+                colors.read_in(1, &body, 0..body.len(), &mut left, &mut Vec::new());
+                check(&mut colors, doc.text(), language, &mut random);
+            }
+            // A letter in the middle, where most often nothing more than what is around it has to be read.
+            while doc.text().line(1).len() < 59_000 {
+                colors.edited(&doc.undo());
+            }
+            while !colors.advance(doc.text(), 100) {}
+            let at = doc.text().line_start(1) + 30_000;
+            doc.select(&[Selection::cursor(at)]);
+            colors.edited(&doc.insert("a", 0));
+            let mut left = 1_000_000;
+            colors.finish_line(doc.text(), 1, &mut left);
+            kept += usize::from(left > 1_000_000 - 30_000);
+            while !colors.advance(doc.text(), 100) {}
+            check(&mut colors, doc.text(), language, &mut random);
+        }
+    }
+    assert!(kept > languages().len() * 4, "{kept}");
+}
+
+/// What a mark is may go by what stands far from it, on both sides, and with it what is read of a line from its start.
+#[test]
+fn an_edit_changes_what_marks_around_it_are() {
+    let blanks = " ".repeat(20_000);
+    let words = |count: usize| "b ".repeat(count);
+    let mut shapes = vec![];
+    for length in (6_400..8_200).step_by(300) {
+        // The slash ends a pattern that starts in front of the first place.
+        shapes.push(("a.js", format!("{}= /{}", "x; ".repeat(length / 3), words(900)), "/", " c; ".repeat(9_000)));
+    }
+    for length in (23_000..24_600).step_by(300) {
+        // Behind a dot stands the name of a method, and its argument may be a pattern.
+        let start = "x; ".repeat(length / 3);
+        shapes.push(("a.rb", start, ".", format!("a{}/ b/; {}", &blanks[..1_800], words(9_000))));
+    }
+    for file in ["a.md", "a.yaml", "a.c", "a.hs", "a.diff", "a.css", "a.php", "a.sh"] {
+        for mark in ["- ", "#", "# ", "> ", "| ", "```", "[a]: ", "a: ", "1. ", "\\", "\""] {
+            shapes.push((file, blanks.clone(), mark, "x a / b | c ".repeat(2_000)));
+        }
+    }
+    let mut random = Random(41);
+    for (file, start, mark, end) in shapes {
+        let mut doc = Document::open(format!("a\n{start}{end}\na").as_bytes()).unwrap();
+        let mut colors = Highlighter::new(for_file(file), doc.text());
+        while !colors.advance(doc.text(), 1_000) {}
+        doc.select(&[Selection::cursor(2 + start.len())]);
+        for back in [false, true] {
+            colors.edited(&if back { doc.undo() } else { doc.insert(mark, 0) });
+            while !colors.advance(doc.text(), 1_000) {}
+            check(&mut colors, doc.text(), for_file(file), &mut random);
+        }
+    }
+}
+
 fn colored(file: &str, source: &str) -> (Text, Highlighter) {
     let text = Text::new(source);
     let mut colors = Highlighter::new(for_file(file), &text);
@@ -276,16 +440,31 @@ fn a_long_line_is_read_in_slices() {
     assert!(colors.start(1).is_open());
 }
 
+/// What is known already is not read again for what is asked of a line above.
+#[test]
+fn a_line_that_is_known_is_not_finished_again() {
+    let text = Text::new(&format!("a\nb\n{}\nc\n", "x + ".repeat(50_000)));
+    let mut colors = Highlighter::new(for_file("a.js"), &text);
+    colors.advance(&text, 2);
+    let mut left = 100_000;
+    colors.finish_line(&text, 0, &mut left);
+    assert_eq!(left, 100_000);
+    colors.finish_line(&text, 2, &mut left);
+    assert_eq!(left, 0);
+}
+
 /// Rows far along many lines wait for each other, also where no line needs the one above it.
 #[test]
 fn a_row_reads_its_line_only_as_far_as_it_may() {
-    for file in ["a.js", "a.log"] {
+    // Text without a language is read so many times as fast.
+    for (file, times) in [("a.js", 1), ("a.log", 8)] {
         let line = "some words; ".repeat(20_000);
         let mut colors = Highlighter::new(for_file(file), &Text::new(&line));
         let (mut tokens, mut left) = (Vec::new(), line.len() - 1000);
         assert!(colors.read_in(0, &line, 0..100, &mut left, &mut tokens), "{file}");
-        assert!((190_000..line.len() - 1000).contains(&left), "{file}: {left}");
-        assert!(!colors.read_in(0, &line, line.len() - 100..line.len(), &mut 100_000, &mut tokens), "{file}");
+        let read = (line.len() - 1000 - left) * times;
+        assert!((8_192..8_300).contains(&read), "{file}: {read}");
+        assert!(!colors.read_in(0, &line, line.len() - 100..line.len(), &mut (100_000 / times), &mut tokens), "{file}");
         assert!(tokens.is_empty(), "{file}");
         assert!(colors.read_in(0, &line, line.len() - 100..line.len(), &mut line.len().clone(), &mut tokens));
         assert!(!tokens.is_empty(), "{file}");
@@ -365,15 +544,28 @@ fn any_long_line_takes_time_in_proportion() {
             (Highlighter::new(for_file(file), &text), text)
         };
         clock::grows(&format!("{file} {start}{piece}"), COLORED / 2, ready, |(colors, text)| {
-            let body = text.line(0);
+            let mut body = text.line(0);
+            body.truncate(COLORED);
             let near = body.len() - 100..body.len();
             assert!(colors.read_in(0, &body, near, &mut usize::MAX.clone(), &mut Vec::new()));
         });
     }
-    // Blanks before what may be a directive.
-    for file in ["a.c", "a.cs", "a.hs"] {
-        let ready = |n: usize| colored(file, &(" ".repeat(n / 2) + &"#a ".repeat(n / 6)));
-        clock::grows(&format!("{file} blanks"), COLORED / 2, ready, |(text, colors)| {
+    // Blanks before what may be a directive, the address of a link and the like.
+    let shapes = [
+        ("a.c", "#a "),
+        ("a.cs", "#a "),
+        ("a.hs", "#a "),
+        ("a.md", "x [a]:"),
+        ("a.md", "- "),
+        ("a.css", "a :"),
+        ("a.rb", "a / "),
+        ("a.pl", "y / "),
+        ("a.ps1", "@\" "),
+        ("a.yaml", "a #"),
+    ];
+    for (file, piece) in shapes {
+        let ready = |n: usize| colored(file, &(" ".repeat(n / 2) + &piece.repeat(n / 2 / piece.len())));
+        clock::grows(&format!("{file} blanks {piece}"), COLORED / 2, ready, |(text, colors)| {
             colors.tokens(0, &text.line(0), &mut Vec::new());
         });
     }
@@ -396,6 +588,17 @@ fn a_key_at_many_cursors_in_a_long_line() {
             });
         }
     }
+    // Lines are not even copied once enough of them were read.
+    let ready = |n: usize| {
+        let line = "a ".repeat(COLORED / 2) + "\n";
+        let mut doc = Document::open(line.repeat(n).as_bytes()).unwrap();
+        doc.select(&(1..=n).map(|i| Selection::cursor(i * line.len() - 1)).collect::<Vec<_>>());
+        let colors = Highlighter::new(for_file("a.txt"), doc.text());
+        (doc, colors)
+    };
+    clock::compare("a bracket in more long lines", [8, 80], ready, |(doc, colors)| {
+        doc.type_text("(", colors, usize::MAX, 0).unwrap();
+    });
     // One in each of many such lines.
     let ready = |n: usize| {
         let line = "a ".repeat(COLORED / 4) + "\n";
@@ -442,6 +645,30 @@ fn keys_far_along_a_line_put_in_what_they_do_at_its_start() {
     }
     let indented = format!("    {}{{\n", "a ".repeat(30_000));
     assert_eq!(typed("a.js", &indented, indented.len() - 1, "\n"), "\n        ");
+    // A line that was not read yet is read as far as that takes no time.
+    let unread = |at: usize, above: &str| {
+        let mut doc = Document::open(format!("x\n{}\n", "a ".repeat(100_000)).as_bytes()).unwrap();
+        let mut colors = Highlighter::new(for_file("a.js"), doc.text());
+        if !above.is_empty() {
+            // It is known as it was before the edit.
+            colors.advance(doc.text(), usize::MAX);
+            colors.edited(&doc.insert(above, 0));
+        }
+        colors.advance(doc.text(), 1);
+        doc.select(&[Selection::cursor(doc.text().line_start(1) + at)]);
+        let length = doc.text().len();
+        doc.type_text("(", &colors, usize::MAX, 0).unwrap();
+        doc.text().len() - length
+    };
+    assert_eq!([unread(20_001, ""), unread(100_001, ""), unread(20_001, "/*")], [2, 1, 1]);
+    // So is one before a new line, for the colon at its end.
+    let colon = |length: usize| format!("if {}:\n", "a ".repeat(length));
+    assert_eq!(typed("a.py", &colon(5_000), 10_004, "\n"), "\n    ");
+    assert_eq!(typed("a.py", &colon(20_000), 40_004, "\n"), "\n");
+    // Blanks in front go to the next line, up to a number.
+    let deep = |length: usize| " ".repeat(length) + "a\n";
+    assert_eq!(typed("a.js", &deep(20_000), 20_001, "\n").len(), 20_001);
+    assert_eq!(typed("a.js", &deep(20_001), 20_002, "\n"), "\n");
     // Behind the part that has colors a key puts in itself, and a new line keeps the indentation.
     let longer = format!("    {}", "a ".repeat(COLORED / 2));
     assert_eq!(typed("a.js", &longer, longer.len(), "("), "(");
@@ -537,4 +764,10 @@ fn names_around_a_place_far_along_a_line_are_given() {
     let at = line.rfind("oth").unwrap() + 3;
     let names: Vec<_> = complete(&text, &colors, at).names.into_iter().map(|(name, _)| name).collect();
     assert_eq!(names, ["other"]);
+    // A name of which only the end is read is none.
+    let line = format!("({}zz_nearest; {} z", "a".repeat(20_000), "x + 1; ".repeat(7_141));
+    let (text, colors) = colored("a.js", &(line.clone() + &"; x".repeat(20_000) + "\n"));
+    let cut = line.len() - 50_000;
+    assert!(line[cut..].starts_with("z_nearest;"), "{}", &line[cut..cut + 20]);
+    assert_eq!(complete(&text, &colors, line.len()).names, []);
 }

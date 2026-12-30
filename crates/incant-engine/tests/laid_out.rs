@@ -368,6 +368,46 @@ fn a_document_the_engine_failed_on_is_not_laid_out_any_more() {
     assert_eq!(host.error(47, 1, &look(0, 0, 0, 5)), broken);
 }
 
+/// A line that is counted in parts ends where it does in the text, so what stands below it has its own colors.
+#[test]
+fn lines_below_one_that_is_laid_out_in_parts_have_their_colors() {
+    let mut host = Host::start();
+    let below = "<a href=\"x\">y</a>\n".repeat(10) + "<script>\n" + &"let a = \"b\";\n".repeat(2000);
+    for (document, length) in (1..).step_by(2).zip([70_000, 73_000, 90_000]) {
+        let content = "<p>some text</p>".repeat(length / 16) + "\n" + &below;
+        for document in [document, document + 1] {
+            host.open(document, "a.html", &content);
+        }
+        host.laid_out(document, &lay_out(1, 80, 20));
+        for at in (0..length + 400).step_by(1500) {
+            let (kind, reply) = host.ask(47, document, &look(1, at, 0, 20));
+            assert_eq!(kind, 17, "{length}, {at}: {}", String::from_utf8_lossy(&reply));
+        }
+        let lines = numbers(&[1, 0, 20]);
+        assert_eq!(host.ask(33, document, &lines), host.ask(33, document + 1, &lines), "{length}");
+    }
+}
+
+/// Rows far along a long line do not hold up others until their colors are read.
+#[test]
+fn rows_far_along_a_line_come_before_their_colors() {
+    let mut host = Host::start();
+    host.open(1, "a.js", &"x + 1; ".repeat(140_000));
+    let is_known = |fields: &[u8]| {
+        let at = |at: usize| u32::from_le_bytes(fields[at..at + 4].try_into().unwrap()) as usize;
+        let state = 13 + at(9) * 8 + 12;
+        let row = state + 24 + at(state + 12) * 4;
+        // Behind its line, position, indent and text.
+        fields[row + 16 + at(row + 12)] & 1 == 1
+    };
+    host.send(46, 1, &lay_out(1, 80, 20));
+    host.send(47, 1, &look(1, 900_000, 0, 20));
+    let replies = std::iter::from_fn(|| Some(host.receive())).filter(|(_, kind, _)| *kind == 17);
+    let mut far = replies.filter(|(_, _, fields)| shown(fields).first > 10_000).map(|(_, _, fields)| is_known(&fields));
+    assert_eq!(far.next(), Some(false));
+    assert_eq!(far.next(), Some(true));
+}
+
 /// Colors at the end of a large file take much longer than its rows, and a view can do without them for that long.
 #[test]
 fn rows_are_counted_before_the_colors_of_what_is_far_down() {
