@@ -1603,17 +1603,86 @@ Name b
 Name c
 Directive ```
 
-=== a.kt a string that ends with its line, and the code in it
+=== a.kt code in a string goes on over lines, and the string after it
 "${a("${b
-c } d "e"
+c } d
+e }" + "f ${g.h { if (i) {
+j }} } k" + l
 ---
 String "
 Function a
 String "
 Name b
 Name c
+String  d
+Name e
+String "
+String "f 
+Name g
+Property h
+Keyword if
+Name i
+Name j
+String  k"
+Name l
+
+=== a.groovy code in a string goes on over lines
+a = "b ${c.d {
+  it }} e" + 'f
+g = "h ${"i $j
+k}l" + m
+---
+Name a
+String "b 
+Name c
+Property d
+Constant it
+String  e"
+String 'f
+Name g
+String "h 
+String "i 
+Name j
+Name k
+String l"
+Name m
+
+=== a.cs code in a string goes on over lines
+a = $"b {c(
+d)} e" + f;
+---
+Name a
+String $"b 
+Function c
 Name d
-String "e"
+String  e"
+Name f
+
+=== a.dart code in a string goes on over lines
+a = "b ${c(
+d)} e" + f;
+---
+Name a
+String "b 
+Function c
+Name d
+String  e"
+Name f
+
+=== a.py code in a string goes on over lines
+a = f"b {c(
+d)} e" + f
+"g {
+h
+---
+Name a
+String f"b 
+Function c
+Name d
+String  e"
+Name f
+String "g {
+Name h
 
 === a.js strings five deep over several lines
 `${`${`${`${`

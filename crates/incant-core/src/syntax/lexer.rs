@@ -402,11 +402,9 @@ impl Lexer {
         if let Some(from) = sink.deep.take() {
             self.show_names(line, from, sink);
         }
-        // A string that may not span lines ends here, and the code inside it with it.
-        while let Some(open) = (0..state.len as usize).find(|&i| self.ends_with_line(state.frames[i].0, line)) {
-            while state.len as usize > open {
-                state.pop();
-            }
+        // A string that may not span lines ends here, but not in the middle of its code.
+        if state.top().is_some_and(|(tag, _)| self.ends_with_line(tag, line)) {
+            state.pop();
         }
         // A line of a text is one of it whatever is open there, so that its end is seen. Terraform's own rule is not so.
         if self.language.dialect != Dialect::Terraform
@@ -460,7 +458,6 @@ impl Lexer {
     }
 
     fn ends_with_line(&self, tag: u8, line: &[u8]) -> bool {
-        let tag = joined(tag).map_or(tag, |(quote, _, _)| quote);
         self.language.quotes.get(tag as usize).is_some_and(|quote| {
             let continues =
                 quote.escape == Some(b'\\') && line.iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 1;
