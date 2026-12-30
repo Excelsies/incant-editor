@@ -454,6 +454,52 @@ fn sections(source: &str) -> Vec<(usize, usize)> {
 fn a_table_is_no_heading() {
     assert_eq!(sections("| a |\n---\nb"), []);
     assert_eq!(sections("a | b\n---\nc"), [(0, 2)]);
+    for rule in ["---|---", ":-- | --:", "|-|-|", ":-:"] {
+        assert_eq!(sections(&format!("a | b\n{rule}\n---\nc")), [], "{rule}");
+        assert_eq!(sections(&format!("a | b\n{rule}\nc | d\n---\ne")), [], "{rule}");
+        assert_eq!(sections(&format!("a | b\n{rule}\n\nc\n---\nd")), [(3, 5)], "{rule}");
+    }
+    assert_eq!(sections("a\n- | b\n---\nc"), []);
+    assert_eq!(sections("a\n|:|\n---\nc"), []);
+    assert_eq!(sections("a\n:|:\n---\nc"), [(0, 3)]);
+    assert_eq!(sections("a\nb-c | d: e\n---\nc"), [(0, 3)]);
+}
+
+#[test]
+fn a_heading_may_stand_around_html_and_links() {
+    let found = [(1, 3)];
+    for before in ["<!-- x -->", "  <!-- x --> y", "<?x?>", "<!X y>", "<pre>x</pre>", "[a]: b", "[a]: <b c> 'd'"] {
+        assert_eq!(sections(&format!("{before}\nT\n---\na")), found, "{before}");
+    }
+    assert_eq!(sections("a\n<!-- x -->\nT\n---\na"), [(2, 4)]);
+    assert_eq!(sections("```\n<div>\n```\nT\n---\na"), [(0, 1), (3, 5)]);
+    assert_eq!(sections("a\n    <div>\n---\na"), [(0, 3)]);
+    assert_eq!(sections("<!--\n\nx\n-->\nT\n---\na"), [(0, 3), (4, 6)]);
+    for title in
+        ["<a name=\"x\"></a>T", "<b>T</b>", "<b>T", "<https://a.b>", "[T]: a b c", "[T]:", "a\n<b>", "<br/>\nT"]
+    {
+        assert_eq!(sections(&format!("{title}\n---\na"))[0].0, 0, "{title}");
+    }
+    let none = [
+        "<div>\nT\n---\na",
+        "<b>\nT\n---\na",
+        "</p>\nT\n---\na",
+        "<div>\n<!-- x -->\nT\n---\na",
+        "- x\nT\n---\na",
+        "<pre>\n\nT\n---\na",
+        "<PRE>\n\nT\n---\n</pre> a\n---",
+        "<script>\n\nT\n---\n</script>",
+        "<?x\n\nT\n---\na",
+        "[^a]: T\n---\na",
+        "T\n[^a]: T\n---\na",
+    ];
+    for source in none {
+        assert_eq!(sections(source), [], "{source}");
+    }
+    assert_eq!(sections("<pre>\n\nT\n---\n</pre>\nT\n---\na"), [(5, 7)]);
+    assert_eq!(sections("<div>\n<!-- x\ny -->\nT\n---\na"), [(1, 2)]);
+    // What is indented may be in an item, and ends with that.
+    assert_eq!(sections("- a\n  <pre>\n\nT\n---\na"), [(3, 5)]);
 }
 
 #[test]
@@ -769,4 +815,108 @@ fn a_name_that_starts_out_of_reach_is_not_offered_in_part() {
         let names: Vec<_> = complete(&text, &colors, at).names.into_iter().map(|(name, _)| name).collect();
         assert_eq!(names, ["helo_near"]);
     }
+}
+
+/// The caret is where `‸` stands.
+fn completed(marked: &str) -> (String, Vec<String>) {
+    let at = marked.find('‸').unwrap();
+    let source = marked.replacen('‸', "", 1);
+    let text = Text::new(&source);
+    let mut colors = Highlighter::new(for_file("a.md"), &text);
+    colors.advance(&text, usize::MAX);
+    let found = complete(&text, &colors, at);
+    (source[found.part].to_owned(), found.names.into_iter().map(|(name, _)| name).collect())
+}
+
+#[test]
+fn words_of_markdown_are_found_whatever_color_they_have() {
+    let around = [
+        ("", ""),
+        ("*", "*"),
+        ("_", "_"),
+        ("**", "**"),
+        ("__", "__"),
+        ("***", "***"),
+        ("~~", "~~"),
+        ("`", "`"),
+        ("[", "](x)"),
+        ("[", "][x]"),
+        ("**[", "](x)**"),
+        ("*_", "_*"),
+        ("# ", ""),
+        ("> # ", " #"),
+        ("- [x] ", ""),
+        ("<b>", "</b>"),
+        ("| ", " |"),
+        ("<!-- ", " -->"),
+    ];
+    for (open, close) in around {
+        for words in ["guide", "a guide", "guide b", "a guide b", "(guide)", "the guide-lines", "über guide’s"] {
+            for gap in [" ", "\n"] {
+                let source = format!("{open}{}{close} x\n\ngu‸", words.replace(' ', gap));
+                assert_eq!(completed(&source), ("gu".to_owned(), vec!["guide".to_owned()]), "{source:?}");
+            }
+        }
+    }
+    // What is there is a word as well, inside of a color and at the end of one.
+    for (open, close) in around {
+        for gap in [" ", "\n"] {
+            let source = format!("some text\n\n{open}bold{gap}and more tex‸{gap}in it{close}");
+            assert_eq!(completed(&source), ("tex".to_owned(), vec!["text".to_owned()]), "{source:?}");
+        }
+    }
+}
+
+#[test]
+fn marks_of_markdown_are_no_part_of_a_word() {
+    let names = |marked: &str| completed(marked).1;
+    assert_eq!(names("_guide_ __gust__ *_gulf_* _a\ngum_\n\ngu‸"), ["gum", "gulf", "gust", "guide"]);
+    assert_eq!(names("snake_case _snap_shot_ sn‸"), ["snap_shot", "snake_case"]);
+    for source in ["_private pr‸", "_private *b* pr‸", "*a* _private pr‸", "*a* `b` _private pr‸"] {
+        assert_eq!(names(source), Vec::<String>::new(), "{source}");
+    }
+    // Who types the marks means them.
+    assert_eq!(names("a __init__ b __in‸"), ["__init__"]);
+    assert_eq!(names("a `__init__` b __in‸"), ["__init__"]);
+    assert_eq!(names("&nbsp; nb‸"), Vec::<String>::new());
+    assert_eq!(names("*___* a‸"), Vec::<String>::new());
+}
+
+#[test]
+fn code_in_markdown_has_names_of_its_own() {
+    let code = "tone *a\ntotal* **top**\n\n```js\nlet tower; // toad\n";
+    assert_eq!(completed(&format!("{code}to‸\n```\n[too](x)")).1, ["tower"]);
+    let all = ["too", "toad", "tower", "top", "total", "tone"];
+    assert_eq!(completed(&format!("{code}```\n[too](x) to‸")).1, all);
+    // The code in a quote ends with it.
+    assert_eq!(completed("> ```js\n> let tower\n**too** to‸").1, ["too", "tower"]);
+}
+
+/// What counts is only what stands between other characters: no color hides a word or adds something to one.
+#[test]
+fn words_of_random_markdown_are_all_found() {
+    let pieces = [
+        "gu", "gust", "guide", "snake_gu", "gué", "gu’s", "x", "9", " ", " ", " ", "\n", "\n", "\n\n", "\r\n", "*",
+        "**", "_", "__", "***", "~~", "`", "``", "[", "](x) ", "][gulf]", "# ", "> ", "- ", "|", "<b>", "</b>",
+        "<!-- ", " -->", "--|--\n", "\n===\n", "(", ".",
+    ];
+    let is_part = |c: char| c.is_alphanumeric() || c == '_';
+    let mut found = 0;
+    for seed in 1..=3000 {
+        let mut random = Random(u64::wrapping_mul(seed, 0x9E37_79B9_7F4A_7C15));
+        let source: String = (0..random.below(60)).map(|_| pieces[random.below(pieces.len())]).collect();
+        // Code blocks have names of their own.
+        if source.contains("```") || source.contains("~~~") {
+            continue;
+        }
+        let names = completed(&format!("{source}\n\ngu‸")).1;
+        let words: Vec<_> = source.split(|c| !is_part(c)).collect();
+        let is_word = |name: &String| words.iter().any(|word| word == name || word.trim_matches('_') == name);
+        assert!(names.iter().all(is_word), "{names:?} in {source:?}");
+        for word in words.iter().filter(|word| word.starts_with("gu") && !word.ends_with('_')) {
+            assert!(names.iter().any(|name| name == word), "{word} is not among {names:?} in {source:?}");
+            found += 1;
+        }
+    }
+    assert!(found > 5000, "only {found} words");
 }

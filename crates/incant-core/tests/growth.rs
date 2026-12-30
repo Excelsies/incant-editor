@@ -138,7 +138,11 @@ fn selections_whose_lines_move() {
 }
 
 fn colored(doc: Document) -> (Document, Highlighter) {
-    let mut highlighter = Highlighter::new(for_file("a.js"), doc.text());
+    colored_as("a.js", doc)
+}
+
+fn colored_as(file: &str, doc: Document) -> (Document, Highlighter) {
+    let mut highlighter = Highlighter::new(for_file(file), doc.text());
     while !highlighter.advance(doc.text(), usize::MAX) {}
     (doc, highlighter)
 }
@@ -150,6 +154,10 @@ fn completing() {
         |n: usize| (0..n).map(|i| format!("ab{i}{}", if i % 100 == 0 { "\n" } else { " " })).collect::<String>();
     grows("many names", 20_000, |n| colored(open(&("ab\n".to_owned() + &names(n)))), ask);
     grows("one long line of names", 4_000, |n| colored(open(&("ab ".to_owned() + &names(n).replace('\n', " ")))), ask);
+    for piece in ["_ab_ ", "`c` _ab ", "_ab_ `c` ", "*c* ab_ "] {
+        let line = |n: usize| colored_as("a.md", open(&("ab\n".to_owned() + &piece.repeat(n))));
+        grows(&format!("one long line of {piece}"), 4_000, line, ask);
+    }
     grows("no such name", MB / 4, |n| colored(open(&("zq\n".to_owned() + &"a b\n".repeat(n / 4)))), ask);
     grows("one long word", MB / 4, |n| colored(open(&("ab ".to_owned() + &"ab".repeat(n / 2)))), ask);
     let long = |n: usize| colored(open(&("a".repeat(n) + &"\n".repeat(20 * n))));

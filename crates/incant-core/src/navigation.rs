@@ -181,7 +181,7 @@ fn owner_before(text: &Text, at: usize, language: &Language) -> Option<String> {
     Some(body[name..].to_owned())
 }
 
-/// The name at `at`, or just before it; nothing in comments, strings, numbers and marks.
+/// The name at `at`, or just before it; nothing in comments, strings, numbers, marks and the text of Markdown.
 pub fn name_at(text: &Text, highlighter: &Highlighter, at: usize) -> Option<Range<usize>> {
     let line = text.line_of(at);
     let start = text.line_start(line);

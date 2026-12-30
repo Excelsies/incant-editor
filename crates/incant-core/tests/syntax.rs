@@ -299,6 +299,45 @@ fn colors_of_documents_after_edits_equal_colors_from_scratch() {
         ],
         60,
     );
+    let long = "y".repeat(1001);
+    edits_in(
+        "a.md",
+        &[
+            "_",
+            "__",
+            "***",
+            "``",
+            "\\",
+            "\\*",
+            "|",
+            " | ",
+            "a|b\n",
+            "---|---\n",
+            ":-:\n",
+            "# ",
+            "\n===\n",
+            "\n---\n",
+            "\r\n",
+            "\r\n",
+            "\n",
+            "\n",
+            "é",
+            "ü ",
+            "漢",
+            "*",
+            "**",
+            "`",
+            "[",
+            "](c)",
+            "x",
+            "x ",
+            "> ",
+            &long,
+        ],
+        60,
+    );
+    // Front matter is told by the first lines, so most edits have to be there.
+    edits_in("a.md", &["---\n", "---\n", "...\n", "\n", "*a", "b* ", "x\n", "```\n", "> "], 60);
     edits_in("a.pl", &["<<A;", "\n", "\n", "A\n", "=pod\n", "=cut\n", "q{", "}", "s{", "\"", "$x ", "# "], 20);
     edits_in("a.ps1", &["@\"\n", "\"@\n", "$(", ")", "\"", "\n", "\n", "<#", "#>", "'", "$x "], 20);
     edits_in("a.yaml", &["a: |\n", "  ", "\n", "\n", "b: ", "- ", "\"", "'", "x"], 20);
@@ -344,6 +383,70 @@ fn same_as_fresh(highlighter: &Highlighter, text: &Text) {
         highlighter.tokens(line, &body, &mut a);
         fresh.tokens(line, &body, &mut b);
         assert_eq!(a, b, "line {line}: {body:?}");
+    }
+}
+
+/// The kinds and texts of the tokens of each line.
+fn lines_of(source: &str) -> Vec<Vec<(Kind, String)>> {
+    let text = Text::new(source);
+    let mut colors = Highlighter::new(for_file("a.md"), &text);
+    colors.advance(&text, usize::MAX);
+    let read = |line: usize| {
+        let (body, mut tokens) = (text.line(line), Vec::new());
+        colors.tokens(line, &body, &mut tokens);
+        tokens.iter().map(|t| (t.kind, body[t.start as usize..t.end as usize].to_owned())).collect()
+    };
+    (0..text.line_count()).map(read).collect()
+}
+
+/// Whether the mark on the second to last line goes on to the last one.
+fn goes_on(source: &str) -> bool {
+    let lines = lines_of(source);
+    let kinds = [Kind::Annotation, Kind::Constant, Kind::Comment, Kind::String, Kind::Function];
+    lines[lines.len() - 1].iter().any(|(kind, _)| kinds.contains(kind))
+}
+
+#[test]
+fn emphasis_stays_in_its_row_of_a_table() {
+    for (mark, end) in [("**", "**"), ("*", "*"), ("`", "`"), ("~~", "~~"), ("[", "](x)")] {
+        for rule in ["--|--", ":- | -:", "|--|--|", "--|"] {
+            let (one, other) = (format!("a | {mark}b"), format!("c{end} | d"));
+            assert!(!goes_on(&format!("a | b\n{rule}\n{one}\n{other}")), "{mark} {rule}");
+            assert!(!goes_on(&format!("> a | b\n> {rule}\n> {one}\n> {other}")), "{mark} {rule}");
+            assert!(!goes_on(&format!("a | b\n{rule}\ne | f\n{one}\r\n{other}")), "{mark} {rule}");
+            // The head, which is told by the line below it.
+            let head = lines_of(&format!("{one}\n{rule}\n{other}"));
+            assert!(head.iter().flatten().all(|token| token.0 == Kind::Punctuation), "{mark} {rule} {head:?}");
+            assert!(goes_on(&format!("a | b\n{rule}\n{one}\n\n{one}\n{other}")), "{mark} {rule}");
+        }
+        assert!(goes_on(&format!("{mark}b\nc-d | e: f{end}")));
+        // Without a line below the head it is no table.
+        assert!(goes_on(&format!("a | {mark}b\nc{end} | d")));
+    }
+    assert!(goes_on("a | b\n--|--\n```\n```\n*a\nb*"));
+}
+
+#[test]
+fn front_matter_is_no_text() {
+    let front = "globs: \"**/*.ts\"\nother: \"**/*.js\"\n";
+    assert!(lines_of(&format!("---\n{front}---\n")).concat().iter().all(|token| token.0 == Kind::Directive));
+    assert!(!goes_on("---\n*a\nb*"));
+    assert!(!goes_on("---\na\n\n*a\nb*"));
+    for end in ["---", "...", "--- ", "...\r"] {
+        assert!(goes_on(&format!("---\n{front}{end}\n*a\nb*")), "{end}");
+    }
+    // A rule.
+    assert!(goes_on("---\n\n*a\nb*"));
+    assert!(goes_on("a\n---\n*a\nb*"));
+    assert!(goes_on("----\n*a\nb*"));
+}
+
+#[test]
+fn the_color_of_a_line_ends_with_its_text() {
+    for blanks in ["", " ", "  ", " \t", "\r"] {
+        let found = lines_of(&format!("*a{blanks}\nb{blanks}\nc*"));
+        let expected = ["*a", "b", "c*"].map(|text| vec![(Kind::Annotation, text.to_owned())]);
+        assert_eq!(found, expected, "{blanks:?}");
     }
 }
 

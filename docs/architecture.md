@@ -99,7 +99,8 @@ frames; until a line is reached its tokens are a guess. The engine reads only as
 
 Emphasis in Markdown may end on a later line, and is none when it does not. So `spans.rs` looks at the lines below, at
 most eight, before the state of the next line says that one goes on, and an edit makes that many lines above it be read
-again. The tokens of a line go by the start of the next one as well.
+again. The tokens of a line go by the start of the next one as well. Front matter and the rows of a table are a state
+too, in which nothing goes on.
 
 `scripts.rs` finds the language of a file whose name says nothing by the interpreter in its first 256 bytes. The lexers
 of the languages in a Markdown or HTML file are made when a line first needs them.
@@ -170,7 +171,8 @@ in JavaScript, which have members as types do. Names in `namespace {` and `exter
 `definitions` looks outward through the scopes around a name; after a dot it gives every member of that name, or only
 those of the class around it after `this` or `self`. Imports count only when nothing else declares the name, and so do
 members in languages that reach them through a dot only. `uses` finds a name in code, not in comments and strings,
-except for code inside strings such as `"$name"`.
+except for code inside strings such as `"$name"`. A token in the text of Markdown may cover a sentence, so `tokens_of`,
+which all that looks for names goes through, leaves none there that counts as a name.
 
 `scan` finds the uses of a name in a file that is not open. Most files of a project do not hold the name, so the text is
 searched for it before anything else is done; for a name in ASCII and a file without zero bytes, even before it is known

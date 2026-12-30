@@ -1,7 +1,7 @@
 //! The words of a file as the outline reads them: names, keywords and marks, with each bracket joined to its partner.
 
 use super::is_name;
-use crate::syntax::{Highlighter, Kind, Language, Token};
+use crate::syntax::{Highlighter, Kind, Lexer, State, Token};
 use crate::text::{Text, floor_char_boundary};
 
 /// A token of the file; comments, strings and numbers are left out. There are millions of them in a large file, so it
@@ -265,14 +265,26 @@ impl Words {
     }
 }
 
-/// The tokens of a line, with the kind of a name where they stand for one.
+/// The tokens of a line, with the kind of a name where they stand for one, and only there.
 pub(crate) fn tokens_of(highlighter: &Highlighter, number: usize, line: &str, tokens: &mut Vec<Token>) {
     highlighter.tokens(number, line, tokens);
-    soften_all(highlighter.language(), line, tokens);
+    soften_all(highlighter.language().name, highlighter.is_text(number, line), line, tokens);
 }
 
-pub(super) fn soften_all(language: &Language, line: &str, tokens: &mut [Token]) {
-    (0..tokens.len()).for_each(|at| soften(language.name, line, tokens, at));
+/// The same of a line that is read by itself. Gives how the next one starts.
+pub(super) fn follow(lexer: &Lexer, line: &str, state: State, tokens: &mut Vec<Token>) -> State {
+    let next = lexer.follow(line, state, Some(tokens));
+    soften_all(lexer.language().name, lexer.is_text(line, state), line, tokens);
+    next
+}
+
+fn soften_all(language: &str, is_text: bool, line: &str, tokens: &mut [Token]) {
+    if !is_text {
+        return (0..tokens.len()).for_each(|at| soften(language, line, tokens, at));
+    }
+    // A color of Markdown text covers a heading, a link or emphasis as a whole, and is no name.
+    let covers = |kind: Kind| is_name(kind) || kind == Kind::Keyword;
+    tokens.iter_mut().filter(|t| covers(t.kind)).for_each(|t| t.kind = Kind::Annotation);
 }
 
 /// Gives the token at `at` the kind of a name when it is a keyword that stands for one here.

@@ -16,11 +16,25 @@ struct Container {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum HtmlEnd {
+pub(crate) enum HtmlEnd {
     /// The end tag of a script, a style or text kept as it is.
     Raw,
     Mark(&'static str),
     BlankLine,
+}
+
+impl HtmlEnd {
+    /// Whether the block ends on `line`, or before it when it is blank.
+    pub(crate) fn is_on(self, line: &str) -> bool {
+        match self {
+            HtmlEnd::Raw => {
+                let line = line.to_ascii_lowercase();
+                ["</script>", "</pre>", "</style>", "</textarea>"].iter().any(|tag| line.contains(tag))
+            }
+            HtmlEnd::Mark(mark) => line.contains(mark),
+            HtmlEnd::BlankLine => line.trim_ascii().is_empty(),
+        }
+    }
 }
 
 /// The open block that takes lines of text.
@@ -373,15 +387,7 @@ impl Reader {
         cursor.rest_into(&mut self.raw);
         self.raw.push('\n');
         self.touch(number);
-        let ends = match end {
-            HtmlEnd::Raw => {
-                let line = cursor.line.to_ascii_lowercase();
-                ["</script>", "</pre>", "</style>", "</textarea>"].iter().any(|tag| line.contains(tag))
-            }
-            HtmlEnd::Mark(mark) => cursor.text().contains(mark),
-            HtmlEnd::BlankLine => false,
-        };
-        if ends {
+        if end.is_on(cursor.text()) {
             self.close_leaf();
         }
     }
@@ -523,6 +529,10 @@ impl Reader {
         if let Some(block) = self.blocks.last_mut() {
             block.source = Span::new(start, self.raw.len());
         }
+        // Unlike an item, it may start with any number of blank lines.
+        if let Some(container) = self.containers.last_mut() {
+            container.empty = false;
+        }
     }
 
     /// Makes an alert of a quote that nothing is around or in yet, when `text` says so.
@@ -655,6 +665,16 @@ fn list_mark(line: &[u8]) -> Option<ListMark> {
     Some(ListMark { width: digits + 1, sign, number })
 }
 
+/// Whether `line` starts a footnote.
+pub(crate) fn is_footnote(line: &str) -> bool {
+    inline::footnote(line).is_some()
+}
+
+/// Whether a paragraph that starts with `line` says there where a link leads.
+pub(crate) fn is_definition(line: &str) -> bool {
+    inline::definition(&format!("{line}\n")).is_some()
+}
+
 /// Tags that start a block of HTML, which ends at a blank line.
 const HTML_BLOCKS: &str = "address article aside base basefont blockquote body caption center col colgroup dd details \
     dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html \
@@ -662,7 +682,7 @@ const HTML_BLOCKS: &str = "address article aside base basefont blockquote body c
     tbody td tfoot th thead title tr track ul";
 
 /// How the block of HTML that starts with `text` ends, when it does start one.
-fn html_start(text: &str, open_paragraph: bool) -> Option<HtmlEnd> {
+pub(crate) fn html_start(text: &str, open_paragraph: bool) -> Option<HtmlEnd> {
     let rest = text.strip_prefix('<')?;
     match rest.as_bytes().first()? {
         b'?' => return Some(HtmlEnd::Mark("?>")),

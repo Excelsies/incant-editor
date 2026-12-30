@@ -1463,6 +1463,18 @@ this.|
 ---
 names 20-20, size property
 
+=== a.md words of Markdown count whatever color they have
+: complete
+# The topics
+A [link to
+the towns](x) and *a tour* with _tolls_.
+```js
+let tower;
+```
+**Some to| text**
+---
+names 93-95, tower name, tolls name, tour name, towns name, to name, topics name
+
 === a.js a keyword may be the start of a name
 : complete
 let index, inner; in|

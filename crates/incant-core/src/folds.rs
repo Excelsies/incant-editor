@@ -2,8 +2,8 @@
 //! on request; nothing is kept.
 
 use crate::brackets::{is_bracket, opens, partner_of};
-use crate::markdown::blocks::front_matter;
-use crate::syntax::{Grammar, Highlighter, Kind, Shape, State, Token};
+use crate::markdown::blocks::{HtmlEnd, front_matter, html_start, is_definition, is_footnote};
+use crate::syntax::{Grammar, Highlighter, Kind, Shape, State, Token, is_columns};
 use crate::text::Text;
 use std::cmp::Reverse;
 
@@ -58,7 +58,8 @@ enum Lines {
     Nothing,
     /// A paragraph: its first line, and the last one before it that is not blank. Marks below it make it a heading.
     Paragraph(usize, usize),
-    /// A quote, a list or HTML, which text without a mark goes on with, or text that is indented.
+    Html(HtmlEnd),
+    /// A quote, a list, a footnote or a table, which text without a mark goes on with, or text that is indented.
     Other,
 }
 
@@ -177,28 +178,39 @@ impl Reader {
         if heading && !state.is_open() {
             self.section(line, self.last, level);
         }
-        let marks = body.trim_ascii().as_bytes();
+        let text = body.trim_ascii();
+        let marks = text.as_bytes();
         let blanks = body.len() - body.trim_ascii_start().len();
         // A list, a quote, a table and a rule start with a token for their mark.
         let mark = tokens.first().filter(|t| t.start as usize == blanks).map(|t| t.kind);
-        self.text = match (self.text, marks.first(), mark) {
-            (_, None, _) => Lines::Nothing,
+        let html = html_start(text, matches!(self.text, Lines::Paragraph(..)));
+        let html = html.filter(|_| blanks < 4 && !state.is_open()).map(|end| match end {
+            _ if end.is_on(text) => Lines::Nothing,
+            // What is indented may be in an item, and ends with that.
+            _ if blanks > 0 => Lines::Html(HtmlEnd::BlankLine),
+            _ => Lines::Html(end),
+        });
+        self.text = match (self.text, marks.first(), mark, html) {
+            (Lines::Html(end), ..) if end.is_on(text) => Lines::Nothing,
+            (Lines::Html(_), ..) => self.text,
+            (_, None, ..) => Lines::Nothing,
+            (.., Some(html)) => html,
             _ if state.is_open() || next.is_open() => Lines::Nothing,
-            (Lines::Paragraph(first, last), Some(&byte @ (b'=' | b'-')), _)
+            (Lines::Paragraph(first, last), Some(&byte @ (b'=' | b'-')), _, _)
                 if blanks < 4 && marks.iter().all(|&b| b == byte) =>
             {
                 self.section(first, last, if byte == b'=' { 1 } else { 2 });
                 Lines::Nothing
             }
-            (_, _, Some(Kind::Punctuation)) => Lines::Other,
-            (_, _, Some(Kind::Directive)) => Lines::Nothing,
+            (Lines::Paragraph(..), _, _, _) if is_columns(marks) => Lines::Other,
+            (_, Some(b'['), ..) if is_footnote(text) => Lines::Other,
+            (Lines::Nothing, Some(b'['), ..) if is_definition(text) => Lines::Nothing,
+            (_, _, Some(Kind::Punctuation), _) => Lines::Other,
+            (_, _, Some(Kind::Directive), _) => Lines::Nothing,
             _ if heading => Lines::Nothing,
-            (Lines::Nothing, Some(b'<'), _) => Lines::Other,
-            // Where a link leads.
-            (Lines::Nothing, Some(b'['), _) if body.contains("]:") => Lines::Nothing,
-            (Lines::Nothing, _, _) if blanks == 0 => Lines::Paragraph(line, self.last),
-            (Lines::Nothing, _, _) => Lines::Other,
-            (text, _, _) => text,
+            (Lines::Nothing, _, _, _) if blanks == 0 => Lines::Paragraph(line, self.last),
+            (Lines::Nothing, _, _, _) => Lines::Other,
+            (text, _, _, _) => text,
         };
     }
 

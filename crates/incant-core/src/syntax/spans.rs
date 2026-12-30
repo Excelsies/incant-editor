@@ -6,8 +6,12 @@ use super::lexer::{Lexer, Sink, State};
 use super::{Kind, Token};
 use crate::text::Lines;
 
-/// Frame tag, below those of `literals.rs` and `lexer.rs`; value: a place in [`MARKS`] and the length of the mark.
+/// Frame tag, below those of `literals.rs` and `lexer.rs`; value: a place in [`MARKS`] and the length of the mark, or
+/// one of the next two.
 pub(super) const SPAN: u8 = 191;
+/// Front matter and the rows of a table. Nothing goes on over the end of a line there.
+const FRONT: u8 = 0xFF;
+const TABLE: u8 = 0xFE;
 const MARKS: [u8; 5] = *b"*_~`[";
 const LENGTH: u8 = 0x1F;
 
@@ -113,6 +117,13 @@ pub(super) fn end(line: &[u8], at: usize, value: u8) -> End {
     if depth == 0 { End::Below } else { End::Never }
 }
 
+/// Whether a line is the one of dashes below the head of a table, with a bar or a colon.
+pub(crate) fn is_columns(line: &[u8]) -> bool {
+    line.contains(&b'-')
+        && line.iter().any(|b| matches!(b, b'|' | b':'))
+        && line.iter().all(|b| matches!(b, b'|' | b':' | b'-' | b' ' | b'\t' | b'\r'))
+}
+
 /// Where the text of a line starts that goes on with a paragraph in so many quotes.
 fn text_start(line: &[u8], quotes: usize) -> Option<usize> {
     let mut at = blanks(line);
@@ -130,6 +141,7 @@ fn text_start(line: &[u8], quotes: usize) -> Option<usize> {
         || matches!(first, b'=' | b'-') && text.iter().all(|&b| b == first)
         || list_mark(line, at).is_some()
         || is_rule(text)
+        || is_columns(text)
         || fence(line, at).is_some();
     (!ends).then_some(at)
 }
@@ -167,11 +179,21 @@ impl Spans {
 
 impl State {
     pub(super) fn span(&self) -> Option<u8> {
+        self.lines().filter(|&value| value < TABLE)
+    }
+
+    /// The span, front matter or table that goes on.
+    fn lines(&self) -> Option<u8> {
         self.top().filter(|frame| frame.0 == SPAN).map(|frame| frame.1)
     }
 
+    /// Front matter and tables are read as any other line.
+    fn as_read(self) -> Self {
+        if self.lines().is_some_and(|value| value >= TABLE) { Self::default() } else { self }
+    }
+
     pub(super) fn without_span(self) -> Self {
-        if self.span().is_some() { Self::default() } else { self }
+        if self.lines().is_some() { Self::default() } else { self }
     }
 }
 
@@ -181,14 +203,32 @@ impl Lexer {
         out.clear();
         let mut sink = Sink::new(Some(out));
         sink.spans.goes_on = goes_on;
-        self.read_document(line, state, &mut sink);
+        self.read_document(line, state.as_read(), &mut sink);
     }
 
-    /// How the next line starts, which is the first of those `below`.
-    pub(super) fn skim_with_spans(&self, line: &str, state: State, below: &Lines) -> State {
+    /// How the next line starts, which is the first of those `below`; `first` is the first line of the text.
+    pub(super) fn skim_with_spans(&self, line: &str, state: State, first: bool, below: &Lines) -> State {
+        let within = state.lines().filter(|&value| value >= TABLE);
         let mut sink = Sink::new(None);
         sink.spans.notes = true;
-        let mut state = self.read_document(line, state, &mut sink);
+        let mut state = self.read_document(line, state.as_read(), &mut sink);
+        if state.depth() > 0 {
+            return state;
+        }
+        let text = line.trim_start_matches(['>', ' ', '\t']).trim_end();
+        let next = match within {
+            Some(FRONT) => (!matches!(line.trim_end(), "---" | "...")).then_some(FRONT),
+            Some(_) => (!text.is_empty()).then_some(TABLE),
+            None if first && line.trim_end() == "---" => {
+                let (mut lines, mut line) = (below.clone(), String::new());
+                (lines.next_start(&mut line, LONG) && !line.trim_end().is_empty()).then_some(FRONT)
+            }
+            None => is_columns(text.as_bytes()).then_some(TABLE),
+        };
+        if let Some(value) = next {
+            state.push(SPAN, value);
+            return state;
+        }
         let quotes = sink.spans.quotes;
         let closes = |value: u8| {
             let (mut lines, mut line) = (below.clone(), String::new());
@@ -206,9 +246,7 @@ impl Lexer {
             }
             false
         };
-        if state.depth() == 0
-            && let Some(value) = sink.spans.found.iter().copied().find(|&value| closes(value))
-        {
+        if let Some(value) = sink.spans.found.iter().copied().find(|&value| closes(value)) {
             state.push(SPAN, value);
         }
         state

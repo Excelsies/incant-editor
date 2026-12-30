@@ -87,6 +87,15 @@ impl Lexer {
         Some((inner.language, state.above(depth)))
     }
 
+    /// Whether `line` is text of a Markdown document, and not code in it or a line of another language.
+    pub(crate) fn is_text(&self, line: &str, state: State) -> bool {
+        let Some((FENCE, mark)) = (state.depth() > 0).then(|| state.frame(0)) else {
+            return self.language.grammar == Grammar::Markdown;
+        };
+        // A code block in a quote ends with it, and its lines start with the quote's mark.
+        mark & QUOTED != 0 && !line.trim_ascii_start().starts_with('>')
+    }
+
     /// Whether the code that a line starts in, inside a document, ends on that line.
     pub(super) fn ends_code(&self, text: &str, state: State) -> bool {
         match (state.depth() > 0).then(|| state.frame(0)) {
@@ -186,13 +195,9 @@ impl Lexer {
     fn markdown(&self, text: &str, mut state: State, sink: &mut Sink) -> State {
         let line = text.as_bytes();
         let mut at = blanks(line);
-        // A code block in a quote ends with it, and its lines start with the quote's mark.
-        let quoted = state.depth() > 0 && state.frame(0).0 == FENCE && state.frame(0).1 & QUOTED != 0;
-        if quoted && line.get(at) != Some(&b'>') {
-            state = State::default();
-        }
-        if state.depth() > 0 && state.frame(0).0 == FENCE {
+        if !self.is_text(text, state) {
             let mark = state.frame(0).1;
+            let quoted = mark & QUOTED != 0;
             let sign = if mark & TILDE != 0 { b'~' } else { b'`' };
             let mut code = 0;
             while quoted && line.get(at) == Some(&b'>') {
@@ -206,6 +211,9 @@ impl Lexer {
                 return State::default();
             }
             return self.embedded(text, code, 2, state, sink);
+        }
+        if state.depth() > 0 && state.frame(0).0 == FENCE {
+            state = State::default();
         }
         if let Some(value) = state.span() {
             while line.get(at) == Some(&b'>') {

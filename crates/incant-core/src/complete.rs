@@ -2,7 +2,7 @@
 
 use crate::document::{Document, Kind as Step, LineEdit, is_word, outgrows};
 use crate::navigation::{is_name, tokens_of};
-use crate::syntax::{Highlighter, Kind, Token};
+use crate::syntax::{Grammar, Highlighter, Kind, Token};
 use crate::text::{MAX_CHAR, Text, ceil_char_boundary, floor_char_boundary};
 use crate::typing::is_in_words;
 use std::collections::HashMap;
@@ -81,6 +81,7 @@ struct Line {
     start: usize,
     text: String,
     tokens: Vec<Token>,
+    is_text: bool,
 }
 
 impl Line {
@@ -91,6 +92,7 @@ impl Line {
             text.lines_from(number).next_start(&mut self.text, MAX_LINE);
             self.text.truncate(floor_char_boundary(&self.text, MAX_LINE));
             tokens_of(highlighter, number, &self.text, &mut self.tokens);
+            self.is_text = highlighter.is_text(number, &self.text);
         }
     }
 
@@ -219,7 +221,10 @@ impl Search<'_> {
                 starts && !c.is_numeric() && self.is_news(line, at, start)
             });
         }
-        let inside = |at: usize| part.starts_with(is_in_name) && line[..at].chars().next_back().is_some_and(is_in_name);
+        // In Markdown a `_` may be a mark, and the word starts behind it.
+        let marks = self.highlighter.language().grammar == Grammar::Markdown;
+        let goes_on = |c: char| is_in_name(c) && !(marks && c == '_');
+        let inside = |at: usize| part.starts_with(is_in_name) && line[..at].chars().next_back().is_some_and(goes_on);
         line.match_indices(&part).any(|(at, _)| !inside(at) && self.is_news(line, at, start))
     }
 
@@ -230,43 +235,58 @@ impl Search<'_> {
         }
         let mut tokens = std::mem::take(&mut self.tokens);
         tokens_of(self.highlighter, number, line, &mut tokens);
-        self.take_all(line, start, &tokens);
+        self.take_all(line, start, &tokens, self.highlighter.is_text(number, line));
         self.tokens = tokens;
     }
 
     /// Takes the names among the tokens of a line.
-    fn take_all(&mut self, line: &str, start: usize, tokens: &[Token]) {
+    fn take_all(&mut self, line: &str, start: usize, tokens: &[Token], is_text: bool) {
         self.steps += COLORED * line.len();
-        let mut end = 0;
-        for token in tokens {
+        let (mut end, mut next) = (0, 0);
+        for (i, token) in tokens.iter().enumerate() {
+            // In the text of a document a color may cover a sentence, or a part of a word.
+            if is_text && token.kind == Kind::Annotation {
+                continue;
+            }
             let range = token.start as usize..token.end as usize;
             if self.words {
-                self.take_words(line, end..range.start, start, Kind::Name);
+                self.take_words(line, end..range.start, start, Kind::Name, &tokens[next..i]);
             }
             if is_name(token.kind) {
                 for name in names_in(&line[range.clone()]) {
                     self.take(line, range.start + name.start..range.start + name.end, start, token.kind);
                 }
             } else if self.words && matches!(token.kind, Kind::Comment | Kind::String) {
-                self.take_words(line, range.clone(), start, token.kind);
+                self.take_words(line, range.clone(), start, token.kind, &[]);
             }
-            end = range.end;
+            (end, next) = (range.end, i + 1);
         }
         if self.words {
-            self.take_words(line, end..line.len(), start, Kind::Name);
+            self.take_words(line, end..line.len(), start, Kind::Name, &tokens[next..]);
         }
         self.forget_far_ones();
     }
 
-    /// Takes the words of a stretch of a line.
-    fn take_words(&mut self, line: &str, range: Range<usize>, start: usize, kind: Kind) {
-        let mut at = range.start;
+    /// Takes the words of a stretch of a line. Around one that is in one of the `colors`, `_` is a mark, unless it is
+    /// what somebody types.
+    fn take_words(&mut self, line: &str, range: Range<usize>, start: usize, kind: Kind, colors: &[Token]) {
+        let mut from = range.start;
+        let mut next = 0;
         for part in line[range].split_inclusive(|c| !is_in_name(c)) {
-            let word = part.trim_end_matches(|c| !is_in_name(c));
+            let whole = part.trim_end_matches(|c| !is_in_name(c));
+            let (mut at, mut word) = (from, whole);
+            if (word.starts_with('_') || word.ends_with('_')) && !self.part.starts_with('_') {
+                next += colors[next..].iter().take_while(|t| t.end as usize <= from).count();
+                if colors.get(next).is_some_and(|t| t.start as usize <= from) {
+                    word = whole.trim_start_matches('_');
+                    at += whole.len() - word.len();
+                    word = word.trim_end_matches('_');
+                }
+            }
             if !word.is_empty() && !word.starts_with(char::is_numeric) {
                 self.take(line, at..at + word.len(), start, kind);
             }
-            at += part.len();
+            from += part.len();
         }
     }
 }
@@ -288,7 +308,7 @@ pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion
         steps: 0,
     };
     let own = text.line_of(at);
-    search.take_all(&line.text, line.start, &line.tokens);
+    search.take_all(&line.text, line.start, &line.tokens, line.is_text);
     let first = text.clamp(at.saturating_sub(REACH)).min(line.start);
     let before = text.slice(first..line.start);
     let mut left = before.as_str();

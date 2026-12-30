@@ -92,10 +92,10 @@ After `save`, the host writes the content and sends `saved`; edits made meanwhil
 
 `follow` answers with the declarations of the name at the position, or with its uses when it is a declaration itself or
 is declared elsewhere. Uses are places in code: a name in a comment or in the text of a string is none, and neither is
-one in code that has no colors, or those of a string, by the [limits](languages.md#all-languages). Where code in strings
-is nested too deep to be read, words in quotes are among them as well, so a host that renames shows the list before it
-changes anything. `find` gives the other places of the name. `outline` gives every declaration but parameters and
-imports.
+a word in the text of Markdown, or one in code that has no colors, or those of a string, by the
+[limits](languages.md#all-languages). Where code in strings is nested too deep to be read, words in quotes are among
+them as well, so a host that renames shows the list before it changes anything. `find` gives the other places of the
+name. `outline` gives every declaration but parameters and imports.
 
 ### Files of any kind, size and encoding
 
@@ -244,11 +244,12 @@ encoding is opened in parts, changed with `change places` and saved.
 nearest first and 50 at most, each with what it is at its nearest place. The name at the position itself does not count,
 but one that is the same elsewhere does. With nothing before the position all names fit, and in a number or behind a
 name of more than 1,000 bytes none do. A name is made of letters, marks, digits and `_`, and of what else the language
-has in one, such as `$` or `-`; a dash or a quotation mark ends it. Words of comments, strings and running text are
-given only when the position is in one. Case matters. The search looks at most 1 MiB each way and ends sooner when about
-10 ms are up, so far names may be missing. Keywords are not names; an application that offers them has a list of its
-own. `put name` takes the chosen one: at every cursor it replaces the part of a name before it, if `complete` would give
-one, and what is selected, as one undo step. What stands behind a cursor stays.
+has in one, such as `$` or `-`; a dash or a quotation mark ends it. Words of comments, strings and running text, in
+Markdown also those of headings, links and emphasis, are given only when the position is in one. Case matters. The
+search looks at most 1 MiB each way and ends sooner when about 10 ms are up, so far names may be missing. Keywords are
+not names; an application that offers them has a list of its own. `put name` takes the chosen one: at every cursor it
+replaces the part of a name before it, if `complete` would give one, and what is selected, as one undo step. What stands
+behind a cursor stays.
 
 `bracket` is meant for every move of the caret: it finds the bracket at the position, else the one just before it, and
 its partner, looking no further than about 32 KiB of colored lines. `folds` reads the whole text, so a host asks some
@@ -495,9 +496,9 @@ parameter, 5 member, 6 import, 254 match, 255 use.
 ## Blocks
 
 `blocks` describes a Markdown document for a host that draws a rendered view of it. It gives every block that has a line
-among those asked for, each one whole, together with the quotes and list items around it. A host asks for the lines it
-shows and asks again when they or the text change; a count of 4294967295 asks for all of them. Other documents, and text
-over 32 MiB, get an error.
+among those asked for, each one whole, together with the quotes, list items, alerts and footnotes around it. A host asks
+for the lines it shows and asks again when they or the text change; a count of 4294967295 asks for all of them. Other
+documents, and text over 32 MiB, get an error.
 
 A block is its kind `u8`, its depth `u8`, its first and its last source line, then the fields of its kind. Quotes,
 alerts, footnotes and list items come before the blocks they hold, which are one deeper; the next block that is not
@@ -541,13 +542,14 @@ it, and other code has them further into a long line. An engine that does not kn
 ignores them, and its reply ends with the targets.
 
 A footnote is a block that starts with `[^name]:` and holds what follows on that line, the rest of its paragraph and all
-that is indented by four columns. It comes at its place in the source, and the host decides where to show it. Footnotes
-are counted from 1 in the order of the document. A run with bit 7 names one: its string is the name as it is written
-there, and behind the numbers of targets come the footnote's number and its first source line, which a host needs when
-the footnote is not among the lines it asked for. Of several with one name, the first is meant, and `[^name]` without a
-footnote is text. An alert is an outermost quote whose first line is `[!NOTE]` or one of the others and nothing else;
-that line is not among its blocks. The title of a link or an image is what stands in quotes behind its target, with a
-line break where the source has one. Titles come in the order of their targets, for those that have one.
+that is indented by four columns, also behind blank lines. It comes at its place in the source, and the host decides
+where to show it. Footnotes are counted from 1 in the order of the document. A run with bit 7 names one: its string is
+the name as it is written there, and behind the numbers of targets come the footnote's number and its first source line,
+which a host needs when the footnote is not among the lines it asked for. Of several with one name, the first is meant,
+and `[^name]` without a footnote is text. An alert is an outermost quote whose first line is `[!NOTE]` or one of the
+others and nothing else; that line is not among its blocks. The title of a link or an image is what stands in quotes
+behind its target, with a line break where the source has one. Titles come in the order of their targets, for those that
+have one.
 
 ## Failure
 

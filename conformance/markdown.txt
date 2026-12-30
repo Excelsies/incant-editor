@@ -542,6 +542,28 @@ goes on
   14-14 paragraph | k
 16-16 paragraph | l
 
+=== a footnote may start with blank lines: options 1
+[^a]:
+
+    x
+
+[^b]:
+
+
+    y
+z
+
+[^c]:
+
+w
+-->
+0-2 footnote 1 | a
+  2-2 paragraph | x
+4-8 footnote 2 | b
+  7-8 paragraph | y z
+10-10 footnote 3 | c
+12-12 paragraph | w
+
 === alerts: options 1
 > [!NOTE]
 > a
@@ -618,6 +640,13 @@ h') [i](j) [k](l "") [m] [M] [n] [a](b (o))
 [n]: r ""
 -->
 0-1 paragraph | ⟦link b "c & "d""|a⟧ ⟦image f "g⏎h"|e⟧ ⟦link j|i⟧ ⟦link l|k⟧ ⟦link p "q"|m⟧ ⟦link p "q"|M⟧ ⟦link r|n⟧ ⟦link b "o"|a⟧
+
+=== escapes in the title behind a name: options 1
+[a]
+
+[a]: b "c \"d\" &lt;\* \e"
+-->
+0-0 paragraph | ⟦link b "c "d" <* \e"|a⟧
 
 === Markdown in a block of code: options 1
 ~~~md

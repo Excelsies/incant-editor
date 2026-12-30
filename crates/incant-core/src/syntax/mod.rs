@@ -10,6 +10,7 @@ mod spans;
 pub use languages::{Comment as BlockComment, Grammar, Language, Shape, all as languages, fenced, for_fence, for_file};
 pub use lexer::{Lexer, State};
 pub use scripts::for_content;
+pub(crate) use spans::is_columns;
 
 use crate::document::LineEdit;
 use crate::text::{Text, floor_char_boundary};
@@ -143,7 +144,7 @@ impl Highlighter {
             read += 1 + line.len() / ORDINARY_LINE;
             let state = self.states[self.known - 1];
             let next = if self.has_spans {
-                self.lexer.skim_with_spans(&line, state, &reader)
+                self.lexer.skim_with_spans(&line, state, self.known == 1, &reader)
             } else {
                 self.lexer.skim(&line, state)
             };
@@ -173,6 +174,12 @@ impl Highlighter {
     /// started above, which end by themselves and hold nothing back.
     pub fn start(&self, line: usize) -> State {
         if self.is_plain { State::default() } else { self.states[line].without_span() }
+    }
+
+    /// Whether `line`, whose text is `text`, is text of a Markdown document, and not code in it. What a color covers
+    /// there is no name.
+    pub(crate) fn is_text(&self, line: usize, text: &str) -> bool {
+        self.lexer.is_text(text, self.start(line))
     }
 
     /// The language `line` starts in, which may be that of code inside a document, and what that leaves open there.

@@ -394,6 +394,32 @@ String b`
 String `d |
 String e`
 
+=== a.md letters beside a mark on the line below
+_a
+b_c d_e_ f
+
+_g
+h_ü i_
+
+*j
+k*é l m
+
+*n
+o*, p
+
+ß*q
+r* s
+
+é_t
+u_ v
+---
+Annotation _a
+Annotation b_c d_e_
+Annotation _g
+Annotation h_ü i_
+Annotation *n
+Annotation o*
+
 === a.md emphasis goes on in the same quotes and in a list
 > - *a
 >   b* [m

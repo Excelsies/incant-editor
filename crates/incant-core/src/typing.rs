@@ -150,8 +150,9 @@ impl<'a> Reader<'a> {
 /// Whether what is typed at `at` is a word of a comment, a string or running text, and not of code.
 pub(crate) fn is_in_words(text: &Text, highlighter: &Highlighter, at: usize) -> bool {
     let mut reader = Reader::new(text, highlighter);
-    let place = reader.go_to(at).map(|local| reader.place(local));
-    matches!(place, Some(Place::Inside | Place::Escaped | Place::Prose))
+    let Some(local) = reader.go_to(at) else { return false };
+    highlighter.is_text(reader.line, &reader.body)
+        || matches!(reader.place(local), Place::Inside | Place::Escaped | Place::Prose)
 }
 
 /// The edits of a keystroke, and how far they move what comes after them.

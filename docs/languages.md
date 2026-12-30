@@ -63,12 +63,20 @@ described in the [architecture](architecture.md#syntax).
   are looked at, a mark that ends emphasis does not stand before a letter, and emphasis with another one of its own
   kind or with code over a line end in it stays within its line. The target of a link stands on the line that its text
   ends on. Blocks made by indentation, and text inside HTML, are read as text of a paragraph.
+- In front matter and in the rows of a table they end with the line. A table lasts up to a blank line. Front matter has
+  the colors of text; when a file starts with `---` and a line of text, and no `---` or `...` ends that, all of it is
+  read as front matter.
+- Words of running text are no names, whatever color they have: `follow` and `uses` find those of code blocks only. For
+  `complete`, `_` around a word with a color is no part of it, unless the part to complete starts with one.
 - The rendered view of Markdown differs from CommonMark and GitHub in these ways: math and emoji names stay text, and
   Markdown inside HTML blocks is not read. Of the named characters, those of HTML 4 and some punctuation are known.
 - In the rendered view, quotes and items are at most 32 deep, a paragraph over 4 MiB is plain text, and code has colors
   in the first 20,000 bytes of a line, or 4,000 for a host that does not ask for more.
-- A heading underlined with `=` or `-` makes a section when its first line is not indented, and has no color of its own.
-  Folds do not follow brackets.
+- A heading underlined with `=` or `-` makes a section when neither its first line nor the one above that is indented,
+  and has no color of its own. Below a line of text, one of dashes with a bar or a colon makes a table, however many
+  columns it has. Where a link leads has to stand on the line of its name, or its next line may be taken for a heading.
+  An indented `<pre>` or script ends with a blank line. A line that starts with `#` makes a section also between HTML
+  tags. Folds do not follow brackets.
 
 ## Nix
 
