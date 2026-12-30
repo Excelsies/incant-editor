@@ -177,6 +177,10 @@ apart from the target folder, the file is in that one, and `cargo install` does 
 
 The program is then `target/release/incant-engine`.
 
+An application pins to one of the [releases](https://github.com/Excelsies/incant-editor/releases), whose tags never move.
+Until 1.0, a new middle number can bring changes that an application has to adapt to, and a new last number brings fixes
+only.
+
 ### Trying it in Luciole
 
 [Luciole](https://github.com/Excelsies/luciole) builds the engine and installs it with itself when it finds cargo; its
