@@ -5,7 +5,7 @@ mod groovy;
 mod kotlin;
 mod unnamed;
 
-use super::reserved::is_reserved;
+use super::reserved::{Role, is_reserved};
 use super::words::Words;
 use super::{Outline, Symbol, SymbolKind, hash, is_name};
 use crate::syntax::{Highlighter, Kind, Language, Shape};
@@ -362,7 +362,12 @@ impl OutlineReader {
             Some(Kind::Type | Kind::Constant | Kind::Property) => {
                 let owner = self.scopes[scope as usize].kind;
                 let is_member = matches!(owner, ScopeKind::Type | ScopeKind::Enum | ScopeKind::Object);
-                is_reserved(self.language, self.words.text(at), is_member)
+                let role = match kind {
+                    SymbolKind::Function if !is_member => Role::Function,
+                    _ if is_member => Role::Member,
+                    _ => Role::Plain,
+                };
+                is_reserved(self.language, self.words.text(at), role)
             }
             _ => false,
         };
@@ -485,7 +490,9 @@ impl OutlineReader {
         if self.r && self.is_pending_here() && self.starts_statement(at) && !self.follows_parameters(at) {
             self.end_pending(self.words.start(at));
         }
-        if self.kotlin && self.is_pending_here() && self.starts_declaration(at) {
+        if (self.kotlin && self.is_pending_here() && self.starts_declaration(at))
+            || (self.groovy && self.is_pending_here() && self.starts_groovy_statement(at))
+        {
             self.end_pending(self.words.start(at));
         }
     }
@@ -547,7 +554,8 @@ impl OutlineReader {
                 // `func f() struct{} {` has braces before its body.
                 let inline = (self.go && kind == ScopeKind::Type && owner == Some(ScopeKind::Function))
                     // `fn f() error{A}!T {`
-                    || (self.zig && self.is_keyword_before(at) && self.is(at - 1, "error"));
+                    || (self.zig && self.is_keyword_before(at) && self.is(at - 1, "error"))
+                    || (self.script && self.is_type_due(at));
                 let pending = if self.is_pending_here() && !inline { self.pending.pop() } else { None };
                 // The body of a class without a name belongs to the lambda it is in.
                 if pending.is_some_and(|p| self.scopes[p.0 as usize].parent != self.scope()) {
@@ -596,6 +604,36 @@ impl OutlineReader {
         if self.scope_kind() == ScopeKind::Lambda && self.top().body as usize == partner {
             self.leave(end);
         }
+    }
+
+    /// Whether the brace at `at` opens a type in the head of a class or a function, as in `<T = {}>` and `(a): { b: 1 } {`,
+    /// and not the body.
+    fn is_type_due(&self, at: usize) -> bool {
+        let Some(before) = at.checked_sub(1) else { return false };
+        matches!(self.mark(before), b':' | b',' | b'<' | b'|' | b'&' | b'(' | b'?')
+            // `type A<T = {}> = {`
+            || (self.mark(before) == b'=' && self.is_default_type(before))
+            || (before > 0 && self.words.is_pair(before - 1, "=>"))
+            || matches!(self.keyword(before), "extends" | "is" | "keyof" | "readonly")
+    }
+
+    /// Whether the `=` at `equals` is inside of the angle brackets of a head.
+    fn is_default_type(&self, equals: usize) -> bool {
+        let (mut at, mut depth) = (equals, 0u32);
+        for _ in 0..REACH {
+            let Some(before) = at.checked_sub(1) else { return false };
+            at = before;
+            match self.mark(at) {
+                b'<' if depth == 0 => return true,
+                b'<' => depth -= 1,
+                b'>' if self.mark_before(at) != b'=' => depth += 1,
+                b')' | b']' | b'}' => at = self.words.partner(at).unwrap_or(at),
+                b';' | b'{' | b'(' => return false,
+                0 if declares(self.keyword(at)).is_some() => return false,
+                _ => {}
+            }
+        }
+        false
     }
 
     /// What a brace opens when no declaration waits for its body.
@@ -786,6 +824,7 @@ impl OutlineReader {
                 let scope = self.new_scope(self.words.start(at), ScopeKind::Type);
                 self.pending.push((scope, self.brackets));
             }
+            "get" | "set" if self.kotlin && !self.in_code() && self.at_bracket_depth() => self.accessor(at),
             "constructor" if self.kotlin && next == b'(' && self.in_type() && !self.is_class_pending() => {
                 self.start_pending(self.words.start(at), ScopeKind::Function);
                 self.parameters(at + 1);
@@ -801,7 +840,7 @@ impl OutlineReader {
                     self.parameters(open);
                 }
             }
-            "init" | "subscript" if self.swift && self.in_type() && self.at_bracket_depth() => {
+            "init" | "subscript" if self.swift && self.at_bracket_depth() => {
                 let open = self.after_angles(at + 1 + usize::from(matches!(next, b'?' | b'!')));
                 if self.mark(open) == b'(' {
                     self.start_pending(self.words.start(at), ScopeKind::Function);
@@ -910,8 +949,13 @@ impl OutlineReader {
     /// The name declared after `fun` or `val`, past the type it extends: `List<T>.name`.
     fn after_receiver(&self, from: usize) -> usize {
         let mut name = from;
-        while self.is_name(name) {
-            let mut next = self.after_angles(name + 1);
+        loop {
+            let mut next = match self.words.partner(name).filter(|_| self.mark(name) == b'(') {
+                // `(() -> T).name`
+                Some(end) if self.kotlin => end + 1,
+                _ if self.is_name(name) => self.after_angles(name + 1),
+                _ => break,
+            };
             next += usize::from(self.mark(next) == b'?');
             if self.mark(next) != b'.' {
                 break;
@@ -1006,6 +1050,7 @@ impl OutlineReader {
                 ";" => return,
                 "as" | "show" => names = true,
                 "hide" => names = false,
+                "import" => return,
                 _ if self.words.is_first(at) && self.is_keyword(at) => return,
                 _ if names && self.is_name(at) => self.add(at, SymbolKind::Import, self.scope()),
                 _ => {}
@@ -1455,10 +1500,10 @@ impl OutlineReader {
 
     /// Declares the names between `let` and `=`.
     fn pattern(&mut self, from: usize) {
-        let mut at = from;
-        while matches!(self.keyword(at), "mut" | "ref" | "const" | "val" | "var" | "let" | "vary" | "Δ") {
-            at += 1;
-        }
+        // `let ref mut a`; each word of a longer row comes here by itself.
+        let leads =
+            |&at: &usize| matches!(self.keyword(at), "mut" | "ref" | "const" | "val" | "var" | "let" | "vary" | "Δ");
+        let mut at = from + (from..from + 2).take_while(leads).count();
         let keyword = self.words.text(from - 1);
         let is_for = matches!(keyword, "for" | "∀" | "each");
         let next = self.mark(at + 1);
@@ -1605,7 +1650,7 @@ impl OutlineReader {
             // `import Name, only: [size: 1]`
             let options = self.elixir && depth == 0 && self.mark(at) == b',';
             let ends = self.mark(at) == b';' || (depth == 0 && self.words.is_first(at)) || options;
-            if ends || matches!(self.keyword(at), "import" | "use" | "using" | "invoke") {
+            if ends || matches!(self.keyword(at), "import" | "use" | "using" | "invoke" | "alias") {
                 return;
             }
             match self.mark(at) {
@@ -1881,7 +1926,11 @@ impl OutlineReader {
     /// Takes back what was declared behind a bracket: `(int a) ->` was read as a declaration of `a`.
     fn forget_values(&mut self, open: usize) {
         let start = self.words.start(open);
-        let is_value = |s: &Symbol| matches!(s.kind, SymbolKind::Variable | SymbolKind::Member);
+        // `(a = { b: 1 }) =>` declares `b` in the object.
+        let is_value = |s: &Symbol| {
+            matches!(s.kind, SymbolKind::Variable | SymbolKind::Member)
+                && self.scopes[s.scope as usize].kind != ScopeKind::Object
+        };
         while self.symbols.last().is_some_and(|s| s.start > start && is_value(s)) {
             self.symbols.pop();
         }

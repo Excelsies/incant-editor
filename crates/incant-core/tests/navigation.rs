@@ -175,8 +175,12 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
     let php = "<?php class A { private int $a = 1; function b($a) { return $this->a + $a + self::$a; } }";
     let ps = "function Get-A { }\nget-a; $b = 'Get-A' # GET-A\nGET-A $B";
     let ex = "defmodule A do\n  @doc \"a\"\n  @a 1\n  def b(a), do: a + @a\nend\n";
+    let swift =
+        "@main struct A { static func main() { }\n@objc func objc() {}\n@Row var a: Row { get { 1 } set(v) { } } }";
+    let kotlin = "fun get(i: Int) = 1\nval x: Int get() = 1\n get() = get(1)\n get(): Int { return get(2) }\n";
+    let accessors = "class A {\n var a = 1\n  set(v) { }\n var b = 1\n  private set\n var c = 1\n  @B set(v: Int) = f(v)\n  internal inline get() = 1 }";
     let java = "@interface Old {}\n@Old class A { @b.Old @Oldest int old; } // @Old\n";
-    let cases: [(&str, &str, &str, &[usize]); 20] = [
+    let cases: [(&str, &str, &str, &[usize]); 46] = [
         ("a.groovy", "class A { def \"b c\"() { 'b c'; b c } }", "b c", &[15]),
         ("a.java", java, "Old", &[11, 19, 36]),
         ("a.java", java, "@Old", &[]),
@@ -197,6 +201,32 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
         ("a.ex", ex, "a", &[41, 49]),
         ("a.ex", ex, "@doc", &[]),
         ("a.sql", "select a from A", "a", &[7]),
+        ("a.swift", swift, "main", &[29]),
+        ("a.swift", swift, "objc", &[51]),
+        ("a.swift", swift, "Row", &[62, 73]),
+        ("a.swift", swift, "get", &[]),
+        ("a.kt", kotlin, "get", &[4, 50, 78]),
+        ("a.kt", kotlin, "set", &[]),
+        ("a.kt", accessors, "set", &[]),
+        ("a.kt", accessors, "get", &[]),
+        ("a.kt", "get(1); a.set(b) { c }; set(1) { 2 }; if (get() == 1) { }", "get", &[0, 42]),
+        ("a.kt", "get(1); a.set(b) { c }; set(1) { 2 }; if (get() == 1) { }", "set", &[10, 24]),
+        ("a.php", "<?php class A { public $a { get => 1; set($v) { set($v); } } }", "set", &[48]),
+        ("a.cs", "void f(string @string, int @a) { @string = a; }", "@string", &[14, 33]),
+        ("a.cs", "void f(string @string, int @a) { @string = a; }", "string", &[7]),
+        ("a.java", "class A { Object o = a.new B(); }", "new", &[]),
+        ("a.java", "int permits = 1; a = permits\n + 2;", "permits", &[4, 21]),
+        ("a.cs", "@ string a;", "string", &[2]),
+        ("a.kt", "get(1) { get() }\n", "get", &[0, 9]),
+        ("a.kt", "a(b ||\n get() == c)", "get", &[8]),
+        ("a.swift", "protocol A { var a: B { get set }; var c: D { get }; func get(); func set() }", "get", &[58]),
+        ("a.swift", "protocol A { var a: B { get set }; var c: D { get }; func get(); func set() }", "set", &[70]),
+        ("a.swift", "a.get { }; b = set { }; get { }", "get", &[2]),
+        ("a.swift", "a.get { }; b = set { }; get { }", "set", &[15]),
+        ("a.kt", "@name:Mark class Y; val name = 1", "name", &[1, 24]),
+        ("a.kt", "val a = @get:B 1; val b = get", "get", &[26]),
+        ("a.groovy", "def a() { if (b > \"a\") { a() } }", "a", &[4, 25]),
+        ("a.ex", "@doc \"a\"\ndef doc, do: doc()\n", "doc", &[13, 22]),
     ];
     for (file, source, name, expected) in cases {
         let (doc, highlighter) = open(file, source);
@@ -241,6 +271,11 @@ fn a_name_is_found_on_both_sides_of_its_mark() {
         }
         let found = name_at(doc.text(), &highlighter, before.len() - 1).map(|range| &source[range]);
         assert_ne!(found, Some(name), "{file}: {written} in front of what is before it");
+    }
+    // Here the mark does not belong to the name behind it.
+    for (file, source) in [("a.zig", "a = +@mark;"), ("a.php", "<?php +@mark();")] {
+        let (doc, highlighter) = open(file, source);
+        assert_eq!(name_at(doc.text(), &highlighter, source.find('@').unwrap()), None, "{source}");
     }
 }
 
@@ -310,7 +345,7 @@ fn a_word_that_cannot_be_a_name_is_never_declared() {
         ("a.js", "null true false if class"),
         ("a.ts", "null true false if class"),
         ("a.py", "None True False if class"),
-        ("a.go", "nil true false if func"),
+        ("a.go", "if func"),
         ("a.rs", "true false Self if fn"),
         ("a.sg", "yea nay null Self This"),
         ("a.php", "null true false if"),
@@ -336,6 +371,8 @@ fn a_word_that_cannot_be_a_name_is_never_declared() {
         // What belongs to a type may have any name in some languages.
         let has_free_members = matches!(file, "a.js" | "a.ts" | "a.php");
         let tried = tried.filter(|(form, _)| !has_free_members || !form.contains(" A {"));
+        // So may a method of Ruby.
+        let tried = tried.filter(|(form, _)| file != "a.rb" || !form.starts_with("def W"));
         let taken = tried.filter(|(form, word)| declared(file, form, word));
         wrong.extend(taken.map(|(form, word)| format!("{file}: {form:?} declares {word}")));
         // The forms are those of the language.
@@ -355,12 +392,99 @@ fn a_word_that_cannot_be_a_name_is_never_declared() {
         ("a.c", "typedef enum { true, W } bool;", "false"),
         ("a.c", "typedef unsigned W;", "size_t"),
         ("a.zig", "const A = enum { a, W };", "null"),
+        ("a.go", "func f(W int) { }", "nil"),
+        ("a.go", "W := 1", "iota"),
+        ("a.go", "var W = 2", "true"),
+        ("a.c", "int W = 1;", "nullptr"),
+        ("a.rb", "def W; end", "true"),
+        ("a.rb", "class A\n  def W?; end\nend", "nil"),
+        ("a.php", "function W() {}", "null"),
+        ("a.glsl", "float W = 1.0;", "uint"),
+        ("a.py", "W = 1", "self"),
+        ("a.py", "W = 1", "cls"),
+        ("a.sh", "W() { :; }", "true"),
+        ("a.fish", "function W; end", "true"),
+        ("a.cs", "void f(int W, int a) { }", "@string"),
+        ("a.cs", "class A { int W; }", "@class"),
         ("a.php", "class A { function W() {} }", "null"),
         ("a.proto", "message A { string W = 1; }", "string"),
     ];
     for (file, form, word) in names {
         assert!(declared(file, form, word), "{file}: {form:?} does not declare {word}");
     }
+}
+
+/// What each text declares stands behind a `§`, parameters included, and nothing else is declared.
+#[test]
+fn only_declarations_are_in_the_outline() {
+    let cases = [
+        ("a.rs", "let ref mut §x = 1;"),
+        // `new` behind a dot makes an object of a class inside another.
+        ("a.java", "class §A { void §f() { x = attr.new Info(1, 2); } Inner §i = outer.new Inner(2) { int §x; }; }"),
+        ("a.groovy", "class §A { def §i = outer.new Inner(2) { int §x }\n def §f() { a.b.new Info(1) } }"),
+        // Records, and functions without a body.
+        (
+            "a.groovy",
+            "record §Rec(int §a, String §b) { int §c() { d = a } }\nrecord 1\nrecord rows(1)\nadd { record Rec }\nadd record, 2",
+        ),
+        (
+            "a.groovy",
+            "abstract class §A {\n abstract void §a(int §n)\n Row §b\n static { int §q = 1 }\n def §c()\n {}\n}",
+        ),
+        ("a.groovy", "class §A\n extends B\n{\n void §a() throws\n X\n { int §d }\n int §e }"),
+        ("a.groovy", "sealed interface §A permits B, C { int §c() }\ndef §permits = 1\nadd permits, 1"),
+        // A type that goes on in the next line.
+        (
+            "a.java",
+            "sealed interface §A\n permits\n B,\n a.C { int §x = 1; }\nsealed class §D permits\n E,\n F {}\nint §permits;",
+        ),
+        ("a.kt", "fun <T> (() -> T).§ext(§a: Int) = 1\nval ((Int) -> Int)?.§prop: Int = 1\nfun (Int).§foo() {}"),
+        ("a.kt", "val §x = fun (§a: Int) { }\nval (§b, §c) = d"),
+        ("a.c", "#error does not fit in type int\n# warning int a;\n#error int b(int c) {\nint §d;\n#define §E int\n"),
+        ("a.cs", "class §A {\n#region int a; and (more\nint §b;\n#endregion int c;\n}"),
+        ("a.js", "const §f = (§p = { §m: 1 }, §q) => p.m;"),
+        // What only looks like the brace of a class, a constructor or an accessor.
+        ("a.java", "class §A { Object §o = new Foo { int §q; void §m() {} }; int[] §a = new int { b }; }"),
+        ("a.kt", "var §x = 1\n private set(§v) { f(v) }\nfun §f(§a: Int) {\n set(a) { val §b = 1 }\n}"),
+        ("a.kt", "enum class §E(val §x: Int) { §X(1, run { val §q = 1 }), §Y(2) { val §z = 1 } }"),
+        ("a.kt", "class §A {\n val §k = a as\n  get(1) { val §i = 1 }\n val §l = b in\n  set(v) { val §j = 1 }\n}"),
+        (
+            "a.kt",
+            "class §Q\n private constructor(§a: Int) { val §x = 1 }\nclass §R {\n fun §f(): Int\n constructor(§b: Int)\n}",
+        ),
+        ("a.kt", "class §Y(@field:B §b: Int, @A : B, val §z: Int)"),
+        (
+            "a.groovy",
+            "class §A {\n def §f() { new A(1) }\n def §g = new A(2) { }\n static A §h = b.A(x)\n §A(int §z) { }\n}",
+        ),
+        ("a.groovy", "void §f(int §a, String §b = 1) { }\n§a = 1\na = 2"),
+        ("a.groovy", "def \"a\"\ndef \"§b\"() { }\nx > \"c\""),
+        ("a.cs", "class §K(int §a) { int §b; void §F() { x = operator (a, b * c); } }"),
+        ("a.cpp", "void §f(int §a) { operator<<(out, a * b); x.operator()(a & b); }\nbool operator<(A §a, A §b) { }"),
+        ("a.php", "<?php use function P\\§ff; use const P\\§CC; function §f() { }"),
+        ("a.dart", "void §f() { final (a, b); final (§c, §d) = e; }"),
+        ("a.swift", "struct §A { init(§b: Int) { super.init(c: b) } }"),
+        // Braces in the head of a class or a function are types.
+        ("a.ts", "class §A<T = {}> { §m() {} }\nclass §B<T extends { a: 1 }> extends C<{ b: 1 }> { §n() {} }"),
+        ("a.ts", "function §f(§a): { b: 1 } { let §c = a; }\nclass §H { §x(§a): A | { b: 1 } { let §y = a } }"),
+    ];
+    let mut wrong = Vec::new();
+    for (file, marked) in cases {
+        let parts: Vec<&str> = marked.split('§').collect();
+        let ends = parts.iter().scan(0, |end, part| {
+            *end += part.len();
+            Some(*end)
+        });
+        let expected: Vec<usize> = ends.take(parts.len() - 1).collect();
+        let source = parts.concat();
+        let (doc, highlighter) = open(file, &source);
+        let outline = Outline::read(doc.text(), &highlighter);
+        let found: Vec<usize> = outline.symbols().iter().map(|s| s.start).collect();
+        let mut shown = source.clone();
+        found.iter().rev().for_each(|&at| shown.insert(at, '§'));
+        wrong.extend((found != expected).then(|| format!("{file}\n{marked}\nis read as\n{shown}\n")));
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
 
 /// The names an outline shows, indented by how deep they are.
@@ -393,6 +517,9 @@ fn an_outline_shows_kinds_and_depths() {
         ),
         ("a.java", java, "Type A\n Function all\n Member b\n Member E\n Member d\n Function f\n"),
         ("a.groovy", "void f() { run(1) { int a = 1 } }", "Function f\n Variable a\n"),
+        ("b.java", "class A { Object o = new Foo { int a; }; }", "Type A\n Member o\n Variable a\n"),
+        ("b.kt", "enum class E(a: Int) { X(1, run { val b = 1 }) }", "Type E\n Member X\n Variable b\n"),
+        ("a.cs", "class A(int a) { int b; }\nrecord B(int c);", "Type A\n Member b\nType B\nMember c\n"),
         ("a.cpp", "struct A { std::function<int(int x)> f = g(1, (int y)); };", "Type A\n Member f\n"),
         (
             "a.kt",
@@ -548,6 +675,24 @@ fn time_grows_with_the_input_and_not_with_its_square() {
         ("a.cpp", "(a operator("),
         ("a.cs", "foreach (A a in "),
         ("a.swift", "struct A { init(a: A, "),
+        ("a.java", "var "),
+        ("a.kt", "val "),
+        ("a.kt", "for "),
+        ("a.js", "let "),
+        ("a.go", "const "),
+        ("a.swift", "var "),
+        ("a.rs", "let mut "),
+        ("a.dart", "import a, "),
+        ("a.ex", "alias a "),
+        ("a.ts", "class A<T={"),
+        ("a.ts", "class A<T,"),
+        ("a.ts", "function a():{"),
+        ("a.js", "=({a:1},"),
+        ("a.js", "({a:1})=>"),
+        ("a.groovy", "abstract void a()\n"),
+        ("a.cs", "@string "),
+        ("a.kt", "fun (A)."),
+        ("a.kt", "class A { set(a) {"),
     ];
     for (file, piece) in pieces {
         let read = |(doc, highlighter): &mut (Document, Highlighter)| drop(Outline::read(doc.text(), highlighter));

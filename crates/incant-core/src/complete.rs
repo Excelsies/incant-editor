@@ -1,7 +1,7 @@
 //! Names of the document that start like the one at the cursor, and putting one of them there.
 
 use crate::document::{Document, Kind as Step, LineEdit, is_word, outgrows};
-use crate::navigation::{is_name, is_reserved, name_in, tokens_of};
+use crate::navigation::{Role, is_name, is_reserved, name_in, tokens_of};
 use crate::syntax::{Grammar, Highlighter, Kind, Language, Token};
 use crate::text::{MAX_CHAR, Text, ceil_char_boundary, floor_char_boundary};
 use crate::typing::is_in_words;
@@ -77,6 +77,17 @@ fn names_in(token: &str) -> impl Iterator<Item = Range<usize>> {
 /// Whether a name is a text in quotes that no code could hold, as in `def "adds two"()` of Groovy.
 fn is_sentence(line: &str, name: &Range<usize>) -> bool {
     line[..name.start].ends_with(['"', '\'']) && line[name.clone()].contains(|c| !is_in_name(c) && c != '-')
+}
+
+/// Whether the token at `at` stands where something with a name of its own gives one to a part of itself: `null: 1`,
+/// `true() {` or `bool inf = 1;`.
+fn names_a_member(line: &str, tokens: &[Token], at: usize) -> bool {
+    let text = |at: usize| tokens.get(at).map_or("", |t| &line[t.start as usize..t.end as usize]);
+    let is_given = match (text(at + 1), text(at + 2)) {
+        (":" | "(", _) | ("?", ":") => true,
+        (next, after) => next == "=" && !matches!(after, "=" | ">"),
+    };
+    is_given && !matches!(at.checked_sub(1).map_or("", text), "?" | ":" | "=" | "(" | "case" | "return")
 }
 
 /// What may take the place of the part of a name before a position.
@@ -206,6 +217,8 @@ struct Search<'a> {
     before: String,
     // Whether words of comments, strings and running text count as well.
     words: bool,
+    // Whether what belongs to something is looked for, as behind a dot.
+    members: bool,
     found: HashMap<String, Found>,
     // Names as far away as this are not among the nearest.
     limit: usize,
@@ -240,7 +253,7 @@ impl Search<'_> {
             if !known.ends.contains(next) {
                 known.ends.push(next);
             }
-            if far < known.far || (known.is_reserved && !is_reserved) {
+            if (is_reserved, far) < (known.is_reserved, known.far) {
                 (known.far, known.kind) = (far, kind);
             }
             known.is_reserved &= is_reserved;
@@ -277,10 +290,9 @@ impl Search<'_> {
         let next = rest[end..].chars().next().unwrap_or('\n');
         let far = self.distance(start + at, start + at + end);
         far < self.limit
-            && self
-                .found
-                .get(&rest[..end])
-                .is_none_or(|known| known.far > far || !known.ends.contains(next) || (known.is_reserved && self.words))
+            && self.found.get(&rest[..end]).is_none_or(|known| {
+                known.far > far || !known.ends.contains(next) || (known.is_reserved && (self.words || self.members))
+            })
     }
 
     /// Whether a line may hold a name to take. Finding that out costs less than reading tokens.
@@ -332,12 +344,18 @@ impl Search<'_> {
                 self.take_words(line, end..range.start, start, Kind::Name, &tokens[next..i]);
             }
             let name = name_in(language, line, token);
+            // `@string` in C#, where `@s` is typed: until it is a keyword, the mark is no part of it.
+            let is_marked = language.name == "C#" && self.before.ends_with('@');
+            let name =
+                name.map(|name| name.start + usize::from(is_marked && line[name.clone()].starts_with('@'))..name.end);
             let is_sentence = name.as_ref().is_some_and(|name| is_sentence(line, name));
             if let Some(range) = name.filter(|_| !is_sentence) {
                 for name in names_in(&line[range.clone()]) {
                     let name = range.start + name.start..range.start + name.end;
                     let is_own = matches!(token.kind, Kind::Type | Kind::Constant);
-                    let is_reserved = is_own && is_reserved(language, &line[name.clone()], false);
+                    let is_named = self.members && is_own && names_a_member(line, tokens, i);
+                    let role = if is_named { Role::Member } else { Role::Plain };
+                    let is_reserved = is_own && is_reserved(language, &line[name.clone()], role);
                     self.take_word(line, name, start, token.kind, is_reserved);
                 }
                 // PHP declares a property as `$name`, and with it a variable where it is a parameter as well.
@@ -386,11 +404,13 @@ pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion
     let mut line = Line::default();
     line.go_to(text, highlighter, at);
     let Some(from) = line.part(text, at) else { return Completion { part: at..at, names: Vec::new() } };
+    let before = text.slice(text.clamp(from.saturating_sub(MAX_LEAD)).max(line.start)..from);
     let mut search = Search {
         highlighter,
         at,
         part: text.slice(from..at),
-        before: text.slice(text.clamp(from.saturating_sub(MAX_LEAD)).max(line.start)..from),
+        members: [".", "->", "::"].iter().any(|mark| before.trim_ascii_end().ends_with(mark)),
+        before,
         words: is_in_words(text, highlighter, at),
         found: HashMap::new(),
         limit: usize::MAX,

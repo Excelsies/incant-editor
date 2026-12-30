@@ -13,7 +13,7 @@ impl OutlineReader {
         let in_code = self.in_code();
         let outside = !in_code && self.at_bracket_depth();
         let assigns = next == b'=' && !["==", "=~", "=>"].iter().any(|pair| self.words.is_pair(open, pair));
-        let before = at.checked_sub(1).filter(|_| !self.words.is_first(at) && !self.words.follows_literal(at));
+        let before = at.checked_sub(1).filter(|_| !self.words.is_first(at));
         let lead = before.map_or("", |before| self.keyword(before));
         let is_marked = matches!(
             lead,
@@ -30,7 +30,7 @@ impl OutlineReader {
         // In code a name in small letters calls, and so does `list.add`.
         let is_typed = before.is_some_and(|before| {
             let calls = matches!(self.words.kind(before), Some(Kind::Name | Kind::Function | Kind::Property));
-            self.is_type_end(before) && (self.in_type() && outside || !calls)
+            self.is_type_end(before) && (self.in_type() || !calls)
         });
         if next == b'(' {
             let constructs =
@@ -50,7 +50,7 @@ impl OutlineReader {
         let walks = self.loops == self.brackets && (next == b':' || self.is(open, "in"));
         let ends = assigns || walks || matches!(next, b';' | b',' | b')' | b'}') || self.words.is_first(open);
         let declares = is_marked || is_typed || (walks && self.mark_before(at) == b'(');
-        // Parameters were declared with their function.
+        // Parameters were declared with their function, and are no names of the script.
         let is_own = self.pending.last().is_none_or(|p| p.1 >= self.brackets) || self.at_bracket_depth();
         if ends && declares && is_own {
             self.add_value(at);
@@ -58,6 +58,12 @@ impl OutlineReader {
                 self.start_list();
             }
         }
+    }
+
+    /// Whether the line that starts at `at` does not go on with the head of a class or a function, which has no body then.
+    pub(super) fn starts_groovy_statement(&self, at: usize) -> bool {
+        let goes_on = |at: usize| matches!(self.keyword(at), "extends" | "implements" | "permits" | "throws");
+        self.starts_statement(at) && !goes_on(at) && !goes_on(at.wrapping_sub(1))
     }
 
     /// Whether nothing in the script around has the name at `at` yet.

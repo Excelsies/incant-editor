@@ -23,6 +23,9 @@ described in the [architecture](architecture.md#syntax).
 - On one line, regular expressions in slashes are looked for until 32,000 bytes were searched in vain. Behind that, a
   slash divides.
 - Names declared by macros are not declared.
+- The accessors `get` and `set` of a property are no uses of a function with that name. Each line is read by itself, so
+  what looks like one counts as one: `get() { ... }` and `set(value) { ... }` at the start of a line in Kotlin, and
+  `get { ... }` in Swift and PHP.
 - Markup, build files, Nix and formats for data have no outline.
 - A regular expression is colored when it ends within 2,000 bytes.
 
@@ -31,16 +34,24 @@ described in the [architecture](architecture.md#syntax).
 - A `.h` file is C when it holds code and nothing in its first 64 KiB is C++ alone, such as a `namespace`, a class,
   `std::string` or `#include <vector>`, also behind `#ifdef __cplusplus`. A C++ header that shows none of this is read
   as C, also when it includes one from a folder, as in `#include <a/vector>`.
+- A pointer to a function, as in `int (*run)(int size);`, is declared as a parameter only. Elsewhere the names in its
+  brackets may be taken for variables.
+- In C++ a captured value, as in `[&, limit = 1]`, is not declared.
 - In C and C++, `a * b;` alone on a line reads as a pointer named `b`, as only the types could tell.
 
 ## C#
 
+- `@string` is another name than `string`, and `complete` offers it behind an `@`. `@row` is the same as `row`.
 - `case Row { Size: 1 } row` does not declare `row`, and `this[int index]` does not declare `index`.
 
 ## CSS, SCSS and Less
 
 - A rule is declared by its whole selector, so `.a` finds `.a {` and `.a, .b {`, but not `.a:hover {`. Custom
   properties and variables declare nothing.
+
+## Dart
+
+- `extension type Id(int value)` declares `Id` as a function, with `value` as its parameter.
 
 ## Elixir
 
@@ -50,13 +61,19 @@ described in the [architecture](architecture.md#syntax).
   counts as a declaration too.
 - `<<n, rest::binary>> = x` declares nothing, unlike the same pattern in parameters and arms, and behind `<-`.
 
+## Go
+
+- In `var (a int; b = 2)` on one line nothing is declared, and in one over several lines only the first name of each.
+  Parameters of types, as in `func all[T any]()`, are not declared.
+
 ## Groovy
 
 - A method named in quotes, as in `def "adds two"() {`, is found by the text between them where it is declared, not
   where it is called by a string, and `complete` does not offer it when it has blanks. One with code in its name, as in
   `"adds ${n}"`, is not declared.
 - In code, `row a` calls `row`, so a type before a name is known by its capital or as one of the language: `Row a`,
-  `int a`. Outside of functions and classes, the first `a = 1` of a script declares `a`; elsewhere it uses it.
+  `int a`. `record` leads a declaration in front of a name with a capital. Outside of functions and classes, the first
+  `a = 1` of a script declares `a`; elsewhere it uses it.
 
 ## Haskell
 
@@ -71,6 +88,10 @@ described in the [architecture](architecture.md#syntax).
   So a new line there is not indented further behind the `:` of Python.
 - A `.` alone completes no classes when the `<style>` starts on the same line.
 
+## Java
+
+- `var` is a keyword everywhere, so `int var = 1` declares nothing.
+
 ## JavaScript and TypeScript
 
 - Elements (JSX) are read in `.js`, `.jsx`, `.mjs`, `.cjs` and `.tsx` files, but not in other TypeScript, where
@@ -81,6 +102,7 @@ described in the [architecture](architecture.md#syntax).
   Deeper ones are read as code: an apostrophe in their text opens a string. In a code block of Markdown, so are
   elements in the code of a template string inside an element, and in the script of a page those with one more element
   with code around them.
+- Of `type Row = { a: 1 } | { b: 2 }` only the first members are declared, and members named in quotes are not.
 - `//` toggles comments in the text of an element too, where it is no comment.
 
 ## Kotlin
@@ -123,6 +145,7 @@ described in the [architecture](architecture.md#syntax).
 - A property is found as `name`, where it is declared and behind `->` and `::`, and so are a method and a function of
   that name. One that is a parameter of the constructor too is found from `$name` there, but `uses` of the one leaves
   out the other.
+- What `set($value)` of a property takes and what `global` names is not declared.
 - In strings and texts, `$a->b` is read, and in braces a chain such as `{$a[$i]->b->c}` up to 200 bytes long. Words in
   the square brackets have the color of the string.
 
@@ -154,6 +177,7 @@ described in the [architecture](architecture.md#syntax).
 
 ## Rust
 
+- `union` declares nothing, and neither do lifetimes and labels. A constant in an `impl` is shown as a variable.
 - Names in strings, as in `"{name}"`, are read in the macros of the standard library that format, and in those of `log`,
   `tracing` and `anyhow`, there also in a string that is only an argument. In the strings of others they have the
   color of the string, and `uses` does not see them. `r#name` is found where it is written so, not as `name`.

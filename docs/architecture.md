@@ -183,7 +183,9 @@ made, so not in methods and accessors. `uses` finds a name in code, not in comme
 except for code inside strings such as `"$name"`. A token in the text of Markdown may cover a sentence, so none there
 counts as a name. An annotation such as `@Name` keeps its color, and counts as the name behind the mark.
 Words that only look like names, such as `null` and, where types are keywords, `int`, are kept in one place
-(`navigation/reserved.rs`): the outline never declares them and `complete` never offers them.
+(`navigation/reserved.rs`), with what a language takes all the same: a function `null` in PHP, `def nil?` in Ruby or a
+member `true` in JavaScript. In any other place the outline does not declare them. `complete` offers one only behind a
+dot, `->` or `::`, when it stands somewhere as a member may, as in `{ true: 1 }`; it goes by the marks around the word.
 
 `scan` finds the uses of a name in a file that is not open. Most files of a project do not hold the name, so the text is
 searched for it before anything else is done; for a name in ASCII and a file without zero bytes, even before it is known

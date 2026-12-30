@@ -115,7 +115,7 @@ impl OutlineReader {
     pub(super) fn after_annotation(&self, at: usize) -> usize {
         let mut next = at + 1;
         for _ in 0..REACH {
-            let joins = self.mark(next) == b'.' || (self.kotlin && self.mark(next) == b':' && self.words.touch(at));
+            let joins = self.mark(next) == b'.' || (self.kotlin && self.mark(next) == b':');
             if !joins || !self.is_name(next + 1) || !self.words.touch(next) {
                 break;
             }

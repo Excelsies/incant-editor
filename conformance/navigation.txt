@@ -1054,3 +1054,34 @@ const ⟦2⟧a: ⟦?⟧Row = 1;
 <?php
 [⟦1⟧$a, 'b' => ⟦2⟧$B, KEY => [⟦3⟧$c]] = f();
 foreach ($rows as ['id' => ⟦4⟧$id]) { echo ⟦?4⟧$id, ⟦?2⟧$B, ⟦?3⟧$c, ⟦?1⟧$a; }
+
+=== D.java objects made of a class inside another object
+class ⟦1⟧A {
+  class ⟦2⟧Inner { int ⟦3⟧x; ⟦10⟧Inner(int ⟦4⟧x) {} }
+  Object ⟦5⟧one = outer.new ⟦?2⟧Inner(2) { int ⟦6⟧four; int ⟦7⟧get() { return ⟦?6⟧four; } };
+  void ⟦8⟧f() { ⟦?5⟧one = a.b.new ⟦?2⟧Inner(1, 2); int ⟦9⟧z = 1; }
+}
+
+=== c.ts types with braces in the heads of functions and classes
+function ⟦1⟧f<T = { a: 1 }>(⟦2⟧a: T): { b: number } { let ⟦3⟧c = ⟦?2⟧a; return ⟦?3⟧c; }
+function ⟦10⟧g(⟦11⟧a): (b: number) => { b: number } { return ⟦?11⟧a; }
+class ⟦4⟧A<T extends { a: 1 } = {}> extends B<{ c: 1 }> {
+  ⟦5⟧get(⟦6⟧a: T): Row | { b: { c: number } } { return this.⟦?7⟧set(⟦?6⟧a); }
+  ⟦7⟧set(⟦8⟧a = {}, ⟦9⟧b): ⟦?8⟧a is { c: 1 } { return ⟦?8⟧a + ⟦?9⟧b + this.⟦?5⟧get(⟦?8⟧a); }
+}
+
+=== h.kt a class whose name starts like an object without one
+class ⟦1⟧A(⟦2⟧a: Int) {
+  val ⟦3⟧b = object : C { val ⟦4⟧c = ⟦?2⟧a }
+  class ⟦5⟧objectB { val ⟦6⟧d = ⟦?⟧a }
+}
+
+=== f.groovy functions without a body
+abstract class ⟦1⟧A {
+  int ⟦2⟧n = 1
+  abstract void ⟦3⟧a(int ⟦4⟧n)
+  static { ⟦?2⟧n = 2 }
+  void ⟦5⟧b(int ⟦6⟧n) throws
+    X
+  { ⟦?6⟧n = 3 }
+}

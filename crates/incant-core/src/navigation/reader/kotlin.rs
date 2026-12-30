@@ -49,8 +49,7 @@ impl OutlineReader {
         let Some(before) = at.checked_sub(1) else { return false };
         match self.mark(before) {
             _ if self.words.follows_literal(at) => true,
-            b')' | b']' | b'}' | b'?' | b'!' | b';' => true,
-            b'>' => self.mark_before(before) != b'-',
+            b')' | b']' | b'}' | b'?' | b'!' | b';' | b'>' => true,
             0 => !matches!(self.keyword(before), "as" | "else" | "fun" | "in" | "is" | "return" | "throw"),
             _ => self.is_name(before),
         }
@@ -66,7 +65,6 @@ impl OutlineReader {
             lead = match (self.words.kind(lead), self.words.text(lead)) {
                 (Some(Kind::Annotation), _) => self.after_annotation(lead),
                 (_, "val" | "var" | "fun" | "class" | "interface" | "object" | "typealias" | "init") => return true,
-                (Some(Kind::Keyword), "constructor") => return false,
                 (Some(Kind::Keyword), _) => lead + 1,
                 _ => return false,
             };

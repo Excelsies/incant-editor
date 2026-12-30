@@ -275,10 +275,11 @@ name of more than 1,000 bytes none do. A name is made of letters, marks, digits 
 has in one, such as `$` or `-`; a dash or a quotation mark ends it. Words of comments, strings and running text, in
 Markdown also those of headings, links and emphasis, are given only when the position is in one. Case matters. The
 search looks at most 1 MiB each way and ends sooner when about 10 ms are up, so far names may be missing. Keywords are
-not names, and neither are words such as `null` and Java's `int`, which no program can declare; an application that
-offers them has a list of its own. `put name` takes the chosen one: at every cursor it
-replaces the part of a name before it, if `complete` would give one, and what is selected, as one undo step. What stands
-behind a cursor stays.
+not names, and neither are words such as `null` and Java's `int`, which the language keeps for itself. Behind a dot,
+`->` or `::` such a word is given when a member may be called by it and stands in the document, as `true` in
+`{ true: 1 }`. An application that offers the others has a list of its own. `put name` takes the chosen one: at every
+cursor it replaces the part of a name before it, if `complete` would give one, and what is selected, as one undo step.
+What stands behind a cursor stays.
 
 `bracket` is meant for every move of the caret: it finds the bracket at the position, else the one just before it, and
 its partner, looking no further than about 32 KiB of colored lines. `folds` reads the whole text, so a host asks some

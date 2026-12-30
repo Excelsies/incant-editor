@@ -12,7 +12,7 @@ pub use scan::{Found, scan};
 use crate::syntax::{Grammar, Highlighter, Kind, Language, Shape};
 use crate::text::Text;
 use reader::{Scope, ScopeKind};
-pub(crate) use reserved::is_reserved;
+pub(crate) use reserved::{Role, is_reserved};
 use std::ops::Range;
 pub(crate) use words::{name_in, tokens_of};
 

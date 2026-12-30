@@ -31,6 +31,12 @@ fn is_bracket(kind: Kind, mark: u8) -> bool {
     kind == Kind::Punctuation && matches!(mark, b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'$')
 }
 
+/// Whether words follow a directive that are no code.
+fn leads_text(directive: &[u8]) -> bool {
+    let word = directive.strip_prefix(b"#").map(<[u8]>::trim_ascii_start);
+    matches!(word, Some(b"error" | b"warning" | b"region" | b"endregion"))
+}
+
 #[derive(Default)]
 pub(super) struct Words {
     // The text up to the end of the last line read, in one piece.
@@ -48,6 +54,8 @@ pub(super) struct Words {
     first: bool,
     literal: bool,
     in_string: bool,
+    // Whether the rest of the line is a text, as behind `#error`.
+    in_text: bool,
 }
 
 impl Words {
@@ -64,7 +72,7 @@ impl Words {
     pub(super) fn take_line(&mut self, line: &str, tokens: &[Token]) {
         self.start = self.all.len();
         self.all.push_str(line);
-        (self.first, self.in_string) = (true, false);
+        (self.first, self.in_string, self.in_text) = (true, false, false);
         tokens.iter().for_each(|&t| self.add(t));
     }
 
@@ -96,7 +104,8 @@ impl Words {
                 1 => "\n",
                 _ => "\r\n",
             });
-            (self.token, self.first, self.in_string) = (0, true, false);
+            self.token = 0;
+            (self.first, self.in_string, self.in_text) = (true, false, false);
             self.next_line += 1;
             left = left.saturating_sub(1 + self.line.len() / BYTES);
         }
@@ -108,8 +117,10 @@ impl Words {
         let skipped = std::mem::replace(&mut self.in_string, false);
         let bytes = &self.all.as_bytes()[self.start + t.start as usize..self.start + t.end as usize];
         let tag = t.kind == Kind::Directive && (bytes.starts_with(b"<?") || bytes == b"?>");
+        let in_text = self.in_text;
+        self.in_text |= t.kind == Kind::Directive && leads_text(bytes);
         self.literal |= matches!(t.kind, Kind::String | Kind::Number);
-        if skipped || tag || matches!(t.kind, Kind::Comment | Kind::String | Kind::Escape | Kind::Number) {
+        if skipped || in_text || tag || matches!(t.kind, Kind::Comment | Kind::String | Kind::Escape | Kind::Number) {
             return;
         }
         if t.kind == Kind::Punctuation && bytes == b"$" {
@@ -297,6 +308,17 @@ pub(crate) fn tokens_of(highlighter: &Highlighter, number: usize, line: &str, to
 const TARGETS: [&str; 10] =
     ["all", "delegate", "field", "file", "get", "param", "property", "receiver", "set", "setparam"];
 
+/// Attributes that mean something to Swift itself. Others are types: wrappers of properties, builders and macros.
+#[rustfmt::skip]
+const ATTRIBUTES: &[&str] = &[
+    "IBAction", "IBDesignable", "IBInspectable", "IBOutlet", "IBSegueAction", "NSApplicationMain", "NSCopying",
+    "NSManaged", "UIApplicationMain", "abi", "attached", "autoclosure", "available", "backDeployed", "concurrent",
+    "convention", "discardableResult", "dynamicCallable", "dynamicMemberLookup", "escaping", "freestanding", "frozen",
+    "globalActor", "implementation", "inlinable", "inline", "isolated", "main", "nonobjc", "objc", "objcMembers",
+    "preconcurrency", "propertyWrapper", "resultBuilder", "retroactive", "rethrows", "testable", "unchecked",
+    "unknown", "usableFromInline", "warn_unqualified_access",
+];
+
 /// Where the name of a token stands in its line: all of it, or what is behind the mark of an annotation.
 pub(crate) fn name_in(language: &Language, line: &str, t: &Token) -> Option<Range<usize>> {
     let (start, end) = (t.start as usize, t.end as usize);
@@ -309,6 +331,7 @@ pub(crate) fn name_in(language: &Language, line: &str, t: &Token) -> Option<Rang
     let name = &line[start + 1..end];
     let is_word = match language.name {
         "Java" | "Groovy" => name == "interface",
+        "Swift" => ATTRIBUTES.contains(&name),
         "Kotlin" => {
             let leads = line[end..].starts_with(':') && !line[end..].starts_with("::");
             leads && TARGETS.contains(&name)
@@ -342,9 +365,11 @@ fn soften_all(language: &str, is_text: bool, line: &str, tokens: &mut [Token]) {
     tokens.iter_mut().filter(|t| covers(t.kind)).for_each(|t| t.kind = Kind::Annotation);
 }
 
-/// Gives the token at `at` the kind of a name when it is a keyword that stands for one here.
+/// Gives the token at `at` the kind of a name when it is a keyword that stands for one here, and that of a keyword when
+/// it is one only here.
 fn soften(language: &str, line: &str, tokens: &mut [Token], at: usize) {
-    let is_dot = |t: &Token| &line[t.start as usize..t.end as usize] == ".";
+    let text = |t: &Token| &line[t.start as usize..t.end as usize];
+    let is_dot = |t: &Token| text(t) == ".";
     let name = match tokens[at].kind {
         Kind::Keyword => (Neighbors { line, tokens, at }).show_a_name(language),
         Kind::String if language == "Terraform" => return soften_label(line, tokens, at),
@@ -359,11 +384,48 @@ fn soften(language: &str, line: &str, tokens: &mut [Token], at: usize) {
             return;
         }
         // `...rest` is a name after dots, not a member.
+        Kind::Property if text(&tokens[at]) == "new" && matches!(language, "Java" | "Groovy") => {
+            return harden(language, line, tokens, at);
+        }
+        Kind::Name | Kind::Function if matches!(language, "Groovy" | "Kotlin" | "PHP" | "Swift") => {
+            return harden(language, line, tokens, at);
+        }
+        Kind::Operator | Kind::Punctuation if language == "C#" => return join_verbatim(line, tokens, at),
         Kind::Property => at > 1 && is_dot(&tokens[at - 1]) && is_dot(&tokens[at - 2]),
         _ => false,
     };
     if name {
         tokens[at].kind = Kind::Name;
+    }
+}
+
+/// Makes a keyword of a word that is a name in most places.
+fn harden(language: &str, line: &str, tokens: &mut [Token], at: usize) {
+    let place = Neighbors { line, tokens, at };
+    let is_keyword = match place.token(at) {
+        // `outer.new Inner(1)`
+        "new" => true,
+        "get" | "set" if language != "Groovy" => place.show_an_accessor(language),
+        "record" if language == "Groovy" => {
+            matches!(place.token(at + 2), "(" | "<") && place.token(at + 1).starts_with(char::is_uppercase)
+        }
+        "permits" if language == "Groovy" => at > 1 && place.after_value() && place.kind(at + 1).is_some_and(is_name),
+        _ => false,
+    };
+    if is_keyword {
+        tokens[at].kind = Kind::Keyword;
+    }
+}
+
+/// Makes one name of `@string` in C#, which is another one than `string`. The mark of `@row` says nothing.
+fn join_verbatim(line: &str, tokens: &mut [Token], at: usize) {
+    let [mark, word, ..] = &mut tokens[at..] else { return };
+    let is_mark = &line[mark.start as usize..mark.end as usize] == "@" && mark.end == word.start;
+    let is_own = matches!(word.kind, Kind::Keyword | Kind::Type | Kind::Constant)
+        && line[word.start as usize..].starts_with(|c: char| c.is_ascii_lowercase());
+    if is_mark && is_own {
+        *mark = Token { start: mark.start, end: word.end, kind: Kind::Name };
+        *word = Token { start: word.end, end: word.end, kind: Kind::Comment };
     }
 }
 
@@ -504,6 +566,38 @@ impl<'a> Neighbors<'a> {
         })
     }
 
+    /// Whether `get` or `set` is a part of a property, which nothing calls by that name.
+    fn show_an_accessor(&self, language: &str) -> bool {
+        let (word, next, before) = (self.token(self.at), self.token(self.at + 1), self.before(1));
+        // `(name)`, `(name: Type)`
+        let close = (self.at + 2..self.at + 2 + NEAR).find(|&at| self.token(at) == ")").unwrap_or(self.at + 2);
+        let fits = match word {
+            "get" => close == self.at + 2,
+            // `set(LIMIT) { 1 }` calls.
+            _ if language == "Kotlin" && !self.token(self.at + 2).starts_with(char::is_lowercase) => false,
+            _ => close == self.at + 3 || self.token(self.at + 3) == ":" || language == "PHP",
+        };
+        let body = if next == "(" { close + 1 } else { self.at + 1 };
+        let body = (self.token(body), self.token(body + 1));
+        let starts = matches!(before, "" | "{" | "}" | ";");
+        let opens = body.0 == "{" || (body.0 == "=" && body.1 != "=" && language != "Swift");
+        match language {
+            "Kotlin" => {
+                let marks = ["private", "protected", "internal", "public", "inline", "external"];
+                let is_marked = marks.contains(&before) || self.kind(self.at.wrapping_sub(1)) == Some(Kind::Annotation);
+                if next == "(" {
+                    fits && (starts || is_marked || self.after_value()) && (opens || body.0 == ":")
+                } else {
+                    is_marked && matches!(next, "" | ";" | "}")
+                }
+            }
+            // `{ get set }`
+            "Swift" if word == "set" && before == "get" => true,
+            "Swift" if word == "get" && starts && matches!(next, "}" | "set" | "async" | "throws") => true,
+            _ => (starts || before.ends_with("mutating")) && opens && (next != "(" || fits),
+        }
+    }
+
     /// Whether something that has a value is due at the keyword.
     fn is_value(&self) -> bool {
         matches!(self.before(1), "=" | "(" | "," | "[" | "?" | ":" | "!" | "&" | "|" | "+" | "-" | "*" | "/" | "return")
@@ -549,6 +643,8 @@ impl<'a> Neighbors<'a> {
                 _ => ends || next == "(" || matches!(next, "as" | "in" | "is" | "else"),
             },
             "JavaScript" | "TypeScript" => self.shows_a_script_name(word, next, kind, ends),
+            // The types may follow in the next line.
+            "Java" if word == "permits" && kind.is_none() && (first || self.after_value()) => false,
             "Java" => matches!(word, "record" | "sealed" | "permits" | "with") && !name_follows,
             "C#" => match word {
                 "value" => true,
