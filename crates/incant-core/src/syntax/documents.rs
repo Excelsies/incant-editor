@@ -43,7 +43,7 @@ pub(super) fn is_blank(line: &[u8], at: usize) -> bool {
 }
 
 /// The end of the character at `at`.
-fn after_character(line: &[u8], at: usize) -> usize {
+pub(super) fn after_character(line: &[u8], at: usize) -> usize {
     at + 1 + line[at + 1..].iter().take_while(|&&b| b & 0xC0 == 0x80).count()
 }
 

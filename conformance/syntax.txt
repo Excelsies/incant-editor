@@ -3335,3 +3335,91 @@ String  {{
 Name c
 String }} {{{{d}}}}"
 Name e
+
+=== a.properties a key, what divides it, and a value in which no mark opens anything
+# one
+  ! two = three
+key = a # b ; c ! d "e
+server.port:8080
+name don't = x
+ path\ of\=it  =  c:\\d\u00e9f\n true
+= g
+empty
+h:# i
+---
+Comment # one
+Comment ! two = three
+Property key
+Name a
+Name b
+Name c
+Name d
+Name e
+Property server
+Property port
+Number 8080
+Property name
+Name don
+Name t
+Name x
+Property path
+Escape \ 
+Property of
+Escape \=
+Property it
+Name c
+Escape \\
+Name d
+Escape \u00e9
+Name f
+Escape \n
+Constant true
+Name g
+Property empty
+Property h
+Name i
+
+=== a.properties a backslash at the end of a line goes on, one after another does not
+a = b, \
+  # c, \
+\
+  d = e
+f = g \\
+# h \
+i\
+  j\
+  = k \
+
+l m
+---
+Property a
+Name b
+Escape \
+Name c
+Escape \
+Escape \
+Name d
+Name e
+Property f
+Name g
+Escape \\
+Comment # h \
+Property i
+Escape \
+Property j
+Escape \
+Name k
+Escape \
+Property l
+Name m
+
+=== a.ini an exclamation mark is no comment
+a = b !c
+! d
+; e
+---
+Name a
+Name b
+Name c
+Name d
+Comment ; e

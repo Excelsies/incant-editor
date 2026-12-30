@@ -134,6 +134,11 @@ described in the [architecture](architecture.md#syntax).
 - Names are the same in any case. What stands behind a dot ends before a dash, so `$a.Count-1` calculates. A bare
   argument such as `a.b-c` is split there too.
 
+## Properties
+
+- The property files of Java are read by its rules: `#` and `!` open a comment only at the start of a line, and quotes
+  mean nothing. Every word of a key and of a value is a name of its own, so `uses` finds the `port` of `server.port`.
+
 ## Python
 
 - Names in a comprehension belong to the function around it.

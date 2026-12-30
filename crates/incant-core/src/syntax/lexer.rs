@@ -5,6 +5,7 @@ use super::documents::GOES_ON;
 use super::languages::{Dialect, Grammar, Interpolation, Language, fenced};
 use super::literals::{END, NAMED_FIRST, POD, after_character, is_text, is_word};
 use super::parts::{Near, Parts};
+use super::properties::{PROPERTY, end_property};
 use super::spans::Spans;
 use super::{COLORED, Kind, Token, dollars, elements};
 use crate::text::floor_char_boundary;
@@ -191,7 +192,7 @@ impl State {
 
 /// Whether what follows a frame with this tag is read as code of its language, and nothing has to end it.
 fn leads_code(tag: u8) -> bool {
-    matches!(tag, TAGGED | BATCH | GOES_ON) || dollars::is_code(tag)
+    matches!(tag, TAGGED | BATCH | GOES_ON | PROPERTY) || dollars::is_code(tag)
 }
 
 /// The quote and the value of the string that a frame of both holds, and whether its code ends with a round bracket.
@@ -402,6 +403,9 @@ impl Lexer {
         }
         if let Some(from) = sink.deep.take() {
             self.show_names(line, from, sink);
+        }
+        if self.language.dialect == Dialect::Properties {
+            end_property(line, &mut state);
         }
         // A string that may not span lines ends here, but not in the middle of its code.
         if state.top().is_some_and(|(tag, _)| self.ends_with_line(tag, line)) {
@@ -760,8 +764,10 @@ impl Lexer {
         let line = text.as_bytes();
         let byte = line[at];
         let class = self.classes[byte as usize];
-        if self.language.dialect == Dialect::Batch {
-            return self.batch(line, at, state, sink);
+        match self.language.dialect {
+            Dialect::Batch => return self.batch(line, at, state, sink),
+            Dialect::Properties => return self.property(line, at, state, sink),
+            _ => {}
         }
         if class == Class::Blank {
             return at + 1;
@@ -965,7 +971,7 @@ impl Lexer {
         end
     }
 
-    fn mark(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> usize {
+    pub(super) fn mark(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> usize {
         let byte = line[at];
         let next = self.class(line, at + 1);
         match byte {
@@ -1159,6 +1165,7 @@ mod tests {
             let kinds = [
                 tag < JOINED_QUOTES,
                 tag == GOES_ON,
+                tag == PROPERTY,
                 elements::is_element(tag) || elements::parted((tag, 0)).is_some(),
                 is_text(tag),
                 joined(tag).is_some(),

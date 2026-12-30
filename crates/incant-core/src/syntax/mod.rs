@@ -9,6 +9,7 @@ mod languages;
 mod lexer;
 mod literals;
 mod parts;
+mod properties;
 mod scripts;
 mod spans;
 

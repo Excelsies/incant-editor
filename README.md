@@ -83,7 +83,7 @@ What it does not do is listed under [Limits](docs/architecture.md#limits) and, f
   Kotlin, Lua, Perl, PHP, PowerShell, Protobuf, Python, R, Ruby, Rust, SCSS (also Less), Shell, Sigil, SQL, Swift,
   Terraform, TypeScript and Zig.
 - **Colors:** CMake, Diff, Dockerfile, HTML (also Vue and Svelte), INI, JSON, JSON Lines, Makefile, Markdown, Meson,
-  Nix, TOML, XML and YAML.
+  Nix, Properties, TOML, XML and YAML.
 
 The uses of a name are found in both kinds, as far as a format has names. The engine goes by the name of the file. When
 that says nothing, it goes by the interpreter that a script names in its first line, or by the start of XML or HTML;

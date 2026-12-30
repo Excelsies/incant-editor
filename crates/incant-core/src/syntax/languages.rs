@@ -61,6 +61,7 @@ pub enum Dialect {
     Perl,
     Php,
     PowerShell,
+    Properties,
     R,
     Ruby,
     Script,
@@ -75,7 +76,7 @@ impl Dialect {
     /// The first bytes of what is its own.
     pub(super) fn opens(self) -> &'static [u8] {
         match self {
-            Self::None | Self::Batch | Self::Nix | Self::Sql => b"",
+            Self::None | Self::Batch | Self::Nix | Self::Properties | Self::Sql => b"",
             Self::CSharp => b"\"$@",
             Self::Elixir => b":?~",
             Self::Haskell => b"-'{[#",
@@ -915,10 +916,19 @@ static LANGUAGES: &[Language] = &[
     Language {
         name: "INI",
         spaced_comments: true,
-        extensions: "ini cfg conf properties desktop service editorconfig",
+        extensions: "ini cfg conf desktop service editorconfig",
         file_names: ".gitconfig .editorconfig .npmrc",
-        line_comments: &["#", ";", "!"],
+        line_comments: &["#", ";"],
         quotes: &[],
+        name_marks: "-",
+        ..HASH
+    },
+    Language {
+        name: "Properties",
+        dialect: Dialect::Properties,
+        extensions: "properties",
+        quotes: &[],
+        constants: "true false",
         name_marks: "-",
         ..HASH
     },

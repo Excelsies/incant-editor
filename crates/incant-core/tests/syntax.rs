@@ -144,6 +144,7 @@ fn file_names_choose_the_language() {
         ("a.tag", "HTML"),
         ("a.BAT", "Batch"),
         ("a.cmd", "Batch"),
+        ("log4j.properties", "Properties"),
     ] {
         assert_eq!(for_file(file).name, language, "{file}");
     }
