@@ -21,7 +21,10 @@ order mark and mixed line breaks are kept, so saving writes back every byte that
 most lines use. How the file is written is part of an undo step where that step changes it.
 
 `opening.rs` takes a file in parts, so only the document is held and not the file beside it. It waits for 64 KiB before
-it decides on an encoding, so how the file is cut makes no difference. `write` gives a file in parts in the same way.
+it decides on an encoding, so how the file is cut makes no difference. `write` gives a file in parts in the same way. A
+file that is read again is compared with the text while it comes: what both start with is only counted, and the parts
+from the first difference on are kept until all are there. `version.rs` then reads the new text from the pieces of the
+old one and those.
 
 Every edit is a transaction over all cursors. Typing and erasing join the previous undo step until a pause of one
 second, a cursor move or a save, and are stored as one change per cursor. History takes at most 8 MiB, and always keeps
@@ -33,7 +36,8 @@ Edits return `LineEdit`s, which the highlighter and the layout follow.
 `motion.rs` moves cursors and picks words and lines, `lines.rs` edits whole lines and keeps the selections on their
 text, `search.rs` finds text, and `occurrence.rs` selects one place after another that holds the same. The step of an
 indent is what the project says, else it is read from the file's first 2,000 lines. The caret is the head of the
-selection that moved last.
+selection that moved last. For a step, 1 KiB on each side of a cursor is read. A word or character that goes on beyond
+that is read once for all cursors in it, by `long_runs.rs`.
 
 `comments.rs` toggles comments. Where a language has only comments with an end, these do not nest, so each line gets its
 own, and lines that hold a mark of another one are refused. The state at the first line of a run of lines says which
@@ -145,7 +149,7 @@ parts. `pairing.rs` decides which lines are the same: those that are but for the
 taken for one of another level when the indentation changes. Of the ways to pair as many lines, one that leaves more of
 them equal is better, and brackets and blank lines alone do not part a change. Where only blanks differ, only those are
 stored. `journey.rs` finds the cursors again. `packed.rs` holds the changes of both in one undo step, 12 bytes each
-besides their text, and makes those near each other in one edit.
+besides the text that the document does not have, and makes those near each other in one edit.
 
 Formatting takes 6 to 40 ms for 1 MB and 0.6 to 1.2 s for 32 MB, and about three times as long for a style sheet that is
 all short rules on one line. Replacing the whole text and reloading take 15 to 20 ms for 1 MB when one line changed and
@@ -181,9 +185,10 @@ An open file takes its own size plus about 1 MiB for the program and 13 bytes pe
 again on request is kept: an outline is read anew each time, and takes four to five times the file while it is read. A
 layout takes 1 byte more per line, and as much again while the next one is counted. A text in an older encoding is held
 as UTF-8, where most letters beyond ASCII take 2 or 3 bytes. Opening at once takes twice the file for a moment, as the
-request holds it too; opening and saving in parts takes a few MiB more than the document. The blocks of a screen of
-Markdown take about 100 KiB while they are read, and those of a whole document two to seven times the file, the reply
-included.
+request holds it too; opening and saving in parts takes a few MiB more than the document. A reload in parts takes the
+rest of the file from the first difference on, and the lines that differ about five times while they change, of which
+the text before stays as the undo step. The blocks of a screen of Markdown take about 100 KiB while they are read, and
+those of a whole document two to seven times the file, the reply included.
 
 A reload or `replace all` with very many selections takes much more for a moment: up to about 160 MiB for a file of 7
 MiB with 100,000 of them when all of its lines change. A third to almost half of that is for keeping text from elsewhere
@@ -191,13 +196,14 @@ out of what is selected.
 
 Compiled patterns, matches and folds are not kept either. A regular expression takes a few KiB while it runs and about 1
 MiB at its limits, plus a copy of the file when it matches line breaks. A replacement keeps the text from its first
-match to its last twice in undo when matches are close to each other.
+match to its last in undo when matches are close to each other.
 
 Formatting needs no copy of the file. It takes 12 bytes and the blanks for each place that changes, which stay as the
 undo step: nothing for a formatted file, a third of its size to all of it when most lines change. `replace all` holds
-the request and 16 bytes per line while it compares, and keeps the blanks or lines that differ. As the last undo step is
-always kept, and holds the text before and after, replacing a large file by an unrelated one takes three times its size
-until the next edit. So does pasting over all of it, and a deleted text stays as long. A paste of 256 MiB over 256 MiB
+the request and 16 bytes per line while it compares, and keeps the blanks or lines that differ. An undo step of such an
+edit, or of any over 1 MiB, holds only the text that the document has not: the one before the edit, and once it is
+undone the one after it. As the last step is always kept, replacing a large file by an unrelated one, or pasting over
+all of it, takes twice its size until the next edit, and a deleted text stays as long. A paste of 256 MiB over 256 MiB
 takes up to 1.9 GiB for a moment.
 
 A plain text needs no state for its lines, so a log of 1 GB takes little more than its size. Texts are in pieces of a
@@ -225,7 +231,8 @@ file is reloaded or lines are taken, tied to the character beside them, and the 
 and last one. Any line may have a blank or a break like that one, so for these the letters around them tell which it is.
 Words are compared without the blanks between them and in any case for these, and as many words that took the place of
 others are paired one by one, so that a cursor whose character is gone keeps its place in its word. The time for all of
-this is limited; past it lines are paired in order. In changes over 8 MiB, lines are matched without their blanks only.
+this is limited; past it lines are paired in order. In changes over 8 MiB, lines are matched without their blanks only,
+and in one that takes away and puts in more than 512 MiB together, what starts or ends in it goes by its place there.
 When many lines are in another order, the search between those that each text holds once has a limit for all of them
 together; past it they count as changed.
 
@@ -235,7 +242,8 @@ does not hold for the words that lines have in common: of `import a` and `import
 `import` alone. So a line that text was put in is first looked up among those of the text before. When it is there once
 and is no longer in its place, it is that line, and the ends of a selection in it go with it. Only then do letters that
 are still in their place count, and else a word that each of the two texts has once. Nothing is looked up in changes
-over 8 MiB, and no line over 4,096 bytes, on either side.
+over 8 MiB, and no line over 4,096 bytes, on either side. In a text over 256 MiB, which would have to be copied for
+this, a selection keeps all that is between its ends.
 
 Many selections may have their ends on one long line or around the same lines. So where a long line ends and how far
 blank and new lines go is only looked for once, by `Runs` in `reader.rs`.
@@ -312,10 +320,7 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
 - Outline steps are short except on one very long line: its tokens are read at once, 15 to 30 ms for 1 MB.
 - An edit that touches most of a large laid out text counts it again in its own turn, about as long as a layout takes.
 - What goes by every cursor, hidden range or line is done in one go, and other documents wait for it: 100,000 cursors
-  that move by rows, as many hidden ranges, or an edit that adds lines to millions of others. Cursors inside of one
-  character of very many marks each read all of it: 1,000 cursors in 1 MB of marks take 5 to 20 s for a step. In the
-  same way, a step by words reads the whole word for each cursor: 1,000 cursors in one word of 18 KB take about 1 s, and
-  16,000 in one of 280 KB up to 40 s.
+  that move by rows, as many hidden ranges, or an edit that adds lines to millions of others.
 - A change anywhere in a Markdown document means going through its lines again from the start, and a long table or block
   of code is sent whole when any line of it is asked for.
 - A key gets no partner past the first 20,000 bytes of a line, and none at cursors after the first 32 KiB of lines read.

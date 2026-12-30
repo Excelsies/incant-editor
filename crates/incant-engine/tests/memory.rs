@@ -368,6 +368,49 @@ fn a_file_may_be_larger_than_a_request() {
     assert!(most < peak + 8 * 1024, "{most} KiB at most, {peak} for opening");
 }
 
+/// A log that grew takes what came, whatever its size, and time in proportion to it.
+#[test]
+fn a_log_over_256_mib_is_reloaded_in_parts() {
+    let mib = 1024 * 1024;
+    let part = [&b"a line of a log\n".repeat(mib / 16 - 1)[..], b"one that ends ..\n"].concat();
+    let count = 300;
+    let mut engine = Engine::start();
+    (0..count).for_each(|i| send_part(&mut engine, 1, "a.log", &part, count, i == 0));
+    engine.ask(3, 1, &[0; 8]);
+    let end = (count * part.len()) as u32;
+    engine.ask(4, 1, &[1, end, end].map(u32::to_le_bytes).concat());
+    let open = engine.memory("VmRSS");
+    let grown = count + 3;
+    let length = ((grown * part.len()) as u32).to_le_bytes();
+    let reload = |engine: &mut Engine| {
+        engine.ask(54, 1, &[length.to_vec(), string(&part)].concat());
+        (1..grown).for_each(|i| assert_eq!(engine.ask(50, 1, &string(&part))[4], if i + 1 < grown { 5 } else { 2 }));
+    };
+    reload(&mut engine);
+    let most = engine.memory("VmHWM");
+    println!("limit: a log that grew {}%", (most - open) * 100 / (24 * 1024));
+    assert!(most < open + 24 * 1024, "{open} KiB, {most} at most");
+    // The same file again changes nothing, and what is saved is the file.
+    reload(&mut engine);
+    assert!(engine.memory("VmHWM") < most + 2048);
+    engine.ask(8, 1, &[]);
+    let refused = engine.answer(8, 1, &[]);
+    assert_eq!(refused[4], 2, "nothing is left to undo");
+    // What is given up goes back.
+    engine.ask(54, 1, &[length.to_vec(), string(b"another line")].concat());
+    (0..40).for_each(|_| drop(engine.ask(50, 1, &string(&part))));
+    let held = engine.memory("RssAnon");
+    engine.ask(55, 1, &[]);
+    if GIVES_BACK {
+        gives_back(&engine, held - 30 * 1024, "a reload that was given up");
+    }
+    // One that was opened at once may be as large from then on.
+    engine.ask(2, 1, &[]);
+    engine.open(1, "a.log", &part);
+    reload(&mut engine);
+    engine.ask(5, 1, &string(b"x"));
+}
+
 #[test]
 fn a_line_that_is_too_large_is_not_copied() {
     let part = vec![b'.'; 1024 * 1024];
@@ -474,6 +517,39 @@ fn a_replaced_text_gives_its_memory_back() {
         engine.ask(7, 1, &[0, 0]);
     }
     gives_back(&engine, open - 35 * 1024, "a text that was replaced");
+}
+
+/// The text before stays as the undo step, and the one after is that of the document.
+#[test]
+fn a_replaced_text_is_kept_once() {
+    if !GIVES_BACK {
+        return;
+    }
+    let mib = 1024 * 1024;
+    let old = b"some words in a line\n".repeat(40 * mib / 21);
+    let new = b"and others in another one\n".repeat(40 * mib / 26);
+    let all = [1, 0, old.len() as u32].map(u32::to_le_bytes).concat();
+    for (operation, name) in [(23, "replace all"), (36, "reload"), (5, "paste")] {
+        let mut engine = Engine::start();
+        engine.open(1, "a.txt", &old);
+        engine.ask(4, 1, &all);
+        let open = engine.memory("RssAnon");
+        engine.ask(operation, 1, &string(&new));
+        gives_back(&engine, open + 48 * 1024, name);
+        for _ in 0..2 {
+            engine.ask(8, 1, &[]);
+            gives_back(&engine, open + 48 * 1024, "undo");
+            engine.ask(9, 1, &[]);
+            gives_back(&engine, open + 48 * 1024, "redo");
+        }
+        assert!(engine.ask(21, 1, &[])[13..] == new[..], "{name}");
+    }
+    // What was pasted between other text is only there.
+    let mut engine = Engine::start();
+    engine.open(1, "a.txt", b"short");
+    let open = engine.memory("RssAnon");
+    engine.ask(5, 1, &string(&new));
+    gives_back(&engine, open + 48 * 1024, "a text that was put in");
 }
 
 /// Once the memory went back, the engine sleeps until it is asked something.

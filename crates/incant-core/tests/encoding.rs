@@ -1,7 +1,8 @@
 //! Reading and writing older encodings, held against what Python's codecs give.
 
-use incant_core::document::{Document, OpenError};
+use incant_core::document::{Document, LineEdit, OpenError, Selection};
 use incant_core::encoding::{Decoder, Encoder, Encoding, by_content, likely};
+use incant_core::marks::Mark;
 use incant_core::opening::Opening;
 
 /// The encoding, text and bytes of each case.
@@ -380,6 +381,129 @@ fn the_same_encoding_again_is_no_step() {
     doc.set_encoding(doc.encoding(), false, 0).unwrap();
     doc.undo();
     assert_eq!(doc.text().to_string(), "a");
+}
+
+/// Reads a file again in parts of random sizes.
+fn reload_in_parts(doc: &mut Document, mut file: &[u8], random: &mut Random) -> Result<Vec<LineEdit>, OpenError> {
+    let mut coming = doc.begin_reload();
+    loop {
+        let most = [9, 40_000, file.len() + 1][random.below(3)];
+        let (part, rest) = file.split_at(random.below(most.min(file.len() + 1)));
+        doc.reload_part(&mut coming, part, rest.is_empty())?;
+        if rest.is_empty() {
+            return Ok(doc.finish_reload(coming, usize::MAX, 0)?.unwrap());
+        }
+        file = rest;
+    }
+}
+
+/// However a file is cut, it becomes what it does when it is read again at once, with what is on it and with undo.
+#[test]
+fn a_file_is_read_again_in_parts() {
+    let mut random = Random(77);
+    let lines = ["one\n", "one\n", "\n", "\r\n", "Größe\r\n", "Größe\n", "  two é\n", "é", "\r", "è"];
+    let names = ["UTF-8", "UTF-8", "UTF-16LE", "windows-1252", "UTF-32BE"];
+    let mut equal = [0; 2];
+    for round in 0..3000 {
+        let encoding = Encoding::named(names[random.below(names.len())]).unwrap();
+        let count = [6, 60, 30_000][usize::from(round % 3 > 0) + usize::from(round % 60 == 0)];
+        let mut old: Vec<&str> = (0..random.below(count)).map(|_| lines[random.below(lines.len())]).collect();
+        let first = old.concat();
+        for _ in 0..random.below(4) {
+            let at = [random.below(old.len() + 1), old.len()][random.below(2)];
+            match random.below(3) {
+                0 => _ = old.drain(at..(at + random.below(4)).min(old.len())),
+                1 => old.insert(at, lines[random.below(lines.len())]),
+                _ => old.extend((0..random.below(count)).map(|_| "more\n")),
+            }
+        }
+        let mark = |random: &mut Random| if random.below(4) == 0 { encoding.mark() } else { b"" };
+        let file = |mark: &[u8], text: &str| [mark, &write(encoding, text).unwrap()].concat();
+        let (first, last) = (file(mark(&mut random), &first), file(mark(&mut random), &old.concat()));
+        let mut whole = open(Some(encoding.name()), &first, first.len() + 1, &mut random).unwrap();
+        let places = [0; 6].map(|_| whole.text().clamp(random.below(whole.text().len() + 1)));
+        let selections = [0, 2].map(|i| Selection { anchor: places[i], head: places[i + 1] });
+        let (start, end) = (places[4].min(places[5]) as u32, places[4].max(places[5]) as u32);
+        whole.select(&selections);
+        whole.set_marks(1, &[Mark { start, end, id: 1, layer: 1, changed: false }]);
+        let mut parts = open(Some(encoding.name()), &first, 50_000, &mut random).unwrap();
+        parts.select(&selections);
+        parts.set_marks(1, whole.marks());
+        let edits = whole.reload(&last, 0).unwrap();
+        assert_eq!(reload_in_parts(&mut parts, &last, &mut random).unwrap(), edits, "round {round}");
+        equal[usize::from(first == last)] += 1;
+        for step in ["reload", "undo", "redo"] {
+            match step {
+                "undo" => assert_eq!(whole.undo(), parts.undo(), "round {round}"),
+                "redo" => assert_eq!(whole.redo(), parts.redo(), "round {round}"),
+                _ => {}
+            }
+            let state = |doc: &Document| (doc.selections().to_vec(), doc.marks().to_vec(), doc.line_break());
+            assert_eq!(state(&whole), state(&parts), "round {round}, {step}");
+            let wanted = if step == "undo" { &first } else { &last };
+            assert_eq!(saved(&parts, 1 << 20).as_ref(), Ok(wanted), "round {round}, {step}");
+            assert!(saved(&whole, 1 << 20).as_ref() == Ok(wanted) && whole.is_modified() == parts.is_modified());
+            let anew = open(Some(encoding.name()), wanted, 50_000, &mut random).unwrap();
+            assert_eq!(parts.line_break(), anew.line_break(), "round {round}, {step}");
+        }
+    }
+    assert!(equal[0] > 1000 && equal[1] > 100, "{equal:?}");
+}
+
+/// What comes behind the first difference may be what the text goes on with there, too.
+#[test]
+fn a_file_with_more_at_its_start_is_read_again_in_parts() {
+    let old = "a".repeat(200_000);
+    for new in ["b".to_owned() + &old, "a\n".to_owned() + &old, old.replacen('a', "é", 1)] {
+        let mut doc = Document::open(old.as_bytes()).unwrap();
+        reload_in_parts(&mut doc, new.as_bytes(), &mut Random(9)).unwrap();
+        assert!(doc.text().to_string() == new, "{:?}", &new[..4]);
+    }
+}
+
+#[test]
+fn a_part_that_is_refused_leaves_the_document() {
+    let mut doc = Document::open("é one\n".as_bytes()).unwrap();
+    for (file, wanted) in [
+        (&b"\xC3\xA9 on\xFF"[..], OpenError::NotUtf8(5)),
+        (b"\xC3\xA9 one\n\0", OpenError::Binary(7)),
+        (b"\xC3\xA9 one\n\xC3", OpenError::NotUtf8(7)),
+    ] {
+        for seed in 1..20 {
+            let refused = reload_in_parts(&mut doc, file, &mut Random(seed));
+            assert_eq!(refused.unwrap_err(), wanted, "{}", file.escape_ascii());
+        }
+        assert_eq!((doc.text().to_string().as_str(), doc.is_modified()), ("é one\n", false));
+    }
+    // What is too large is not taken either, and nothing is once the text is another one.
+    let mut coming = doc.begin_reload();
+    doc.reload_part(&mut coming, "é one\ntwo".as_bytes(), true).unwrap();
+    assert_eq!(coming.len(), 10);
+    assert_eq!(doc.finish_reload(coming, 9, 0), Ok(None));
+    let coming = doc.begin_reload();
+    doc.move_heads(true, incant_core::motion::Motion::Character, 1, false);
+    assert!(doc.is_as_before(&coming));
+    doc.insert("x", 0);
+    assert!(!doc.is_as_before(&coming));
+    let coming = doc.begin_reload();
+    doc.set_encoding(Encoding::named("UTF-16LE").unwrap(), true, 0).unwrap();
+    assert!(!doc.is_as_before(&coming), "the bytes would be read in another one");
+}
+
+/// What a file has in common with the text is not held, and yet is part of its length.
+#[test]
+fn the_length_of_a_file_that_comes_in_parts_is_known() {
+    let old = "some words\n".repeat(50_000);
+    let mut doc = Document::open(old.as_bytes()).unwrap();
+    let file = old.clone() + "more\n";
+    let mut coming = doc.begin_reload();
+    assert!(coming.is_empty());
+    for (number, part) in file.as_bytes().chunks(100_000).enumerate() {
+        let so_far = number * 100_000 + part.len();
+        doc.reload_part(&mut coming, part, so_far == file.len()).unwrap();
+        assert_eq!(coming.len(), so_far);
+    }
+    assert_eq!(doc.finish_reload(coming, file.len() - 1, 0), Ok(None));
 }
 
 /// One byte beyond ASCII may be anything, so what comes next is waited for.

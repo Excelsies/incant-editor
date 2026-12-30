@@ -75,10 +75,12 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 47 look | from `u8` (0 a row, 1 the row of a position, 2 the first row of a line), which one, rows above it, row count | laid out rows |
 | 48 identify | the first bytes of a file, whether these are all of it `u8` | identity |
 | 49 open in parts | file name, encoding or an empty string, length of the file in bytes, its first part | done, or opened in parts |
-| 50 part | the next part | done, or opened in parts |
+| 50 part | the next part | done, or opened in parts, or rows when it was a reload |
 | 51 save in parts | what for `u8` (0 a save, 1 a rescue) | parts of a file |
 | 52 set encoding | encoding or an empty string, whether the file starts with a byte order mark `u8` | encoding |
 | 53 encodings | | encodings |
+| 54 reload in parts | length of the file in bytes, its first part | done, or rows |
+| 55 end reload | | done |
 
 ### Opening, viewing and saving
 
@@ -115,16 +117,16 @@ guess, right for most texts of a sentence or more: a host shows the encoding, an
 as those that `identify` lists, it closes the document and opens the file again. `encodings` lists all there are. Their
 names count in any case.
 
-A document stays in its encoding: `save` and `save in parts` write it, `reload` reads it, and `rescue` gives UTF-8
-always. Another program may have written the file anew in UTF-8, which UTF-16 and most of the older encodings can read
-as other characters without an error. So before a host reloads a document that is not in UTF-8, it asks `identify`, and
-opens the file again when that says another one of UTF-8, UTF-16 and UTF-32. A file whose bytes would not all be written
-back as they were does not open. When the text has a character that the encoding lacks, a save gets an error with reason
-5 and the place of the first one, and nothing is saved. `set encoding` then chooses another, for the text as it is; with
-an empty name it changes nothing and says what is set. This is an undo step, and so is a `reload` that changes the
-encoding, so a host that shows the encoding or the byte order mark asks again after `undo`, `redo` and `reload`. The
-byte order mark counts only in UTF-8, UTF-16 and UTF-32. A text near the limits may make a file in UTF-16 or UTF-32 that
-is too large to be opened again, so a host may refuse to save one over 1 GiB.
+A document stays in its encoding: `save` and `save in parts` write it, `reload` and `reload in parts` read it, and
+`rescue` gives UTF-8 always. Another program may have written the file anew in UTF-8, which UTF-16 and most of the older
+encodings can read as other characters without an error. So before a host reloads a document that is not in UTF-8, it
+asks `identify`, and opens the file again when that says another one of UTF-8, UTF-16 and UTF-32. A file whose bytes
+would not all be written back as they were does not open. When the text has a character that the encoding lacks, a save
+gets an error with reason 5 and the place of the first one, and nothing is saved. `set encoding` then chooses another,
+for the text as it is; with an empty name it changes nothing and says what is set. This is an undo step, and so is a
+`reload` that changes the encoding, so a host that shows the encoding or the byte order mark asks again after `undo`,
+`redo` and `reload`. The byte order mark counts only in UTF-8, UTF-16 and UTF-32. A text near the limits may make a file
+in UTF-16 or UTF-32 that is too large to be opened again, so a host may refuse to save one over 1 GiB.
 
 The parts of a save come one right after another, with the number of the request and at most about 1 MiB in each, and no
 other request is taken before the last one, for up to about 10 seconds at 1 GiB. The host writes them to a new file, and
@@ -132,9 +134,22 @@ puts it in place of the old one when the last part is there. An error in between
 after `save`.
 
 A document over 256 MiB, which only `open in parts` or edits after it make, gets an error for what needs all of the text
-at once: `rescue`, which has to go in parts, `reload`, `replace all`, `format`, `tidy`, `compare`, `changed words` and
-`folds`. So do `copy` and `lines` with more than 256 MiB selected, and `save` when the file is that large, which may be
-more or less than the text. After a change by another program, a host opens such a file again.
+at once: `rescue` and `reload`, which have to go in parts, `replace all`, `format`, `tidy`, `compare`, `changed words`
+and `folds`. So do `copy` and `lines` with more than 256 MiB selected, and `save` when the file is that large, which may
+be more or less than the text.
+
+`reload in parts` does what `reload` does with a file of up to 1 GiB, whose other parts follow as `part`. Until the last
+one is there the document stays as it is, and any request for it may come in between. One that changes it ends the
+reload, also when it is undone: the next part gets an error with reason 2, and the host begins again. A part that is
+refused ends it too, and so does `end reload`, which is no error when there is none. Another `reload in parts` takes the
+place of one that is not complete. The last part is answered once the file is compared and the text changed, and every
+other request waits for that: 5 to 20 seconds for 250 MiB with 2 million lines that all changed, and longer with a
+selection than without. A document that was reloaded in parts may grow like one that was opened in parts.
+
+What the file has in common with the text up to the first difference is not held, so a log that grew takes a few times
+as much as it grew by. From there on the rest of the file is held beside the document until it is compared. When more
+than 4 million lines, those of both texts together, lie between the first difference and the last one, they are not
+compared, and all of them count as changed.
 
 ### Cursors and lines
 
@@ -195,9 +210,11 @@ the last place, before anything else changes the document.
 `open` takes a file of up to 256 MiB and `open in parts` one of up to 1 GiB, also counted as UTF-8, and no edit makes a
 document larger than what the way it was opened allows. One request adds at most 64 MiB, over all cursors, less what it
 takes away; what does not fit is refused, and so is text with a zero byte. `replace` with very many matches is also
-refused when there is more than 512 MiB of text between them. `reload` takes files of the same size as `open`, and
-`undo` and `redo` bring back every text in the history whatever its size; the history takes 8 MiB, and besides that only
-its last step. `follow` and `outline` refuse a file over 32 MiB.
+refused when there is more than 512 MiB of text between them. `reload` takes files of the same size as `open` and
+`reload in parts` as `open in parts`, and `undo` and `redo` bring back every text in the history whatever its size; the
+history takes 8 MiB, and besides that only its last step. What was undone keeps the text it had put in until the next
+edit, so it and the document take no more than the document and the history did before. `follow` and `outline` refuse a
+file over 32 MiB.
 
 ### Searching a project
 
@@ -365,7 +382,8 @@ what lies past the last line is ignored, and line 0 is never hidden. For each li
 the number of the first row below it, in the order the host gave them, for whatever it shows between two lines; a line
 past the last counts as the last. The engine moves these lines and the hidden ones along with edits. An edit inside a
 run of hidden lines, or one that joins a line to it, shows that whole run; a host that wants it hidden lays out again.
-At most 1,000 lines and 100,000 hidden ranges are taken.
+What `format`, `tidy`, `replace all` and a reload change near each other counts as one edit with the lines between, and
+so does a replacement of more than 100,000 places. At most 1,000 lines and 100,000 hidden ranges are taken.
 
 **Where a row ends.** At the last of these places that fits: after a blank, and beside a character of two cells, but not
 before a closing mark or after an opening one. Without such a place, after the last character that fits. A blank is a

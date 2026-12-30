@@ -1,6 +1,6 @@
 //! Selecting the places that hold the same text, one after another.
 
-use crate::document::{Class, Document, Selection, Stretch, run_after, run_before};
+use crate::document::{Class, Document, Selection, Stretch, Unit, run_after, run_before};
 use crate::search::Literal;
 use std::ops::Range;
 
@@ -30,16 +30,21 @@ impl Document {
 
     /// Selects the word at every plain cursor that touches one, and says whether there was any.
     fn select_words(&mut self) -> bool {
-        let (mut near, mut found) = (Stretch::default(), None::<Range<usize>>);
+        let mut near = Stretch::default();
         let mut all = self.selections().to_vec();
         let mut any = false;
         for s in all.iter_mut().filter(|s| s.is_empty()) {
-            // Many cursors may be in one long word.
-            if found.as_ref().is_none_or(|word| word.end < s.head) {
-                let (start, end) = self.look_near(&mut near, s.head, |near, local| near.whole(local, word_touching));
-                found = Some(start..end);
+            let is_known = [false, true].iter().any(|&forward| near.long.knows(s.head, forward, Unit::Word));
+            let look = |near: &Stretch, local| {
+                // Whether a word ends at the cursor shows only when the characters in front of it are all here.
+                near.whole(local, |text, at| (run_before(text, at).0, at))?;
+                near.whole(local, word_touching)
+            };
+            let word = (!is_known).then(|| self.look_near(&mut near, s.head, look)).flatten();
+            let word = word.unwrap_or_else(|| near.long.word_touching(self.text(), s.head));
+            if word.is_empty() {
+                continue;
             }
-            let Some(word) = found.as_ref().filter(|word| !word.is_empty()) else { continue };
             *s = Selection { anchor: word.start, head: word.end };
             any = true;
         }

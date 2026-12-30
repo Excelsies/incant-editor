@@ -22,6 +22,11 @@ const MIN_LETTERS: usize = 4;
 /// In changes larger than this, only lines that differ in nothing but blanks are matched, and none are looked for in
 /// other places.
 pub(crate) const MAX_MATCHED: usize = 8 * 1024 * 1024;
+/// Changes that take away and put in more than this together are not read. A range that starts or ends in one goes by its
+/// place there. That is more than two texts that come in one request.
+const MAX_READ: usize = if cfg!(test) { 1024 * 1024 } else { 512 * 1024 * 1024 };
+/// Of a text larger than this no copy is kept to look up what is selected.
+const MAX_KEPT: usize = if cfg!(test) { 1024 * 1024 } else { 256 * 1024 * 1024 };
 /// Lines longer than this are not compared by words.
 const MAX_LINE: usize = 64 * 1024;
 /// Lines that became more or fewer are compared by words when they are small.
@@ -71,7 +76,7 @@ impl Journey {
                 continue;
             }
             free = !touches(&edges, c.at..end);
-            if !free && c.removed > 0 {
+            if !free && c.removed > 0 && c.removed + c.inserted <= MAX_READ {
                 old.push((changes.len(), text.slice(c.at..end)));
             }
             changes.push(c);
@@ -290,7 +295,8 @@ impl Ends {
         }
         let backward = selections.iter().map(|s| s.head < s.anchor).collect();
         let journey = Journey { cursors: true, ..Journey::new(text, all(), &marks) };
-        let before = (reorders && touches_selected && all().any(|c| c.inserted > 0)).then(|| text.clone());
+        let is_kept = reorders && touches_selected && text.len() <= MAX_KEPT;
+        let before = (is_kept && all().any(|c| c.inserted > 0)).then(|| text.clone());
         Self { journey, marks, places, glued, near, backward, before }
     }
 
@@ -979,6 +985,39 @@ impl<'a> Elsewhere<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::Document;
+
+    /// What lies between the ends of a selection that went to other places is not looked at in a large text, and a large
+    /// change is not read for the ranges in it.
+    #[test]
+    fn ranges_in_a_large_text_go_by_their_place() {
+        let selected = |old: &str, new: &str, anchor: usize, head: usize| {
+            let mut doc = Document::open(old.as_bytes()).unwrap();
+            doc.select(&[Selection { anchor, head }]);
+            doc.reload(new.as_bytes(), 0).unwrap();
+            assert_eq!(doc.text().to_string(), new);
+            let found = doc.selections()[0];
+            doc.undo();
+            assert_eq!((doc.text().to_string().as_str(), doc.selections()), (old, &[Selection { anchor, head }][..]));
+            found
+        };
+        let filler = "a line that stays as it is\n".repeat(MAX_KEPT / 27 + 1);
+        for start in ["", &filler] {
+            let (old, new) = (format!("{start}a1\nb2\nc3\nd4\n"), format!("{start}b2\na1\nd4\nc3\n"));
+            let at = old.len() - 9;
+            let found = selected(&old, &new, at, at + 5);
+            assert_eq!(&new[found.range()], if start.is_empty() { "b2\n" } else { "b2\na1\nd4\nc3" });
+        }
+        // The cursor goes with its line, whose letters are there once.
+        for count in [1000, MAX_READ / 16] {
+            let (old, new) = ("some old line ;\n".repeat(count), "other text, 1\n".repeat(count));
+            let (old, new) = (format!("{old}The Word of it;\n{old}"), format!("{new}{new}the word of it\n"));
+            let at = old.find("Word").unwrap() + 2;
+            let found = selected(&old, &new, at, at).head;
+            let there = new.find("word").unwrap() + 2;
+            assert_eq!(found, if count > 1000 { at } else { there });
+        }
+    }
 
     #[test]
     fn a_part_is_on_lines_where_the_text_says_so() {

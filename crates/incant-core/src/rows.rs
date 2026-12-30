@@ -2,7 +2,7 @@
 
 use crate::document::{Document, Selection};
 use crate::layout::{Layout, Rows};
-use crate::motion::{Goals, Motion};
+use crate::motion::{FirstOfLine, Goals, Motion};
 
 impl Document {
     /// Moves every head as `move_heads` does, but by rows where that goes by lines. The layout has to be of this text
@@ -23,6 +23,7 @@ impl Document {
         let mut at_ends = Vec::new();
         // The last line of which it is known that the row at hand is the one above it.
         let mut below = None;
+        let mut start_of_line = None;
         for (i, s) in self.selections().iter().enumerate() {
             let (line, start) = self.text().line_at(s.head);
             let is_shown = !layout.is_hidden(line);
@@ -37,7 +38,11 @@ impl Document {
                 below = Some(line);
             }
             let (head, is_at_end) = if motion == Motion::LineEdge {
-                if is_shown { self.row_edge(&here, s.head, forward) } else { (self.line_edge(s.head, forward), false) }
+                if is_shown {
+                    self.row_edge(&here, &mut start_of_line, s.head, forward)
+                } else {
+                    (self.line_edge(&mut start_of_line, s.head, forward), false)
+                }
             } else {
                 let at = if is_shown { s.head - here.position() } else { here.text().len() };
                 let column = if known { self.goals.columns[i] } else { wrap.column(here.text(), here.indent(), at) };
@@ -67,14 +72,14 @@ impl Document {
 
     /// The edge of the row at hand, or of the line for a head that is there, and whether that is the end of a row that
     /// goes on.
-    fn row_edge(&self, row: &Rows, at: usize, forward: bool) -> (usize, bool) {
+    fn row_edge(&self, row: &Rows, first: &mut FirstOfLine, at: usize, forward: bool) -> (usize, bool) {
         if !forward {
             let is_start = row.column() == 0 || at == row.position();
-            return (if is_start { self.line_edge(at, false) } else { row.position() }, false);
+            return (if is_start { self.line_edge(first, at, false) } else { row.position() }, false);
         }
         let has_place = row.has_place_at_end();
         // Without a place there, what is behind the last character is in the row below.
         let end = row.position() + if has_place { row.text().len() } else { row.last() };
-        if row.goes_on() && at != end { (end, has_place) } else { (self.line_edge(at, true), false) }
+        if row.goes_on() && at != end { (end, has_place) } else { (self.line_edge(first, at, true), false) }
     }
 }

@@ -40,8 +40,8 @@ pub struct Text {
     near: Cell<Spot>,
 }
 
-fn count_breaks(text: &str) -> usize {
-    text.bytes().filter(|&b| b == b'\n').count()
+pub(crate) fn count_breaks(text: &[u8]) -> usize {
+    text.iter().filter(|&&b| b == b'\n').count()
 }
 
 /// Where the text after line break `number` starts, counted from 1. When there are not that many, how many there are.
@@ -98,7 +98,7 @@ fn split(text: &str, chunks: &mut Vec<String>, sizes: &mut Vec<Size>) {
         }
         let (head, tail) = rest.split_at(at);
         chunks.push(head.to_owned());
-        sizes.push(Size { bytes: head.len(), breaks: count_breaks(head) });
+        sizes.push(Size { bytes: head.len(), breaks: count_breaks(head.as_bytes()) });
         rest = tail;
     }
 }
@@ -152,9 +152,61 @@ impl Text {
         self.chunks.iter().map(String::as_str)
     }
 
+    /// The pieces of the first `end` bytes.
+    pub(crate) fn pieces(&self, end: usize) -> Vec<&str> {
+        let (last, local) = self.locate(end);
+        self.chunks[..last].iter().map(String::as_str).chain([&self.chunks[last][..local]]).collect()
+    }
+
+    /// How many of `bytes` the text has from `at` on.
+    pub(crate) fn same_from(&self, at: usize, bytes: &[u8]) -> usize {
+        let (mut chunk, mut local) = self.locate(at);
+        let mut same = 0;
+        while let Some(own) = self.chunks.get(chunk) {
+            let (own, other) = (&own.as_bytes()[local..], &bytes[same..]);
+            let both = own.len().min(other.len());
+            // At once where all of it is, which is far faster.
+            if own[..both] != other[..both] {
+                return same + own.iter().zip(other).take_while(|(a, b)| a == b).count();
+            }
+            same += both;
+            if both == other.len() {
+                break;
+            }
+            (chunk, local) = (chunk + 1, 0);
+        }
+        same
+    }
+
     /// One of the pieces by its number.
     pub(crate) fn chunk(&self, number: usize) -> Option<&str> {
         self.chunks.get(number).map(String::as_str)
+    }
+
+    /// The characters in front of `offset` with their places, the nearest first.
+    pub(crate) fn chars_before(&self, offset: usize) -> impl Iterator<Item = (usize, char)> {
+        let (last, local) = self.locate(offset);
+        let (mut start, mut end) = (offset - local, local);
+        (0..=last).rev().flat_map(move |chunk| {
+            if chunk < last {
+                end = self.sizes[chunk].bytes;
+                start -= end;
+            }
+            let start = start;
+            self.chunks[chunk][..end].char_indices().rev().map(move |(at, c)| (start + at, c))
+        })
+    }
+
+    /// The characters from `offset` on with their places.
+    pub(crate) fn chars_from(&self, offset: usize) -> impl Iterator<Item = (usize, char)> {
+        let (first, mut from) = self.locate(offset);
+        let mut start = offset;
+        self.chunks[first..].iter().flat_map(move |chunk| {
+            let own = start;
+            let rest = &chunk[std::mem::take(&mut from)..];
+            start += rest.len();
+            rest.char_indices().map(move |(at, c)| (own + at, c))
+        })
     }
 
     /// The first chunk whose end is not `before` what is looked for; the last one when all are.
@@ -242,10 +294,10 @@ impl Text {
         // Nothing changes before the first chunk, and there is one in its place afterwards: a chunk that is not the
         // text's first keeps what it has before the range, which is never nothing.
         self.near.set(start);
-        let inserted = count_breaks(with);
+        let inserted = count_breaks(with.as_bytes());
         self.len = self.len - range.len() + with.len();
         if first == last && self.sizes[first].bytes - range.len() + with.len() <= MAX_CHUNK {
-            let removed = count_breaks(&self.chunks[first][from..to]);
+            let removed = count_breaks(&self.chunks[first].as_bytes()[from..to]);
             self.chunks[first].replace_range(from..to, with);
             let size = &mut self.sizes[first];
             size.bytes = size.bytes - range.len() + with.len();

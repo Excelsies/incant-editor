@@ -2,6 +2,7 @@
 
 use crate::cluster;
 use crate::document::{Document, Selection, Stretch, Unit, run_after, run_before};
+use crate::text::Text;
 use crate::wrap::Wrap;
 
 /// Moving by characters and words goes no further than this at once.
@@ -50,27 +51,68 @@ impl Goals {
     }
 }
 
-/// Characters in front of byte `at` of `line`.
-fn column_of(line: &str, at: usize) -> usize {
-    let (mut column, mut from) = (0, 0);
-    while from < at {
-        from = cluster::next(line, from);
-        column += 1;
-    }
-    column
+/// Counts the characters of a line from one cursor on it to the next.
+#[derive(Default)]
+struct Columns {
+    line: Option<usize>,
+    start: usize,
+    text: String,
+    // A place in the line, the characters in front of it, and where the last one of these starts.
+    at: usize,
+    column: usize,
+    last: usize,
 }
 
-/// The byte where character `column` of `line` starts, or the line's end.
-fn byte_of(line: &str, column: usize) -> usize {
-    (0..column)
-        .try_fold(0, |at, _| if at < line.len() { Ok(cluster::next(line, at)) } else { Err(at) })
-        .unwrap_or(line.len())
+impl Columns {
+    fn go_to(&mut self, text: &Text, line: usize) {
+        if self.line != Some(line) {
+            let (start, text) = (text.line_start(line), text.line(line));
+            *self = Self { line: Some(line), start, text, ..Self::default() };
+        }
+    }
+
+    fn step(&mut self) {
+        self.last = self.at;
+        self.at = cluster::next(&self.text, self.at);
+        self.column += 1;
+    }
+
+    fn start_over(&mut self) {
+        (self.at, self.column, self.last) = (0, 0, 0);
+    }
+
+    /// Characters in front of `at`, a place in the text, with the one it is inside of.
+    fn column_of(&mut self, at: usize) -> usize {
+        let at = (at - self.start).min(self.text.len());
+        if at <= self.last {
+            self.start_over();
+        }
+        while self.at < at {
+            self.step();
+        }
+        self.column
+    }
+
+    /// Where character `column` starts, or the end of the line.
+    fn place_of(&mut self, column: usize) -> usize {
+        if column < self.column {
+            self.start_over();
+        }
+        while self.column < column && self.at < self.text.len() {
+            self.step();
+        }
+        self.start + self.at
+    }
 }
+
+/// A line and where its first character that is not a blank is, as many cursors may ask for that.
+pub(crate) type FirstOfLine = Option<(usize, usize)>;
 
 impl Document {
     /// Moves every head by `count` units; the anchors follow unless `extend`.
     pub fn move_heads(&mut self, forward: bool, motion: Motion, count: usize, extend: bool) {
         let (mut columns, mut near) = (Vec::new(), Stretch::default());
+        let (mut here, mut there, mut first) = (Columns::default(), Columns::default(), None);
         let known = self.goals.are_for(self, None);
         let mut moved = Vec::with_capacity(self.selections().len());
         let steps = count.min(MAX_STEPS).min((MAX_ALL_STEPS / self.selections().len()).max(1));
@@ -86,17 +128,17 @@ impl Document {
                 }
                 Motion::Character => self.steps(&mut near, s.head, forward, Unit::Character, steps),
                 Motion::Word => self.steps(&mut near, s.head, forward, Unit::Word, steps),
-                Motion::LineEdge => self.line_edge(s.head, forward),
+                Motion::LineEdge => self.line_edge(&mut first, s.head, forward),
                 Motion::Line => {
                     let line = self.text().line_of(s.head);
                     let column = if known {
                         self.goals.columns[i]
                     } else {
-                        let text = self.text().line(line);
-                        column_of(&text, (s.head - self.text().line_start(line)).min(text.len()))
+                        here.go_to(self.text(), line);
+                        here.column_of(s.head)
                     };
                     columns.push(column);
-                    self.line_away(line, forward, count, column)
+                    self.line_away(&mut there, line, forward, count, column)
                 }
                 Motion::Document => {
                     if forward {
@@ -114,25 +156,30 @@ impl Document {
 
     /// Leaves one cursor, before character `column` of `line`. What is past the end of the line or the text is its end.
     pub fn go_to(&mut self, line: usize, column: usize) {
-        let at = self.text().line_start(line) + byte_of(&self.text().line(line), column);
-        self.place(vec![Selection::cursor(at)], 0);
+        let mut columns = Columns::default();
+        columns.go_to(self.text(), line);
+        self.place(vec![Selection::cursor(columns.place_of(column))], 0);
     }
 
-    pub(crate) fn line_edge(&self, at: usize, forward: bool) -> usize {
+    pub(crate) fn line_edge(&self, known: &mut FirstOfLine, at: usize, forward: bool) -> usize {
         let line = self.text().line_of(at);
         if forward {
             return self.text().line_end(line);
         }
-        let (start, mut text) = (self.text().line_start(line), String::new());
-        self.text().lines_from(line).next_start(&mut text, 1024);
-        if text.trim_start().is_empty() {
-            text = self.text().line(line);
-        }
-        let first = start + text.len() - text.trim_start().len();
+        let start = self.text().line_start(line);
+        let first = known.filter(|known| known.0 == line).map(|known| known.1).unwrap_or_else(|| {
+            let mut text = String::new();
+            self.text().lines_from(line).next_start(&mut text, 1024);
+            if text.trim_start().is_empty() {
+                text = self.text().line(line);
+            }
+            start + text.len() - text.trim_start().len()
+        });
+        *known = Some((line, first));
         if at == first { start } else { first }
     }
 
-    fn line_away(&self, line: usize, forward: bool, count: usize, column: usize) -> usize {
+    fn line_away(&self, there: &mut Columns, line: usize, forward: bool, count: usize, column: usize) -> usize {
         let last = self.text().line_count() - 1;
         if !forward && line < count {
             return 0;
@@ -141,7 +188,8 @@ impl Document {
             return self.text().len();
         }
         let to = if forward { line + count } else { line - count };
-        self.text().line_start(to) + byte_of(&self.text().line(to), column)
+        there.go_to(self.text(), to);
+        there.place_of(column)
     }
 
     /// Selects what is at `at`; with `add`, next to the selections there are. A cursor may be at the end of the row there.
@@ -151,9 +199,10 @@ impl Document {
         let picked = match what {
             Pick::Cursor => Selection::cursor(at),
             Pick::Word => {
-                let (anchor, head) =
-                    self.look_near(&mut Stretch::default(), at, |near, local| near.whole(local, word_at));
-                Selection { anchor, head }
+                let mut near = Stretch::default();
+                let word = self.look_near(&mut near, at, |near, local| near.whole(local, word_at));
+                let word = word.unwrap_or_else(|| near.long.word_at(self.text(), at));
+                Selection { anchor: word.start, head: word.end }
             }
             Pick::Line => Selection { anchor: self.text().line_start(line), head: self.line_after(line) },
             Pick::Document => Selection { anchor: 0, head: self.text().len() },
@@ -191,4 +240,27 @@ fn word_at(line: &str, at: usize) -> (usize, usize) {
     let next = line[at..].chars().next().map_or(at, |c| at + c.len_utf8());
     let (start, kind) = run_before(line, next);
     (start, run_after(line, next, kind))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_are_counted_in_any_order() {
+        let text = Text::new("above\ne\u{301}xé日\nbelow");
+        let mut columns = Columns::default();
+        columns.go_to(&text, 1);
+        let places = [6, 9, 10, 12, 15];
+        for i in [3, 1, 4, 0, 2, 2] {
+            assert_eq!(columns.place_of(i), places[i]);
+            let i = 4 - i;
+            assert_eq!(columns.column_of(places[i]), i);
+        }
+        assert_eq!((columns.place_of(9), columns.column_of(100)), (15, 4));
+        // A place inside a character is behind it, whatever was asked before.
+        for places in [[7, 8, 6], [8, 7, 9], [9, 8, 7], [15, 7, 7], [6, 7, 6]] {
+            assert_eq!(places.map(|at| columns.column_of(at)), places.map(|at| [0, 1, 1, 1, 4][(at - 6).min(4)]));
+        }
+    }
 }
