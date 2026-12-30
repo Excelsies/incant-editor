@@ -476,6 +476,11 @@ fn a_header_keeps_its_language_while_it_is_edited() {
     assert!(reads_as(&mut host, 1, "a.cpp") && !reads_as(&mut host, 1, "a.c"));
     host.ask(36, 2, &text(&[c, "class\n*b;"].concat()));
     assert!(reads_as(&mut host, 2, "a.c") && !reads_as(&mut host, 2, "a.cpp"));
+    // The text from before comes back with its language, and so does the one that was read.
+    host.ask(8, 2, &[]);
+    assert!(reads_as(&mut host, 2, "a.cpp") && !reads_as(&mut host, 2, "a.c"));
+    host.ask(9, 2, &[]);
+    assert!(reads_as(&mut host, 2, "a.c") && !reads_as(&mut host, 2, "a.cpp"));
     // Other names say all.
     host.open(4, "a.rs", "fn a() {}");
     host.ask(36, 4, &text("use a::{b as c, d};"));

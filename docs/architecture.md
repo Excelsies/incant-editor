@@ -91,7 +91,7 @@ language. `literals.rs` reads what a table cannot say: sigils in Elixir, pattern
 in shells, PHP and Ruby, apostrophes in Haskell and the like. `elements.rs` reads the tags and text of JSX. Where a mark
 may mean two things it opens nothing, as a string that never ends costs more than one that is missed. The state at a
 line's start says which comments, strings and code inside strings are open, at most six deep; most strings share a place
-with the code in them.
+with the code in them, and so do two elements with code around another one.
 
 `Highlighter` keeps that state for every line. After an edit it reads on from the changed line and stops at the first
 line that starts as it did before. `advance` takes a number of lines, so a frontend spreads a large file over several

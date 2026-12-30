@@ -12,9 +12,14 @@ const END: u8 = TEXT + 2; // in `</a`
 const DOUBLE: u8 = TEXT + 3; // in the string of an attribute
 const SINGLE: u8 = TEXT + 4;
 const CODE: u8 = TEXT + 5; // in `{code}`, of which every second one is in a tag; half of the rest are open braces
-const LAST: u8 = 63;
+const LAST: u8 = PAIR - 1;
+// Two frames of code in one, below the frame on top; the four low bits and the value hold six bits of each.
+const PAIR: u8 = 48;
+const LAST_PAIR: u8 = 63;
 /// Braces inside each other that are counted.
 const MAX_BRACES: u8 = (LAST - CODE - 1) / 2;
+/// Frames that an element leaves for the code in it: a string, the code in that and a string there.
+const LEFT: usize = 2;
 
 /// Bytes searched for what tells an element from the parameters of a type.
 const NEAR: usize = 1000;
@@ -22,6 +27,31 @@ const NEAR: usize = 1000;
 /// Whether a frame with this tag is an element, or code in one.
 pub(super) fn is_element(tag: u8) -> bool {
     (TEXT..=LAST).contains(&tag)
+}
+
+/// Six bits that say what a frame of code does, when few elements and braces are open.
+fn packed((tag, open): (u8, u8)) -> Option<u8> {
+    let parts = tag.checked_sub(CODE).filter(|_| tag <= LAST)?;
+    // Code in the text of an element has one around it at least.
+    let open = open.checked_sub(u8::from(parts % 2 == 0))?;
+    (parts < 8 && open < 8).then_some(parts << 3 | open)
+}
+
+fn unpacked(bits: u8) -> (u8, u8) {
+    let parts = bits >> 3;
+    (CODE + parts, (bits & 7) + u8::from(parts % 2 == 0))
+}
+
+/// One frame for two of code in elements inside each other.
+pub(super) fn pair(outer: (u8, u8), inner: (u8, u8)) -> Option<(u8, u8)> {
+    let (outer, inner) = (packed(outer)?, packed(inner)?);
+    Some((PAIR + (outer >> 2), outer << 6 | inner))
+}
+
+/// The two frames that `pair` made one of.
+pub(super) fn parted((tag, value): (u8, u8)) -> Option<((u8, u8), (u8, u8))> {
+    let high = tag.checked_sub(PAIR).filter(|_| tag <= LAST_PAIR)?;
+    Some((unpacked(high << 2 | value >> 6), unpacked(value & 0x3F)))
 }
 
 /// How many braces are open in the code in an element.
@@ -49,7 +79,7 @@ impl Lexer {
     pub(super) fn starts_element(&self, line: &[u8], at: usize, state: &State, sink: &Sink) -> bool {
         // `i--<n`, `1<<n` and `class<T> {}`
         if [&b"--"[..], b"++", b"<", b"class"].iter().any(|before| line[..at].ends_with(before))
-            || !state.has_room(sink.outer + 2)
+            || !state.has_room_for_element(sink.outer + 1 + LEFT)
         {
             return false;
         }
@@ -85,6 +115,7 @@ impl Lexer {
 
     /// Opens an element in code.
     pub(super) fn open_element(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> usize {
+        state.join_elements();
         state.push(TAG, 0);
         self.open_tag(line, at, sink)
     }

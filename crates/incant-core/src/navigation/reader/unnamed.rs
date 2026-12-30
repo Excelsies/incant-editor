@@ -1,9 +1,12 @@
 //! Declarations that no word such as `class` or `val` leads to: rules of style sheets, blocks of Terraform and
 //! equations of Haskell. All of them are known in the whole file.
 
-use super::super::SymbolKind;
+use super::super::{Symbol, SymbolKind};
 use super::{NONE, OutlineReader, REACH, ScopeKind};
 use crate::syntax::Kind;
+
+/// How many functions one signature is followed over: `a, b :: Int`.
+const NEAR_FUNCTIONS: usize = 16;
 
 impl OutlineReader {
     /// `a, .b:hover {` and `@media print {`, read back from the brace.
@@ -39,6 +42,8 @@ impl OutlineReader {
             let open = self.words.partner(at - 1).unwrap_or(NONE);
             at = match self.mark(at - 1) {
                 b'}' if self.mark(open) == b'{' && self.is_interpolation(open) => open,
+                // `;` parts what a mixin of Less takes.
+                b')' if self.mark(open) == b'(' => open,
                 b';' | b'{' | b'}' => break,
                 _ => at - 1,
             };
@@ -87,12 +92,18 @@ impl OutlineReader {
         self.add_range(start..self.words.end_of_line(start, self.words.end(last)), kind, 0);
     }
 
-    /// `resource "type" "name" {`, whose last label is a name among the words, `locals {` and what stands in it.
+    /// `resource "type" "name" {`, whose last label is a name among the words, as all are without quotes, `locals {` and
+    /// what stands in it.
     pub(super) fn block(&mut self, at: usize) {
         if self.mark(at + 1) == b'{' {
-            let is_label = !self.words.is_first(at) && self.words.around(at).0 == b'"';
-            if is_label {
-                let kind = match self.words.text(at - 1) {
+            let mut first = at;
+            let is_word = |at: usize| self.is_plain(at) || self.is_keyword(at);
+            while is_word(at) && !self.words.is_first(first) && is_word(first - 1) && at - first < 4 {
+                first -= 1;
+            }
+            let is_quoted = !self.words.is_first(at) && self.words.around(at).0 == b'"';
+            if is_quoted || first < at && self.words.is_first(first) {
+                let kind = match self.words.text(first) {
                     "variable" => SymbolKind::Variable,
                     "output" => SymbolKind::Member,
                     "module" | "provider" | "dynamic" => SymbolKind::Module,
@@ -184,14 +195,12 @@ impl OutlineReader {
         }
     }
 
-    /// Declares a function by the first of the lines that say what it is.
+    /// Declares a function by the first of the lines that say what it is, which may name some more: `a, b :: Int`.
     fn add_function(&mut self, at: usize) {
         let name = self.words.text(at);
-        let again = self
-            .symbols
-            .last()
-            .is_some_and(|last| last.end - last.start == name.len() && self.words.starts_with(last.start, name));
-        if !again {
+        let before = self.symbols.iter().rev().take(NEAR_FUNCTIONS).take_while(|s| s.kind == SymbolKind::Function);
+        let is_same = |s: &Symbol| s.end - s.start == name.len() && self.words.starts_with(s.start, name);
+        if !before.into_iter().any(is_same) {
             self.add(at, SymbolKind::Function, 0);
         }
     }

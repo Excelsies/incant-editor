@@ -81,6 +81,8 @@ struct Open {
     most: usize,
     highlighter: Highlighter,
     is_header: bool,
+    // The text of a reload has another language than the one before, so that `undo` may bring that one back.
+    changes_language: bool,
     first: usize,
     count: usize,
     // The rows last sent held guessed colors.
@@ -473,10 +475,12 @@ impl Session {
             8 => {
                 let edits = open.doc.undo();
                 open.follow_edits(edits);
+                open.judge_reloaded();
             }
             9 => {
                 let edits = open.doc.redo();
                 open.follow_edits(edits);
+                open.judge_reloaded();
             }
             21 => {
                 return content(request, NO_SAVE, &open.doc, UTF_8);
@@ -665,7 +669,8 @@ impl Session {
                 open.follow_edits(edits);
             }
             41 => {
-                let edits = PlaceChange::read(fields)?.make(&mut open.doc, open.most, now)?;
+                let edits =
+                    PlaceChange::read(fields)?.make(&mut open.doc, open.highlighter.language(), open.most, now)?;
                 open.follow_edits(edits);
             }
             43 => {
@@ -746,6 +751,7 @@ impl Session {
             most,
             highlighter,
             is_header: is_header(name),
+            changes_language: false,
             first: 0,
             count: 0,
             guessed: false,
@@ -995,12 +1001,9 @@ fn is_ascii_text(content: &[u8], name: &str) -> bool {
     name.is_ascii() && !content.contains(&0)
 }
 
+/// Whether a name of ASCII characters stands in a file, whatever its other characters are.
 fn holds(file: &str, content: &[u8], name: &str) -> bool {
-    let mut places = content.windows(name.len());
-    if navigation::names_ignore_case(for_content(file, b"")) {
-        return places.any(|bytes| bytes.eq_ignore_ascii_case(name.as_bytes()));
-    }
-    places.any(|bytes| bytes == name.as_bytes())
+    navigation::holds(for_content(file, b""), &String::from_utf8_lossy(content), name)
 }
 
 /// The text of a file that is not in UTF-8, as it opens in parts.
@@ -1034,11 +1037,13 @@ impl<'a> PlaceChange<'a> {
         Ok(Self { old, new, starts })
     }
 
-    fn make(self, doc: &mut Document, most: usize, now: u64) -> Result<Vec<LineEdit>, String> {
+    /// Takes the places that `uses` and `scan` give in the language.
+    fn make(self, doc: &mut Document, language: &Language, most: usize, now: u64) -> Result<Vec<LineEdit>, String> {
         if self.new.contains('\0') {
             return Err("text cannot hold a zero byte".to_owned());
         }
-        doc.change_places(self.old, self.new, self.starts, room(doc, most), now).map_err(refusal)
+        let any_case = navigation::names_ignore_case(language);
+        doc.change_places(self.old, self.new, self.starts, any_case, room(doc, most), now).map_err(refusal)
     }
 }
 
@@ -1052,7 +1057,8 @@ fn room(doc: &Document, most: usize) -> usize {
 fn rewrite(request: usize, fields: &mut Fields) -> Result<Frame, String> {
     let change = PlaceChange::read(fields)?;
     let mut doc = read(fields.bytes()?)?;
-    change.make(&mut doc, MAX_FILE, 0)?;
+    let file = if fields.is_empty() { "" } else { fields.text()? };
+    change.make(&mut doc, for_content(file, b""), MAX_FILE, 0)?;
     content(request, 0, &doc, UTF_8)
 }
 
@@ -1120,7 +1126,14 @@ impl Open {
         let now = if self.is_header { language("a.h", self.doc.text()) } else { return };
         if !std::ptr::eq(now, self.highlighter.language()) {
             self.highlighter = Highlighter::new(now, self.doc.text());
+            self.changes_language = true;
             self.drop_jobs(CHANGED);
+        }
+    }
+
+    fn judge_reloaded(&mut self) {
+        if self.changes_language {
+            self.judge_again();
         }
     }
 

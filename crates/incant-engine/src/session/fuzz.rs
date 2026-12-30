@@ -67,6 +67,8 @@ const PIECES: &[&str] = &[
     "\ndata Foo ",
     "$'", "''$", "'''", "qq{$foo ", "s/$foo/", "private $foo", "\n@foo 1", "foo ->\n", "{foo} <- ", "\\(foo)",
     "error{foo}!", "(foo) {", "read foo ", "\nset foo ", "__END__\n", "    return foo", "# foo",
+    "\nclass foo {\n", "this.#foo", "r#foo", "`foo`", "@\"foo\"", "self::$foo", "$this->foo", "\"$a->foo", "Foo", ".foo ",
+    "<a>{", "a={`${", "`}", "}</a>)",
 ];
 #[rustfmt::skip]
 const PATTERNS: &[&str] = &[
@@ -150,6 +152,10 @@ impl Random {
 
     /// The name of a file in any language.
     fn name(&mut self) -> String {
+        // What is in these says which language they have.
+        if self.one_in(20) {
+            return "x.h".to_owned();
+        }
         let language: &Language = self.of(languages());
         let extensions = language.extensions.split_whitespace().map(|e| format!("x.{e}"));
         let names: Vec<_> = extensions.chain(language.file_names.split_whitespace().map(str::to_owned)).collect();
@@ -253,8 +259,9 @@ fn places(text: &str, old: &str) -> Vec<usize> {
     text.match_indices(old).map(|(at, _)| at).collect()
 }
 
-/// The text after `change places` or `rewrite` with these fields; nothing when they have to be refused.
-fn changed_places(text: &str, own: &str, fields: &[u8]) -> Option<String> {
+/// The text after `change places` or `rewrite` with these fields, in which case may matter; nothing when they have to be
+/// refused.
+fn changed_places(text: &str, own: &str, any_case: bool, fields: &[u8]) -> Option<String> {
     let mut fields = Fields(fields);
     let (old, new) = (fields.text().ok()?, fields.text().ok()?);
     let mut starts = (0..fields.number().ok()?).map(|_| fields.number()).collect::<Result<Vec<_>, _>>().ok()?;
@@ -264,7 +271,8 @@ fn changed_places(text: &str, own: &str, fields: &[u8]) -> Option<String> {
     let (mut out, mut last) = (String::new(), 0);
     for at in starts {
         let end = at + old.len();
-        if at < last || old.is_empty() || text.get(at..end) != Some(old) || inside(at) || inside(end) {
+        let is_old = |there: &str| there == old || any_case && there.eq_ignore_ascii_case(old);
+        if at < last || old.is_empty() || !text.get(at..end).is_some_and(is_old) || inside(at) || inside(end) {
             return None;
         }
         out = out + &text[last..at] + &new;
@@ -532,7 +540,16 @@ impl Round {
         if !self.waiting.is_empty() {
             return Err(format!("no answer to {:?}", self.waiting));
         }
-        answer.ok_or_else(|| "no answer".to_owned())
+        let answer = answer.ok_or("no answer")?;
+        // Where the whole text may be another one, what is in it says the language as when it is opened.
+        let open = self.session.documents.get(&document).filter(|_| answer.kind != 0 && operation != 2);
+        if let Some(open) = open
+            && (matches!(operation, 1 | 36) || open.changes_language && matches!(operation, 8 | 9))
+            && !std::ptr::eq(open.highlighter.language(), language(&self.name, open.doc.text()))
+        {
+            return Err(format!("the language is still {}", open.highlighter.language().name));
+        }
+        Ok(answer)
     }
 
     /// Checks that every reply answers a request that waits, and gives the one to `request`.
@@ -618,7 +635,12 @@ impl Round {
                 self.check_places(operation, &fields, &reply)?;
                 self.check_scan(&fields, &reply)?;
             }
-            39 if reply.kind != 0 => self.check_names(&before.0, &fields, &reply.fields)?,
+            39 if reply.kind != 0 => {
+                self.check_names(&before.0, &fields, &reply.fields)?;
+                if self.random.one_in(2) {
+                    self.take_name(&before.0, &reply.fields)?;
+                }
+            }
             45 if reply.kind != 0 => {
                 let same = before.0 == after.0 && before.1 == after.1;
                 let line_break = self.document().line_break();
@@ -636,7 +658,7 @@ impl Round {
             }
             43 if reply.kind != 0 => self.check_taken(&before.0, &after.0, &fields)?,
             41 if !ends_early && fields.len() >= 12 => {
-                let wanted = changed_places(&before.0, self.document().line_break(), &fields);
+                let wanted = changed_places(&before.0, self.document().line_break(), self.ignores_case(), &fields);
                 if (reply.kind != 0) != wanted.is_some() || after.0 != wanted.unwrap_or(before.0.clone()) {
                     return Err(format!("places were changed to {:?}", after.0));
                 }
@@ -649,7 +671,8 @@ impl Round {
                 let mark = &before.0[..before.0.len() - body.len()];
                 let crlf = body.matches("\r\n").count() * 2 > body.matches('\n').count();
                 let own = if crlf { "\r\n" } else { "\n" };
-                if given != changed_places(body, own, &fields).map(|text| mark.to_owned() + &text) {
+                let any_case = Self::length_needed(42, &fields) < fields.len() && self.ignores_case();
+                if given != changed_places(body, own, any_case, &fields).map(|text| mark.to_owned() + &text) {
                     return Err(format!("the rewritten file is {given:?}"));
                 }
             }
@@ -748,22 +771,36 @@ impl Round {
 
     /// Whether only what a host may leave out is cut off.
     fn has_all_it_needs(operation: u8, fields: &[u8]) -> bool {
+        fields.len() == Self::length_needed(operation, fields)
+    }
+
+    /// How long the fields are without those that a host may leave out, for operations that have some.
+    fn length_needed(operation: u8, fields: &[u8]) -> usize {
         let count = |at: usize| Fields(fields.get(at..).unwrap_or_default()).number().unwrap_or_default();
         match operation {
-            4 => fields.len() == 4 + 8 * count(0),
-            10 | 11 => fields.len() == 4,
-            12 => fields.is_empty(),
-            16 => fields.len() == 6,
+            4 => 4 + 8 * count(0),
+            10 | 11 => 4,
+            12 => 0,
+            16 => 6,
             20 => {
                 let below = 8 + count(0) + count(4 + count(0));
-                fields.len() == below + 4 + count(below)
+                below + 4 + count(below)
+            }
+            42 => {
+                let starts = 8 + count(0) + count(4 + count(0));
+                let content = starts + 4 + 4 * count(starts);
+                content + 4 + count(content)
             }
             46 => {
                 let below = 28 + 8 * count(24);
-                fields.len() == below + 4 + 4 * count(below)
+                below + 4 + 4 * count(below)
             }
-            _ => false,
+            _ => usize::MAX,
         }
+    }
+
+    fn ignores_case(&self) -> bool {
+        navigation::names_ignore_case(for_file(&self.name))
     }
 
     /// What a request of this kind takes, with places and numbers a little past the end now and then.
@@ -923,10 +960,14 @@ impl Round {
                     starts.push(random.below(past));
                 }
                 let new: &str = random.of::<&str>(&["", "x", "é\n", "\r", "longer than it was", "\0"]);
-                out = [&text(old)[..], &text(new), &number(starts.len())].concat();
+                let old = if random.one_in(4) { old.to_ascii_uppercase() } else { old.to_owned() };
+                out = [&text(&old)[..], &text(new), &number(starts.len())].concat();
                 starts.iter().for_each(|&at| out.extend(number(at)));
                 if operation == 42 {
                     out.extend(text(&current));
+                    if random.one_in(2) {
+                        out.extend(text(&self.name));
+                    }
                 }
             }
             44 => out.push(random.below(4) as u8),
@@ -1006,6 +1047,37 @@ impl Round {
             return Err(format!("wrong names for {part:?} at {start}: {given:?}"));
         }
         Ok(())
+    }
+
+    /// Any of the names given stands in place of the part before the caret once it is taken.
+    fn take_name(&mut self, before: &str, names: &[u8]) -> Result<(), String> {
+        let mut names = Fields(names);
+        let (start, end, count) = (names.number()?, names.number()?, names.number()?);
+        if count == 0 {
+            return Ok(());
+        }
+        for _ in 0..self.random.below(count) {
+            names.text()?;
+            names.byte()?;
+        }
+        let (name, own) = (names.text()?, EDITED[self.own]);
+        self.ask(4, own, &[number(1), number(end), number(end)].concat())?;
+        self.ask(40, own, &text(name))?;
+        self.edited[self.own].history += (before.len() + self.text().len()) * 64;
+        let (head, now) = (before[..start].to_owned() + name, self.text());
+        // The end of a name in marks goes with the start of it.
+        let rest =
+            [Some(&before[end..]), before[end..].strip_prefix(['`', '"']).filter(|_| name.ends_with(['`', '"']))];
+        if !now.strip_prefix(&head).is_some_and(|tail| rest.contains(&Some(tail))) {
+            let near = floor_char_boundary(before, start.saturating_sub(20));
+            return Err(format!("{name:?} was put in behind {:?}: {:?}", &before[near..end], now.get(near..)));
+        }
+        // One that stood there already is no step.
+        if now == before {
+            return Ok(());
+        }
+        self.ask(8, own, &[])?;
+        if self.text() != before { Err("undo does not take the name away".to_owned()) } else { Ok(()) }
     }
 
     /// The lines taken stand where they should, between the others.

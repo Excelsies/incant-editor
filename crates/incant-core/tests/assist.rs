@@ -3,10 +3,11 @@ use incant_core::complete::complete;
 use incant_core::document::{Document, LineEdit, Selection, Unit};
 use incant_core::folds::folds;
 use incant_core::marks::Mark;
+use incant_core::navigation::name_at;
 use incant_core::regex::{Matcher, Pattern};
 use incant_core::replace::{ReplaceError, Search, find_pattern};
 use incant_core::search::{Finding, find};
-use incant_core::syntax::{Highlighter, for_file};
+use incant_core::syntax::{Highlighter, Language, for_file, languages};
 use incant_core::text::Text;
 use std::rc::Rc;
 
@@ -706,5 +707,112 @@ fn a_name_that_starts_out_of_reach_is_not_offered_in_part() {
         colors.advance(&text, usize::MAX);
         let names: Vec<_> = complete(&text, &colors, at).names.into_iter().map(|(name, _)| name).collect();
         assert_eq!(names, ["helo_near"]);
+    }
+}
+
+/// The names offered at the end of `before`, and the text with `name` put there.
+fn completed(language: &'static Language, before: &str, after: &str, name: &str) -> (Vec<String>, String) {
+    let mut doc = Document::open(format!("{before}{after}").as_bytes()).unwrap();
+    let mut highlighter = Highlighter::new(language, doc.text());
+    highlighter.advance(doc.text(), usize::MAX);
+    let offered = complete(doc.text(), &highlighter, before.len()).names.into_iter().map(|(name, _)| name).collect();
+    doc.select(&[Selection::cursor(before.len())]);
+    doc.put_name(name, &highlighter, usize::MAX, 0).unwrap();
+    (offered, written(&doc))
+}
+
+/// Every start of `name`, one character at least.
+fn starts(name: &str) -> impl Iterator<Item = &str> {
+    name.char_indices().skip(1).map(|(at, _)| &name[..at])
+}
+
+/// Names that start with a mark in any language, found by trying all marks.
+#[test]
+fn a_completion_does_not_repeat_the_mark_of_a_name() {
+    let marks = (33u8..127).filter(|b| !b.is_ascii_alphanumeric()).map(|b| (b as char).to_string());
+    let leads: Vec<String> = marks.chain(["r#", "@\""].map(String::from)).collect();
+    let mut tried = Vec::new();
+    for language in languages() {
+        for (lead, close) in leads.iter().flat_map(|lead| ["", "`", "\""].map(|close| (lead, close))) {
+            let first = format!("x = {lead}size{close}\n");
+            let doc = Document::open(first.as_bytes()).unwrap();
+            let mut highlighter = Highlighter::new(language, doc.text());
+            highlighter.advance(doc.text(), usize::MAX);
+            let Some(name) = name_at(doc.text(), &highlighter, 4 + lead.len() + 1).map(|range| &first[range]) else {
+                continue;
+            };
+            if name != format!("{lead}size{close}") || name == "size" {
+                continue;
+            }
+            tried.push(format!("{} {name}", language.name));
+            for start in starts(name) {
+                // What was typed with its partner has that behind it.
+                let partner = if start.starts_with(lead.as_str()) { close } else { "" };
+                for after in ["", "\n", partner] {
+                    let (offered, text) = completed(language, &format!("{first}x = {start}"), after, name);
+                    let context = format!("{} {start:?} {after:?}: {offered:?}", language.name);
+                    assert!(offered.contains(&name.to_owned()), "{context}");
+                    let rest = after.strip_prefix(close).unwrap_or(after);
+                    assert_eq!(text, format!("{first}x = {name}{rest}"), "{context}");
+                }
+            }
+        }
+    }
+    let known =
+        ["JavaScript #size", "Kotlin `size`", "Rust r#size", "Zig @\"size\"", "Elixir @size", "CSS .size", "PHP $size"];
+    assert!(known.iter().all(|name| tried.iter().any(|tried| tried == name)), "{tried:?}");
+}
+
+#[test]
+fn a_completion_fits_what_stands_before_it() {
+    let php = "<?php class A { private static $total; function __construct(private $store) { ";
+    let js = "class A { #size = 1; f() { ";
+    let ex = "@limit 5\n";
+    let cases = [
+        ("a.js", js, "this.", "#size", "; } }"),
+        ("a.js", js, "return ", "#size", "; } }"),
+        ("a.vue", "<script>class A { #size = 1; f() { ", "this.", "#size", "; } }</script>"),
+        ("a.ex", ex, "def f, do: ", "@limit", "\n"),
+        ("a.ex", ex, "def f, do: {1,", "@limit", "}\n"),
+        ("a.ex", "size = 1\n", "<<a::", "size", ">>"),
+        ("a.rs", "let r#type = 1;\n", "x + ", "r#type", ";"),
+        ("a.kt", "val `my val` = 1\n", "f(", "`my val`", ")"),
+        ("a.swift", "let `my val` = 1\n", "f(", "`my val`", ")"),
+        ("a.css", ".card { }\n", "a", ".card", " { }"),
+        ("a.css", "#card { }\n", "a, ", "#card", " { }"),
+        ("a.ps1", "f -Path x\n", "f ", "-Path", ""),
+        ("a.ps1", "f -x- 1\n", "f ", "-x-", "-y"),
+        ("a.kt", "val name = 1\n", "f(`b c`, ", "name", ")"),
+        ("a.zig", "const name = 1;\n", "@\"b c\" + ", "name", ";"),
+        ("a.php", php, "", "$store", "; } }"),
+        ("a.php", php, "self::$", "total", "; } }"),
+        ("a.php", php, "$this->", "total", "; } }"),
+    ];
+    for (file, declared, before, name, after) in cases {
+        for start in starts(name) {
+            let (offered, text) = completed(for_file(file), &format!("{declared}{before}{start}"), after, name);
+            assert_eq!(text, format!("{declared}{before}{name}{after}"), "{file} {start:?}");
+            assert!(offered.contains(&name.to_owned()), "{file} {start:?}: {offered:?}");
+        }
+    }
+    // A backtick closes a name that was typed with one; else it opens another one.
+    let (_, text) = completed(for_file("a.kt"), "f(my", "`c`)", "`my val`");
+    assert_eq!(text, "f(`my val``c`)");
+    let (_, text) = completed(for_file("a.kt"), "f(`my", "`)", "name");
+    assert_eq!(text, "f(name)");
+    let (_, text) = completed(for_file("a.kt"), "f(", "`c`)", "name");
+    assert_eq!(text, "f(name`c`)");
+    // Here the mark is none of a name, so what is put there would hold it twice.
+    let marked = [
+        ("a.js", js, "// #", "", "#size"),
+        ("a.js", js, "\"#", "", "#size"),
+        ("a.ex", ex, "x = a@", "", "@limit"),
+        ("a.php", php, "self::$", "", "$store"),
+        ("a.php", php, "self::", "$total; } }", "$store"),
+        ("a.ex", "x = :size\n", "<<a::si", "", ":size"),
+    ];
+    for (file, declared, before, after, name) in marked {
+        let (offered, _) = completed(for_file(file), &format!("{declared}{before}"), after, name);
+        assert!(!offered.contains(&name.to_owned()), "{file} {before:?}: {offered:?}");
     }
 }

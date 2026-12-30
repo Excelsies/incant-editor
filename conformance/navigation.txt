@@ -569,6 +569,25 @@ resource "cloud_server" "⟦7⟧web" {
 module "⟦9⟧net" { source = "./net" }
 output "⟦10⟧region" { value = cloud_server.⟦?7⟧web.name }
 
+=== a.tf blocks of one name by their type
+resource "cloud_net" "⟦1⟧this" {}
+resource "cloud_part" "⟦2⟧this" { net = cloud_net.⟦?1⟧this.⟦?⟧id }
+data "cloud_net" "⟦3⟧this" {}
+data "cloud-part" "⟦4⟧this" {}
+module "⟦5⟧this" {}
+provider "⟦6⟧this" {}
+variable "⟦7⟧this" {}
+output "⟦8⟧this" { value = [data.cloud_net.⟦?3⟧this.id, data.cloud-part.⟦?4⟧this[0].⟦?⟧this, cloud_part.⟦?2⟧this] }
+locals {
+  ⟦9⟧this = [module.⟦?5⟧this.⟦?⟧this, var.⟦?7⟧this, local.⟦?9⟧this, cloud_other.⟦?⟧this, path.⟦?⟧this]
+}
+resource cloud_disk ⟦10⟧this {
+  provider = ⟦?6⟧this
+  size     = cloud_disk.⟦?10⟧this.size
+  list     = [for a in b : a::⟦?⟧this, İ::cloud_net::⟦?⟧this, .cloud_net.⟦?⟧this, -cloud_net.⟦?1⟧this]
+}
+variable ⟦11⟧plain { default = var.⟦?11⟧plain }
+
 === a.hs signatures, equations and types
 module Main (main, area) where
 import Data.List (sort)
@@ -579,11 +598,11 @@ class (Eq a, Show a) => ⟦3⟧Sized a where
 type family ⟦4⟧Elem c
 instance ⟦?3⟧Sized Int where size = id
 ⟦5⟧area, ⟦6⟧border :: ⟦?1⟧Shape -> Double
-⟦7⟧area (Circle r) | r > 0 = pi * r * r
+⟦?5⟧area (Circle r) | r > 0 = pi * r * r
                 | otherwise = 0
 area (Box s) = s * s
-⟦8⟧border _ = 0
-⟦9⟧main = print (⟦?5,7⟧area (Circle 1)) >> ⟦?10⟧loop' 3
+⟦?6⟧border _ = 0
+⟦9⟧main = print (⟦?5⟧area (Circle 1)) >> ⟦?10⟧loop' 3
 ⟦10⟧loop' !n xs@(x : _)
   | n == 0 = return ()
   | otherwise = loop' (n - 1) xs

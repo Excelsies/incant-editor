@@ -70,6 +70,8 @@ impl State {
         for frame in self.frames[..depth].iter().chain(&above.frames[..above.len as usize]) {
             all.push(frame.0, frame.1);
         }
+        // An element leaves more room than the document around it takes.
+        debug_assert!(all.top().and_then(elements::parted).is_none());
         all
     }
 
@@ -90,6 +92,35 @@ impl State {
         self.len -= 1;
         // Equal states must compare equal, so nothing stays behind.
         self.frames[self.len as usize] = (0, 0);
+        self.part_top();
+    }
+
+    /// Makes two frames again of one that holds two, once it is on top.
+    fn part_top(&mut self) {
+        if let Some((outer, inner)) = self.top().and_then(elements::parted) {
+            self.replace(outer.0, outer.1);
+            self.push(inner.0, inner.1);
+        }
+    }
+
+    /// What the two frames on top are in one, when both are code in elements.
+    fn joined_elements(&self) -> Option<(u8, u8)> {
+        let below = self.depth().checked_sub(2)?;
+        elements::pair(self.frames[below], self.frames[below + 1])
+    }
+
+    /// Makes room for an element in the code on top.
+    pub(super) fn join_elements(&mut self) {
+        if let Some((tag, value)) = self.joined_elements() {
+            self.len -= 1;
+            self.frames[self.len as usize] = (0, 0);
+            self.replace(tag, value);
+        }
+    }
+
+    /// Whether `count` frames fit when an element opens in the code on top.
+    pub(super) fn has_room_for_element(&self, count: usize) -> bool {
+        self.depth() - usize::from(self.joined_elements().is_some()) + count <= DEPTH
     }
 
     /// Opens code inside the string on top. `outer` frames are in use before these.
@@ -145,11 +176,6 @@ impl State {
 
     pub(super) fn replace(&mut self, tag: u8, value: u8) {
         self.frames[self.len as usize - 1] = (tag, value);
-    }
-
-    /// Whether `count` frames more fit.
-    pub(super) fn has_room(&self, count: usize) -> bool {
-        self.depth() + count <= DEPTH
     }
 
     pub(super) fn set(&mut self, value: u8) {
@@ -493,14 +519,9 @@ impl Lexer {
                     at += close.len() * 2;
                     continue;
                 }
-                // `''$` and `'''` in Nix stand for what is behind the first quotes, or for these.
-                if self.language.dialect == Dialect::Nix
-                    && close.len() == 2
-                    && matches!(rest.get(2), Some(b'$' | b'\'' | b'\\'))
+                if close == b"''"
+                    && let Some(end) = nix_escape(line, from, at, sink)
                 {
-                    let end = after_character(line, at + 2 + usize::from(rest[2] == b'\\' && rest.len() > 3));
-                    sink.add(line, from, at, Kind::String);
-                    sink.add(line, at, end, Kind::Escape);
                     (at, from) = (end, end);
                     continue;
                 }
@@ -578,13 +599,44 @@ impl Lexer {
         sink.add(line, from, at, Kind::String);
         sink.add(line, at, name, Kind::Punctuation);
         sink.add(line, name, end, Kind::Name);
+        if self.language.name == "PHP" {
+            end = self.properties(line, at, end, sink);
+        }
         Some((end, false))
+    }
+
+    /// Reads on behind the variable from `at` to `end` in a string of PHP: `$a->b`, and in braces also `{$a[$b]->c->d}`.
+    /// Gives where the last name ends.
+    fn properties(&self, line: &[u8], at: usize, end: usize, sink: &mut Sink) -> usize {
+        let near = &line[end..line.len().min(end + MAX_PLACEHOLDER)];
+        let close = near.iter().position(|b| b"}\"".contains(b)).filter(|&i| near[i] == b'}');
+        let last = close.filter(|_| at > 0 && line[at - 1] == b'{').map_or(end + 1, |length| end + length);
+        let (mut plain, mut next) = (end, end);
+        while next < last {
+            let arrow =
+                [&b"->"[..], b"?->"].iter().find(|arrow| line[next..].starts_with(arrow)).map_or(0, |a| a.len());
+            let sign = if arrow == 0 && line.get(next) == Some(&b'$') { 1 } else { arrow };
+            let Some(stop) = self.variable_end(line, next + sign).filter(|_| sign > 0) else {
+                next += 1;
+                continue;
+            };
+            sink.add(line, plain, next, Kind::String);
+            if arrow == 0 {
+                sink.add(line, next, stop, Kind::Name);
+            } else {
+                sink.add(line, next, next + arrow, Kind::Operator);
+                let called = last > end + 1 && line.get(stop) == Some(&b'(');
+                sink.add(line, next + arrow, stop, if called { Kind::Function } else { Kind::Property });
+            }
+            (plain, next) = (stop, stop);
+        }
+        plain
     }
 
     /// Reads the names in the braces at `at`, as in `{name:>width$}`; nothing when there are none.
     fn placeholder(&self, line: &[u8], from: usize, at: usize, sink: &mut Sink) -> Option<usize> {
         let near = &line[at..line.len().min(at + MAX_PLACEHOLDER)];
-        let end = at + near.iter().position(|b| b"}\"\\".contains(b)).filter(|&i| near[i] == b'}')?;
+        let end = at + near.iter().position(|b| b"}\"".contains(b)).filter(|&i| near[i] == b'}')?;
         let own = self.variable_end(line, at + 1).unwrap_or(at + 1);
         if !matches!(line[own + line[own..end].iter().take_while(|b| b.is_ascii_digit()).count()], b':' | b'}') {
             return None;
@@ -941,6 +993,16 @@ impl Lexer {
             }
         }
     }
+}
+
+/// Reads `''$` or `'''` at `at` in a text of Nix, which stand for what is behind the first quotes, or for these.
+#[inline(never)]
+fn nix_escape(line: &[u8], from: usize, at: usize, sink: &mut Sink) -> Option<usize> {
+    let next = line.get(at + 2).filter(|next| matches!(next, b'$' | b'\'' | b'\\'))?;
+    let end = after_character(line, at + 2 + usize::from(*next == b'\\' && line.len() > at + 3));
+    sink.add(line, from, at, Kind::String);
+    sink.add(line, at, end, Kind::Escape);
+    Some(end)
 }
 
 /// Whether a bracket follows the name that ends at `end`.

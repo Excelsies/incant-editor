@@ -8,6 +8,10 @@ described in the [architecture](architecture.md#syntax).
 - A text up to a word, as `<<EOF` opens one, is known by 13 bits of the word's hash, so one in 8,000 other words alone
   on a line ends it early. Code in it, as `$(...)`, ends with its line, but not in Terraform. A text whose end is
   missing goes on to the end of the file.
+- A mark that is part of a name belongs to it wherever it is used: `#size` in JavaScript, `@limit` in Elixir, `r#type`
+  in Rust, `-Path` in PowerShell, `.card` in CSS and names in backticks. `follow` and `uses` find it on both sides of
+  the mark, `complete` and `put name` count a mark that is typed as the start of the name, and a new name for it has to
+  hold the mark. `occurrence` goes by words and leaves the mark out.
 - Code in strings is read in five strings around each other, in four in the script of a page and in three in a code
   block of Markdown. Kinds that have more to remember, such as raw strings and texts up to a word, are read in two, and
   in one in a code block of Markdown. From where deeper code starts, every word of the line counts as a name, also in
@@ -23,7 +27,7 @@ described in the [architecture](architecture.md#syntax).
 
 - A `.h` file is C when it holds code and nothing in its first 64 KiB is C++ alone, such as a `namespace`, a class,
   `std::string` or `#include <vector>`, also behind `#ifdef __cplusplus`. A C++ header that shows none of this is read
-  as C.
+  as C, also when it includes one from a folder, as in `#include <a/vector>`.
 - In C and C++, `a * b;` alone on a line reads as a pointer named `b`, as only the types could tell.
 
 ## CSS, SCSS and Less
@@ -35,6 +39,7 @@ described in the [architecture](architecture.md#syntax).
 
 - What a clause, `with` or `for` binds is known up to the end of the function around it. `#{}` in a sigil is code only
   in those with a small letter, and brackets inside a sigil end it as they do in Elixir.
+- `@limit -1` sets an attribute, and `@limit - 1` uses it.
 
 ## Haskell
 
@@ -50,13 +55,16 @@ described in the [architecture](architecture.md#syntax).
 ## JavaScript and TypeScript
 
 - Elements (JSX) are read in `.js`, `.jsx`, `.mjs`, `.cjs` and `.tsx` files, but not in other TypeScript, where
-  `<A>b` turns a value into another type. Elements in the code of others are read five deep, and those deeper as code.
-  `<A>(b)` is an element when an end tag follows within 1,000 bytes on its line.
+  `<A>b` turns a value into another type. `<A>(b)` is an element when an end tag follows within 1,000 bytes on its line.
+- Elements in the code of others are read seven deep, five in the script of a page and three in a code block of
+  Markdown. They share the room with strings that have code in them, of which one, with a string in its code, always
+  fits. Around each of them eight elements and three braces may be open; with more, only about half as many are read.
+  Deeper ones are read as code: an apostrophe in their text opens a string.
 - `//` toggles comments in the text of an element too, where it is no comment.
 
 ## Kotlin
 
-- A name in backticks is found where it stands in them, not where it is written without.
+- A name in backticks is found where it stands in them, not where it is written without. So it is in Swift and R.
 
 ## Markdown
 
@@ -82,6 +90,12 @@ described in the [architecture](architecture.md#syntax).
 - A property is found as `name`, where it is declared and behind `->` and `::`, and so are a method and a function of
   that name. One that is a parameter of the constructor too is found from `$name` there, but `uses` of the one leaves
   out the other.
+- In strings and texts, `$a->b` is read, and in braces a chain such as `{$a[$i]->b->c}` up to 200 bytes long. Words in
+  the square brackets have the color of the string.
+
+## PowerShell
+
+- Names are the same in any case. What stands behind a dot ends before a dash, so `$a.Count-1` calculates.
 
 ## Python
 
@@ -101,6 +115,8 @@ described in the [architecture](architecture.md#syntax).
 ## Shells
 
 - A `<<` opens a text in a calculation that goes over several lines or started more than 200 bytes before it.
+- `read` declares the names behind its options, also behind `IFS=,`. `set` in Fish declares a name that is written out,
+  not one that a variable holds.
 
 ## Rust
 
@@ -123,9 +139,10 @@ described in the [architecture](architecture.md#syntax).
 
 ## Terraform
 
-- The last label of a block is its name, which `var.name`, `module.name` and `type.name` mean; `local.name` means what
-  stands in `locals`. Values in a `.tfvars` file declare nothing, and `type.name` finds a resource and a `data` block of
-  the same name.
+- The last label of a block is its name, with quotes or without. `var.name`, `module.name`, `type.name` and
+  `data.type.name` mean the block of that kind and type, and `local.name` what stands in `locals`. Values in a `.tfvars`
+  file declare nothing.
+- `uses` goes by the name alone, as in all languages: `this` of one type is found together with `this` of another.
 
 ## YAML
 

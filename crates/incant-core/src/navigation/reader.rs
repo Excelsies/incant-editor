@@ -66,6 +66,8 @@ const REACH: usize = 64;
 const NEAR: usize = 64;
 
 const NONE: usize = usize::MAX;
+/// Bytes of an option of a command in a shell.
+const MAX_OPTION: usize = 100;
 
 /// Reads the declarations of a file in steps, so that typing never waits for them. The text and its colors must stay
 /// as they are until the last step; after an edit, start again.
@@ -930,12 +932,26 @@ impl OutlineReader {
         }
     }
 
+    /// Where a part of a binary in Elixir ends, as in `<<a::8, b::binary>>`.
+    fn segment_end(&self, from: usize, to: usize) -> usize {
+        let mut at = from;
+        while at < to && self.mark(at) != b',' && !self.words.is_pair(at, ">>") {
+            at = self.words.partner(at).map_or(at, |end| end.max(at)) + 1;
+        }
+        at
+    }
+
     /// Declares every name of a pattern in Elixir: `%User{name: name} = user, [first | rest], size \\ 1`.
     fn elixir_names(&mut self, from: usize, to: usize, scope: Option<u32>) {
         let mut at = from;
         while at < to.min(self.words.len()) {
             if self.words.is_pair(at, "\\\\") {
                 at = self.part_end(at, to);
+                continue;
+            }
+            // `<<size, rest::binary-size(size)>>`: what a part is like uses names.
+            if self.words.is_pair(at, "::") {
+                at = self.segment_end(at + 2, to);
                 continue;
             }
             let key = self.mark(at + 1) == b':' && !self.words.is_pair(at + 1, "::");
@@ -998,6 +1014,10 @@ impl OutlineReader {
             from = match self.mark(before) {
                 b',' | b'(' | b'[' | b'{' | b'<' | b';' => break,
                 b')' | b']' | b'}' => self.words.partner(before).unwrap_or(before),
+                b'>' => {
+                    let near = before.saturating_sub(REACH)..before;
+                    near.rev().find(|&at| self.words.is_pair(at, "<<")).unwrap_or(before)
+                }
                 _ if matches!(self.keyword(before), "with" | "for") => break,
                 _ => before,
             };
@@ -1013,7 +1033,7 @@ impl OutlineReader {
         rest.starts_with(' ')
             && !value.is_empty()
             && !value.starts_with(['|', '<', '>', '=', '*', '/', '+', '&', '.', ',', ')', ']', '}', '#'])
-            && !value.starts_with("- ")
+            && !["- ", "->"].iter().any(|mark| value.starts_with(mark))
             && !matches!(value.split(' ').next(), Some("and" | "or" | "in" | "not" | "do"))
     }
 
@@ -1510,15 +1530,44 @@ impl OutlineReader {
         matches!(self.words.text(at), "read" | "mapfile" | "readarray" | "getopts") && self.is_command(at)
     }
 
-    fn is_command(&self, at: usize) -> bool {
-        self.words.is_first(at)
-            || self.is_keyword_before(at)
-            // `IFS= read`
-            || matches!(self.mark_before(at), b'=' | b'|' | b'&' | b';' | b'(' | b'{' | b'!')
+    fn is_command(&self, mut at: usize) -> bool {
+        for _ in 0..REACH {
+            let marks = b"|&;({!";
+            if self.words.is_first(at) || self.is_keyword_before(at) || marks.contains(&self.mark_before(at)) {
+                return true;
+            }
+            // `IFS=, read`
+            let Some(name) = self.assigned_before(at) else { return false };
+            at = name;
+        }
+        false
+    }
+
+    /// The name that is given a value right before the word at `at`.
+    fn assigned_before(&self, at: usize) -> Option<usize> {
+        let low = at.saturating_sub(NEAR);
+        let sign = (low..at).rev().find(|&sign| self.mark(sign) == b'=' && sign > 0 && self.words.touch(sign - 1))?;
+        let value = self.words.slice(self.words.start(sign) + 1..self.words.start(at));
+        let (mut quote, mut escaped) = (None, false);
+        // Blanks end a value outside of quotes.
+        let is_part = |c: char| {
+            let is_escaped = std::mem::replace(&mut escaped, false);
+            let is_blank = c.is_ascii_whitespace() && quote.is_none() && !is_escaped;
+            escaped = c == '\\' && !is_escaped && quote != Some('\'');
+            match quote {
+                _ if is_escaped => {}
+                None if matches!(c, '"' | '\'') => quote = Some(c),
+                Some(open) if open == c => quote = None,
+                _ => {}
+            }
+            !is_blank
+        };
+        value.trim_end().chars().all(is_part).then_some(sign - 1)
     }
 
     /// `set -gx name value` in Fish, where `-q` asks and `-e` erases.
     fn set_name(&mut self, command: usize) {
+        let mut before = command;
         for at in (command + 1..self.words.len()).take(REACH) {
             if self.words.is_first(at) || matches!(self.mark(at), b';' | b'&' | b'|' | b'$' | b')') {
                 return;
@@ -1528,25 +1577,64 @@ impl OutlineReader {
             if !self.is_name(at) {
                 continue;
             } else if self.words.around(at).0 != b'-' {
-                return self.add(at, SymbolKind::Variable, 0);
+                // `"$a[1]"` is no word, so what is behind it is the value.
+                if self.is_blank(self.words.end(before), at) {
+                    self.add(at, SymbolKind::Variable, 0);
+                }
+                return;
             } else if matches!(word, "query" | "erase") || (!is_long && word.contains(['q', 'e'])) {
                 return;
             }
+            before = at;
         }
     }
 
-    /// `read -r -p "size" width height`
+    /// `read -r -p "size" width height`, and `getopts ab: option`
     fn input_names(&mut self, command: usize) {
+        // Where an option ends whose value comes next, as the letters of `getopts` do behind it.
+        let mut taking = self.is(command, "getopts").then_some(self.words.end(command));
         for at in (command + 1..self.words.len()).take(REACH) {
             if self.words.is_first(at) || matches!(self.mark(at), b';' | b'&' | b'|' | b'<' | b'>' | b')' | b'}') {
                 return;
             }
             let (before, after) = self.words.around(at);
             let alone = matches!(before, b' ' | b'\t') && matches!(after, b' ' | b'\t' | b'\r' | b'\n' | b';' | b')');
-            if self.is_name(at) && alone && !self.is(at, "_") {
+            if taking.is_some_and(|end| self.words.start(at) < end) {
+                continue;
+            }
+            if before == b'-' {
+                taking = self.end_before_value(command, at);
+            } else if taking.take().is_some_and(|end| self.is_blank(end, at)) {
+                // `-d : a`, but not `-p "size" a`.
+            } else if self.is_name(at) && alone && !self.is(at, "_") {
                 self.add(at, SymbolKind::Variable, 0);
             }
         }
+    }
+
+    /// Whether nothing but blanks stands from `end` to a word.
+    fn is_blank(&self, end: usize, at: usize) -> bool {
+        self.words.slice(end..self.words.start(at)).trim_ascii().is_empty()
+    }
+
+    /// The end of an option of `read` or `mapfile` when its value is the next word, as in `-rd ,`.
+    fn end_before_value(&self, command: usize, option: usize) -> Option<usize> {
+        const LONG: [&str; 6] = ["command", "delimiter", "nchars", "prompt", "prompt-str", "right-prompt"];
+        let letters = match self.words.text(command) {
+            "read" if self.fish => "cdnpPR",
+            "read" => "dinNptu",
+            _ => "cCdnOsu",
+        };
+        let start = self.words.start(option);
+        let length = self.words.after(start, MAX_OPTION).iter().position(|b| b.is_ascii_whitespace())?;
+        let word = self.words.slice(start..start + length);
+        let takes = if option > 1 && self.words.is_pair(option - 2, "--") {
+            self.fish && LONG.contains(&word)
+        } else {
+            // What is behind such a letter is its value.
+            word.find(|c| letters.contains(c)) == Some(length - 1)
+        };
+        takes.then_some(start + length)
     }
 
     /// `foreach ($all as $key => $value)`

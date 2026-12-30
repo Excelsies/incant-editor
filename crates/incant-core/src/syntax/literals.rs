@@ -152,6 +152,10 @@ impl Lexer {
     ) -> Option<usize> {
         match self.language.dialect {
             Dialect::Elixir => *end = tail(line, *end),
+            // Commands have dashes in their names, and members have not: `$a.Count-1`.
+            Dialect::PowerShell if at > 0 && line[at - 1] == b'.' => {
+                *end = at + line[at..*end].iter().position(|&b| b == b'-').unwrap_or(*end - at);
+            }
             Dialect::R if matches!(line[at..*end], [b'r' | b'R']) => return raw(line, at, *end, state, sink),
             Dialect::Perl | Dialect::Ruby if at == 0 && ends_code(line, self.language.dialect) => {
                 sink.after.push(END, 0);
@@ -185,7 +189,8 @@ impl Lexer {
 
     /// `#"a "b" \(c)"#`, in which neither quotes nor code mean anything.
     fn swift_string(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
-        let hashes = line[at..].iter().take_while(|&&b| b == b'#').count();
+        // More than fit into a state open nothing, and are not counted again at each of them.
+        let hashes = line[at..].iter().take(0x40).take_while(|&&b| b == b'#').count();
         let rest = &line[at + hashes..];
         let tag = self.language.quotes.iter().position(|quote| rest.starts_with(quote.open.as_bytes()))?;
         let open = at + hashes + self.language.quotes[tag].open.len();

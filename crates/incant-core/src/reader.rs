@@ -50,6 +50,11 @@ impl<'a> Reader<'a> {
         what.bytes().enumerate().all(|(i, b)| self.byte(at + i) == b)
     }
 
+    /// Whether `what` stands at `at`, its ASCII letters in any case.
+    pub(crate) fn starts_with_any_case(&mut self, at: usize, what: &str) -> bool {
+        what.bytes().enumerate().all(|(i, b)| self.byte(at + i).eq_ignore_ascii_case(&b))
+    }
+
     /// The start of the character at `at`.
     pub(crate) fn boundary(&mut self, mut at: usize) -> usize {
         while at < self.len && self.byte(at) & 0xC0 == 0x80 {

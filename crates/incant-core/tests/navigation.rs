@@ -167,6 +167,30 @@ fn a_name_is_found_at_both_of_its_ends_and_not_in_a_comment() {
 }
 
 #[test]
+fn a_name_is_found_on_both_sides_of_its_mark() {
+    let cases = [
+        ("a.js", "a.", "#size", "#size"),
+        ("a.ex", "a + ", "@limit", "@limit"),
+        ("a.rs", "a + ", "r#type", "r#type"),
+        ("a.kt", "a + ", "`is empty`", "`is empty`"),
+        ("a.css", "a ", ".size", ".size"),
+        ("a.php", "<?php a::", "$size", "size"),
+        ("a.php", "<?php class A { private int ", "$size", "size"),
+        ("a.php", "<?php ", "$size", "$size"),
+    ];
+    for (file, before, written, name) in cases {
+        let source = format!("{before}{written} ");
+        let (doc, highlighter) = open(file, &source);
+        for at in before.len()..=before.len() + written.len() {
+            let found = name_at(doc.text(), &highlighter, at).map(|range| &source[range]);
+            assert_eq!(found, Some(name), "{file}: {written} at {}", at - before.len());
+        }
+        let found = name_at(doc.text(), &highlighter, before.len() - 1).map(|range| &source[range]);
+        assert_ne!(found, Some(name), "{file}: {written} in front of what is before it");
+    }
+}
+
+#[test]
 fn keywords_that_lead_a_statement_are_no_names() {
     let cases = [
         ("a.py", "match (a):"),
@@ -208,7 +232,7 @@ fn an_outline_shows_kinds_and_depths() {
     ];
     let css = "@import url(a.css);\n/* a */ .a:not(.b, .c) > p,\na[href=\"b,c\"],\n.d\n  .e /* e */ {}\n@media print {\n  .f { color: red }\n}\n@font-face { }\n@keyframes g { from { top: 0 } to { top: 2px } 50%, 60% { top: 1px } }\n:root{--h:1}p{}@keyframes{}{.z{}}";
     let scss = "$a: 1;\n.b { @include c(1px) { .d { top: 0 } } @if $a { &:hover { top: 1px } } font: { size: 1px } }\n.e-#{$a} .f { width: calc(1px + #{$a}); .g & { top: 0 } }\n%l .m { } @mixin h { p { top: 0 } }\n";
-    let less = ".a() { @r: { top: 0 }; .b-@{c} { top: 0 } }\n";
+    let less = ".a() { @r: { top: 0 }; .b-@{c} { top: 0 } }\n.d; .e(@f; @g: 1) when (@f) { .h(1; 2); .i { top: 0 } }\n";
     let tf = "locals {\n  a = { b = 1 }\n}\nterraform {\n  backend \"c\" {}\n  required_providers { d = {} }\n}\nresource \"e\" \"f\" {\n  lifecycle { }\n  provisioner \"g\" { h = 1 }\n}\nvariable \"i j\" {}\nk = { l = 1 }\n\"m\" {}\nn = \"o\" { }\noutput \"\" { }\n";
     let hs = "infixl 5 +++\na :: Int\na = 1\n{-# INLINE a #-}\nb x\n  | x = c\n  where c = 1\ndata D = E\nb = 2\nx +++ y = x\nf <$> g\nh == i = j\nk (l) [m] = \"\"\nn 1 'a' = 2\no @p q = 1\ntype r :~: s = t\nu\nv w = 1\npattern P x = y\nclass F where\n  z :: Eq a => G\ntype H = Eq a => I\ndata J\nk :: Eq a => K\n";
     let more = [
@@ -223,7 +247,7 @@ fn an_outline_shows_kinds_and_depths() {
             scss,
             "Type .b\n Type .d\n Type &:hover\nType .e-#{$a} .f\n Type .g &\nType %l .m\nFunction h\n Type p\n",
         ),
-        ("a.less", less, "Type .a()\n Type .b-@{c}\n"),
+        ("a.less", less, "Type .a()\n Type .b-@{c}\nType .e(@f; @g: 1) when (@f)\n Type .i\n"),
         ("a.tf", tf, "Module locals\n Member a\nModule terraform\n Type c\nType f\n Type g\n"),
         (
             "a.hs",
@@ -231,6 +255,26 @@ fn an_outline_shows_kinds_and_depths() {
             "Function a\nFunction b\nType D\nFunction b\nFunction k\nFunction n\nFunction o\nFunction v\nType F\nType H\nType J\nFunction k\n",
         ),
     ];
+    let sh = "read -d , a\nread -n1 -t 5 -rp \"b c\" d _ e\nread -a f -u $g h\nIFS=, read i\nwhile IFS=: J='k l' read -r m; do n; done\n\
+              o=1 p read q\nmapfile -t -O 1 -C r -c 2 s\ngetopts tu:v w\ngetopts hvx h1\nread -p -a j1\ngetopts :x y \"$@\"\nz=; read b1\nread -du c1\n\
+              J=\"\\\" x\" read d1\nJ='\\' read e1\nJ=a\\ b read f1\necho a='b c' read g1\nJ='\\' b read g1\n";
+    let fish = "set -gx \"$a[1]\" (b c)\nset -e d\nset -l --query e\nset -Ux f g\nset $h i\nset --erase j\nset k[1] l\nread -P m -l n o\n\
+                read --prompt-str p q\nread -d , -a r\nread -u s\n";
+    let ex = "@a 5\n@b - 1\n@c -> 1\n@d-1\n@e [1]\nwith <<f::8, g::binary-size(f), h::size(i)-unit(8)>> <- j,\n<<k::size(k)>> <- l, {<<m, n::8>>, o} <- p, do: 1\n\
+              case q do\n  <<r::8>> <> s -> 1\nend\n";
+    let more = more.into_iter().chain([
+        (
+            "a.sh",
+            sh,
+            "Variable a\nVariable d\nVariable e\nVariable f\nVariable h\nVariable IFS\nVariable i\nVariable m\nVariable o\nVariable s\nVariable w\nVariable h1\nVariable j1\nVariable y\nVariable z\nVariable b1\nVariable c1\nVariable J\nVariable d1\nVariable J\nVariable e1\nVariable J\nVariable f1\nVariable J\n",
+        ),
+        ("a.fish", fish, "Variable f\nVariable k\nVariable n\nVariable o\nVariable q\nVariable r\nVariable s\n"),
+        (
+            "a.ex",
+            ex,
+            "Variable @a\nVariable @e\nVariable f\nVariable g\nVariable h\nVariable k\nVariable m\nVariable n\nVariable o\nVariable r\nVariable s\n",
+        ),
+    ]);
     for (file, source, expected) in cases.into_iter().chain(more) {
         let (doc, highlighter) = open(file, source);
         assert_eq!(shown(&Outline::read(doc.text(), &highlighter), source), expected, "{file}");
@@ -297,6 +341,12 @@ fn time_grows_with_the_input_and_not_with_its_square() {
         ("a.ex", "a ->"),
         ("a.ex", "a ->\n"),
         ("a.ex", "with a <- "),
+        ("a.ex", "<<a::b>> <- "),
+        ("a.ex", "::a "),
+        ("a.sh", "a=b read c "),
+        ("a.sh", "read -d "),
+        ("a.fish", "set \"$a\" b "),
+        ("a.hs", "\na, b ::"),
         ("a.ex", "case a do\n"),
         ("a.ex", "\n@a a"),
         ("a.php", "<?php private $a,"),
@@ -317,9 +367,25 @@ fn time_grows_with_the_input_and_not_with_its_square() {
 }
 
 #[test]
+fn many_properties_declared_as_parameters_do_not_take_long() {
+    let ready = |n: usize| {
+        let class = "class A { function __construct(private int $size) { f($size); } }\n";
+        let source = "<?php\n".to_owned() + &class.repeat(n);
+        let (doc, highlighter) = open("a.php", &source);
+        let outline = Outline::read(doc.text(), &highlighter);
+        (doc, outline, source.rfind("$size").unwrap())
+    };
+    clock::grows("follow a parameter that is a property", 8_000, ready, |(doc, outline, at)| {
+        assert_eq!(outline.definitions(doc.text(), &(*at..*at + 5)).len(), 1);
+    });
+}
+
+#[test]
 fn looking_for_a_long_name_among_short_lines_does_not_take_long() {
-    let source = |n: usize| (";\n".repeat(n) + &"a".repeat(n), "a".repeat(n));
-    for file in ["a.go", "a.ps1"] {
+    let short_lines = |n: usize| (";\n".repeat(n) + &"a".repeat(n), "a".repeat(n));
+    let one_line = |n: usize| ("a".repeat(n - 1) + ";" + &"a".repeat(n), "a".repeat(n));
+    let sources: [fn(usize) -> (String, String); 2] = [short_lines, one_line];
+    for (file, source) in ["a.go", "a.ps1"].into_iter().flat_map(|file| sources.map(|source| (file, source))) {
         let opened = |n: usize| (open(file, &source(n).0), source(n).1);
         let look = |((doc, highlighter), name): &mut ((Document, Highlighter), String)| {
             assert_eq!(uses(doc.text(), highlighter, name).len(), 1);

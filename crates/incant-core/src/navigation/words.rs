@@ -176,6 +176,12 @@ impl Words {
         &self.all[range]
     }
 
+    /// Up to `most` bytes from `start` on.
+    pub(super) fn after(&self, start: usize, most: usize) -> &[u8] {
+        let rest = &self.all.as_bytes()[start..];
+        &rest[..rest.len().min(most)]
+    }
+
     pub(super) fn start(&self, at: usize) -> usize {
         self.list[at].start as usize
     }

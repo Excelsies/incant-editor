@@ -25,11 +25,11 @@ pub(super) fn language(content: &[u8]) -> &'static Language {
     if has_code { for_file("a.c") } else { cpp }
 }
 
-/// Whether the directive is one like `#include <vector>`.
+/// Whether the directive is one like `#include <vector>`. `<sys/new>` may be of anybody.
 fn includes_cpp(line: &str) -> bool {
     let word = line.trim_start().trim_start_matches('#').trim_start();
     let name = word.strip_prefix("include").and_then(|rest| rest.trim_start().strip_prefix('<')?.split_once('>'));
-    name.is_some_and(|(name, _)| !name.contains('.'))
+    name.is_some_and(|(name, _)| !name.contains(['.', '/']))
 }
 
 /// Whether a line holds what is no C. Words such as `class` and `new` are names in C, so where they stand tells.
@@ -50,7 +50,7 @@ fn is_cpp(line: &str, tokens: &[Token]) -> bool {
             "static_cast" | "reinterpret_cast" | "const_cast" | "dynamic_cast" => text(at + 1) == "<",
             "default" | "delete" => at > 0 && text(at - 1) == "=" && text(at + 1) == ";",
             "noexcept" => at > 0 && text(at - 1) == ")",
-            "struct" => is_name(at + 1) && text(at + 2) == ":" && text(at + 3) != ":",
+            "struct" => is_name(at + 1) && text(at + 2) == ":",
             // `[[gnu::packed]]` is C too.
             ":" => {
                 at > 0 && text(at + 1) == ":" && is_name(at - 1) && is_name(at + 2) && text(at.wrapping_sub(2)) != "["

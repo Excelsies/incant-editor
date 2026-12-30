@@ -165,6 +165,8 @@ pub struct Language {
     pub glyphs: bool,
     /// Marks that are part of a name.
     pub name_marks: &'static str,
+    /// What a name may start with that is none by itself: `#size`, `r#type`.
+    pub name_leads: &'static [&'static str],
     pub ignores_case: bool,
     /// A name with a capital first letter is a type, and one in capitals a constant.
     pub capital_types: bool,
@@ -233,6 +235,7 @@ const BASE: Language = Language {
     constants: "",
     glyphs: false,
     name_marks: "",
+    name_leads: &[],
     ignores_case: false,
     capital_types: false,
     annotations: false,
@@ -284,6 +287,7 @@ const MARKUP: Language = Language {
 
 const STYLE: Language = Language {
     name: "CSS",
+    name_leads: &[".", "#"],
     shape: Shape::Rules,
     grammar: Grammar::Style,
     extensions: "css",
@@ -315,6 +319,7 @@ const PHP: Language = Language {
 
 const TYPESCRIPT: Language = Language {
     name: "TypeScript",
+    name_leads: &["#"],
     dialect: Dialect::Script,
     shape: Shape::Named,
     arrow: "=>",
@@ -353,6 +358,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Kotlin",
+        name_leads: &["`"],
         dialect: Dialect::Kotlin,
         shape: Shape::Named,
         arrow: "->",
@@ -390,6 +396,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "JavaScript",
+        name_leads: &["#"],
         dialect: Dialect::Script,
         shape: Shape::Named,
         arrow: "=>",
@@ -494,6 +501,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Rust",
+        name_leads: &["r#"],
         shape: Shape::Named,
         arrow: "=>",
         extensions: "rs",
@@ -566,6 +574,7 @@ static LANGUAGES: &[Language] = &[
     Language { extensions: "php phtml", tagged: true, ..PHP },
     Language {
         name: "Swift",
+        name_leads: &["`"],
         dialect: Dialect::Swift,
         shape: Shape::Named,
         extensions: "swift",
@@ -687,6 +696,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Zig",
+        name_leads: &["@\"", "@"],
         dialect: Dialect::Zig,
         shape: Shape::Named,
         extensions: "zig zon",
@@ -704,6 +714,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Elixir",
+        name_leads: &["@", ":"],
         dialect: Dialect::Elixir,
         // A body has no braces, but the formatter indents every one.
         shape: Shape::Indented,
@@ -744,6 +755,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "R",
+        name_leads: &["`"],
         dialect: Dialect::R,
         shape: Shape::Named,
         extensions: "r rprofile",
@@ -772,6 +784,7 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "PowerShell",
+        name_leads: &["-"],
         dialect: Dialect::PowerShell,
         shape: Shape::Named,
         extensions: "ps1 psm1 psd1",
@@ -902,7 +915,7 @@ static LANGUAGES: &[Language] = &[
         constants: "true false",
         ..HASH
     },
-    Language { name: "HTML", extensions: "html htm xhtml vue svelte", embeds: true, ..MARKUP },
+    Language { name: "HTML", name_leads: &["#"], extensions: "html htm xhtml vue svelte", embeds: true, ..MARKUP },
     Language {
         name: "XML",
         extensions: "xml svg xsd xsl xslt wsdl plist pom csproj props targets resx xaml ui qrc jrxml kml rss iml",

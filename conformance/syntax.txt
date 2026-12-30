@@ -473,7 +473,8 @@ Name $a
 Name $b
 String  {
 Name $c
-String ->d} 
+Property d
+String } 
 Escape \$
 String e"
 String '$f'
@@ -2272,6 +2273,122 @@ Name n
 String }
 Name o
 String qw($p)
+
+=== a.jsx names given in braces
+a = <div {...props} b>it's {/* c */}</div>; b = <p { ...q }/>;
+---
+Name a
+Name div
+Property props
+Property b
+Comment /* c */
+Name div
+Name b
+Name p
+Property q
+
+=== a.rs what ends a placeholder
+f = format!("{a\"}{b\n}{c:>\"} {e:\t>4} {d_name:>width_name$.prec_name$}");
+---
+Name f
+Name format
+String "{a
+Escape \"
+String }{b
+Escape \n
+String }{c:>
+Escape \"
+String } 
+Escape {
+Name e
+Escape :\t>4}
+String  
+Escape {
+Name d_name
+Escape :>
+Name width_name
+Escape $.
+Name prec_name
+Escape $}
+String "
+
+=== a.rb a pattern over two lines behind a word
+case a
+in /b
+c/ then "d"
+end
+---
+Keyword case
+Name a
+Keyword in
+String /b
+String c/
+Keyword then
+String "d"
+Keyword end
+
+=== a.ps1 members have no dash in their names
+$a.Count-1; $a.B-eq $b.C-d; Get-Item -Path $c.D.E-2
+---
+Name a
+Property Count
+Number 1
+Name a
+Property B
+Keyword -eq
+Name b
+Property C
+Property -d
+Name Get-Item
+Property -Path
+Name c
+Property D
+Property E
+Number 2
+
+=== a.php properties in strings
+<?php $a = "$b->c->d $e-> {$f->g->h} {$i[$j]?->k(1)->l} {$m x\"$n?->o $p"; $q = <<<T
+ $r->s {$t->u['v']}
+T;
+---
+Directive <?php
+Name $a
+String "
+Name $b
+Property c
+String ->d 
+Name $e
+String -> {
+Name $f
+Property g
+Property h
+String } {
+Name $i
+String [
+Name $j
+String ]
+Function k
+String (1)
+Property l
+String } {
+Name $m
+String  x
+Escape \"
+Name $n
+Property o
+String  
+Name $p
+String "
+Name $q
+String <<<T
+String  
+Name $r
+Property s
+String  {
+Name $t
+Property u
+String ['v']}
+String T
 
 === a.ps1 numbers in front of a dash
 $a = 10-5 - 1.5-$b; 3-eq 2; c-1 1e-5

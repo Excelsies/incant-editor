@@ -109,6 +109,9 @@ fn a_header_is_c_or_cpp_by_what_is_in_it() {
         "#include <stdio.h>\n#include \"a\"\n#define A(b) class b {}\nint c;",
         "[[gnu::packed]] struct a { int b : 3; }; int c = d ? e : f;",
         "enum a { b }; struct c d = { .e = 1 }; void f(struct g h[static 2]);",
+        "int a = namespace; f(namespace {});",
+        "int a[] = { [0] = delete, [1] = delete };\nint b = delete + 1;",
+        "#include <sys/types>\nint a;",
     ];
     let cpp = [
         "",
@@ -359,19 +362,72 @@ fn a_string_of_swift_has_63_signs_at_most() {
 #[test]
 fn elements_leave_room_for_a_string_in_their_code() {
     for depth in 1..8 {
-        // From the sixth on, the text is code.
-        let open = if depth > 5 { "(<a>{" } else { "(<a>isn't {" };
+        let open = "(<a>isn't {";
         let source = format!("{}`it}}s`{} + b;", open.repeat(depth), "}</a>)".repeat(depth));
         let found = read("a.jsx", &source);
         assert!(found.contains(&"String `it}s`".to_owned()), "{depth}: {found:?}");
         let names = found.iter().filter(|token| *token == "Name a").count();
-        assert!(depth > 5 || found.len() == 2 * depth + 2 && names == 2 * depth, "{depth}: {found:?}");
+        assert!(names == 2 * depth && found.ends_with(&["Name b".to_owned()]), "{depth}: {found:?}");
+    }
+}
+
+#[test]
+fn a_string_with_code_is_read_in_the_deepest_element() {
+    for (depth, braces) in (1..12).flat_map(|depth| (0..6).map(move |braces| (depth, braces))) {
+        // Where the element has no room, its text is code, but the strings in it are read.
+        let fits = depth <= if braces > 3 { 4 } else { 7 };
+        let text = if fits { "isn't" } else { "" };
+        let open = format!("(<i><a>{{{}", "{".repeat(braces)).repeat(depth - 1);
+        let close = format!("{}}}</a></i>)", "}".repeat(braces)).repeat(depth - 1);
+        for line in [" ", "\n"] {
+            let inner = format!("<a b={{`c ${{d['e']}} f`}}>{text}</a>{line}");
+            let found = read("a.jsx", &format!("{open}{inner}{close}{line}+ g"));
+            let context = format!("{depth} with {braces}: {found:?}");
+            let string = ["String `c ", "Name d", "String 'e'", "String  f`"].map(str::to_owned);
+            assert!(found.windows(4).any(|part| part == string), "{context}");
+            assert!(found.ends_with(&["Name g".to_owned()]) && !found.contains(&"Name isn".to_owned()), "{context}");
+        }
+    }
+}
+
+#[test]
+fn elements_have_less_room_in_the_code_of_documents() {
+    let deepest = |file: &str, start: &str, inside: usize| {
+        let reads = |depth: &usize| {
+            let open = format!("(<a>{}{{", "<p>".repeat(inside)).repeat(depth - 1);
+            let close = format!("}}{}</a>)", "</p>".repeat(inside)).repeat(depth - 1);
+            let found = read(file, &format!("{start}{open}<a>isn't {{`b${{c}}`}}</a>{close} + d"));
+            found.windows(2).any(|part| part == ["String `b", "Name c"]) && found.last().unwrap() == "Name d"
+        };
+        (1..12).take_while(reads).count()
+    };
+    for (file, start, plain) in [("a.jsx", "", 7), ("a.html", "<script>", 5), ("a.md", "```jsx\n", 3)] {
+        // With more than eight open elements, each depth takes a place of its own.
+        let found = [0, 7, 8].map(|inside| deepest(file, start, inside));
+        assert_eq!(found, [plain, plain, plain / 2 + 1], "{file}");
+    }
+}
+
+#[test]
+fn an_element_before_a_bracket_has_an_end_tag_near() {
+    for (blanks, is_element) in [(900, true), (1100, false)] {
+        let found = read("a.tsx", &format!("a = <B>(it's{}</B>; c", " ".repeat(blanks)));
+        assert_eq!(found.ends_with(&["Name c".to_owned()]), is_element, "{found:?}");
+    }
+}
+
+#[test]
+fn a_string_without_an_end_leaves_the_elements_around_it_open() {
+    for depth in 1..8 {
+        let (open, close) = ("(<a>{".repeat(depth), "}isn't</a>)".repeat(depth));
+        let found = read("a.jsx", &format!("{open}\"b\n{close} + c"));
+        assert!(found.ends_with(&["Name c".to_owned()]), "{depth}: {found:?}");
     }
 }
 
 #[test]
 fn braces_in_an_element_are_counted_as_far_as_they_fit() {
-    for depth in [20, 23, 24, 60, 300] {
+    for depth in [3, 4, 15, 16, 60, 300] {
         let source = format!("(<a>{{{}'it}}s'{}}}</a>)\nlet b = \"it's\";", "{".repeat(depth), "}".repeat(depth));
         let found = read("a.jsx", &source);
         let after = ["Keyword let", "Name b", "String \"it's\""];
@@ -459,6 +515,7 @@ fn a_long_line_of_opening_marks_is_read_once() {
         ("a.kt", "a`"),
         ("a.swift", "\"\\("),
         ("a.swift", "#\""),
+        ("a.swift", "#"),
         ("a.fish", "\"$("),
         ("a.js", "=<a>("),
         ("a.js", "<a"),
@@ -513,10 +570,12 @@ fn patterns_without_an_end_do_not_take_long() {
 
 #[test]
 fn braces_in_a_long_string_do_not_take_long() {
-    for piece in ["{", "{a:b", "{:a", "{a"] {
+    let rust = ["{", "{a:b", "{:a", "{a"].map(|piece| ("a.rs", "print!(\"", piece));
+    for (file, start, piece) in rust.into_iter().chain([("a.php", "<?php \"", "{$a"), ("a.php", "<?php \"", "{$a->b")])
+    {
         let ready = |n: usize| {
-            let text = Text::new(&format!("print!(\"{}", piece.repeat(n / piece.len())));
-            (Highlighter::new(for_file("a.rs"), &text), text)
+            let text = Text::new(&format!("{start}{}", piece.repeat(n / piece.len())));
+            (Highlighter::new(for_file(file), &text), text)
         };
         clock::grows(piece, 45_000, ready, |(highlighter, text)| {
             highlighter.tokens(0, &text.line(0), &mut Vec::new());
