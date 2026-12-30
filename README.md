@@ -158,10 +158,10 @@ print(ask(5, 13, 1)[8:].decode())                            # save: the text af
 
 ## Ready-made programs
 
-A [release](https://github.com/Excelsies/incant-editor/releases) has the program for Linux with glibc 2.28 or newer,
-for macOS, both for Intel or AMD and for ARM processors, and for Windows on Intel or AMD, which needs the Microsoft
-Visual C++ runtime. The tests that talk to an engine ran with exactly these programs. Each package holds the program, its license and the
-notices that go with it.
+A [release](https://github.com/Excelsies/incant-editor/releases) has the program for Linux with glibc 2.28 or newer, for
+macOS, both for Intel or AMD and for ARM processors, and for Windows on Intel or AMD, which needs the Microsoft Visual
+C++ runtime. The tests that talk to an engine ran with exactly these programs. Each package holds the program, its
+license and the notices that go with it.
 
 An application pins to a package by its name and its sum in `SHA256SUMS`. GitHub signs where a package was built:
 
