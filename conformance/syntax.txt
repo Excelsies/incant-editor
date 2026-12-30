@@ -264,7 +264,9 @@ Keyword function
 Function f
 Keyword as
 Keyword select
-String "c"
+String "
+Name c
+String "
 Keyword end
 Keyword select
 Number 1
@@ -3796,3 +3798,69 @@ Annotation ts
 Name type
 Name a
 Directive ```
+
+=== a.sql names in quotes and brackets, and strings
+select "a b".c, `d`.`e`, "f"(g), "h""i", "", "1-2", "j; k", " l" from [m n].[o], dbo.[p] as [q]
+where r[s] = array[t] and u [v] and [1] > array [w] and [x, y] and "z
+a"
+---
+Keyword select
+String "
+Name a b
+String "
+Property c
+String `
+Name d
+String `
+String `
+Property e
+String `
+String "
+Function f
+String "
+Name g
+String "h""i"
+String ""
+String "1-2"
+String "j; k"
+String " l"
+Keyword from
+Name m n
+Property o
+Name dbo
+Property p
+Keyword as
+Name q
+Keyword where
+Name r
+Name s
+Name array
+Name t
+Keyword and
+Name u
+Name v
+Keyword and
+Number 1
+Name array
+Name w
+Keyword and
+Name x
+Name y
+Keyword and
+String "z
+String a"
+
+=== a.sql a backslash takes the quote with it only behind an e
+E'it\'s ''a' || 'b\' || e'c
+\'d' || note'e\' || f
+---
+String E'it
+Escape \'
+String s ''a'
+String 'b\'
+String e'c
+Escape \'
+String d'
+Name note
+String 'e\'
+Name f

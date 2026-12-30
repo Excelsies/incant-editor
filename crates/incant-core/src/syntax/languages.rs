@@ -78,7 +78,7 @@ impl Dialect {
     /// The first bytes of what is its own.
     pub(super) fn opens(self) -> &'static [u8] {
         match self {
-            Self::None | Self::Batch | Self::Groovy | Self::Nix | Self::Properties | Self::Sql => b"",
+            Self::None | Self::Batch | Self::Groovy | Self::Nix | Self::Properties => b"",
             Self::CSharp => b"\"$@",
             Self::Elixir => b":?~",
             Self::Haskell => b"-'{[#",
@@ -89,6 +89,7 @@ impl Dialect {
             Self::Ruby => b"<%/=$?",
             Self::Kotlin => b"`",
             Self::Script => b"#",
+            Self::Sql => b"\"`[",
             Self::Swift => b"`#",
             Self::Terraform => b"<-",
             Self::Zig => b"\\@",
@@ -635,7 +636,13 @@ static LANGUAGES: &[Language] = &[
         shape: Shape::Create,
         extensions: "sql psql ddl",
         line_comments: &["--"],
-        quotes: &[Quote { doubles: true, ..literal("'") }, Quote { doubles: true, ..literal("\"") }],
+        // The last one stands behind an `e`.
+        quotes: &[
+            Quote { doubles: true, ..literal("'") },
+            Quote { doubles: true, ..literal("\"") },
+            Quote { doubles: true, ..block("'") },
+        ],
+        prefixes: "e",
         keywords: "add all alter and any as asc begin between by cascade case check column commit constraint create \
             cross declare default delete desc distinct do drop else elsif end except exception execute exists explain \
             fetch for foreign from full function grant group having if ilike in index inner insert intersect into is \

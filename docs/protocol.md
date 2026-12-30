@@ -232,8 +232,8 @@ those of its text in UTF-8. One that is no text gets an error, unless it has no 
 a name in ASCII: then it has no uses, as every file has none of an empty name. To find all uses in a project, a host
 starts a second engine, so that typing does not wait, and sends it the files, a few at a time. The host ends that engine
 to cancel. It may leave out a file that does not hold the bytes of the name when that file is UTF-8, or when the name is
-ASCII and the file has no zero byte. In others, such as one in UTF-16, the name has other bytes. In a file of Batch and
-PowerShell, or a code block of them in Markdown, ASCII letters count in any case: `scan` for `Get-Size` finds `get-size`
+ASCII and the file has no zero byte. In others, such as one in UTF-16, the name has other bytes. In a file of Batch,
+PowerShell and SQL, or a code block of them in Markdown, ASCII letters count in any case: `scan` for `Get-Size` finds `get-size`
 too. A host that cannot tell the language compares so in every file, and sends a few more.
 
 ### Typing and changing text
@@ -261,7 +261,7 @@ where none is called so. One new text may ask for nine different groups.
 
 `change places` puts the new text in place of the old one at every start given, as for renaming. The starts may come in
 any order, such as from `uses` and `scan`. Unless each of them holds the old text, byte for byte, and no two places
-share text, the request gets an error and nothing changes. In Batch and PowerShell, whose names ignore case, also in a
+share text, the request gets an error and nothing changes. In Batch, PowerShell and SQL, whose names ignore case, also in a
 code block of Markdown, ASCII letters may have another one than in the old text. An empty old text is refused. It is one
 undo step, and the selections and marks stay on their text, as a mark around the old text is around the new one. A
 cursor inside of it goes as with `replace`. `rewrite` does the same to a file that is not open and answers with all of
@@ -279,8 +279,8 @@ nearest first and 50 at most, each with what it is at its nearest place. The nam
 but one that is the same elsewhere does. With nothing before the position all names fit, and in a number or behind a
 name of more than 1,000 bytes none do. A name is made of letters, marks, digits and `_`, and of what else the language
 has in one, such as `$` or `-`; a dash or a quotation mark ends it. Words of comments, strings and running text, in
-Markdown also those of headings, links and emphasis, are given only when the position is in one. Case matters. The
-search looks at most 1 MiB each way and ends sooner when about 10 ms are up, so far names may be missing. Keywords are
+Markdown also those of headings, links and emphasis, are given only when the position is in one. Case matters, but
+not in Batch, PowerShell and SQL, where a name comes once, as it is written at its nearest place. The search looks at most 1 MiB each way and ends sooner when about 10 ms are up, so far names may be missing. Keywords are
 not names; an application that offers them has a list of its own. `put name` takes the chosen one: at every cursor it
 replaces the part of a name before it, if `complete` would give one, and what is selected, as one undo step. What stands
 behind a cursor stays.

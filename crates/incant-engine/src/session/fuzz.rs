@@ -1147,8 +1147,12 @@ impl Round {
                 return Err("a name of a wrong kind".to_owned());
             }
         }
-        let fits = |name: &&str| name.starts_with(part) && !name.is_empty() && text.contains(*name);
-        let once = (1..given.len()).all(|i| !given[..i].contains(&given[i]));
+        let language = self.session.documents[&EDITED[self.own]].highlighter.language();
+        let any_case = ignores_case(text, language)(end);
+        let is_same = |one: &str, other: &str| one == other || any_case && one.eq_ignore_ascii_case(other);
+        let starts = |name: &str| name.get(..part.len()).is_some_and(|start| is_same(start, part));
+        let fits = |name: &&str| starts(name) && !name.is_empty() && text.contains(*name);
+        let once = (1..given.len()).all(|i| !given[..i].iter().any(|name| is_same(name, given[i])));
         if end != self.document().text().clamp(at) || given.len() > 50 || !given.iter().all(fits) || !once {
             return Err(format!("wrong names for {part:?} at {start}: {given:?}"));
         }

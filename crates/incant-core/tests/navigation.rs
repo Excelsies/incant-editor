@@ -184,7 +184,7 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
         ("a.ex", ex, "@a", &[28, 53]),
         ("a.ex", ex, "a", &[41, 49]),
         ("a.ex", ex, "@doc", &[]),
-        ("a.sql", "select a from A", "a", &[7]),
+        ("a.sql", "select a from A where 'a' = \"a\" and [A] = \"A b\"", "a", &[7, 14, 29, 37]),
     ];
     for (file, source, name, expected) in cases {
         let (doc, highlighter) = open(file, source);

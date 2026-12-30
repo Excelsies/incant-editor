@@ -250,13 +250,14 @@ pub fn name_at(text: &Text, highlighter: &Highlighter, at: usize) -> Option<Rang
     names.next_back().or_else(marked).map(|t| start + t.start as usize..start + t.end as usize)
 }
 
-/// Whether two words are the same name: Batch and PowerShell ignore case.
+/// Whether two words are the same name: Batch, PowerShell and SQL ignore case. In SQL that goes for names in quotes too,
+/// though `"Total"` and `total` may be two: a rename shows one too many rather than to miss one.
 fn is_same(language: &Language, one: &str, other: &str) -> bool {
     one == other || (names_ignore_case(language) && one.eq_ignore_ascii_case(other))
 }
 
 pub fn names_ignore_case(language: &Language) -> bool {
-    matches!(language.name, "Batch" | "PowerShell")
+    matches!(language.name, "Batch" | "PowerShell" | "SQL")
 }
 
 /// The same of any line of a document. In Markdown code may be of every language.

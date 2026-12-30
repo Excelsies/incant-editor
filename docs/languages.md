@@ -181,6 +181,12 @@ described in the [architecture](architecture.md#syntax).
 
 ## SQL
 
+- Names are the same in any case, also those in quotes. In the standard `"Total"` and `total` are two names, while
+  `"total"` and `total` are one in some databases, so a new name for one of them comes with all that may be the same.
+- `"name"`, `` `name` `` and `[name]` hold a name of letters, digits, blanks and `$#@-` on one line, and their marks are
+  no part of it. So a word in double quotes that MySQL takes for a string is a name too. Brackets hold one only where a
+  name is due: behind a keyword, an operator, a dot, a comma or an opening bracket, and not behind `array`.
+- `complete` leaves out names that need their quotes for a blank or a dash.
 - Columns and parameters are not declared. The variables of a `declare` section and of a `for ... in` are, in code
   between dollar quotes.
 - What stands between `$$` or `$name$` behind `as` or `do` is read as SQL, whatever its language is, so an apostrophe in

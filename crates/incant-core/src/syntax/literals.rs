@@ -61,6 +61,11 @@ const MAX_CHARACTER: usize = 16;
 /// Bytes searched for what tells a quotation from a list in Haskell, and a string from a division in Groovy.
 const NEAR: usize = 1000;
 
+/// Bytes of a name in quotes in SQL.
+const MAX_SQL_NAME: usize = 128;
+/// The place of the strings of SQL in which a backslash means something among its quotes.
+pub(super) const SQL_ESCAPED: usize = 2;
+
 /// The bits that hold how many quotes more than three a string of C# has.
 const MORE_QUOTES: u8 = 0x0F;
 
@@ -114,9 +119,9 @@ impl Lexer {
     pub(super) fn literal(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
         let byte = line[at];
         match self.language.dialect {
-            Dialect::None | Dialect::Batch | Dialect::Groovy | Dialect::Nix | Dialect::Properties | Dialect::Sql => {
-                None
-            }
+            Dialect::None | Dialect::Batch | Dialect::Groovy | Dialect::Nix | Dialect::Properties => None,
+            Dialect::Sql if byte != b'\'' => self.sql_name(line, at, sink),
+            Dialect::Sql => None,
             Dialect::CSharp => self.csharp(line, at, state, sink),
             Dialect::Haskell => self.haskell(line, at, state, sink),
             // `is empty` between two of them is one name.
@@ -289,6 +294,36 @@ impl Lexer {
         sink.add(line, from, at, Kind::String);
         sink.add(line, at, at + 1, Kind::Operator);
         Some((at + 1, true))
+    }
+
+    /// `"a b"`, `` `a b` `` and `[a b]` are names, as far as they look like one: MySQL has strings in double quotes, and
+    /// brackets behind a value choose one of a list.
+    fn sql_name(&self, line: &[u8], at: usize, sink: &mut Sink) -> Option<usize> {
+        let (open, start) = (line[at], at + 1);
+        let near = &line[start..line.len().min(start + MAX_SQL_NAME + 1)];
+        let name = &near[..near.iter().position(|&b| b == closing(open))?];
+        let end = start + name.len();
+        let is_part = |&b: &u8| is_word(b) || b" -$#@".contains(&b);
+        let is_plain = name.iter().all(is_part) && name.iter().any(|&b| is_word(b) && !b.is_ascii_digit());
+        // A mark that stands twice stands for itself.
+        if !is_plain || name.trim_ascii().len() < name.len() || line.get(end + 1) == Some(&open) {
+            return None;
+        }
+        if open == b'[' {
+            let touches = at > 0 && (is_word(line[at - 1]) || b")]\"`".contains(&line[at - 1]));
+            if touches || !starts_value(sink.previous) || word_before(line, at).eq_ignore_ascii_case(b"array") {
+                return None;
+            }
+        }
+        let marks = if open == b'[' { Kind::Punctuation } else { Kind::String };
+        let kind = match () {
+            () if is_called(line, end + 1) => Kind::Function,
+            () if sink.is_after_dot() => Kind::Property,
+            () => Kind::Name,
+        };
+        sink.add(line, at, start, marks);
+        sink.add(line, start, end, kind);
+        add(line, end, end + 1, marks, sink)
     }
 
     /// Reads on in what is open; what came before on this line starts at `from`.

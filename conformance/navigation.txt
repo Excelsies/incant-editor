@@ -741,3 +741,9 @@ class A {
     ⟦?4⟧found
   }
 }
+
+=== a.sql names are the same in any case, with quotes and without
+create table ⟦1⟧Orders (id int);
+create table "⟦2⟧Order Lines" (id int);
+create function [shop].[⟦3⟧Total]() returns int as $$ select 1 from "⟦?1⟧orders", `⟦?1⟧ORDERS`, "⟦?2⟧order lines" $$;
+select ⟦?3⟧total() from ⟦?1⟧ORDERS, 'Orders';

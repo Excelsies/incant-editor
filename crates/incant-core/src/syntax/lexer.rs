@@ -4,7 +4,7 @@ use super::batch::BATCH;
 use super::documents::GOES_ON;
 use super::languages::{Dialect, Grammar, Interpolation, Language, fenced};
 use super::literals::{
-    END, NAMED_FIRST, POD, TICKS, after_character, is_text, is_word, next_tick, opens_groovy, slash_escape,
+    END, NAMED_FIRST, POD, SQL_ESCAPED, TICKS, after_character, is_text, is_word, next_tick, opens_groovy, slash_escape,
 };
 use super::parts::{Near, Parts};
 use super::properties::{PROPERTY, end_property};
@@ -971,6 +971,9 @@ impl Lexer {
         let lower = prefix.to_ascii_lowercase();
         if !self.language.prefixes.split_whitespace().any(|p| p == lower) {
             return None;
+        }
+        if self.language.dialect == Dialect::Sql {
+            return (line[end] == b'\'').then(|| self.open_quote(line, at, end + 1, SQL_ESCAPED, 0, state, sink));
         }
         let raw = lower.contains('r');
         if self.language.raw_delimiters && raw {

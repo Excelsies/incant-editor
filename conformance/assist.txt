@@ -1475,6 +1475,20 @@ let Total, total; T|
 ---
 names 18-19, Total type
 
+=== a.sql case does not matter, and each name comes once
+: complete
+create table Total (x int, "Tone" int, "To Do" int); select TOTAL, tow, 'top';
+select to|
+---
+names 86-88, tow name, TOTAL name, Tone name
+
+=== a.ps1 case does not matter behind a mark of a name
+: complete
+Get-Size; $Gem = 1
+get|
+---
+names 19-22, Get-Size name
+
 === a.js words of comments and strings are not names
 : complete
 let a = "tone"; // tomorrow

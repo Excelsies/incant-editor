@@ -1,10 +1,11 @@
 //! Names of the document that start like the one at the cursor, and putting one of them there.
 
 use crate::document::{Document, Kind as Step, LineEdit, is_word, outgrows};
-use crate::navigation::{is_name, tokens_in, tokens_of};
+use crate::navigation::{is_name, names_ignore_case, tokens_in, tokens_of};
 use crate::syntax::{COLORED, Grammar, Highlighter, Kind, Language, Token};
 use crate::text::{MAX_CHAR, Text, ceil_char_boundary, floor_char_boundary};
 use crate::typing::is_in_words;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -196,6 +197,8 @@ impl Line {
 
 /// The nearest place of a name.
 struct Found {
+    // As it is written there.
+    name: String,
     // Bytes between it and the position.
     far: usize,
     kind: Kind,
@@ -213,6 +216,10 @@ struct Search<'a> {
     before: String,
     // Whether words of comments, strings and running text count as well.
     words: bool,
+    // Whether names are the same in any case, and whether names in quotes may hold what no other name does.
+    any_case: bool,
+    is_sql: bool,
+    // By their letters, which are small ones where case does not count.
     found: HashMap<String, Found>,
     // Names as far away as this are not among the nearest.
     limit: usize,
@@ -228,7 +235,12 @@ impl Search<'_> {
     /// Takes the name at `range` of a line that starts at `start`.
     fn take(&mut self, line: &str, range: Range<usize>, start: usize, kind: Kind) {
         let name = &line[range.clone()];
-        if name.len() > MAX_NAME || !name.starts_with(self.part.as_str()) {
+        let starts = if self.any_case {
+            name.as_bytes().get(..self.part.len()).is_some_and(|start| start.eq_ignore_ascii_case(self.part.as_bytes()))
+        } else {
+            name.starts_with(self.part.as_str())
+        };
+        if name.len() > MAX_NAME || !starts || self.is_sql && name.contains([' ', '-']) {
             return;
         }
         let (from, to) = (start + range.start, start + range.end);
@@ -238,20 +250,30 @@ impl Search<'_> {
             return;
         }
         let next = line[range.end..].chars().next().unwrap_or('\n');
-        if let Some(known) = self.found.get_mut(name) {
+        let letters = self.letters(name);
+        if let Some(known) = self.found.get_mut(letters.as_ref()) {
             if !known.ends.contains(next) {
                 known.ends.push(next);
             }
             if far < known.far {
                 (known.far, known.kind) = (far, kind);
+                if known.name != name {
+                    name.clone_into(&mut known.name);
+                }
             }
         } else {
-            self.found.insert(name.to_owned(), Found { far, kind, ends: next.to_string() });
+            let found = Found { name: name.to_owned(), far, kind, ends: next.to_string() };
+            self.found.insert(letters.into_owned(), found);
         }
         // Not at every name, as a line may have many.
         if self.found.len() > 2 * MAX_NAMES {
             self.forget_far_ones();
         }
+    }
+
+    /// What names that are the same have in common.
+    fn letters<'n>(&self, name: &'n str) -> Cow<'n, str> {
+        if self.any_case { name.to_ascii_lowercase().into() } else { name.into() }
     }
 
     /// Whether the marks that a name starts with stand before the part already, so that they would be there twice.
@@ -278,7 +300,10 @@ impl Search<'_> {
         let next = rest[end..].chars().next().unwrap_or('\n');
         let far = self.distance(start + at, start + at + end);
         far < self.limit
-            && self.found.get(&rest[..end]).is_none_or(|known| known.far > far || !known.ends.contains(next))
+            && self
+                .found
+                .get(self.letters(&rest[..end]).as_ref())
+                .is_none_or(|known| known.far > far || !known.ends.contains(next))
     }
 
     /// Whether a line may hold a name to take. Finding that out costs less than reading tokens.
@@ -288,7 +313,7 @@ impl Search<'_> {
             return false;
         }
         self.steps += (line.len() + self.part.len()) / SEARCHED;
-        let part = self.part.clone();
+        let part = self.letters(&self.part).into_owned();
         if part.is_empty() {
             let mut inside = false;
             return line.char_indices().any(|(at, c)| {
@@ -301,7 +326,8 @@ impl Search<'_> {
         let marks = self.highlighter.language().grammar == Grammar::Markdown;
         let goes_on = |c: char| is_in_name(c) && !(marks && c == '_');
         let inside = |at: usize| part.starts_with(is_in_name) && line[..at].chars().next_back().is_some_and(goes_on);
-        line.match_indices(&part).any(|(at, _)| !inside(at) && self.is_news(line, at, start))
+        let letters = self.letters(line);
+        letters.match_indices(&part).any(|(at, _)| !inside(at) && self.is_news(line, at, start))
     }
 
     /// Takes the names of a line, given its first `MAX_LINE` bytes at most.
@@ -383,6 +409,8 @@ pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion
         part: text.slice(from..at),
         before: text.slice(text.clamp(from.saturating_sub(MAX_LEAD)).max(line.start)..from),
         words: is_in_words(text, highlighter, at),
+        any_case: line.language.is_some_and(names_ignore_case),
+        is_sql: line.language.is_some_and(|language| language.name == "SQL"),
         found: HashMap::new(),
         limit: usize::MAX,
         tokens: Vec::new(),
@@ -420,7 +448,7 @@ pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion
             below += 1;
         }
     }
-    let mut names: Vec<_> = search.found.into_iter().map(|(name, at)| (at.far, name, at.kind)).collect();
+    let mut names: Vec<_> = search.found.into_values().map(|at| (at.far, at.name, at.kind)).collect();
     names.sort_unstable_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
     names.truncate(MAX_NAMES);
     Completion { part: from..at, names: names.into_iter().map(|(_, name, kind)| (name, kind)).collect() }
