@@ -972,3 +972,84 @@ class ⟦1⟧A(⟦2⟧by: Int) {
 }
 class ⟦15⟧D(⟦16⟧by: Int)
 @B(⟦?⟧by) val ⟦17⟧nine = ⟦?⟧by
+
+=== D.cs loops, patterns, queries and operators
+class ⟦1⟧A {
+  public static A operator +(A ⟦2⟧Left, A ⟦3⟧right) => Add(⟦?2⟧Left, ⟦?3⟧right);
+  Func<int, int> ⟦4⟧twice = (int ⟦5⟧x) => ⟦?5⟧x * 2;
+  void ⟦6⟧Run() {
+    var (⟦7⟧c, ⟦8⟧D) = g();
+    foreach (Row ⟦9⟧R in rows) { ⟦?9⟧R.Go(⟦?8⟧D); }
+    foreach (var (⟦10⟧k, ⟦11⟧V) in map) { ⟦?10⟧k = ⟦?11⟧V; }
+    var ⟦12⟧q = from r in rows let ⟦13⟧u = r.x where r.ok select ⟦?13⟧u;
+    if (o is not Row ⟦14⟧W) { return ⟦?14⟧W; }
+    if (o is not ⟦?1⟧A) { }
+  }
+}
+
+=== d.cpp closures, operators and attributes
+struct ⟦1⟧A {
+  bool operator()(const A& ⟦2⟧Other, int ⟦3⟧n) const { return ⟦?2⟧Other.x < ⟦?3⟧n; }
+  std::function<int(int size)> ⟦4⟧twice = [](int ⟦5⟧X) { return ⟦?5⟧X * 2; };
+};
+enum class ⟦6⟧Color { ⟦7⟧Red [[old]] = 1, ⟦8⟧Green };
+void ⟦9⟧run(int ⟦10⟧a) {
+  auto ⟦11⟧f = [&](int ⟦12⟧a) -> int { return ⟦?12⟧a; };
+  each(rows, [⟦?10⟧a](Row& ⟦13⟧R) { ⟦?13⟧R.go(⟦?10⟧a); });
+  rows[(⟦?10⟧a)] = ⟦?11⟧f(⟦?10⟧a);
+}
+
+=== b.go names with capitals
+type ⟦1⟧I interface { ⟦2⟧Go(⟦3⟧ID int) (⟦4⟧N int, ⟦5⟧err error) }
+func (⟦6⟧a *A) ⟦7⟧Run(⟦8⟧ID int, ⟦9⟧Rest ...Row) (⟦10⟧N int) { return ⟦?8⟧ID + len(⟦?9⟧Rest) + ⟦?10⟧N }
+
+=== b.rs arms with constants
+const ⟦1⟧LIMIT: i32 = 1;
+fn ⟦2⟧f(⟦3⟧a: i32) { match ⟦?3⟧a { ⟦?1⟧LIMIT => 1, ⟦4⟧b => ⟦?4⟧b }; let ⟦5⟧LOW = 1; }
+
+=== b.ts closures and patterns with capitals
+const ⟦1⟧f = ⟦2⟧Row => ⟦?2⟧Row.size, { a: ⟦3⟧Row } = ⟦?1⟧f(1);
+⟦?3⟧Row;
+
+=== b.php lists of constants, and imports of functions
+<?php
+use function A\⟦1⟧show; use const A\⟦2⟧SIZE;
+class ⟦3⟧B { const ⟦4⟧LOW = 1, ⟦5⟧HIGH = 2; public const string ⟦6⟧NAME = "a"; }
+function ⟦7⟧f() { static ⟦8⟧$a = [1, 2], ⟦9⟧$b = 2; return ⟦?1⟧show(⟦?8⟧$a, ⟦?9⟧$b, ⟦?2⟧SIZE); }
+
+=== b.swift initializers and patterns with labels
+struct ⟦1⟧A {
+  init(⟦2⟧size: Int, with ⟦3⟧Name: String) { self.size = ⟦?2⟧size; f(⟦?3⟧Name) }
+  subscript(⟦4⟧index: Int) -> Int { ⟦?4⟧index }
+}
+let (⟦5⟧One, ⟦6⟧two) = (1, 2)
+if case let .three(⟦7⟧Last, named: ⟦8⟧m) = a { f(⟦?7⟧Last, ⟦?8⟧m, ⟦?5⟧One) }
+
+=== b.dart loops, closures and patterns with capitals
+void ⟦1⟧main() {
+  for (Row ⟦2⟧S in rows) { ⟦?2⟧S.go(); }
+  try { } catch (⟦3⟧Err, ⟦4⟧trace) { print(⟦?3⟧Err, ⟦?4⟧trace); }
+  final (⟦5⟧a, ⟦6⟧B) = f();
+  rows.forEach((⟦7⟧R) { ⟦?7⟧R.go(⟦?5⟧a, ⟦?6⟧B); });
+}
+class ⟦8⟧A { final Function(int id) ⟦9⟧go; final ⟦10⟧twice = (int ⟦11⟧x) => ⟦?11⟧x * 2; }
+
+=== g.kt constructors one after another
+class ⟦1⟧A {
+  fun ⟦2⟧f() = 1
+  constructor(⟦3⟧a: Int) : this(⟦?3⟧a, 1)
+  constructor(⟦4⟧a: Int, ⟦5⟧b: Int) : super(⟦?4⟧a + ⟦?5⟧b)
+}
+
+=== b.sql types of a function without names
+create function ⟦1⟧f(BIGINT, VARCHAR) returns BIGINT;
+create table ⟦2⟧t (a ⟦?⟧BIGINT);
+
+=== b.zig types of a function without names
+const ⟦1⟧F = fn (Row, u8) void;
+const ⟦2⟧a: ⟦?⟧Row = 1;
+
+=== c.php values taken from an array by their keys
+<?php
+[⟦1⟧$a, 'b' => ⟦2⟧$B, KEY => [⟦3⟧$c]] = f();
+foreach ($rows as ['id' => ⟦4⟧$id]) { echo ⟦?4⟧$id, ⟦?2⟧$B, ⟦?3⟧$c, ⟦?1⟧$a; }

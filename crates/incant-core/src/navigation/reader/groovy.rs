@@ -10,7 +10,7 @@ impl OutlineReader {
     /// `Type name`, `final name`, `Type name(...)`, constructors, and what a script assigns to.
     pub(super) fn groovy_name(&mut self, at: usize) {
         let (open, next) = (at + 1, self.mark(at + 1));
-        let in_code = matches!(self.scope_kind(), ScopeKind::Function | ScopeKind::Block | ScopeKind::Lambda);
+        let in_code = self.in_code();
         let outside = !in_code && self.at_bracket_depth();
         let assigns = next == b'=' && !["==", "=~", "=>"].iter().any(|pair| self.words.is_pair(open, pair));
         let before = at.checked_sub(1).filter(|_| !self.words.is_first(at) && !self.words.follows_literal(at));

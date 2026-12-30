@@ -518,6 +518,26 @@ fn time_grows_with_the_input_and_not_with_its_square() {
         ("a.zig", "error{a}"),
         ("a.sh", "read a "),
         ("a.fish", "set -a "),
+        ("a.java", "new A() {"),
+        ("a.java", "enum A { @A("),
+        ("a.java", "@A.a.a "),
+        ("a.java", "a<b,"),
+        ("a.java", "int A, "),
+        ("a.java", "a instanceof A.A<A>.A[] a "),
+        ("a.java", "a[]"),
+        ("a.groovy", "def \"a\"() {"),
+        ("a.groovy", "A \"a\\\""),
+        ("a.groovy", "a = 1\n"),
+        ("a.groovy", "A a\n"),
+        ("a.kt", "class A(a: A"),
+        ("a.kt", "class A(a: A)\n"),
+        ("a.kt", "object : A {"),
+        ("a.kt", "@A private\n"),
+        ("a.kt", "class A { get() = a\n"),
+        ("a.cpp", "= [](int a) {"),
+        ("a.cpp", "(a operator("),
+        ("a.cs", "foreach (A a in "),
+        ("a.swift", "struct A { init(a: A, "),
     ];
     for (file, piece) in pieces {
         let read = |(doc, highlighter): &mut (Document, Highlighter)| drop(Outline::read(doc.text(), highlighter));
@@ -539,6 +559,21 @@ fn many_properties_declared_as_parameters_do_not_take_long() {
     clock::grows("follow a parameter that is a property", 8_000, ready, |(doc, outline, at)| {
         assert_eq!(outline.definitions(doc.text(), &(*at..*at + 5)).len(), 1);
     });
+}
+
+#[test]
+fn many_parameters_of_classes_do_not_take_long() {
+    for (what, class) in [("nested", "class A(a: Int) { "), ("together", "class A(a: Int) { val b = a }\n")] {
+        let ready = |n: usize| {
+            let source = class.repeat(n) + "class A(a: Int, a: Int) { val b = a }";
+            let (doc, highlighter) = open("a.kt", &source);
+            let outline = Outline::read(doc.text(), &highlighter);
+            (doc, outline, source.rfind('a').unwrap())
+        };
+        clock::grows(&format!("follow a parameter of classes {what}"), 8_000, ready, |(doc, outline, at)| {
+            assert_eq!(outline.definitions(doc.text(), &(*at..*at + 1)).len(), 1);
+        });
+    }
 }
 
 #[test]

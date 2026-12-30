@@ -33,6 +33,10 @@ described in the [architecture](architecture.md#syntax).
   as C, also when it includes one from a folder, as in `#include <a/vector>`.
 - In C and C++, `a * b;` alone on a line reads as a pointer named `b`, as only the types could tell.
 
+## C#
+
+- `case Row { Size: 1 } row` does not declare `row`, and `this[int index]` does not declare `index`.
+
 ## CSS, SCSS and Less
 
 - A rule is declared by its whole selector, so `.a` finds `.a {` and `.a, .b {`, but not `.a:hover {`. Custom
@@ -164,6 +168,7 @@ described in the [architecture](architecture.md#syntax).
 
 ## Swift
 
+- What closures, operators and `set(value)` take is not declared.
 - Code in strings between `#` marks, as in `#"\#(name)"#`, has the color of the string. Patterns in slashes are read as
   code.
 
