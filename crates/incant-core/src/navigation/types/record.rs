@@ -14,6 +14,7 @@ const FIRST_MARK: u32 = 1 << 30;
 const SECOND_MARK: u32 = 1 << 31;
 
 // Where things are in the head, and the sizes of what follows it.
+/// The language, and a mark beside it.
 const LANGUAGE: usize = 0;
 const PACKAGE: usize = 1;
 const TYPES: usize = 2;
@@ -39,6 +40,8 @@ pub(super) enum Tongue {
 }
 
 const TONGUES: [Tongue; 3] = [Tongue::Java, Tongue::Kotlin, Tongue::Groovy];
+/// Lombok makes methods from fields of the file.
+const HAS_MADE: u32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TypeKind {
@@ -177,7 +180,7 @@ impl Record {
             is_next && is_name(t.name) && t.outer <= at
         });
         let has_types = record.type_count() > 0 || members + record.size(SUPERS) == 0;
-        let fits = (words[LANGUAGE] as usize) < TONGUES.len()
+        let fits = ((words[LANGUAGE] & !HAS_MADE) as usize) < TONGUES.len()
             && members % MEMBER == 0
             && has_order
             && has_types
@@ -234,7 +237,12 @@ impl Record {
     }
 
     pub(super) fn tongue(&self) -> Tongue {
-        TONGUES[self.0[LANGUAGE] as usize]
+        TONGUES[(self.0[LANGUAGE] & !HAS_MADE) as usize]
+    }
+
+    /// Whether Lombok may make methods from the fields of the file.
+    pub(super) fn has_made(&self) -> bool {
+        self.0[LANGUAGE] & HAS_MADE != 0
     }
 
     pub(super) fn package(&self) -> Name {
@@ -428,6 +436,7 @@ pub(super) struct DraftType {
 /// What is read of a file, before its names have numbers.
 pub(super) struct Draft {
     pub(super) tongue: Tongue,
+    pub(super) has_made: bool,
     text: String,
     spans: Vec<Range<u32>>,
     pub(super) package: Spelled,
@@ -451,6 +460,7 @@ impl Draft {
     pub(super) fn new(tongue: Tongue) -> Self {
         Self {
             tongue,
+            has_made: false,
             text: String::new(),
             spans: vec![Range { start: 0, end: 0 }],
             package: 0,
@@ -533,7 +543,8 @@ impl Draft {
         let mut words = Vec::with_capacity(
             HEAD + count as usize * TYPE + imports.len() + self.supers.len() + extras.len() + order.len() * MEMBER,
         );
-        words.extend([self.tongue as u32, self.package, count, self.imports.len() as u32, 0]);
+        let language = self.tongue as u32 | (u32::from(self.has_made) * HAS_MADE);
+        words.extend([language, self.package, count, self.imports.len() as u32, 0]);
         words.extend([(extras.len() / EXTRA) as u32, 0, 0, hash as u32, (hash >> 32) as u32]);
         let mut supers = Vec::with_capacity(self.supers.len());
         for (at, t) in self.types.iter().enumerate().filter(|&(at, _)| numbers[at] != 0) {

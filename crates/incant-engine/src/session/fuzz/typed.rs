@@ -17,7 +17,8 @@ const CODE: &[&str] = &[
     "bar.apply {\n", "foo { bar -> ", "if (foo is Bar) ", "for (Foo foo : bar) ", "catch (Foo foo) ", "bar -> ", "return foo",
     "package foo\n", "package foo;\n", "import foo.Foo;\n", "import foo.*\n", "import static foo.Foo.foo;\n", "@Foo(foo = bar) ",
     "override fun getFoo() = ", "context(Foo) ", "import Foo.foo\n", "import static Foo.foo;\n", "const val foo = 1\n", "`foo`",
-    "@interface Foo ", "é", "\"foo\"", "/*", "*/", "// foo\n",
+    "@interface Foo ", "import foo.Foo as Bar\n", "import lombok.Data;\n", "@lombok.Data ", "boolean foo;\n", "bar.isFoo()",
+    "bar.setFoo(foo)", "Foo.INSTANCE", "é", "\"foo\"", "/*", "*/", "// foo\n",
 ];
 
 /// Files that know each other's declarations, over languages.
@@ -37,6 +38,18 @@ const TOGETHER: &[&[(&str, &str)]] = &[
         ("Foo.java", "class Foo { Bar foo; Bar getFoo() { return foo; } }\n"),
         ("Bar.java", "class Bar extends Foo { Bar bar(Foo foo) { return foo.getFoo().foo; } }\n"),
         ("Bar.kt", "fun bar(foo: Foo) = foo.foo.foo\ncontext(Foo) fun foo() = foo\n"),
+    ],
+    &[
+        ("Foo.java", "class Foo { Bar foo; boolean isBar; }\n"),
+        ("Bar.java", "import lombok.Data;\n@Data class Bar { Foo foo; Foo bar(Foo foo, Bar bar) { foo.getFoo(); return bar.getFoo(); } }\n"),
+        ("Foo.kt", "object Baz\nfun bar(foo: Foo, bar: Bar) = foo.getFoo() + bar.getFoo() + bar.foo + foo.isBar\n"),
+        ("Baz.java", "class Foo { Baz bar(Bar bar) { bar.setFoo(bar.getFoo()); return Baz.INSTANCE; } }\n"),
+    ],
+    &[
+        ("Foo.kt", "package foo\nopen class Foo : Bar() { @get:JvmName(\"isBar\") val bar = 1\n companion object { const val foo = 1 } }\n"),
+        ("Bar.java", "package foo; public class Bar { public static final int foo = 1; int bar(Foo foo) { return foo.isBar() + foo.getBar(); } }\n"),
+        ("Foo.java", "package bar;\nimport static foo.Foo.foo;\nclass Foo { int bar = foo; }\n"),
+        ("Bar.kt", "import foo.Foo as Baz\nimport foo.Foo.Companion.foo as bar\nval foo: Baz = Baz()\nval baz = bar + foo.bar\n"),
     ],
 ];
 
@@ -72,6 +85,10 @@ impl Stored {
         let more = fields.byte()? != 0;
         self.written.extend(fields.bytes()?);
         Ok(more)
+    }
+
+    pub(super) fn is_waiting(&self) -> bool {
+        self.sent.is_some()
     }
 
     /// The fields that send the index, or the next part of it. Now and then a byte is another one.

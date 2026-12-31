@@ -1,6 +1,6 @@
 //! What a name in the code of a file means, by the types of what stands before it.
 
-use super::find::{Finder, Hit, Named, Ty, Want};
+use super::find::{Finder, Hit, Named, Ty, Want, all_names, names_in};
 use super::names::Name;
 use super::outside::{has_every_object, has_every_value, is_plain};
 use super::read::{
@@ -471,16 +471,23 @@ impl<'a> Code<'a> {
             return (self.typed_found(ty).0, Value::Of(ty));
         }
         let is_object = matches!(kind, TypeKind::Object | TypeKind::Companion | TypeKind::File);
-        let companions: Vec<Ty> = if tongue == Tongue::Kotlin && !is_object {
+        // Those of an object of the type are only named by `::`, or by `.&` in Groovy.
+        let is_static = match self.tongue {
+            Tongue::Java => want != Want::Call(None),
+            Tongue::Kotlin => false,
+            Tongue::Groovy => !matches!(want, Want::Any | Want::Call(None)),
+        };
+        let companions: Vec<Ty> = if tongue == Tongue::Kotlin && !is_object && !is_static {
             finder.companion(ty).into_iter().collect()
         } else {
             Vec::new()
         };
         // Whether there is one, but another may fit better.
         let mut is_unsure = false;
-        // Those of an object of the type are only named by `::`.
-        if tongue != Tongue::Kotlin || is_object || want == Want::Any {
-            match finder.members(ty, name, want, false) {
+        if is_static || tongue != Tongue::Kotlin || is_object || want == Want::Any {
+            let found =
+                if is_static { finder.static_members(ty, name, want) } else { finder.members(ty, name, want, false) };
+            match found {
                 Some(hit) if hit.fits => return self.hit(&hit),
                 hit => is_unsure = hit.is_some(),
             }
@@ -622,10 +629,10 @@ impl<'a> Code<'a> {
             && let Named::Type(holder) = finder.holder(import, finder.own)
         {
             let text = finder.text(import.name);
-            let mut hit = finder.members(holder, text, Want::Any, false);
-            if hit.is_none() && self.tongue != Tongue::Kotlin {
-                hit = self.in_companion(holder, text, Want::Any);
-            }
+            let hit = match self.tongue {
+                Tongue::Kotlin => finder.members(holder, text, Want::Any, false),
+                _ => finder.static_members(holder, text, Want::Any),
+            };
             found.extend(hit.into_iter().flat_map(|hit| hit.members));
             let record = finder.record(holder.file);
             let extends = |&member: &usize| record.member(member).receiver.is_some();
@@ -1508,10 +1515,10 @@ impl<'a> Code<'a> {
                     };
                     let name = if by_name { finder.text(import.name) } else { name };
                     let line = finder.line(holder);
-                    match finder.members(holder, name, want, false) {
+                    match finder.static_members(holder, name, want) {
                         Some(hit) if hit.fits => self.collect(&mut hits, hit.members),
                         Some(_) if line.is_open || !line.is_known => return unknown,
-                        _ => holders.push((holder, name)),
+                        _ => holders.push(holder),
                     }
                 }
                 if is_missing {
@@ -1519,17 +1526,13 @@ impl<'a> Code<'a> {
                     return unknown;
                 }
                 if !hits.is_empty() {
-                    // Of two functions, the one is meant that fits better.
-                    let is_known = (!is_foreign || !is_call || (!by_name && count == Some(0)))
-                        && !(is_type && self.may_be_type(at));
+                    // Of two functions, the one is meant that fits better, and a companion may have one for Kotlin alone.
+                    let is_apart = |own: &(Ty, usize)| finder.type_of(own.0).kind == TypeKind::Companion;
+                    let is_first = !hits.iter().any(is_apart) && (!is_call || (!by_name && count == Some(0)));
+                    let is_known = (!is_foreign || is_first) && !(is_type && self.may_be_type(at));
                     return if is_known { far(self.hit(&Hit { members: hits, fits: true }), by_name) } else { unknown };
                 }
-                // The companion of a class of Kotlin may have it.
-                if let Some(hit) = holders.iter().find_map(|&(ty, name)| self.in_companion(ty, name, want)) {
-                    let is_known = !is_foreign && !(is_type && self.may_be_type(at));
-                    return if is_known { far(self.hit(&hit), by_name) } else { unknown };
-                }
-                if !is_type && holders.iter().any(|&(ty, _)| by_name || !finder.line(ty).is_known) {
+                if !is_type && holders.iter().any(|&ty| by_name || !finder.line(ty).is_known) {
                     return unknown;
                 }
                 if by_name && is_foreign {
@@ -1600,12 +1603,35 @@ impl<'a> Code<'a> {
         };
         match found {
             _ if self.finder.work.is_done() => Meaning::Unknown,
-            Meaning::Known(places, true) if self.is_dynamic(&places, name.start) => Meaning::Known(places, false),
+            Meaning::Known(places, true)
+                if self.is_dynamic(&places, name.start) || !places.iter().all(|place| self.goes_by(place, &name)) =>
+            {
+                Meaning::Known(places, false)
+            }
             Meaning::Outside if self.is_groovy() && self.w.slice(name).starts_with(char::is_lowercase) => {
                 Meaning::Unknown
             }
             found => found,
         }
+    }
+
+    /// Whether the uses of a declaration have a place among them when it means the declaration.
+    fn goes_by(&self, place: &Place, name: &Range<usize>) -> bool {
+        let (ty, member) = match *place {
+            Place::Type(ty) => (ty, None),
+            Place::Member(ty, member) => (ty, Some(member)),
+            Place::Local(_) => return true,
+        };
+        let (record, t) = (self.finder.record(ty.file), self.finder.type_of(ty));
+        let start = member.map_or(t.start, |member| record.start_of(member));
+        let member = member.map(|member| record.member(member));
+        let own = self.finder.text(member.map_or(t.name, |member| member.name));
+        let text = bare(self.w.slice(name.clone()));
+        text == own
+            || (ty.file, start) == (self.finder.own, name.start)
+            || names_in(Some(self.tongue), record.tongue(), member.as_ref(), all_names(record, own, member.as_ref()))
+                .iter()
+                .any(|own| own == text)
     }
 
     /// Whether only the running code decides if a name means these: any member in a file of Groovy.

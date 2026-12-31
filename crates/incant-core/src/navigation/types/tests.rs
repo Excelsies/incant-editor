@@ -74,6 +74,10 @@ fn methods_that_are_made_from_a_field_are_told_of() {
         ("import lombok.NonNull; ", 0),
         ("import lombok.extern.slf4j.Slf4j; ", 0),
         ("import java.util.*; ", 0),
+        ("import static lombok.AccessLevel.PRIVATE; ", 0),
+        ("@lombok.Data ", ALSO_ELSEWHERE),
+        ("@lombok.extern.slf4j.Slf4j ", 0),
+        ("@lombok.NonNull ", 0),
         ("", 0),
     ];
     for (imports, wanted) in ways {
@@ -346,7 +350,7 @@ fn what_is_not_of_the_project_is_said_to_be_so() {
 #[test]
 fn a_getter_that_is_made_later_leads_to_its_field() {
     known(&[
-        ("A.java", "@Data class A { private int »size; private boolean full; }"),
+        ("A.java", "import lombok.Data; @Data class A { private int »size; private boolean full; }"),
         ("Use.java", "class Use { int use(A a) { a.«setSize(1); return a.«getSize(); } }"),
     ]);
     known(&[
@@ -369,6 +373,8 @@ fn a_declaration_is_itself() {
     ]);
     known(&[("A.java", "class »«A { }"), ("b/A.java", "package b; class A { }")]);
     known(&[("A.kt", "class A(val »«size: Int)")]);
+    // Without a name of its own.
+    known(&[("A.kt", "class A { companion »«object { fun make() = 1 }\n val a = A.«Companion }")]);
 }
 
 #[test]
@@ -665,6 +671,15 @@ fn by_name_the_other_language_is_known_as_well() {
     assert_eq!(by_name(&files, "size", "Use.kt"), [(0, 2), (0, 1), (1, 1), (2, 0)]);
     assert_eq!(by_name(&files, "getSize", "Use.java"), [(0, 1), (1, 2), (1, 1)]);
     assert_eq!(by_name(&files, "nothing", "Use.java"), []);
+    // Only what goes by that name.
+    let files = [
+        ("A.kt", "class A {\n private val size = 1\n fun size() = 1\n}\nclass size"),
+        ("B.java", "class B {\n int size;\n int getSize() { return 1; }\n}"),
+        ("C.java", "import lombok.Data;\n@Data class C {\n int size;\n static int isSize;\n}"),
+    ];
+    assert_eq!(by_name(&files, "getSize", "Use.java"), [(1, 2), (2, 2)]);
+    assert_eq!(by_name(&files, "setSize", "Use.java"), [(2, 2)]);
+    assert_eq!(by_name(&files, "size", "Use.java"), [(0, 1), (0, 2), (0, 4), (1, 1), (2, 2)]);
 }
 
 fn family_of(index: &mut TypeIndex, file: u32, start: usize, amount: usize) -> Family {
@@ -740,6 +755,17 @@ fn a_declaration_goes_by_other_names_elsewhere() {
     assert_eq!(names("getArea", "B.kt"), "getArea `getArea`");
     assert_eq!((names("getSize", "B.java"), names("getSize", "b.js")), ("getSize".to_owned(), "getSize".to_owned()));
     assert_eq!(names("getArea", "B.groovy"), "getArea area Area");
+    let made = "import lombok.Data; @Data class A { int »size; static int most; }";
+    let of_lombok = others(&[("A.java", made), ("B.java", "class B { int b(A a) { return a.«getSize(); } }")]);
+    assert_eq!(of_lombok, ["isSize", "setSize", "size"]);
+    let text = made.replace('»', "");
+    let mut index = TypeIndex::new();
+    assert!(index.give(0, "A.java", for_file("A.java"), &text));
+    let mut names = |own: &str, file: &str| {
+        family_of(&mut index, 0, text.find(own).expect("a name"), 100).names(for_file(file)).join(" ")
+    };
+    assert_eq!(names("size", "B.java"), "size getSize setSize isSize");
+    assert_eq!((names("most", "B.java"), names("size", "b.js")), ("most".to_owned(), "size".to_owned()));
     let alias = "import a.A as B\nval b: «B? = null";
     assert_eq!(others(&[("A.java", "package a; public class A { }"), ("B.kt", alias)]), ["A"]);
 }
@@ -911,8 +937,9 @@ pub(super) fn made(random: &mut impl FnMut(usize) -> usize) -> (String, String) 
     let (base, other) = (random(12), random(12));
     match random(3) {
         0 => {
+            let made = if random(2) == 0 { "@lombok.Getter " } else { "" };
             let text = format!(
-                "package p{package};\nimport p{}.T{other};\npublic class T{own} extends T{base} {{\n  T{other} f{};\n  public T{base} m{}(int a) {{ return new T{other}(a) {{ int g; }}; }}\n  enum E {{ A, B }}\n}}\n",
+                "package p{package};\nimport p{}.T{other};\npublic class T{own} extends T{base} {{\n  {made}T{other} f{};\n  public T{base} m{}(int a) {{ return new T{other}(a) {{ int g; }}; }}\n  enum E {{ A, B }}\n}}\n",
                 random(3),
                 random(9),
                 random(9)
@@ -942,7 +969,8 @@ pub(super) fn told(index: &mut TypeIndex) -> Vec<String> {
     let text = |name| index.names.text(name);
     let mut all = Vec::new();
     for (file, r) in &index.files {
-        all.push(format!("{file} {} {:?} {:?} {}", text(r.package()), r.tongue(), r.stamp(), r.hash()));
+        let marks = (r.tongue(), r.has_made(), r.stamp());
+        all.push(format!("{file} {} {marks:?} {}", text(r.package()), r.hash()));
         for i in r.imports() {
             all.push(format!("{} {} {} {}", text(i.path), text(i.name), text(i.alias), i.is_static));
         }
@@ -1123,9 +1151,9 @@ fn every_form_is_told_as_it_is() {
                     let family = reader.finish();
                     let is_named = family.names(for_file(file.name)).iter().any(|own| own == text);
                     let verdict = index.judge(code, at, &family, [name.clone()].into_iter(), &mut 1).0[0];
-                    // One without a name of its own, and a name that an import gives.
-                    let is_apart = text == "object" || file.text.contains(&format!(" as {text}"));
-                    if !(is_named || is_apart) || verdict == Other {
+                    let is_itself = (at, name.start) == (own, place.start);
+                    let is_known = answer.knowledge == Knowledge::Known;
+                    if is_known && !(is_named || is_itself) || verdict == Other {
                         let own = family.name();
                         wrong.push(format!("{title}: {text} at {name:?} of {} is no use of {own}", file.name));
                     }
