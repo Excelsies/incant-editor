@@ -108,6 +108,8 @@ struct Line {
     number: Option<usize>,
     start: usize,
     text: String,
+    // Where the last whole word of the text ends.
+    end: usize,
     tokens: Vec<Token>,
     // The part that was read.
     part: Range<usize>,
@@ -123,14 +125,16 @@ impl Line {
         if is_new {
             (self.number, self.start) = (Some(number), text.line_start(number));
             text.lines_from(number).next_start(&mut self.text, COLORED);
+            let language = *self.language.insert(highlighter.language_of(number, &self.text));
+            self.end = start_of(&self.text, COLORED, is_sql(language)).len();
             self.text.truncate(floor_char_boundary(&self.text, COLORED));
             self.is_text = highlighter.is_text(number, &self.text);
         }
-        let local = (at - self.start).min(self.text.len());
+        let local = (at - self.start).min(self.end);
         if !is_new && (self.text.len() <= MAX_LINE || local <= self.part.end) {
             return;
         }
-        let language = *self.language.insert(highlighter.language_of(number, &self.text));
+        let Some(language) = self.language else { return };
         if self.text.len() <= MAX_LINE {
             self.part = 0..self.text.len();
             names_of(highlighter, number, &self.text, &mut self.tokens);
@@ -140,7 +144,7 @@ impl Line {
             let start = start + if start == 0 { 0 } else { self.text[start..local].find(ends_word).unwrap_or(0) };
             let end = floor_char_boundary(&self.text, local + MAX_LINE / 2);
             let rest = &self.text[end..floor_char_boundary(&self.text, end + MAX_NAME + MAX_CHAR)];
-            self.part = start..end + rest.find(ends_word).unwrap_or(rest.len());
+            self.part = start..self.end.min(end + rest.find(ends_word).unwrap_or(rest.len()));
             names_of_part(highlighter, number, &self.text, self.part.clone(), &mut self.tokens);
         }
         settle(language, &self.text, &mut self.tokens, || highlighter.has_quoted_names(text));

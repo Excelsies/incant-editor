@@ -1223,6 +1223,46 @@ fn names_around_a_place_far_along_a_line_are_given() {
     }
 }
 
+/// The end of what has colors is no end of a word: one that goes on there is not known by its start.
+#[test]
+fn a_name_that_the_end_of_the_colors_cuts_is_not_given() {
+    // One with a blank is never given.
+    let shapes = [
+        ("a.java", "zz_nearest", 1),
+        ("a.js", "zzé日𝒳nearest", 1),
+        ("a.css", "zz-nearest", 1),
+        ("a.sql", "[zz nearest]", 0),
+    ];
+    for (file, name, count) in shapes {
+        for behind in 0..=name.len() {
+            let start = format!("{}z; ", " ".repeat(COLORED - 100));
+            let blanks = " ".repeat(COLORED + behind - start.len() - name.len());
+            let line = format!("{start}{blanks}{name}; z");
+            let (text, colors) = colored(file, &format!("{line}\n"));
+            for at in [COLORED - 99, line.len()] {
+                let mut names: Vec<_> = complete(&text, &colors, at).names.into_iter().map(|(name, _)| name).collect();
+                names.retain(|name| name != "z");
+                let expected = if behind == 0 { vec![name; count] } else { Vec::new() };
+                assert_eq!(names, expected, "{file} {name:?} {behind} {at}");
+            }
+        }
+    }
+}
+
+/// The end of what has colors is read once for all cursors behind it, also when it stands in a word.
+#[test]
+fn a_name_at_many_cursors_behind_the_colors() {
+    let ready = |first: usize| {
+        let mut doc = Document::open(("ab ".repeat(COLORED / 2) + "\n").as_bytes()).unwrap();
+        doc.select(&(0..2_000).map(|i| Selection::cursor(first + i * 3)).collect::<Vec<_>>());
+        let (_, colors) = colored("a.js", &doc.text().slice(0..doc.text().len()));
+        (doc, colors)
+    };
+    clock::compare("a name behind the colors", [0, COLORED + 10], ready, |(doc, colors)| {
+        doc.put_name("name", colors, usize::MAX, 0).unwrap();
+    });
+}
+
 /// What is read of a line may start with a `>`, which is no mark of a quote there.
 #[test]
 fn a_mark_far_along_a_quoted_line_compares() {
