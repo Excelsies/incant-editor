@@ -387,6 +387,24 @@ Name e
 String r'''\''' \
 String f'''
 
+=== a.py a backslash in a raw string takes no brace with it
+a = rf"\{{(?P<a>b)\}}" + rf"\{c}\\{d}\é{e}"; f = rf"""\{{
+""" + g
+---
+Name a
+String rf"\{{(?P<a>b)\}}"
+String rf"\
+Name c
+String \\
+Name d
+String \é
+Name e
+String "
+Name f
+String rf"""\{{
+String """
+Name g
+
 === a.py shell comments need a blank before them
 f()# c
 ---
