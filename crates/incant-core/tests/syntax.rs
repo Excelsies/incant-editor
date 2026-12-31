@@ -150,9 +150,15 @@ a.py
 |match|
 |type| A = b
 |case| -1:
+|match| *a, b:
 + |match|(a,
 + |match|(a)
 + |match| = 1
++ |match| += 1
++ |match| -= 1
++ |case| += 1
++ |match| *= 2
++ |match| **= 2
 + |case|[1] = a
 + |type| = a
 + |type|(a)

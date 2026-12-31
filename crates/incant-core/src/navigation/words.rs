@@ -533,6 +533,8 @@ impl<'a> Neighbors<'a> {
         match language {
             "Python" => match word {
                 "match" | "case" if first => match next {
+                    // `match += 1`
+                    "-" | "+" | "*" if matches!(self.token(self.at + 2), "=" | "*") => true,
                     // `match (a,` may go on as either, but a call has no blank.
                     "(" | "[" | "{" | "-" | "+" | "*" => {
                         self.last() != ":" && (self.or_else || self.tokens[0].end == self.tokens[1].start)
