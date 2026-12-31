@@ -854,9 +854,14 @@ impl Session {
             // Those of many long lines take several rounds, and are sent once.
             return (rows.filter(|_| !open.guessed).into_iter().collect(), true);
         }
-        // Someone waits for a search, which is mostly shorter than what the others need.
-        let seeks = |o: &Open| o.search().is_some();
-        let next = self.documents.iter().filter(|(_, o)| !o.jobs.is_empty()).max_by_key(|(_, o)| seeks(o));
+        // Someone waits for a search, which is mostly shorter than what the others need, and that for a bracket is the
+        // shortest.
+        let rank = |o: &Open| match o.search().map(|at| &o.jobs[at].want) {
+            Some(Want::Bracket(_)) => 2,
+            Some(_) => 1,
+            None => 0,
+        };
+        let next = self.documents.iter().filter(|(_, o)| !o.jobs.is_empty()).max_by_key(|(_, o)| rank(o));
         let Some(open) = next.map(|(&number, _)| number).and_then(|number| self.documents.get_mut(&number)) else {
             return (Vec::new(), false);
         };

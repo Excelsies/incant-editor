@@ -562,3 +562,20 @@ fn a_bracket_far_from_its_partner_is_answered_late_when_asked() {
     let place = |request: usize| got.iter().position(|r| r.0 == request).unwrap();
     assert!(place(11) < place(10), "{got:?}");
 }
+
+/// A bracket is asked for at every move of the caret, and a search may take long.
+#[test]
+fn a_bracket_does_not_wait_for_a_search_in_another_document() {
+    let mut host = Host::start();
+    let code = format!("{{\n{}}}\n", "f({a: [1]});\n".repeat(60_000));
+    let words = "some words here zz\n".repeat(200_000);
+    // Which document is looked at first is up to chance.
+    for (bracket, search) in [(1, 2), (4, 3), (5, 6), (8, 7), (9, 10)] {
+        host.open(bracket, "a.js", &code);
+        host.open(search, "a.txt", &words);
+        let pattern = [&text("(w.*r.*q|h.*e.*q)")[..], &[4]].concat();
+        let far = [&number(0)[..], &[1]].concat();
+        let got = ask_all(&mut host, &[(10, 18, search, pattern), (11, 25, bracket, far)]);
+        assert_eq!(got.iter().map(|reply| (reply.0, reply.1)).collect::<Vec<_>>(), [(11, 8), (10, 3)]);
+    }
+}

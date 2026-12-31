@@ -297,8 +297,8 @@ cursor stays.
 `bracket` is meant for every move of the caret: it finds the bracket at the position, else the one just before it, and
 its partner, looking no further than about 32 KiB of colored lines; what is further away is not within reach. With
 option 1 the search goes on from there through the whole text, and the answer comes late. Then a partner is out of reach
-only where one of the two stands behind the first 1 MiB of a line, which have the colors. `folds` reads the whole text,
-so a host asks some time after typing stops.
+only where one of the two stands behind the first 1 MiB of a line, which have the colors, or a line that is longer lies
+between them. `folds` reads the whole text, so a host asks some time after typing stops.
 
 ### Formatting and project settings
 

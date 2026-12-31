@@ -169,8 +169,8 @@ impl Pairing {
         Self { asked: at, found: None }
     }
 
-    /// Reads a part more. Gives what [`bracket_at`] does once that is known; the partner is unknown only when it stands
-    /// in a line behind where colors end.
+    /// Reads a part more. Gives what [`bracket_at`] does once that is known; the partner is unknown only when a line goes
+    /// on behind where colors end in front of it.
     pub fn advance(&mut self, text: &Text, highlighter: &mut Highlighter) -> Option<Option<(usize, Partner)>> {
         let line = text.line_of(text.clamp(self.found.map_or(self.asked, |found| found.2)));
         if !highlighter.is_known(line) {
@@ -336,7 +336,7 @@ fn opener_from(
             let body = body.strip_suffix('\r').unwrap_or(body);
             let colored = body.bytes().any(|b| b == open || b == close);
             if *reach < cost(body.len(), colored) {
-                *next = at.min(base + start + body.len());
+                *next = base + start + body.len();
                 return None;
             }
             *reach -= cost(body.len(), colored);
