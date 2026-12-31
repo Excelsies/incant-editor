@@ -503,6 +503,21 @@ fn closing_a_document_answers_what_it_was_asked() {
 
 /// The longest that the engine works on one of the worst questions.
 #[test]
+fn names_that_take_very_long_use_up_the_time_for_a_file() {
+    let text = format!("class A{{def a\ndef b(){{{}{}}}}}", "(".repeat(100_000), ")->a".repeat(100_000));
+    let file = ("A.groovy", &text[..]);
+    let mut engine = Engine::with(&[file]);
+    let own = engine.mark(0, file, at(&text, "a\n"));
+    let is_soon = support::worked::is_within(1_200.0, || {
+        let ask = |engine: &mut Engine| uses(&engine.scan(file.0, text.as_bytes(), own, 0)).0;
+        let (took, found) = support::worked::time(&mut engine, |engine| &engine.0, ask);
+        assert_eq!((found.len(), found.last().map(|place| place.2)), (10_000, Some(0)));
+        took
+    });
+    assert!(is_soon);
+}
+
+#[test]
 fn a_million_small_files_and_the_hardest_questions_leave_time_for_others() {
     // As many as a test may take; what each one costs does not go up with their number.
     let count = 100_000;

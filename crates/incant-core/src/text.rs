@@ -41,7 +41,9 @@ pub struct Text {
 }
 
 pub(crate) fn count_breaks(text: &[u8]) -> usize {
-    text.iter().filter(|&&b| b == b'\n').count()
+    // Bytes are added up as bytes, many at once, for as long as the sum fits in one.
+    let blocks = text.chunks(u8::MAX as usize);
+    blocks.map(|block| usize::from(block.iter().map(|&b| u8::from(b == b'\n')).sum::<u8>())).sum()
 }
 
 /// Where the text after line break `number` starts, counted from 1. When there are not that many, how many there are.
@@ -506,6 +508,12 @@ impl<'a> Lines<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn breaks_are_counted_however_many_there_are() {
+        assert_eq!((0..2000).find(|&many| count_breaks(&b"\na".repeat(many)) != many), None);
+        assert_eq!((0..2000).find(|&many| count_breaks(&vec![b'\n'; many]) != many), None);
+    }
 
     #[test]
     fn a_byte_is_found_at_every_place() {

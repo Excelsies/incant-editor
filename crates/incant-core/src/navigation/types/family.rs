@@ -428,7 +428,7 @@ impl FamilyReader {
 impl TypeIndex {
     /// Tells of places at which one of the names of a declaration stands in the code of a file whether they mean it, in
     /// their order, and whether some would be known if no file were missing. Stops when that took about `amount` steps,
-    /// which it takes from it, but tells of one at least.
+    /// but tells of one at least, which may take far more; `amount` then is what it took.
     /// `file` is the number of the file in the index, or [`NO_FILE`](super::NO_FILE).
     pub fn judge(
         &mut self,
@@ -438,9 +438,10 @@ impl TypeIndex {
         places: impl Iterator<Item = Range<usize>>,
         amount: &mut usize,
     ) -> (Vec<Verdict>, bool) {
+        let most = std::mem::take(amount);
         if self.lent.as_ref().is_none_or(|lent| lent.reader != code.number) {
             // It starts with putting in what the file declares, for which some uses have to be told apart as well.
-            *amount = amount.saturating_sub(code.reader.draft.member_count()).max(*amount / 2);
+            *amount = code.reader.draft.member_count().min(most / 2);
         }
         self.with(code, file, |code| {
             let mut verdicts = Vec::new();
@@ -448,8 +449,8 @@ impl TypeIndex {
                 code.finder.work.renew(WORK);
                 let verdict = family.judge(code, place);
                 verdicts.push(if code.finder.work.is_done() { Verdict::Possible } else { verdict });
-                *amount = amount.saturating_sub(1 + WORK - code.finder.work.left());
-                if *amount == 0 {
+                *amount += 1 + WORK - code.finder.work.left();
+                if *amount >= most {
                     break;
                 }
             }

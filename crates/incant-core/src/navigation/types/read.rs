@@ -6,6 +6,7 @@ use super::record::{
 use super::scope::has_context;
 use crate::navigation::words::Words;
 use crate::syntax::Kind;
+use crate::text::count_breaks;
 use std::borrow::Cow;
 use std::ops::Range;
 
@@ -16,6 +17,7 @@ const MAX_PATH: usize = 60;
 const MAX_DEPTH: usize = 8;
 /// How many words the end of an expression is looked for in.
 const MAX_EXPRESSION: usize = 200;
+const STRIDE: usize = 1024;
 const NONE: usize = usize::MAX;
 /// Stands for the type that an argument such as `Foo.class` names.
 pub(super) const BY_CLASS: &str = "<class>";
@@ -427,6 +429,8 @@ pub(super) struct Reader {
     // The offset up to which lines are counted, and how many there are.
     counted: usize,
     line: usize,
+    // How many there are up to each `STRIDE` bytes, once an offset was asked for that is before the last one.
+    lines: Vec<usize>,
     pub(super) bodies: Vec<Body>,
     /// The number of the body around each, or `usize::MAX`.
     pub(super) parents: Vec<usize>,
@@ -451,6 +455,7 @@ impl Reader {
             at: 0,
             counted: 0,
             line: 0,
+            lines: Vec::new(),
             bodies: Vec::new(),
             parents: Vec::new(),
             functions: Vec::new(),
@@ -508,9 +513,16 @@ impl Reader {
     }
 
     fn line_of(&mut self, w: &Words, start: usize) -> usize {
-        let (from, to) = (self.counted.min(start), self.counted.max(start));
-        let breaks = w.slice(from..to).bytes().filter(|&b| b == b'\n').count();
-        self.line = if start >= self.counted { self.line + breaks } else { self.line - breaks };
+        let breaks = |from: usize, to: usize| count_breaks(w.after(from, to - from));
+        if start < self.counted || !self.lines.is_empty() {
+            // A value with fields in it is gone back to from what is behind it, and so are the values in it.
+            for at in self.lines.len()..=start / STRIDE {
+                let last = self.lines.last().map_or(0, |last| last + breaks((at - 1) * STRIDE, at * STRIDE));
+                self.lines.push(last);
+            }
+            (self.counted, self.line) = (start / STRIDE * STRIDE, self.lines[start / STRIDE]);
+        }
+        self.line += breaks(self.counted, start);
         self.counted = start;
         self.line
     }
@@ -620,7 +632,12 @@ impl Reader {
             let next = next_part(w, i, close);
             if self.tongue == Tongue::Kotlin {
                 while i < next && w.mark(i) != b':' {
-                    i = if is_annotation(w, i) { behind_annotation(w, i) } else { i + 1 };
+                    // Other functions may be in the brackets.
+                    i = match w.mark(i) {
+                        mark if opens(mark) => behind(w, i),
+                        _ if is_annotation(w, i) => behind_annotation(w, i),
+                        _ => i + 1,
+                    };
                 }
                 i += 1;
             }
@@ -1413,6 +1430,14 @@ impl Reader {
     /// Looks for types in the code of a function.
     fn code(&mut self, w: &Words) {
         let at = self.at;
+        // Most words of a file are those that nothing starts at.
+        let end = self.top().1.min(w.len());
+        let is_plain = |&at: &usize| w.kind(at) != Some(Kind::Keyword) && w.mark(at) != b'{';
+        let plain = (at..end).take_while(is_plain).count();
+        if plain > 0 {
+            self.at = at + plain;
+            return;
+        }
         let is_keyword = is_keyword(w, at);
         if w.mark(at) == b'{' && self.tongue != Tongue::Kotlin {
             if let Some(close) = w.partner(at).filter(|&close| close > at)
@@ -1433,13 +1458,6 @@ impl Reader {
                 self.type_word(w, at, at, &Marks::default(), true);
             }
             "fun" if is_keyword => self.kotlin_function(w, at, &Marks::default(), false),
-            // `set(a) { b }` in brackets is a call.
-            _ if self.tongue == Tongue::Kotlin
-                && !matches!(w.mark(at), b'{' | b'(' | b'[')
-                && !self.open.last().is_some_and(|open| open.is_closed) =>
-            {
-                self.kotlin_code(w, at);
-            }
             _ => self.at = at + 1,
         }
     }
@@ -1496,13 +1514,15 @@ pub(super) fn next_part(w: &Words, mut at: usize, close: usize) -> usize {
     close
 }
 
-/// Where the value that starts at `at` ends: at a comma, a semicolon, or a line that does not go on with it. Notes when
-/// it passes a `<` that may have been the start of a list of types.
+/// Where the value that starts at `at` ends: at a comma, a semicolon, or a line that does not go on with it. A brace
+/// that nothing closes ends it too, as there may be values up to the end of the file in it, and in those others. Notes
+/// when it passes a `<` that may have been the start of a list of types.
 fn value_end(w: &Words, from: usize, end: usize, by_lines: bool, is_unclear: &mut bool) -> usize {
     let mut at = from;
     while at < end {
         match w.mark(at) {
             b',' | b';' | b'}' | b')' | b']' => return at,
+            b'{' if w.partner(at).is_none() => return at,
             _ if by_lines && (at > from || w.follows_literal(at)) && w.is_first(at) && !goes_on(w, at) => return at,
             mark if opens(mark) => {
                 at = behind(w, at);
