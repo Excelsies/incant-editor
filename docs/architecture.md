@@ -447,8 +447,8 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
   offered.
 - `tidy` on a large file that was just opened and `take` of many thousand lines in a document with many marks hold up
   other requests in proportion to their size.
-- Outline steps are short except on one very long line: its tokens are read at once, 15 to 30 ms for 1 MB. Those of
-  `references` take 50 to 100 ms there.
+- Outline steps are short except on one very long line: its tokens are read at once, 20 to 65 ms for 1 MB. Those of
+  `references` take 15 to 100 ms there.
 - `read` reads all colors up to its last row in one go, and `blocks` those of the code in it: 50 to 60 ms for 1 MB, in
   long lines and short ones. Thirty lines of 1 MB in one block of code take 1.6 s and 550 MB.
 - Each reply reads a long line on from the place before its rows, 1 to 2 ms for a line of 1 MB. Where that is one word
