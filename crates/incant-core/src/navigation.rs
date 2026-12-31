@@ -1,16 +1,21 @@
-//! Where a name is declared and where it is used in one file. It goes by names and scopes, not by types: members of
-//! the same name in different classes are all found.
+//! Where a name is declared and where it is used in one file. It goes by names and scopes: members of the same name in
+//! different classes are all found. `types` goes by types, over the files of a project.
 
 pub(crate) mod markup;
 mod quoted;
 mod reader;
 mod reserved;
 mod scan;
+mod types;
 mod values;
 mod words;
 
 pub use reader::OutlineReader;
 pub use scan::{Found, scan};
+pub use types::{
+    ALSO_ELSEWHERE, CodeReader, Family, FamilyReader, HAS_GAPS, IndexReader, IndexWriter, Knowledge, MAX_TYPED_FILE,
+    NO_FILE, NO_NAME, StoreError, TypeIndex, TypeReader, TypeSizes, TypedAnswer, TypedPlace, Verdict, has_types,
+};
 pub use values::{Reference, ReferenceReader};
 
 use crate::syntax::{Grammar, Highlighter, Kind, Language, Shape};
@@ -25,7 +30,7 @@ pub(crate) use words::{behind_quotes, is_soft, name_in, names_of, names_of_part,
 /// Bytes of a line that show whether it is in a quote of Markdown.
 const MAX_HEAD: usize = 1000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SymbolKind {
     Module,
     Type,

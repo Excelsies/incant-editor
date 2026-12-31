@@ -407,7 +407,8 @@ fn nothing_is_left_of_a_layout_that_ended() {
                 }
             }
             let [one, other] = [laid_out, plain].map(|round| round.ask(operation, EDITED[0], &fields).unwrap());
-            if one.kind != 17 {
+            // Until then, rows may be sent with a guess where the other engine knows their colors.
+            if one.kind != 17 && (ends || one.kind != 2) {
                 assert!(one.kind == other.kind && one.fields == other.fields, "seed {seed}: {operation} {fields:?}");
                 compared += usize::from(ends);
             }

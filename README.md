@@ -53,6 +53,10 @@ The changes of a session with a note between the lines, and a merge request side
 - **Finding code:** where a name is declared, all its uses in a file or a project, and an outline of a file, also of the
   named elements and headings of XML and HTML. In these two, also what refers to an `id` and to other names in
   attributes, within the file.
+- **Going by type** in Java, Kotlin and Groovy: `shelf.size()` leads to the `size` of a `Shelf`. A list of its uses has
+  every place with the name and says of each whether it means this one, another one, or is not known, as members in
+  Groovy never are. It is there to look through, not to rename by, as the engine is no compiler. An application asks for
+  it and gives the engine the files of the project.
 - **Editing** with several cursors, also one after another at the places that hold the same text: undo and redo,
   partners for brackets and quotes, indentation, moving, copying and commenting lines, and folding.
 - **Completion** with the names of the document, nearest first.
@@ -77,7 +81,7 @@ The changes of a session with a note between the lines, and a merge request side
   moved lines and reloads.
 
 What it does not do is listed under [Limits](docs/architecture.md#limits) and, for each language, in
-[Languages](docs/languages.md). It reads names, not types: it is not a language server.
+[Languages](docs/languages.md). It does not check code and knows nothing of libraries: it is not a language server.
 
 ### Languages
 
@@ -95,7 +99,7 @@ anything else is plain text.
 
 | | |
 |---|---|
-| The program | 2.1 MB, needs only the system's C runtime |
+| The program | 2.5 MB, needs only the system's C runtime |
 | Memory with a 1 MB source file open | about 4.5 MB, of which 2.5 MB is its own and the rest shared program code |
 | Memory with a 32 MB source file open | about 45 MB |
 | Memory with a 1 GB log open | about its size, and 5 s to open |
@@ -117,6 +121,38 @@ times for a project of 28,000 files with 171 MiB of code, mostly Java and Kotlin
 
 Each engine takes at most 6 MB for it. Half of the single files that have the name take 0.2 ms or less, and 99 of 100
 less than 2 ms. The files were in memory already, and the processor was a Core i7-10850H at about 3 GHz.
+
+Going by type needs an index of the project, which an application builds by giving the engine its files once. For a
+project of 20,600 files with 112 MiB of code, in Java, Kotlin and Groovy:
+
+| | |
+|---|---|
+| Building the index, with one engine | 2.1 s |
+| Giving it one file again, after a save | 0.1 ms, and 10 ms for the largest files |
+| Its memory | 19 MiB |
+| Storing it for the next start, in 15 MB | 0.05 s |
+| Reading it back instead of building it | 0.15 s, and as long to look at all files for changes |
+| Where a name is declared | less than 1 ms for half of the files, 10 ms for 99 of 100, reading the file included |
+| Names of the project's own for which that is known | 97 of 100 in Java, 91 of 100 in Kotlin |
+
+The last row was compared with what the compilers make of every name, in samples of 80,000 names in Java and 120,000 in
+Kotlin. In seven libraries of Java it is known for 83 to 99 of 100 names, the fewest where most code is in lambdas.
+Where the type is not known, the engine says so and gives all declarations by that name.
+
+What the engine says of the uses of a declaration was compared with the compilers as well, in seven libraries of Java,
+five of Kotlin and the parts of Groovy that are written in it. In Java and Groovy, no place that the compiler takes for
+a use was missing. In Kotlin 12 of 184,000 were, which finding by name misses too: a `value` alone on its line, or a
+`catch` that starts one. These are the places of which it was right:
+
+| | Means this one | Means another one | Not known |
+|---|---|---|---|
+| Java | 99.9 of 100 (62,000 places) | 100 of 100 (529,000) | 29 of 100 (13) |
+| Kotlin | 99.9 of 100 (27,000 places) | 100 of 100 (99,000) | 32 of 100 (37) |
+| Types in Groovy | 100 of 100 (4,200 places) | 99.9 of 100 (930) | 3 of 100 (75) |
+
+The last column has their share of all places and, in brackets, how many of 100 of them do mean the declaration or the
+same method in a type above or below. All this holds for that code: a form that the engine misreads may be common in
+yours. Members in Groovy are never known. The `expect` and the `actual` of a declaration count as one here.
 
 ## How it fits into an application
 

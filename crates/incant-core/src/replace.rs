@@ -5,6 +5,7 @@ use crate::packed::Packed;
 use crate::reader::Reader;
 use crate::regex::{GROUPS, Matcher, Pattern, PatternError, TooLong, name};
 use crate::search::{Finding, Literal, after_character, find};
+use crate::sort::by_key;
 use crate::text::Text;
 use std::ops::Range;
 use std::rc::Rc;
@@ -444,7 +445,7 @@ impl Document {
         if old.is_empty() {
             return Err(ReplaceError::NoText);
         }
-        starts.sort_unstable();
+        by_key(&mut starts, |&start| start as u64);
         if let Some(pair) = starts.windows(2).find(|pair| pair[1] - pair[0] < old.len()) {
             return Err(ReplaceError::Overlap(pair[1]));
         }

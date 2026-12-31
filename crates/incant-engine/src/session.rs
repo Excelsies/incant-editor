@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod fuzz;
 mod laid_out;
+mod typed;
 
 use crate::blocks::blocks;
 use crate::wire::{Fields, Frame};
@@ -19,9 +20,9 @@ use incant_core::lines::LineAction;
 use incant_core::marks::Mark;
 use incant_core::motion::{Motion, Pick};
 use incant_core::navigation::{
-    self, Outline, OutlineReader, Reference, ReferenceReader, Symbol, SymbolKind, name_at, name_to_ask, uses,
+    self, Outline, OutlineReader, Reference, ReferenceReader, Symbol, SymbolKind, has_types, name_at, name_to_ask, uses,
 };
-use incant_core::opening::{Opening, Reloading};
+use incant_core::opening::{Opening, Reloading, text_of};
 use incant_core::replace::{ReplaceError, Search};
 use incant_core::search::Finding;
 use incant_core::syntax::{
@@ -29,15 +30,18 @@ use incant_core::syntax::{
 };
 use incant_core::text::{Text, floor_char_boundary};
 use laid_out::LaidOut;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
+use typed::{DAMAGED, Declared, MOVED, OTHER_VERSION, Question, Types, declared, write_found};
 
 /// Every operation there is.
-const OPERATIONS: [u8; 55] = [
+const OPERATIONS: [u8; 61] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32,
-    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 62,
+    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
+    62,
 ];
 /// Bytes of a row for a host that does not say which part of a line it wants, the most of any row, and after how many in
 /// one reply each row has no more than the first.
@@ -71,6 +75,10 @@ const REASONS: [&str; 4] = [BROKEN, CHANGED, REPLACED, CLOSED];
 const LACKS: u8 = 5;
 /// That of a file that is to be opened in parts, as its text would not be written in its encoding.
 const NOT_UTF_8: u8 = 6;
+/// The reason for the bytes of an index that this engine did not write, or that are damaged.
+const NOT_OURS: u8 = 7;
+/// The reason for a declaration that cannot be found again, as its file changed.
+const LOST: u8 = 8;
 /// The number of a save that is none, so that a rescued text never counts as saved.
 const NO_SAVE: usize = u32::MAX as usize;
 const NO_LINES: &str = "no such lines";
@@ -93,6 +101,7 @@ const SEARCH_SLICE: usize = 300_000;
 
 struct Open {
     doc: Document,
+    name: String,
     // Bytes that its text may have, which a host that opened it at once can also save at once.
     most: usize,
     highlighter: Highlighter,
@@ -144,16 +153,28 @@ struct Job {
     request: usize,
     want: Want,
     reader: Option<OutlineReader>,
+    typed: Option<Question>,
+    /// Its place among what goes by the index, or 0 when it does not.
+    turn: u64,
     references: Option<ReferenceReader>,
 }
 
 /// Where the places of a reply start, when the host says it. Such a reply says whether there are more behind them.
 type From = Option<usize>;
 
+impl Want {
+    /// Whether it asks for something that the index knows.
+    fn goes_by_types(&self) -> bool {
+        matches!(self, Self::Follow(_, _, Some(_)) | Self::Uses(_, _, Some(_)))
+    }
+}
+
 enum Want {
     Outline(From),
-    Follow(usize, From),
-    Uses(usize, From),
+    /// With the number of the document in the index when it goes by type.
+    Follow(usize, From, Option<u32>),
+    /// With the declaration when it goes by type.
+    Uses(usize, From, Option<Declared>),
     /// The position, and whether only declarations are wanted.
     References(usize, bool, From),
     Find(Box<Seek>),
@@ -228,6 +249,7 @@ pub struct Session {
     documents: HashMap<usize, Open>,
     coming: HashMap<usize, Coming>,
     saving: Option<Saving>,
+    types: Types,
     started: Instant,
 }
 
@@ -237,6 +259,7 @@ impl Session {
             documents: HashMap::with_capacity(64),
             coming: HashMap::with_capacity(64),
             saving: None,
+            types: Types::default(),
             started: Instant::now(),
         }
     }
@@ -246,6 +269,12 @@ impl Session {
         let mut fields = Fields(frame);
         let (request, operation, number) = (fields.number()?, fields.byte()?, fields.number()?);
         let now = self.started.elapsed().as_millis() as u64;
+        if matches!(operation, 56..=61) {
+            return Ok(self.ask_types(request, |types| types.take(request, operation, number as u32, &mut fields)));
+        }
+        if operation == 20 {
+            return Ok(self.scan(request, &mut fields).unwrap_or_else(|message| vec![error(request, &message)]));
+        }
         let done = catch_unwind(AssertUnwindSafe(|| self.run(request, operation, number, &mut fields, now)));
         let done = done.unwrap_or_else(|_| {
             if let Some(open) = self.documents.get_mut(&number) {
@@ -266,9 +295,46 @@ impl Session {
         }
         if let Some(open) = self.documents.get_mut(&number) {
             open.end_old_reload();
+            let is_new = |job: &&mut Job| job.turn == 0 && job.want.goes_by_types();
+            open.jobs.iter_mut().filter(is_new).for_each(|job| job.turn = self.types.turn());
             replies.extend(open.dropped.drain(..).map(|(request, why)| error(request, why)));
         }
         Ok(replies)
+    }
+
+    /// The uses of a name in a file that is not open, or those of a declaration.
+    fn scan(&mut self, request: usize, fields: &mut Fields) -> Result<Vec<Frame>, String> {
+        let (name, file, content, from) = (fields.text()?, fields.text()?, fields.bytes()?, from(fields)?);
+        let encoding = given_encoding(fields)?;
+        let Some(of) = declared(fields)? else {
+            let found = catch_unwind(|| scan(request, name, file, (content, encoding), from));
+            return found.unwrap_or_else(|_| Err(BROKEN.to_owned())).map(|frame| vec![frame]);
+        };
+        Ok(self.ask_types(request, |types| types.scan(request, file, (content, encoding), from.unwrap_or(0), of)))
+    }
+
+    fn ask_types(&mut self, request: usize, ask: impl FnOnce(&mut Types) -> Result<(), String>) -> Vec<Frame> {
+        let types = &mut self.types;
+        let mut replies = Vec::new();
+        match catch_unwind(AssertUnwindSafe(|| ask(types))) {
+            Ok(Ok(())) => {}
+            Ok(Err(message)) => replies.push(error(request, &message)),
+            Err(_) => replies.extend(self.types.fail()),
+        }
+        // What is all there is to do is done at once when it is short.
+        if self.types.is_first() && !self.documents.values().any(|o| o.waits(u64::MAX)) {
+            replies.extend(self.go_on_with_types(true));
+        }
+        while self.types.has_too_much() {
+            replies.extend(self.go_on(true));
+        }
+        replies
+    }
+
+    fn go_on_with_types(&mut self, at_once: bool) -> Vec<Frame> {
+        let types = &mut self.types;
+        let done = catch_unwind(AssertUnwindSafe(|| types.step(at_once)));
+        done.map_or_else(|_| self.types.fail(), |reply| reply.into_iter().collect())
     }
 
     /// The next part of a save. The host gets all of them before anything else, so the text stays as it is until then.
@@ -404,8 +470,8 @@ impl Session {
         if matches!(operation, 10..=12 | 62) {
             let open = self.documents.get_mut(&number).ok_or("no such document")?;
             let want = match operation {
-                10 => Want::Follow(fields.number()?, from(fields)?),
-                11 => Want::Uses(fields.number()?, from(fields)?),
+                10 => Want::Follow(fields.number()?, from(fields)?, from(fields)?.map(|own| own as u32)),
+                11 => Want::Uses(fields.number()?, from(fields)?, declared(fields)?),
                 62 => Want::References(fields.number()?, fields.byte()? == 0, from(fields)?),
                 _ => Want::Outline(from(fields)?),
             };
@@ -432,7 +498,7 @@ impl Session {
             let (name, encoding, length) = (fields.text()?, fields.text()?, fields.number()?);
             let part = fields.bytes()?;
             self.has_free(number)?;
-            let encoding = if encoding.is_empty() { None } else { Some(named(encoding)?) };
+            let encoding = chosen(encoding)?;
             if length > MAX_LARGE {
                 return Err(TOO_LARGE_FILE.to_owned());
             }
@@ -447,9 +513,6 @@ impl Session {
         }
         if operation == 2 && self.coming.remove(&number).is_some() {
             return Ok(Frame::new(request, 5));
-        }
-        if operation == 20 {
-            return scan(request, fields.text()?, fields.text()?, fields.bytes()?, from(fields)?);
         }
         if operation == 30 {
             return Ok(hello(request));
@@ -819,6 +882,7 @@ impl Session {
         frame.byte(u8::from(doc.line_break() == "\r\n"));
         let open = Open {
             doc,
+            name: name.to_owned(),
             most,
             highlighter,
             open_name: open_name(name),
@@ -866,26 +930,37 @@ impl Session {
             // Those of many long lines take several rounds, and are sent once.
             return (rows.filter(|_| !open.guessed).into_iter().collect(), true);
         }
+        let is_done = !self.types.is_busy() && self.documents.values().all(|open| open.jobs.is_empty());
+        (if is_done { Vec::new() } else { self.go_on(false) }, !is_done)
+    }
+
+    /// Goes on with one of the requests that wait. What goes by the index does so in the order in which it came: a
+    /// question waits for the files before it, and those behind it wait for the question. Others wait for no file.
+    fn go_on(&mut self, at_once: bool) -> Vec<Frame> {
+        let due = self.types.due();
         // Someone waits for a search, which is mostly shorter than what the others need, and that for a bracket is the
         // shortest.
         let rank = |o: &Open| match o.search().map(|at| &o.jobs[at].want) {
-            Some(Want::Bracket(_)) => 2,
+            Some(Want::Bracket(_)) => 0,
             Some(_) => 1,
-            None => 0,
+            None => 2,
         };
-        let next = self.documents.iter().filter(|(_, o)| !o.jobs.is_empty()).max_by_key(|(_, o)| rank(o));
+        let first = |o: &Open| o.jobs.iter().map(|job| job.turn).find(|&turn| turn < due);
+        let next = self.documents.iter().filter(|(_, o)| o.waits(due)).min_by_key(|(_, o)| (rank(o), first(o)));
         let Some(open) = next.map(|(&number, _)| number).and_then(|number| self.documents.get_mut(&number)) else {
-            return (Vec::new(), false);
+            return self.go_on_with_types(at_once);
         };
+        let types = &mut self.types;
         // All that waited before are answered, also the one that the step took out.
         let waiting: Vec<_> = open.jobs.iter().map(|job| job.request).collect();
-        let done = catch_unwind(AssertUnwindSafe(|| open.step()));
-        let replies = done.map(|reply| reply.into_iter().collect()).unwrap_or_else(|_| {
+        let done = catch_unwind(AssertUnwindSafe(|| open.step(types, due)));
+        done.map(|reply| reply.into_iter().collect()).unwrap_or_else(|_| {
             open.fail();
             open.dropped.clear();
-            waiting.into_iter().map(|request| error(request, BROKEN)).collect()
-        });
-        (replies, true)
+            let mut replies: Vec<_> = waiting.into_iter().map(|request| error(request, BROKEN)).collect();
+            replies.extend(self.types.fail());
+            replies
+        })
     }
 }
 
@@ -940,7 +1015,12 @@ fn lines(fields: &mut Fields) -> Result<Range<usize>, String> {
 }
 
 fn error(request: usize, message: &str) -> Frame {
-    error_with(request, message, REASONS.iter().position(|reason| *reason == message).map_or(0, |i| i as u8 + 1))
+    let reason = match message {
+        OTHER_VERSION | DAMAGED => NOT_OURS,
+        MOVED => LOST,
+        _ => REASONS.iter().position(|reason| *reason == message).map_or(0, |i| i as u8 + 1),
+    };
+    error_with(request, message, reason)
 }
 
 fn error_with(request: usize, message: &str, reason: u8) -> Frame {
@@ -969,6 +1049,16 @@ fn not_text(error: OpenError) -> String {
 
 fn named(encoding: &str) -> Result<Encoding, String> {
     Encoding::named(encoding).ok_or_else(|| "no such encoding".to_owned())
+}
+
+/// The encoding a host says a file is in; none when it leaves that to the engine.
+fn chosen(encoding: &str) -> Result<Option<Encoding>, String> {
+    if encoding.is_empty() { Ok(None) } else { named(encoding).map(Some) }
+}
+
+/// The same as a field that older hosts do not send.
+fn given_encoding(fields: &mut Fields) -> Result<Option<Encoding>, String> {
+    if fields.is_empty() { Ok(None) } else { chosen(fields.text()?) }
 }
 
 /// The error for a text with a character that the encoding does not have, and where that is.
@@ -1000,7 +1090,9 @@ fn hello(request: usize) -> Frame {
     for language in languages {
         let has_comments = !language.line_comments.is_empty() || language.block_comment.is_some();
         frame.text(language.name);
-        frame.byte(u8::from(has_formatter(language.name)) | u8::from(has_comments) << 1);
+        frame.byte(
+            u8::from(has_formatter(language.name)) | u8::from(has_comments) << 1 | u8::from(has_types(language)) << 2,
+        );
     }
     frame
 }
@@ -1060,22 +1152,14 @@ fn from(fields: &mut Fields) -> Result<From, String> {
 }
 
 /// The uses of `name` in a file that is not open. A use that declares the name has the kind of what it declares.
-fn scan(request: usize, name: &str, file: &str, content: &[u8], from: From) -> Result<Frame, String> {
+fn scan(request: usize, name: &str, file: &str, content: Content, from: From) -> Result<Frame, String> {
     let mut frame = Frame::new(request, 3);
     frame.byte(1);
     frame.text(name);
-    if content.len() > MAX_FILE {
+    if content.0.len() > MAX_FILE {
         return Err(TOO_LARGE_FILE.to_owned());
     }
-    let older;
-    let text = match std::str::from_utf8(content) {
-        Ok(text) if !content.contains(&0) => text.strip_prefix('\u{FEFF}').unwrap_or(text),
-        _ if name.is_empty() || (is_ascii_text(content, name) && !holds(file, content, name)) => "",
-        _ => {
-            older = decoded(content)?;
-            &older[..]
-        }
-    };
+    let text = &readable(file, content, &[name])?[..];
     let language = for_content(file, text.as_bytes());
     // One more than fits shows that there are more.
     let mut found = navigation::scan(text, language, name, from.unwrap_or(0), MAX_PLACES + 1);
@@ -1083,10 +1167,7 @@ fn scan(request: usize, name: &str, file: &str, content: &[u8], from: From) -> R
     found.truncate(MAX_PLACES);
     frame.number(found.len());
     for place in found {
-        [place.start, place.end, place.line, 0].into_iter().for_each(|n| frame.number(n));
-        frame.byte(place.declares.map_or(255, symbol_number));
-        let line = &text[place.around];
-        frame.text(&line[..floor_char_boundary(line, MAX_EXCERPT)]);
+        write_found(&mut frame, text, &place);
     }
     if from.is_some() {
         frame.byte(u8::from(more));
@@ -1094,29 +1175,14 @@ fn scan(request: usize, name: &str, file: &str, content: &[u8], from: From) -> R
     Ok(frame)
 }
 
-/// Whether the bytes of a name of ASCII characters are its own wherever a file holds it: in all encodings that have no
-/// zeros. Finding out which one a file is in takes far longer than looking for them.
-fn is_ascii_text(content: &[u8], name: &str) -> bool {
-    name.is_ascii() && !content.contains(&0)
-}
+/// The bytes of a file and the encoding that the host says they are in, if it does.
+type Content<'a> = (&'a [u8], Option<Encoding>);
 
-/// Whether a name of ASCII characters stands in a file, whatever its other characters are.
-fn holds(file: &str, content: &[u8], name: &str) -> bool {
-    navigation::holds(navigation::may_ignore_case(for_content(file, content)), &String::from_utf8_lossy(content), name)
-}
-
-/// The text of a file that is not in UTF-8, as it opens in parts.
-fn decoded(content: &[u8]) -> Result<String, String> {
-    let mut opening = Opening::new(None);
-    let mut left = content.len();
-    for part in content.chunks(PART) {
-        left -= part.len();
-        opening.push(part, left == 0).map_err(not_text)?;
-        if opening.len() > MAX_FILE {
-            return Err(TOO_LARGE_FILE.to_owned());
-        }
-    }
-    Ok(opening.finish().map_err(not_text)?.text().to_string())
+/// The text of a file that is not open, as [`text_of`] reads it.
+fn readable<'a>(file: &str, content: Content<'a>, names: &[impl AsRef<str>]) -> Result<Cow<'a, str>, String> {
+    let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
+    text_of(file, content.0, content.1, &names, MAX_FILE)
+        .map_err(|error| error.map_or_else(|| TOO_LARGE_FILE.to_owned(), not_text))
 }
 
 /// Texts to put in place of another one, at places given by their starts.
@@ -1452,7 +1518,7 @@ impl Open {
             self.can_outline()?;
         }
         self.replace_job(&want);
-        self.jobs.push(Job { request, want, reader: None, references: None });
+        self.jobs.push(Job { request, want, reader: None, typed: None, turn: 0, references: None });
         Ok(())
     }
 
@@ -1477,10 +1543,15 @@ impl Open {
         match want {
             Want::Find(seek) if done => Ok(Some(seek.answer(request, self.doc.text()))),
             want => {
-                self.jobs.push(Job { request, want, reader: None, references: None });
+                self.jobs.push(Job { request, want, reader: None, typed: None, turn: 0, references: None });
                 Ok(None)
             }
         }
+    }
+
+    /// Whether a request waits that comes before what is due for the index.
+    fn waits(&self, due: u64) -> bool {
+        self.jobs.iter().any(|job| job.turn < due)
     }
 
     /// The search to go on with: for a bracket, which is short, else for a pattern.
@@ -1489,8 +1560,9 @@ impl Open {
         of(|want| matches!(want, Want::Bracket(_))).or_else(|| of(|want| matches!(want, Want::Find(_))))
     }
 
-    /// Reads a slice for the first request that waits, and answers it when that was the last one.
-    fn step(&mut self) -> Option<Frame> {
+    /// Reads a slice for the first request that waits and is not behind what is due for the index, and answers it when
+    /// that was the last one.
+    fn step(&mut self, types: &mut Types, due: u64) -> Option<Frame> {
         let text = self.doc.text();
         if let Some(at) = self.search() {
             let request = self.jobs[at].request;
@@ -1516,7 +1588,23 @@ impl Open {
         if !self.highlighter.advance(text, SLICE) {
             return None;
         }
-        let job = self.jobs.first_mut()?;
+        let next = self.jobs.iter().position(|job| job.turn < due)?;
+        let job = &mut self.jobs[next];
+        if job.typed.is_none() {
+            let (name, colors) = (&self.name, &self.highlighter);
+            job.typed = match job.want {
+                Want::Follow(_, _, Some(own)) if types.answers(colors.language()) => {
+                    Question::follow(own, name, colors, text)
+                }
+                Want::Uses(_, _, Some(of)) => Some(Question::uses(of, name, colors, text)),
+                _ => None,
+            };
+        }
+        if let (Some(question), Want::Follow(at, from, _) | Want::Uses(at, from, _)) = (&mut job.typed, &job.want) {
+            let done = question.step(types, job.request, (*at, *from), text, &self.highlighter)?;
+            let job = self.jobs.remove(next);
+            return Some(done.unwrap_or_else(|message| error(job.request, &message)));
+        }
         if let Want::References(..) = job.want {
             let reader = job.references.get_or_insert_with(|| ReferenceReader::new(&self.highlighter));
             if !reader.advance(text, &self.highlighter, SLICE) {
@@ -1528,12 +1616,12 @@ impl Open {
                 return None;
             }
         }
-        let job = self.jobs.remove(0);
+        let job = self.jobs.remove(next);
         // It is not kept: it takes more memory than the text.
         let outline = job.reader.map(OutlineReader::finish);
         let reply = match job.want {
             Want::Outline(from) => Ok(self.whole_outline(job.request, from, outline.as_ref())),
-            Want::Follow(at, from) | Want::Uses(at, from) => self.places(job.request, at, from, outline.as_ref()),
+            Want::Follow(at, from, _) | Want::Uses(at, from, _) => self.places(job.request, at, from, outline.as_ref()),
             Want::References(at, declares, from) => {
                 self.references(job.request, at, declares, from, job.references.as_ref())
             }
@@ -1632,7 +1720,7 @@ impl Open {
         let want = Want::Bracket(Pairing::new(at));
         self.replace_job(&want);
         if far && matches!(found, Some((_, Partner::Unknown))) {
-            self.jobs.push(Job { request, want, reader: None, references: None });
+            self.jobs.push(Job { request, want, reader: None, typed: None, turn: 0, references: None });
             return Ok(None);
         }
         Ok(Some(bracket_frame(request, found)))

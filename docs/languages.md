@@ -30,6 +30,8 @@ described in the [architecture](architecture.md#syntax).
   `get { ... }` in Swift and PHP, and `get` at the end of a line in both. The other way round, `get()` and `set(value)` in
   Kotlin count as uses when the `=` or the brace behind them is in the next line.
 - Makefiles, Dockerfiles, CMake, Meson, Nix, JSON, YAML, TOML, INI files, Markdown and diffs have no outline.
+- Java, Kotlin and Groovy can also go [by type](protocol.md#going-by-type), with the limits
+  [listed there](architecture.md#types).
 - A regular expression is colored when it ends within 2,000 bytes.
 
 ## Batch
@@ -206,6 +208,8 @@ type of a schema, operations, parts and services in WSDL, parts of Maven, `x:Nam
 ## Kotlin
 
 - A name in backticks is found where it stands in them, not where it is written without. So it is in Swift and R.
+- Words such as `value`, `data` and `open` are names unless they lead a declaration. One that is alone on its line is
+  taken to lead the next one, and `catch {` at the start of a line for the end of a `try`.
 
 ## Markdown
 

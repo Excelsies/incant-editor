@@ -33,6 +33,7 @@ pub mod regex;
 pub mod replace;
 mod rows;
 pub mod search;
+pub mod sort;
 pub mod syntax;
 pub mod text;
 mod tidy;
