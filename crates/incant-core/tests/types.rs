@@ -29,6 +29,8 @@ const PIECES: &[(&str, &str)] = &[
     ("A.java", "class A{"),
     ("A.java", "class A extends A{"),
     ("A.java", "class A{int a;}"),
+    ("A.java", "class A{int a="),
+    ("A.java", "class A{int a=1,b="),
     ("A.java", "class A extends B{B a(){return a();}}\n"),
     ("A.java", "void a("),
     ("A.java", "void a(){"),
@@ -82,6 +84,8 @@ const PIECES: &[(&str, &str)] = &[
     ("A.kt", "a["),
     ("A.groovy", "def a="),
     ("A.groovy", "def a=a\n"),
+    ("A.groovy", "class A{def a="),
+    ("A.groovy", "class A{def a=[{"),
     ("A.groovy", "a{"),
     ("A.groovy", "a{a->"),
     ("A.groovy", "a a\n"),
@@ -95,6 +99,9 @@ const PIECES: &[(&str, &str)] = &[
 const NESTED: &[(&str, &str, &str)] = &[
     ("A.java", "class A{void a(){", "}}"),
     ("A.java", "new A(){A a=", "};"),
+    ("A.java", "class A{int a=(", ")"),
+    ("A.java", "class A{int a=", ",b=1"),
+    ("A.java", "class A{int a=new A(){int a=", "},b;}"),
     ("A.java", "a(", ")"),
     ("A.java", "a(1,", ")"),
     ("A.java", "try(", ")"),
@@ -105,6 +112,7 @@ const NESTED: &[(&str, &str, &str)] = &[
     ("A.java", "@A(", ")"),
     ("A.kt", "class A{fun a(){", "}}"),
     ("A.kt", "class A{inner class A{", "}}"),
+    ("A.kt", "class A{fun a(", ")}"),
     ("A.kt", "class A(val a:A=object:A{", "})"),
     ("A.kt", "class A{fun a(a:A=object:A{", "})}"),
     ("A.kt", "fun a(a:A=object:A{", "})"),
@@ -116,6 +124,7 @@ const NESTED: &[(&str, &str, &str)] = &[
     ("A.kt", "when(val a=", ")"),
     ("A.kt", "\"${", "}\""),
     ("A.groovy", "class A{def a(){", "}}"),
+    ("A.groovy", "class A{def a=new A(){def a=", "},\nb\n}"),
     ("A.groovy", "a(", ")"),
     ("A.groovy", "a{a->", "}"),
     ("A.groovy", "for(a in ", ")"),
@@ -352,6 +361,20 @@ fn aliases_that_lead_to_each_other_twice_are_looked_at_once() {
         };
         clock::within("aliases", 50, ready, |(index, _)| ask(index));
         clock::within("aliases that were read back", 50, ready, |(_, bytes)| ask(&mut read_back(bytes)));
+    }
+}
+
+#[test]
+fn members_behind_values_with_members_are_in_their_lines() {
+    let open: String = (0..200).map(|i| format!("int a{i} = new A() {{ // é{}", "\n".repeat(1 + i / 2))).collect();
+    let close: String = (0..200).rev().map(|i| format!("}},\nb{i};\n")).collect();
+    let text = format!("class A {{\n{open}{close}}}\n");
+    let (mut index, code) = (TypeIndex::new(), code("A.java", &text));
+    for name in (0..200).flat_map(|i| [format!("a{i} "), format!("b{i};")]) {
+        let start = text.find(&name).unwrap();
+        let answer = index.ask(&code, NO_FILE, start..start + name.len() - 1);
+        let [place] = answer.places[..] else { panic!("{name}: {answer:?}") };
+        assert_eq!((place.start, place.line), (start, text[..start].matches('\n').count()), "{name}");
     }
 }
 
