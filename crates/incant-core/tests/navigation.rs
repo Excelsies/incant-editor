@@ -477,6 +477,7 @@ fn only_declarations_are_in_the_outline() {
             "a.ts",
             "class §A<T = \"a\"> { §m() {} }\nclass §B<T = 'a'> extends C<T> { §n() {} }\ntype §D<T = 'a'> = C & { §c: 1 }",
         ),
+        ("a.ts", "function §f(§a): \"b\" | \"c\" {\n  if (a) { g(); }\n  return a;\n}\nconst §c = { §d: 1 };"),
         ("a.ts", "type §A =\n | { §a: 1 }\n | { b: 2 }\nconst §c = { §d: 1 }\ntype §B<T = { §a: 1 }> = C<{ §b: 1 }>"),
         ("a.ts", "function §f(§a): { b: 1 } { let §c = a; }\nclass §H { §x(§a): A | { b: 1 } { let §y = a } }"),
     ];
