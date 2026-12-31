@@ -256,11 +256,15 @@ impl Inner {
     }
 }
 
-pub(super) fn hash(text: &[u8], fold: bool) -> u32 {
-    text.iter().fold(0x811C_9DC5, |h, &b| {
-        let b = if fold { b.to_ascii_lowercase() } else { b };
-        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
-    })
+pub(super) fn hash(text: &[u8]) -> u32 {
+    text.iter().fold(0x811C_9DC5, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
+}
+
+/// Where a word is looked for first, the same in any case. Most names are none, so only a few bytes are read.
+fn slot_of(word: &[u8]) -> usize {
+    let &[first, .., last] = word else { return word.first().map_or(0, |&b| usize::from(b | 0x20)) };
+    let bytes = [first | 0x20, word[word.len() / 2] | 0x20, last | 0x20, word.len() as u8];
+    (u32::from_le_bytes(bytes).wrapping_mul(0x9E37_79B1) >> 16) as usize
 }
 
 /// Tokens go here. Skimming keeps only the last one, which decides whether a slash divides.
@@ -345,7 +349,7 @@ impl Lexer {
         let mut slots = vec![0u16; (count * 2).next_power_of_two()];
         for (list, kind) in lists {
             for text in list.split_whitespace() {
-                let mut at = hash(text.as_bytes(), language.ignores_case) as usize & (slots.len() - 1);
+                let mut at = slot_of(text.as_bytes()) & (slots.len() - 1);
                 while slots[at] != 0 {
                     at = (at + 1) & (slots.len() - 1);
                 }
@@ -414,7 +418,7 @@ impl Lexer {
             return None;
         }
         let fold = self.language.ignores_case;
-        let mut at = hash(text.as_bytes(), fold) as usize & (self.slots.len() - 1);
+        let mut at = slot_of(text.as_bytes()) & (self.slots.len() - 1);
         while self.slots[at] != 0 {
             let (word, kind, is_soft) = self.words[self.slots[at] as usize - 1];
             if word == text || (fold && word.eq_ignore_ascii_case(text)) {
@@ -1006,12 +1010,14 @@ impl Lexer {
         // A name before a bracket is a call, but not where calls are written without them.
         let next = next_mark(line, end);
         let called = self.language.dialect != Dialect::Haskell && next == Some(b'(');
+        // `x.type` and `map.get` are members, whatever the word means elsewhere.
+        let is_member = after_dot || self.language.by_lines && sink.previous.is_some();
+        let word = if is_member { None } else { self.word_in(name, sink) };
         // Any keyword of a script is a name in `{ delete: 1 }`.
-        sink.is_soft |= next == Some(b':') && self.language.dialect == Dialect::Script;
-        let kind = match self.word_in(name, sink) {
-            // `x.type` and `map.get` are members, whatever the word means elsewhere.
-            Some(kind) if !after_dot && (sink.previous.is_none() || !self.language.by_lines) => kind,
-            _ if called => Kind::Function,
+        sink.is_soft |= word.is_some() && next == Some(b':') && self.language.dialect == Dialect::Script;
+        let kind = match word {
+            Some(kind) => kind,
+            None if called => Kind::Function,
             _ => self.capital(name).unwrap_or(if after_dot { Kind::Property } else { Kind::Name }),
         };
         sink.add(line, at, end, kind);
@@ -1042,7 +1048,7 @@ impl Lexer {
         let raw = lower.contains('r');
         if self.language.raw_delimiters && raw {
             let open = line[end + 1..].iter().take(17).position(|&b| b == b'(')? + end + 1;
-            let delimiter = hash(&line[end + 1..open], false) as u8;
+            let delimiter = hash(&line[end + 1..open]) as u8;
             if line[end] != b'"' || !state.push(RAW, delimiter) {
                 return None;
             }
@@ -1228,7 +1234,7 @@ fn in_raw(line: &[u8], from: usize, mut at: usize, delimiter: u8, state: &mut St
         at += close + 1;
         let end = line[at..].iter().take(17).position(|&b| b == b'"');
         if let Some(end) = end
-            && hash(&line[at..at + end], false) as u8 == delimiter
+            && hash(&line[at..at + end]) as u8 == delimiter
         {
             state.pop();
             sink.add(line, from, at + end + 1, Kind::String);

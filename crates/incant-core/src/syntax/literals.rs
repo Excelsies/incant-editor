@@ -40,7 +40,7 @@ pub(super) fn is_text(tag: u8) -> bool {
 
 /// What the frame of a text remembers of the word that ends it. One word in 8,192 passes for another.
 pub(super) fn text_frame(word: &[u8], bits: u8) -> (u8, u8) {
-    let hash = hash(word, false) % (u32::from(PLAIN) << 8);
+    let hash = hash(word) % (u32::from(PLAIN) << 8);
     (TEXT + (bits | (hash >> 8) as u8), hash as u8)
 }
 
