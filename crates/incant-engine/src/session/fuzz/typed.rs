@@ -20,8 +20,33 @@ const CODE: &[&str] = &[
     "@interface Foo ", "é", "\"foo\"", "/*", "*/", "// foo\n",
 ];
 
+/// Files that know each other's declarations, over languages.
+#[rustfmt::skip]
+const TOGETHER: &[&[(&str, &str)]] = &[
+    &[
+        ("Foo.java", "public interface Foo { Bar getFoo(); void setFoo(Bar bar); }\n"),
+        ("Bar.kt", "class Bar : Foo {\n override fun getFoo() = this\n fun getBar() = foo\n}\nfun foo(bar: Bar) = bar.foo\n"),
+        ("Foo.groovy", "class Baz { def foo(Bar bar) { bar.foo + bar.bar } }\n"),
+    ],
+    &[
+        ("Bar.kt", "package foo\nclass Bar {\n companion object { const val foo = 1 }\n fun Foo.bar() = foo\n}\n"),
+        ("Foo.java", "package bar;\nimport static foo.Bar.foo;\nclass Foo { int bar = foo; }\n"),
+        ("Foo.kt", "import foo.Bar.Companion.foo\nval bar = foo\n"),
+    ],
+    &[
+        ("Foo.java", "class Foo { Bar foo; Bar getFoo() { return foo; } }\n"),
+        ("Bar.java", "class Bar extends Foo { Bar bar(Foo foo) { return foo.getFoo().foo; } }\n"),
+        ("Bar.kt", "fun bar(foo: Foo) = foo.foo.foo\ncontext(Foo) fun foo() = foo\n"),
+    ],
+];
+
 /// A file with types.
 pub(super) fn file(random: &mut Random) -> (String, String) {
+    if random.one_in(3) {
+        let files = *random.of(TOGETHER);
+        let &(name, text) = random.of(files);
+        return (name.to_owned(), text.to_owned());
+    }
     let name = *random.of(&["Foo.java", "Bar.java", "Foo.kt", "Bar.kt", "Foo.groovy"]);
     let count = random.below(40);
     (name.to_owned(), (0..count).map(|_| *random.of(CODE)).collect())
@@ -182,7 +207,35 @@ impl Round {
         }
         fields.byte()?;
         let found = fields.text()?;
-        if found == name { Ok(()) } else { Err(format!("{name} before is {found} now")) }
+        // Those without a name of their own go by another one.
+        if found == name || matches!(&name[..], "object" | "constructor") {
+            Ok(())
+        } else {
+            Err(format!("{name} before is {found} now"))
+        }
+    }
+
+    /// Gives a few files to the index and asks what each word of the document means, when its language has types.
+    pub(super) fn ask_of_all(&mut self) -> Result<(), String> {
+        let current = self.text();
+        if !has_types(self.session.documents[&EDITED[self.own]].highlighter.language()) || current.len() > 2000 {
+            return Ok(());
+        }
+        let mut files = TOGETHER.iter().filter(|files| files.iter().any(|file| file.1 == current));
+        let files: Vec<_> = match files.next() {
+            Some(files) => files.iter().filter(|file| file.1 != current).map(|f| (f.0.into(), f.1.into())).collect(),
+            None => (0..1 + self.random.below(3)).map(|_| file(&mut self.random)).collect(),
+        };
+        let own = (EDITED[self.own], (self.name.clone(), current.clone()));
+        let files = (OLDER..).zip(files).chain(self.random.one_in(2).then_some(own));
+        for (number, (name, content)) in files.collect::<Vec<_>>() {
+            let fields = [text(&name), text(&content)].concat();
+            let reply = self.ask(56, number, &fields)?;
+            self.check_index(56, number, &fields, &reply)?;
+        }
+        let is_part = |c: char| c.is_alphanumeric() || c == '_';
+        let starts = |&(at, c): &(usize, char)| is_part(c) && !current[..at].ends_with(is_part);
+        current.char_indices().filter(starts).try_for_each(|(at, _)| self.ask_by_type(at))
     }
 
     /// Asks by type what a name means, and then for the uses of what that leads to.
@@ -238,13 +291,13 @@ impl Round {
             let file = if place.file == NO_FILE { own as u32 } else { place.file };
             if place.mark != 0 {
                 // A host looks for it by the names that it is told.
-                let declared = text[place.start..place.end].trim_matches('`');
-                let is_named = declared == name.trim_matches('`') || others.iter().any(|other| other == declared);
-                if what == 1 && !is_named && !matches!(declared, "object" | "constructor") {
+                let declared = text[place.start..place.end].trim_matches('`').to_owned();
+                let is_named = declared == name.trim_matches('`') || others.contains(&declared);
+                if what == 1 && !is_named && !matches!(&declared[..], "object" | "constructor") {
                     return Err(format!("{name} leads to {declared}, which is none of its names {others:?}"));
                 }
                 self.check_uses(file, &place, (own, asked.filter(|_| what == 1 && name != "object")))?;
-                self.older = Some((file, place.mark, name.clone()));
+                self.older = Some((file, place.mark, declared));
             } else if place.file != NO_FILE {
                 return Err(format!("{name} at {} of file {file} has no mark", place.start));
             }
