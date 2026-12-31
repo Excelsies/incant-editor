@@ -307,24 +307,22 @@ impl Reader {
 
     /// Follows brackets and tags.
     fn marks(&mut self, line: usize, body: &str, tokens: &[Token], html: bool) {
-        let bytes = body.as_bytes();
+        let word_of = |token: &Token| &body[token.start as usize..token.end as usize];
         for (i, token) in tokens.iter().enumerate() {
-            let word = &body[token.start as usize..token.end as usize];
             if token.kind == Kind::Keyword {
                 let before = i.checked_sub(1).map(|i| &tokens[i]).filter(|t| t.end == token.start);
-                let mark =
-                    before.filter(|t| t.kind == Kind::Punctuation).map(|t| &body[t.start as usize..t.end as usize]);
-                match mark {
-                    Some("<") if !(html && VOID.split(' ').any(|v| v.eq_ignore_ascii_case(word))) => {
-                        self.open(line, hash(word, html));
+                match before.filter(|t| t.kind == Kind::Punctuation).map(word_of) {
+                    Some("<") if !(html && VOID.split(' ').any(|v| v.eq_ignore_ascii_case(word_of(token)))) => {
+                        self.open(line, hash(word_of(token), html));
                         self.in_tag = true;
                     }
-                    Some("</") => self.close(line, hash(word, html)),
+                    Some("</") => self.close(line, hash(word_of(token), html)),
                     _ => {}
                 }
             } else if token.kind == Kind::Punctuation {
+                let word = word_of(token);
                 if word == ">" {
-                    if self.in_tag && token.start > 0 && bytes[token.start as usize - 1] == b'/' {
+                    if self.in_tag && body[..token.start as usize].ends_with('/') {
                         let mark = self.open.last().map_or(0, |o| o.mark);
                         self.close(line, mark);
                     }
