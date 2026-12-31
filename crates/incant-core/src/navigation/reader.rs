@@ -755,6 +755,9 @@ impl OutlineReader {
     }
 
     fn keyword_word(&mut self, at: usize) {
+        if self.script && self.in_type() && self.at_bracket_depth() && self.leads_member(at) && self.word_member(at) {
+            return;
+        }
         if self.has_own_words && self.own_word(at) {
             return;
         }
@@ -2397,7 +2400,9 @@ impl OutlineReader {
             return;
         }
         if self.script && matches!(next, b'(' | b'<') {
-            let leads = matches!(before, b'.' | b'@' | b'=' | b':' | b'|' | b'&' | b',')
+            // `a = 1` ends without a mark.
+            let leads = !self.words.follows_literal(at)
+                && matches!(before, b'.' | b'@' | b'=' | b':' | b'|' | b'&' | b',')
                 || (at > 0 && matches!(self.words.text(at - 1), "new" | "extends" | "implements"));
             let open = self.after_angles(at + 1);
             if !leads && self.mark(open) == b'(' {
@@ -2416,9 +2421,13 @@ impl OutlineReader {
         if self.powershell {
             return;
         }
-        let after = first
-            || matches!(before, b'{' | b',' | b';' | b'}' | b')' | b']')
-            || matches!(self.words.kind(at.wrapping_sub(1)), Some(Kind::Keyword | Kind::Annotation));
+        // `a: B extends C ? 1 : 2`
+        let is_part =
+            self.script && matches!(self.keyword(at.wrapping_sub(1)), "extends" | "infer" | "is" | "keyof" | "typeof");
+        let after = !is_part
+            && (first
+                || matches!(before, b'{' | b',' | b';' | b'}' | b')' | b']')
+                || matches!(self.words.kind(at.wrapping_sub(1)), Some(Kind::Keyword | Kind::Annotation)));
         // `#name;` declares even without a value: a private member has no other way to be there.
         let private =
             self.words.starts_with(self.words.start(at), "#") && (next == b';' || self.words.is_first(at + 1));
@@ -2426,6 +2435,55 @@ impl OutlineReader {
         if after && marked && self.scope_kind() == ScopeKind::Type && !self.words.is_pair(at + 1, "::") {
             self.add(at, SymbolKind::Member, self.scope());
         }
+    }
+
+    /// Whether a member of a class or an interface of JavaScript may start with the keyword at `at`.
+    fn leads_member(&self, at: usize) -> bool {
+        let before = at.wrapping_sub(1);
+        match self.mark(before) {
+            b'{' | b'}' | b';' | b'*' => true,
+            // `@A() delete() {`
+            b')' if !self.words.is_first(at) => {
+                let open = self.words.partner(before).unwrap_or(0);
+                open > 0 && self.words.kind(open - 1) == Some(Kind::Annotation)
+            }
+            _ if self.words.is_first(at) => self.starts_statement(at),
+            _ => {
+                let is_mark = matches!(
+                    self.keyword(before),
+                    "abstract" | "async" | "get" | "override" | "private" | "protected" | "public" | "set" | "static"
+                );
+                is_mark || self.words.kind(before) == Some(Kind::Annotation)
+            }
+        }
+    }
+
+    /// Whether the scope is the body of a class or an interface, and not that of `type A = {`.
+    fn is_in_class(&self) -> bool {
+        // It starts at the name, or at `class` where there is none.
+        let at = self.words.at(self.scopes[self.scope() as usize].start as usize);
+        [at, at.wrapping_sub(1)].iter().any(|&at| matches!(self.keyword(at), "class" | "interface"))
+    }
+
+    /// Reads the keyword at `at` as the name of a method, as in `delete(id) {`, and says whether it is one.
+    fn word_member(&mut self, at: usize) -> bool {
+        let open = self.after_angles(at + 1 + usize::from(self.mark(at + 1) == b'?'));
+        // `new (a: B): C` in an interface says how an object is made, and `async function (a) {` is a value.
+        let is_value = self.is(at, "function") && self.is(at - 1, "async");
+        // `static "a"() {`
+        let has_text = self.words.follows_literal(at + 1);
+        if self.mark(open) != b'(' || has_text || is_value || self.is(at, "new") {
+            return false;
+        }
+        // Behind `type A = B` without a mark at its end, code may look like members.
+        let close = self.words.partner(open).unwrap_or(open);
+        if self.mark(close + 1) != b':' && !self.is_in_class() {
+            return false;
+        }
+        self.add_range(self.words.start(at)..self.words.end(at), SymbolKind::Function, self.scope());
+        self.start_pending(self.words.start(at), ScopeKind::Function);
+        self.parameters(open);
+        true
     }
 
     /// `name: value` and `name(...) {` in an object written out. A name by itself is a use of a variable.

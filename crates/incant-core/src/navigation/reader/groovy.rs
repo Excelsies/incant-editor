@@ -13,7 +13,7 @@ impl OutlineReader {
         let in_code = self.in_code();
         let outside = !in_code && self.at_bracket_depth();
         let assigns = next == b'=' && !["==", "=~", "=>"].iter().any(|pair| self.words.is_pair(open, pair));
-        let before = at.checked_sub(1).filter(|_| !self.words.is_first(at));
+        let before = at.checked_sub(1).filter(|_| !self.words.is_first(at) && !self.words.follows_literal(at));
         let lead = before.map_or("", |before| self.keyword(before));
         let is_marked = matches!(
             lead,
@@ -30,7 +30,7 @@ impl OutlineReader {
         // In code a name in small letters calls, and so does `list.add`.
         let is_typed = before.is_some_and(|before| {
             let calls = matches!(self.words.kind(before), Some(Kind::Name | Kind::Function | Kind::Property));
-            self.is_type_end(before) && (self.in_type() || !calls)
+            self.is_type_end(before) && (self.in_type() && outside || !calls)
         });
         if next == b'(' {
             let constructs =

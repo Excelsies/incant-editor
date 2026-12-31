@@ -24,8 +24,9 @@ described in the [architecture](architecture.md#syntax).
   slash divides.
 - Names declared by macros are not declared.
 - The accessors `get` and `set` of a property are no uses of a function with that name. Each line is read by itself, so
-  what looks like one counts as one: `get() { ... }` and `set(value) { ... }` at the start of a line in Kotlin, and
-  `get { ... }` in Swift and PHP.
+  what looks like one counts as one: `get() { ... }` and `set(value) { ... }` at the start of a line in Kotlin,
+  `get { ... }` in Swift and PHP, and `get` at the end of a line in both. The other way round, `get()` and `set(value)` in
+  Kotlin count as uses when the `=` or the brace behind them is in the next line.
 - Markup, build files, Nix and formats for data have no outline.
 - A regular expression is colored when it ends within 2,000 bytes.
 
@@ -105,6 +106,10 @@ described in the [architecture](architecture.md#syntax).
 - Of `type Row = { a: 1 } | { b: 2 }` only the first members are declared, and members named in quotes are not.
 - Members of a type with braces are not declared in `class A<T extends { b: 1 }>` and `function f(): { b: 1 } {`.
 - `//` toggles comments in the text of an element too, where it is no comment.
+- Methods that are called by a keyword are declared in classes and interfaces. `uses` finds `delete(id) {` and
+  `static catch(e) {`, but leaves out the place of the declaration where its line reads as a statement: `if(a) {`,
+  `for(a) {`, `while(a) {`, `switch(a) {`, `with(a) {` and `catch(a) {` without a word such as `static` in front, and any
+  of them without a type when the brace is not on its line, as in `delete(id);`. A signature `new (a): B` declares nothing.
 
 ## Kotlin
 

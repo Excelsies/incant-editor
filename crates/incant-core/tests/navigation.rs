@@ -180,7 +180,7 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
     let kotlin = "fun get(i: Int) = 1\nval x: Int get() = 1\n get() = get(1)\n get(): Int { return get(2) }\n";
     let accessors = "class A {\n var a = 1\n  set(v) { }\n var b = 1\n  private set\n var c = 1\n  @B set(v: Int) = f(v)\n  internal inline get() = 1 }";
     let java = "@interface Old {}\n@Old class A { @b.Old @Oldest int old; } // @Old\n";
-    let cases: [(&str, &str, &str, &[usize]); 49] = [
+    let cases: [(&str, &str, &str, &[usize]); 79] = [
         ("a.groovy", "class A { def \"b c\"() { 'b c'; b c } }", "b c", &[15]),
         ("a.java", java, "Old", &[11, 19, 36]),
         ("a.java", java, "@Old", &[]),
@@ -230,6 +230,126 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
         ("a.kt", "val a = @get:B 1; val b = get", "get", &[26]),
         ("a.groovy", "def a() { if (b > \"a\") { a() } }", "a", &[4, 25]),
         ("a.ex", "@doc \"a\"\ndef doc, do: doc()\n", "doc", &[13, 22]),
+        ("a.ts", "class A { delete(id) { return a.delete(id); } static if(a): B { if (a) { } } }", "delete", &[10, 32]),
+        ("a.ts", "class A { delete(id) { return a.delete(id); } static if(a): B { if (a) { } } }", "if", &[53]),
+        ("a.ts", "interface A { return?(a): b; delete(c): void; for?: d }", "return", &[14]),
+        ("a.ts", "interface A { return?(a): b; delete(c): void; for?: d }", "delete", &[29]),
+        ("a.ts", "interface A { return?(a): b; delete(c): void; for?: d }", "for", &[46]),
+        (
+            "a.js",
+            "delete (a);\nreturn (b)\nx = b ? delete (a) : c;\nif (a) { }\nwhile (a) {\n} catch (e) {\n  for (a) {\n return (a): b => c;\nx = async function (a) {",
+            "delete",
+            &[],
+        ),
+        (
+            "a.js",
+            "delete (a);\nreturn (b)\nx = b ? delete (a) : c;\nif (a) { }\nwhile (a) {\n} catch (e) {\n  for (a) {\n return (a): b => c;\nx = async function (a) {",
+            "return",
+            &[],
+        ),
+        (
+            "a.js",
+            "delete (a);\nreturn (b)\nx = b ? delete (a) : c;\nif (a) { }\nwhile (a) {\n} catch (e) {\n  for (a) {\n return (a): b => c;\nx = async function (a) {",
+            "if",
+            &[],
+        ),
+        (
+            "a.js",
+            "delete (a);\nreturn (b)\nx = b ? delete (a) : c;\nif (a) { }\nwhile (a) {\n} catch (e) {\n  for (a) {\n return (a): b => c;\nx = async function (a) {",
+            "while",
+            &[],
+        ),
+        (
+            "a.js",
+            "delete (a);\nreturn (b)\nx = b ? delete (a) : c;\nif (a) { }\nwhile (a) {\n} catch (e) {\n  for (a) {\n return (a): b => c;\nx = async function (a) {",
+            "catch",
+            &[],
+        ),
+        (
+            "a.js",
+            "delete (a);\nreturn (b)\nx = b ? delete (a) : c;\nif (a) { }\nwhile (a) {\n} catch (e) {\n  for (a) {\n return (a): b => c;\nx = async function (a) {",
+            "for",
+            &[],
+        ),
+        (
+            "a.js",
+            "delete (a);\nreturn (b)\nx = b ? delete (a) : c;\nif (a) { }\nwhile (a) {\n} catch (e) {\n  for (a) {\n return (a): b => c;\nx = async function (a) {",
+            "function",
+            &[],
+        ),
+        ("a.ts", "class A {\n  delete(\n a) { }\n  private catch(\n b) { } }", "delete", &[12]),
+        ("a.ts", "class A {\n  delete(\n a) { }\n  private catch(\n b) { } }", "catch", &[38]),
+        (
+            "a.swift",
+            "class A { private(set) var a: B { get }\n var b: C\n {\n get\n {\n a }\n set\n {\n } } }\nf(set)",
+            "set",
+            &[83],
+        ),
+        (
+            "a.swift",
+            "class A { private(set) var a: B { get }\n var b: C\n {\n get\n {\n a }\n set\n {\n } } }\nf(set)",
+            "get",
+            &[],
+        ),
+        (
+            "a.php",
+            "<?php class A { public private(set) int $a { get; set; } public $b { final get; } function get() { $a->get; } }",
+            "set",
+            &[],
+        ),
+        (
+            "a.php",
+            "<?php class A { public private(set) int $a { get; set; } public $b { final get; } function get() { $a->get; } }",
+            "get",
+            &[91, 103],
+        ),
+        (
+            "a.kt",
+            "val a: T? get() = 1\nvar b = 1\n private set // c\n private set /* c */\nval c = a.get()\nval d = a ?: get()",
+            "set",
+            &[],
+        ),
+        (
+            "a.kt",
+            "val a: T? get() = 1\nvar b = 1\n private set // c\n private set /* c */\nval c = a.get()\nval d = a ?: get()",
+            "get",
+            &[79, 98],
+        ),
+        ("a.groovy", "x = permits a", "permits", &[4]),
+        ("a.groovy", "x.record Foo(1)", "record", &[2]),
+        ("a.groovy", "x.record Foo(1)", "Foo", &[9]),
+        (
+            "a.ts",
+            "abstract class A { abstract delete(id); static catch(e) { } @B in(a) { } @B() in(a) { this ? a : b } }\nswitch (a) {\ncase (a): b;\nx = a ? (a) in (b) : c;",
+            "delete",
+            &[28],
+        ),
+        (
+            "a.ts",
+            "abstract class A { abstract delete(id); static catch(e) { } @B in(a) { } @B() in(a) { this ? a : b } }\nswitch (a) {\ncase (a): b;\nx = a ? (a) in (b) : c;",
+            "catch",
+            &[47],
+        ),
+        (
+            "a.ts",
+            "abstract class A { abstract delete(id); static catch(e) { } @B in(a) { } @B() in(a) { this ? a : b } }\nswitch (a) {\ncase (a): b;\nx = a ? (a) in (b) : c;",
+            "in",
+            &[63, 78],
+        ),
+        (
+            "a.ts",
+            "abstract class A { abstract delete(id); static catch(e) { } @B in(a) { } @B() in(a) { this ? a : b } }\nswitch (a) {\ncase (a): b;\nx = a ? (a) in (b) : c;",
+            "this",
+            &[],
+        ),
+        (
+            "a.ts",
+            "abstract class A { abstract delete(id); static catch(e) { } @B in(a) { } @B() in(a) { this ? a : b } }\nswitch (a) {\ncase (a): b;\nx = a ? (a) in (b) : c;",
+            "case",
+            &[],
+        ),
+        ("a.swift", "var a: B { get\n set { } }", "get", &[]),
+        ("a.cs", "@String a; String b;", "String", &[1, 11]),
     ];
     for (file, source, name, expected) in cases {
         let (doc, highlighter) = open(file, source);
@@ -479,6 +599,41 @@ fn only_declarations_are_in_the_outline() {
         ),
         ("a.ts", "function §f(§a): \"b\" | \"c\" {\n  if (a) { g(); }\n  return a;\n}\nconst §c = { §d: 1 };"),
         ("a.ts", "type §A =\n | { §a: 1 }\n | { b: 2 }\nconst §c = { §d: 1 }\ntype §B<T = { §a: 1 }> = C<{ §b: 1 }>"),
+        (
+            "a.groovy",
+            "class §A {\n def §x = foo(take coffee)\n def §y = (b c)\n def §z = [(b c)]\n @X((b c)) int §d\n}\nFoo \"x\" bar\nFoo 1 bar\n",
+        ),
+        ("a.groovy", "x.record Foo(1)\nx.permits a\nx?.record Foo<A>(1)\nx.trait Foo\nx.enum Foo\n"),
+        (
+            "a.ts",
+            "class §A {\n §delete(§id: string): void { let §x = 1; }\n §with<T>(§a) { }\n §if(§c) { f(); }\n §for(§b) { }\n §catch(§e) { }\n static §return(§v) { }\n async §delete(§a) { }\n get §in() { }\n *§do() { }\n @B() §throw(§e) { }\n §p = 1\n §m() { }\n §q: \"a\"\n §switch(§a) { }\n §new(§a) { }\n §n() { } §import(§a) { }\n §in(§a) { }\n}",
+        ),
+        (
+            "a.ts",
+            "interface §I {\n §delete(§id: string): void;\n §delete?(id: string): \"a\"\n §m(): 1\n §for?: string;\n §return?(v: T): R;\n new (a: string): I;\n §catch(§f: () => void): P;\n §if(§a): b\n §function(§a): b\n §class(§a): b\n §z: string }\nclass §B { §c() { } }",
+        ),
+        (
+            "a.ts",
+            "class §A {\n §p = typeof (a) as b;\n §q = new (B)();\n §r =\n  new (C)()\n §s = a\n  in (b)\n §t = import(\"a\")\n §u = async function (§a) { let §b = 1; }\n §m() { if (a) { } for (;;) { } delete (a); return (b) }\n}",
+        ),
+        (
+            "a.ts",
+            "abstract class §A {\n abstract §delete(§id: string): void\n private §with(\n  §a: string,\n  §b: string\n ) { let §c = 1; }\n §delete(\n  §a: string\n ) { }\n}",
+        ),
+        (
+            "a.ts",
+            "interface §A<T = {}> { §r: T extends Foo ? 1 : 2 }\nclass §C {\n §x: T extends string ? 1 : 2;\n §y: T extends\n  Foo ? 1 : 2;\n readonly §z?: D; static §w!: E }",
+        ),
+        ("a.ts", "class §A<T extends () => { a: 1 }> { §m() {} }"),
+        ("a.ts", "class §A { static §function(§a) { }\n @B §for(§b)\n { }\n @B() §if(§c)\n { } }"),
+        (
+            "a.ts",
+            "type §A = B | C\nexport const §f = () => {\n  for (const §a of b) { }\n  if (a) { }\n  delete (a.b)\n}",
+        ),
+        (
+            "a.ts",
+            "class §A { static \"a\"(b) { }\n §m() { } }\ntype §B<F> = { §d: F extends abstract new (...§args: any) => any ? F : 1; §delete(§a): b }\ny = class { §if(§a) { } }",
+        ),
         ("a.ts", "function §f(§a): { b: 1 } { let §c = a; }\nclass §H { §x(§a): A | { b: 1 } { let §y = a } }"),
     ];
     let mut wrong = Vec::new();

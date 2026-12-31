@@ -15,7 +15,15 @@ const MARKS: &str = "( ) [ ] { } < > . , ; : = ? ! @ # $ % & * + - / \\ | ~ ^ ' 
 const COMMON: [&str; 13] = ["(", ")", "{", "}", "<", ">", ".", ",", ":", "=", "?", "@", "*"];
 /// Words that lead to a name or stand behind one, as far as a language has them.
 const LEADING: &str = "class new def fun function func fn var let val type enum object operator constructor record case \
-    get set init use import for lambda extends in when is restrict final const create typedef my package";
+    get set init use import for lambda extends in when is restrict final const create typedef my package delete catch";
+/// Words that are names to the colors, and lead in some places all the same.
+const SOFT: [(&str, &str); 5] = [
+    ("Groovy", "record permits new"),
+    ("Java", "record permits"),
+    ("Kotlin", "get set"),
+    ("PHP", "get set"),
+    ("Swift", "get set"),
+];
 /// A name, a type, a number, and characters of 2, 3 and 4 bytes.
 const OTHERS: [&str; 7] = ["a", "B", "it", "1", "é", "—", "😀"];
 
@@ -30,7 +38,11 @@ struct Pieces {
 fn pieces(language: &Language) -> Pieces {
     let own_words = |list: &'static str| list.split_whitespace();
     let has = |word: &&str| own_words(language.keywords).any(|own| own.eq_ignore_ascii_case(word));
-    let leading: Vec<&str> = LEADING.split_whitespace().filter(has).collect();
+    let soft = SOFT.iter().filter(|(name, _)| *name == language.name).flat_map(|(_, words)| own_words(words));
+    let mut leading: Vec<&str> = LEADING.split_whitespace().filter(has).chain(soft).collect();
+    if language.directives {
+        leading.push("#error a");
+    }
     let quotes = language.quotes.iter().flat_map(|quote| [quote.open, quote.close]);
     let comment = language.block_comment.iter().flat_map(|comment| [comment.open, comment.close]);
     let marks = quotes.chain(comment).chain(language.line_comments.iter().copied()).chain([language.arrow]);

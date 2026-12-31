@@ -174,6 +174,11 @@ impl Words {
         own
     }
 
+    /// The first word that starts at the offset `start` or behind it.
+    pub(super) fn at(&self, start: usize) -> usize {
+        self.list.partition_point(|word| (word.start as usize) < start)
+    }
+
     pub(super) fn len(&self) -> usize {
         self.list.len()
     }
@@ -409,6 +414,7 @@ fn harden(language: &str, line: &str, tokens: &mut [Token], at: usize) -> bool {
     let is_keyword = match place.token(at) {
         // `outer.new Inner(1)`
         "new" => tokens[at].kind == Kind::Property && matches!(language, "Groovy" | "Java"),
+        _ if place.before(1) == "." => false,
         "get" | "set" if matches!(language, "Kotlin" | "PHP" | "Swift") => place.show_an_accessor(language),
         "record" if language == "Groovy" => {
             matches!(place.token(at + 2), "(" | "<") && place.token(at + 1).starts_with(char::is_uppercase)
@@ -441,6 +447,9 @@ const RESERVED: &[&str] = &[
     "enforce_keys", "external_resource", "impl", "macrocallback", "moduledoc", "on_definition", "on_load", "opaque",
     "optional_callbacks", "spec", "type", "typedoc", "typep", "vsn",
 ];
+
+/// How many tokens the parameters of a method that a keyword names may have.
+const LIST: usize = 64;
 
 /// How far in front of a property in PHP a word such as `private` is looked for.
 const NEAR: usize = 12;
@@ -576,8 +585,10 @@ impl<'a> Neighbors<'a> {
     /// Whether `get` or `set` is a part of a property, which nothing calls by that name.
     fn show_an_accessor(&self, language: &str) -> bool {
         let (word, next, before) = (self.token(self.at), self.token(self.at + 1), self.before(1));
-        if before == "." {
-            return false;
+        // `private(set) var a`
+        if language != "Kotlin" && before == "(" && next == ")" {
+            let marks = ["private", "fileprivate", "internal", "protected", "package", "public", "open"];
+            return marks.contains(&self.before(2));
         }
         // `(name)`, `(name: Type)`
         let close = (self.at + 2..self.at + 2 + NEAR).find(|&at| self.token(at) == ")").unwrap_or(self.at);
@@ -599,14 +610,18 @@ impl<'a> Neighbors<'a> {
                     // `fun <T> get()` declares.
                     let near = &self.tokens[self.at.saturating_sub(NEAR)..self.at];
                     let is_function = || near.iter().any(|t| &self.line[t.start as usize..t.end as usize] == "fun");
-                    fits && (starts || is_marked || (self.after_value() && !is_function())) && (opens || body.0 == ":")
+                    let ends = before == "?" || self.after_value();
+                    fits && (starts || is_marked || (ends && !is_function())) && (opens || body.0 == ":")
                 } else {
-                    is_marked && matches!(next, "" | ";" | "}")
+                    is_marked && (self.kind(self.at + 1).is_none() || matches!(next, ";" | "}"))
                 }
             }
             // `{ get set }`
             "Swift" if word == "set" && before == "get" => true,
             "Swift" if word == "get" && starts && matches!(next, "}" | "set" | "async" | "throws") => true,
+            // The brace of the body may be in the next line.
+            _ if starts && (next == ";" && language == "PHP" || next.is_empty()) => true,
+            "PHP" if before == "final" => opens || next == ";",
             _ => (starts || before.ends_with("mutating")) && opens && (next != "(" || fits),
         }
     }
@@ -681,14 +696,55 @@ impl<'a> Neighbors<'a> {
         }
     }
 
+    /// Whether a keyword of JavaScript is a method, as in `delete(id) {`, or a member that may be missing. On their line
+    /// `if(a) {` and `catch(e) {` look like statements, unless a type or a word such as `static` tells.
+    fn names_a_method(&self, word: &str) -> bool {
+        let before = self.before(1);
+        let is_marked = matches!(
+            before,
+            "abstract" | "async" | "get" | "override" | "private" | "protected" | "public" | "set" | "static"
+        );
+        // `async function (a) {`
+        // `@A delete() {` and `@A() delete() {`
+        let is_noted = self.kind(self.at.wrapping_sub(1)) == Some(Kind::Annotation) || before == ")";
+        let starts = matches!(before, "" | "{" | "}" | ";" | "," | "*");
+        if word == "function" || !(is_marked || is_noted || starts) {
+            return false;
+        }
+        let mut open = self.at + 1;
+        if self.token(open) == "?" && matches!(self.token(open + 1), "(" | ":") {
+            return true;
+        }
+        if self.token(open) == "<" {
+            open = (open..open + NEAR).find(|&at| self.token(at) == ">").map_or(open, |end| end + 1);
+        }
+        if self.token(open) != "(" {
+            return false;
+        }
+        let mut depth = 0;
+        let close = (open..(open + LIST).min(self.tokens.len())).find(|&at| {
+            depth += i32::from(self.token(at) == "(") - i32::from(self.token(at) == ")");
+            depth == 0
+        });
+        let Some(close) = close else { return is_marked || word == "delete" };
+        match self.token(close + 1) {
+            "{" => is_marked || !matches!(word, "catch" | "for" | "if" | "switch" | "while" | "with"),
+            // `return (a): B => c` and `case (a):`
+            ":" if word == "new" => false,
+            ":" => {
+                let is_arrow = |at: usize| self.token(at) == "=" && self.token(at + 1) == ">";
+                word != "case" && before != ")" && !(close + 1..close + 1 + NEAR).any(is_arrow)
+            }
+            // `abstract new () => a` is a type.
+            _ => is_marked && word != "new",
+        }
+    }
+
     fn shows_a_script_name(&self, word: &str, next: &str, kind: Option<Kind>, ends: bool) -> bool {
         let first = self.at == 0;
         // `{ delete: f }` and a method named `delete`.
         if next == ":" && !matches!(word, "default" | "case") && (first || matches!(self.before(1), "{" | ",")) {
             return true;
-        }
-        if word == "delete" {
-            return next == "(" && self.last() == "{" && (first || self.before(1) == "async");
         }
         let soft = matches!(
             word,
@@ -715,7 +771,7 @@ impl<'a> Neighbors<'a> {
                 | "type"
         );
         if !soft {
-            return false;
+            return self.names_a_method(word);
         }
         match next {
             "" => !first && self.before(1) != "}",
