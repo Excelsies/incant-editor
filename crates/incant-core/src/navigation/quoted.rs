@@ -78,7 +78,7 @@ pub(crate) fn are_names(text: &str, lexer: &Lexer) -> bool {
     let (mut state, mut tokens) = (State::default(), Vec::new());
     let (mut statement, mut found) = (Statement::default(), false);
     for line in text.split_inclusive('\n').map(without_break) {
-        let is_sql = is_sql(lexer.language_of(line, state));
+        let (is_sql, quotes) = (is_sql(lexer.language_of(line, state)), lexer.quotes(state));
         state = lexer.follow(line, state, is_sql.then_some(&mut tokens));
         if !is_sql {
             statement = Statement::default();
@@ -91,7 +91,7 @@ pub(crate) fn are_names(text: &str, lexer: &Lexer) -> bool {
         if may_be_mysql && tokens.iter().any(is_mysql) {
             return false;
         }
-        found = found || statement.names_one(line, behind_quotes(lexer.language(), line, &mut tokens));
+        found = found || statement.names_one(line, behind_quotes(quotes, line, &mut tokens));
         if found && !may_be_mysql {
             break;
         }

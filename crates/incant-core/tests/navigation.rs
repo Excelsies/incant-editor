@@ -1518,6 +1518,38 @@ fn many_parameters_behind_a_function_are_in_order() {
     }
 }
 
+/// A `>` at the start of a line is a mark only as often as there are quotes around the code; behind that it compares.
+#[test]
+fn a_mark_that_compares_is_no_quote() {
+    let read = |file: &str, before: &str, line: &str, name: &str| {
+        let source = format!("{before}{line}\n");
+        let (doc, colors) = open(file, &source);
+        let own = source.len() - line.len() - 1;
+        let found: Vec<_> = uses(doc.text(), &colors, name).iter().map(|found| found.start - own).collect();
+        let scanned = scan(&source, for_file(file), name, 0, usize::MAX);
+        assert_eq!(scanned.iter().map(|found| found.start - own).collect::<Vec<_>>(), found, "{source:?}");
+        let (mut tokens, number) = (Vec::new(), doc.text().line_count() - 2);
+        colors.colors(number, &doc.text().line(number), &mut tokens);
+        let start = own - doc.text().line_start(number);
+        let tokens = tokens.iter().filter(|token| token.start as usize >= start);
+        (found, tokens.map(|token| (token.start as usize - start, token.kind)).collect::<Vec<_>>())
+    };
+    for (word, name, line) in [("kt", "companion", "companion "), ("py", "match", "match x:")] {
+        for compares in [">", "> ", "> >"] {
+            let line = format!("{compares}{line}");
+            let expected = read(&format!("a.{word}"), "", &line, name);
+            assert_eq!(expected.0, [compares.len()], "{line}");
+            for (fence, marks) in [("```", ""), ("> ```", "> "), ("> - > ~~~", "> > "), (">> ```", ">>")] {
+                let before = format!("{fence}{word}\n{marks}");
+                assert_eq!(read("a.md", &before, &line, name), expected, "{line} behind {before:?}");
+            }
+            // Of more than two quotes it is not known how many there are.
+            let (found, _) = read("a.md", &format!("> > > ```{word}\n> > > "), &line, name);
+            assert_eq!(found, [], "{line}");
+        }
+    }
+}
+
 /// Only code has names: the text of a document is none, whatever color it has.
 #[test]
 fn text_of_markdown_has_no_names() {

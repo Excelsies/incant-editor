@@ -1223,6 +1223,19 @@ fn names_around_a_place_far_along_a_line_are_given() {
     }
 }
 
+/// What is read of a line may start with a `>`, which is no mark of a quote there.
+#[test]
+fn a_mark_far_along_a_quoted_line_compares() {
+    let start = "a ".repeat(40_000);
+    for more in 0..3 {
+        // Reading starts 50,000 bytes in front of the end.
+        let line = format!("{start}>companion{}", " ".repeat(49_988 + more));
+        let (text, colors) = colored("a.md", &format!("> ```kt\n> {line}\n"));
+        let found = complete(&text, &colors, text.len() - 1);
+        assert!(found.names.iter().any(|(name, _)| name == "companion"), "{more}");
+    }
+}
+
 /// Whether a place is in a tag or in a script shows far in front of it.
 #[test]
 fn attributes_far_along_a_line_are_given_in_tags_only() {

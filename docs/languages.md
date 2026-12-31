@@ -218,6 +218,8 @@ type of a schema, operations, parts and services in WSDL, parts of Maven, `x:Nam
 - In front matter and in the rows of a table they end with the line. A table lasts up to a blank line, and a rule of
   columns that no table stands above counts as one. Front matter has the colors of text; when a file starts with `---`
   and a line of text, and no `---` or `...` ends that, all of it is read as front matter.
+- Of the lines of a code block in one or two quotes, only as many `>` are marks of quotes, so `> >a` in one quote
+  compares. In more quotes than two, every `>` at the start of a line is a mark.
 - Words of running text are no names, whatever color they have: `follow` and `uses` find those of code blocks only. For
   `complete`, `_` around a word with a color is no part of it, unless the part to complete starts with one.
 - The rendered view of Markdown differs from CommonMark and GitHub in these ways: math and emoji names stay text, and
