@@ -359,6 +359,16 @@ Keyword do
 Keyword select
 Number 1
 
+=== a.sql a language with the name of a keyword leads to code once
+do language as $a$select 1$a$ $b$it's$b$
+---
+Keyword do
+Keyword language
+Keyword as
+Keyword select
+Number 1
+String $b$it's$b$
+
 === a.md dollar quotes in a code block
 ```sql
 do $$

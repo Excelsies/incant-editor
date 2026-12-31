@@ -500,7 +500,13 @@ impl Lexer {
                 Some((tag, value)) if !leads_code(tag) && tag != TICKS && state.code().is_none() => {
                     self.in_open(line, at, tag, value, state, sink)
                 }
-                _ => self.in_code(text, at, state, sink),
+                top => {
+                    let what = top.filter(|frame| frame.0 == dollars::EXPECTED).map(|frame| frame.1);
+                    match what.and_then(|what| self.expect(text, at, what, state, sink)) {
+                        Some(end) => end,
+                        None => self.in_code(text, at, state, sink),
+                    }
+                }
             };
         }
         at
@@ -886,16 +892,13 @@ impl Lexer {
             sink.add(line, at, at + 2, Kind::Directive);
             return at + 2;
         }
-        if self.language.dialect == Dialect::Sql
-            && dollars::is_near(line, at, state)
-            && let Some(end) = self.dollar(text, at, state, sink)
-        {
-            return end;
-        }
-        if self.opens[byte as usize]
-            && let Some(end) = self.opening(line, at, state, sink)
-        {
-            return end;
+        if self.opens[byte as usize] {
+            if byte == b'$' && self.language.dialect == Dialect::Sql {
+                return self.at_dollar(text, at, false, state, sink);
+            }
+            if let Some(end) = self.opening(line, at, state, sink) {
+                return end;
+            }
         }
         if self.language.grammar == Grammar::Style
             && let Some(end) = self.style(line, at, sink)
@@ -1000,8 +1003,8 @@ impl Lexer {
     fn name(&self, text: &str, at: usize, state: &mut State, sink: &mut Sink) -> usize {
         let line = text.as_bytes();
         let mut end = self.name_end(line, at);
-        if line[end - 1] == b'$' && self.language.dialect == Dialect::Sql {
-            end = dollars::name_end(line, end, state);
+        if self.language.dialect == Dialect::Sql && (end - at == 2 || line[end - 1] == b'$') {
+            end = self.name_before_dollars(line, at, end, state, sink);
         }
         if !matches!(self.language.dialect, Dialect::None | Dialect::Sql)
             && let Some(end) = self.literal_after(line, at, &mut end, state, sink)

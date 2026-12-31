@@ -12,7 +12,7 @@ use std::ops::Range;
 // Frame tags, behind those of strings with code. A string between dollars is a text up to a word, see `literals.rs`.
 const CODE: u8 = AFTER_JOINED; // with 4 bits of the hash of the mark's name, whose rest is the value
 const TAGS: u8 = 16;
-const EXPECTED: u8 = CODE + TAGS; // code may start here, or once a comment ends; value: one of the next three
+pub(super) const EXPECTED: u8 = CODE + TAGS; // code may start here, or once a comment ends; value: one of the next three
 const DELIMITER: u8 = EXPECTED + 1; // `delimiter $$` makes a mark of it that ends statements
 pub(super) const AFTER_DOLLARS: u8 = DELIMITER + 1;
 
@@ -58,27 +58,6 @@ pub(super) fn end_of(line: &[u8], at: usize, frame: (u8, u8)) -> Option<Range<us
         }
     }
     None
-}
-
-/// Whether [`Lexer::dollar`] has something to read at `at` or to note, which is not so in most places.
-#[inline(always)]
-pub(super) fn is_near(line: &[u8], at: usize, state: &State) -> bool {
-    let is_word = |second: u8| {
-        line.get(at + 1).is_some_and(|b| b | 0x20 == second) && !line.get(at + 2).is_some_and(|&b| is_word(b))
-    };
-    let starts = match line[at] {
-        b'$' => true,
-        b'a' | b'A' => is_word(b's'),
-        b'd' | b'D' => is_word(b'o'),
-        _ => false,
-    };
-    starts || state.top().is_some_and(|frame| frame.0 == EXPECTED)
-}
-
-/// Where a name ends that is followed by marks: `end$$`.
-pub(super) fn name_end(line: &[u8], end: usize, state: &State) -> usize {
-    let dollars = line[..end].iter().rev().take_while(|&&b| b == b'$').count();
-    if dollars > 1 || has_delimiter(state) { end - dollars } else { end }
 }
 
 fn has_delimiter(state: &State) -> bool {
@@ -130,36 +109,56 @@ impl Lexer {
         self.read_on(text, end.end, state, sink);
     }
 
-    /// Reads what starts at `at` and has to do with dollars. Nothing for other code, whose place among them is noted.
-    pub(super) fn dollar(&self, text: &str, at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
+    /// Reads the dollar at `at`, where code may start behind `as` or `do`, or once a comment ends. Nothing for other
+    /// code, behind which none may start but for a language and its name.
+    #[cold]
+    pub(super) fn expect(&self, text: &str, at: usize, what: u8, state: &mut State, sink: &mut Sink) -> Option<usize> {
         let line = text.as_bytes();
-        let mut expected = state.top().filter(|frame| frame.0 == EXPECTED).map(|frame| frame.1);
-        if expected.is_some() && (line[at..].starts_with(b"--") || line[at..].starts_with(b"/*")) {
+        let is_comment = line[at..].starts_with(b"--") || line[at..].starts_with(b"/*");
+        if is_comment || self.class(line, at) == Class::Blank {
             return None;
         }
-        if expected.is_some() {
-            state.pop();
-        }
+        state.pop();
         if line[at] == b'$' {
-            return Some(self.at_dollar(text, at, expected.is_some(), state, sink));
+            return Some(self.at_dollar(text, at, true, state, sink));
         }
         let is_name = self.class(line, at) == Class::Name;
-        let word = if is_name { &line[at..self.name_end(line, at)] } else { b"" };
-        let is = |other: &[u8]| word.eq_ignore_ascii_case(other);
-        expected = match expected {
-            Some(NAME) if is_name || matches!(line[at], b'\'' | b'"') => Some(NEXT),
-            Some(LANGUAGE) if is(b"language") => Some(NAME),
-            _ if is(b"as") && !sink.is_after_dot() => Some(NEXT),
-            _ if is(b"do") && !sink.is_after_dot() => Some(LANGUAGE),
-            _ => None,
-        };
-        if let Some(what) = expected {
-            state.push(EXPECTED, what);
+        match what {
+            NAME if is_name || matches!(line[at], b'\'' | b'"') => _ = state.push(EXPECTED, NEXT),
+            LANGUAGE if is_name && line[at..self.name_end(line, at)].eq_ignore_ascii_case(b"language") => {
+                state.push(EXPECTED, NAME);
+            }
+            _ => {}
         }
         None
     }
 
-    fn at_dollar(&self, text: &str, at: usize, expected: bool, state: &mut State, sink: &mut Sink) -> usize {
+    /// Where the name ends that is read up to `end`: marks behind it, as in `end$$`, are none of it. Notes that code may
+    /// follow it.
+    pub(super) fn name_before_dollars(
+        &self,
+        line: &[u8],
+        at: usize,
+        end: usize,
+        state: &mut State,
+        sink: &Sink,
+    ) -> usize {
+        let word = &line[at..end];
+        let what = match () {
+            () if word.eq_ignore_ascii_case(b"as") => Some(NEXT),
+            () if word.eq_ignore_ascii_case(b"do") => Some(LANGUAGE),
+            () => None,
+        };
+        let is_expected = state.top().is_some_and(|frame| frame.0 == EXPECTED);
+        if let Some(what) = what.filter(|_| !is_expected && !sink.is_after_dot()) {
+            state.push(EXPECTED, what);
+        }
+        let dollars = word.iter().rev().take_while(|&&b| b == b'$').count();
+        if dollars > 1 || has_delimiter(state) { end - dollars } else { end }
+    }
+
+    /// Reads the dollar at `at`, which starts code where some is `expected`.
+    pub(super) fn at_dollar(&self, text: &str, at: usize, expected: bool, state: &mut State, sink: &mut Sink) -> usize {
         let line = text.as_bytes();
         let follows_name = at > 0 && is_word(line[at - 1]);
         let Some(open) = mark_end(line, at).filter(|_| !follows_name && !has_delimiter(state)) else {
