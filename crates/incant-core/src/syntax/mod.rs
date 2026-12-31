@@ -21,7 +21,7 @@ pub use scripts::{for_content, open_name};
 pub(crate) use spans::is_columns;
 
 use crate::document::LineEdit;
-use crate::navigation::{behind_quotes, has_soft_words, show_names};
+use crate::navigation::{behind_quotes, show_names};
 use crate::text::{Text, floor_char_boundary};
 use parts::Long;
 use std::ops::Range;
@@ -72,7 +72,6 @@ pub struct Highlighter {
     old: std::ops::Range<usize>,
     // Every line starts alike in a language that opens nothing, so no starts are kept for one.
     is_plain: bool,
-    has_soft_words: bool,
     // Emphasis, code and links go on over the ends of lines.
     has_spans: bool,
     // The long lines read so far, in order.
@@ -85,8 +84,7 @@ impl Highlighter {
         let states = if is_plain { Vec::new() } else { vec![State::default(); text.line_count()] };
         let has_spans = language.grammar == Grammar::Markdown;
         let lexer = Lexer::new(language);
-        let has_soft_words = lexer.has_soft_words();
-        Self { lexer, states, known: 1, old: 0..0, is_plain, has_soft_words, has_spans, long: Vec::new() }
+        Self { lexer, states, known: 1, old: 0..0, is_plain, has_spans, long: Vec::new() }
     }
 
     /// The language of the document. Code inside it may be of another one.
@@ -262,27 +260,25 @@ impl Highlighter {
 
     /// Puts the tokens of `line`, whose text is `text`, in `out`.
     pub fn tokens(&self, line: usize, text: &str, out: &mut Vec<Token>) {
+        self.tokens_with_words(line, text, out);
+    }
+
+    /// The same, and whether a keyword in it may stand for a name.
+    fn tokens_with_words(&self, line: usize, text: &str, out: &mut Vec<Token>) -> bool {
         if !self.has_spans {
-            self.lexer.line(text, self.start(line), out);
-            return;
+            return self.lexer.line_with_words(text, self.start(line), out).1;
         }
         let goes_on = self.states.get(line + 1).and_then(State::span);
-        self.lexer.line_with_spans(text, self.states[line], goes_on, out);
+        self.lexer.line_with_spans(text, self.states[line], goes_on, out)
     }
 
     /// The same as a host shows them: a keyword that stands for a name has the kind of one, but not in a long line.
     pub fn colors(&self, line: usize, text: &str, out: &mut Vec<Token>) {
-        self.tokens(line, text, out);
-        if !self.has_soft_words || text.len() > LONG_LINE {
+        if !self.tokens_with_words(line, text, out) || text.len() > LONG_LINE {
             return;
         }
-        let mut language = self.language();
-        if language.grammar != Grammar::Code {
-            language = self.language_of(line, text);
-            if !has_soft_words(language.name) {
-                return;
-            }
-        }
+        let is_code = self.language().grammar == Grammar::Code;
+        let language = if is_code { self.language() } else { self.language_of(line, text) };
         show_names(language.name, text, behind_quotes(self.language(), text, out));
     }
 

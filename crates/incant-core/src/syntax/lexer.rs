@@ -11,7 +11,7 @@ use super::parts::{Near, Parts};
 use super::properties::{PROPERTY, end_property};
 use super::spans::Spans;
 use super::{COLORED, Kind, Token, dollars, elements};
-use crate::navigation::has_soft_words;
+use crate::navigation::is_soft;
 use crate::text::floor_char_boundary;
 use std::sync::OnceLock;
 
@@ -234,7 +234,8 @@ pub struct Lexer {
     opens: [bool; 256],
     /// The place on a line says what a mark means.
     goes_by_place: bool,
-    words: Vec<(&'static str, Kind)>,
+    /// With whether a word is a name in some places.
+    words: Vec<(&'static str, Kind, bool)>,
     // Where the hash of a word leads: its place in `words` and one, or zero for none.
     slots: Vec<u16>,
 }
@@ -278,6 +279,8 @@ pub(super) struct Sink<'a> {
     pub(super) spans: Spans,
     pub(super) parts: Parts,
     pub(super) near: Near,
+    /// Whether a keyword was read that may stand for a name.
+    pub(super) is_soft: bool,
 }
 
 impl<'a> Sink<'a> {
@@ -292,6 +295,7 @@ impl<'a> Sink<'a> {
             spans: Spans::default(),
             parts: Parts::default(),
             near: Near::default(),
+            is_soft: false,
         }
     }
 
@@ -345,7 +349,7 @@ impl Lexer {
                 while slots[at] != 0 {
                     at = (at + 1) & (slots.len() - 1);
                 }
-                words.push((text, kind));
+                words.push((text, kind, kind == Kind::Keyword && is_soft(language.name, text)));
                 slots[at] = words.len() as u16;
             }
         }
@@ -364,15 +368,17 @@ impl Lexer {
         self.language
     }
 
-    /// Whether some keywords of the language, or of one inside it, are names in some places.
-    pub(super) fn has_soft_words(&self) -> bool {
-        has_soft_words(self.language.name) || self.inner.iter().any(|inner| has_soft_words(inner.language.name))
-    }
-
     /// Puts the tokens of `line` in `out` and returns how the next line starts.
     pub fn line(&self, line: &str, state: State, out: &mut Vec<Token>) -> State {
+        self.line_with_words(line, state, out).0
+    }
+
+    /// The same, and whether a keyword in it may stand for a name.
+    pub(crate) fn line_with_words(&self, line: &str, state: State, out: &mut Vec<Token>) -> (State, bool) {
         out.clear();
-        self.read_document(line, state, &mut Sink::new(Some(out)))
+        let mut sink = Sink::new(Some(out));
+        let next = self.read_document(line, state, &mut sink);
+        (next, sink.is_soft)
     }
 
     /// Only how the next line starts.
@@ -393,15 +399,26 @@ impl Lexer {
     }
 
     pub(super) fn word(&self, text: &str) -> Option<Kind> {
+        self.look_up(text).map(|(kind, _)| kind)
+    }
+
+    /// The same of one that goes to `sink`, which notes whether it may stand for a name.
+    pub(super) fn word_in(&self, text: &str, sink: &mut Sink) -> Option<Kind> {
+        let (kind, is_soft) = self.look_up(text)?;
+        sink.is_soft |= is_soft;
+        Some(kind)
+    }
+
+    fn look_up(&self, text: &str) -> Option<(Kind, bool)> {
         if self.words.is_empty() {
             return None;
         }
         let fold = self.language.ignores_case;
         let mut at = hash(text.as_bytes(), fold) as usize & (self.slots.len() - 1);
         while self.slots[at] != 0 {
-            let (word, kind) = self.words[self.slots[at] as usize - 1];
+            let (word, kind, is_soft) = self.words[self.slots[at] as usize - 1];
             if word == text || (fold && word.eq_ignore_ascii_case(text)) {
-                return Some(kind);
+                return Some((kind, is_soft));
             }
             at = (at + 1) & (self.slots.len() - 1);
         }
@@ -769,7 +786,8 @@ impl Lexer {
             }
             sink.add(line, plain, start, Kind::Escape);
             let name = std::str::from_utf8(&line[start..stop]).unwrap_or_default();
-            sink.add(line, start, stop, self.word(name).or(self.capital(name)).unwrap_or(Kind::Name));
+            let word = self.word_in(name, sink);
+            sink.add(line, start, stop, word.or(self.capital(name)).unwrap_or(Kind::Name));
             plain = stop;
         };
         if own > at + 1 {
@@ -983,8 +1001,11 @@ impl Lexer {
         let name = &text[at..end];
         let after_dot = sink.is_after_dot();
         // A name before a bracket is a call, but not where calls are written without them.
-        let called = self.language.dialect != Dialect::Haskell && is_called(line, end);
-        let kind = match self.word(name) {
+        let next = next_mark(line, end);
+        let called = self.language.dialect != Dialect::Haskell && next == Some(b'(');
+        // Any keyword of a script is a name in `{ delete: 1 }`.
+        sink.is_soft |= next == Some(b':') && self.language.dialect == Dialect::Script;
+        let kind = match self.word_in(name, sink) {
             // `x.type` and `map.get` are members, whatever the word means elsewhere.
             Some(kind) if !after_dot && (sink.previous.is_none() || !self.language.by_lines) => kind,
             _ if called => Kind::Function,
@@ -1157,7 +1178,12 @@ fn nix_escape(line: &[u8], from: usize, at: usize, sink: &mut Sink) -> Option<us
 
 /// Whether a bracket follows the name that ends at `end`.
 pub(super) fn is_called(line: &[u8], end: usize) -> bool {
-    line[end..].iter().find(|b| !matches!(b, b' ' | b'\t')) == Some(&b'(')
+    next_mark(line, end) == Some(b'(')
+}
+
+/// The first byte from `at` on that is no blank.
+fn next_mark(line: &[u8], at: usize) -> Option<u8> {
+    line[at..].iter().copied().find(|b| !matches!(b, b' ' | b'\t'))
 }
 
 /// Passes markup up to the next tag that starts code.

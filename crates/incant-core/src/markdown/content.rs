@@ -64,8 +64,8 @@ pub(super) fn read_code(source: &str, extras: bool, lexers: &mut Vec<Lexer>, out
         let first = out.tokens.len();
         if let Some(lexer) = lexer {
             let start = &line[..floor_char_boundary(line, colored)];
-            let next = lexers[lexer].line(start, state, &mut tokens);
-            if line.len() <= LONG_LINE {
+            let (next, is_soft) = lexers[lexer].line_with_words(start, state, &mut tokens);
+            if is_soft && line.len() <= LONG_LINE {
                 show_names(lexers[lexer].language().name, start, &mut tokens);
             }
             state = next;

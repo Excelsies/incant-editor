@@ -199,12 +199,14 @@ impl State {
 }
 
 impl Lexer {
-    /// Puts the tokens of `line` in `out`, when the next one starts in the span `goes_on`.
-    pub(super) fn line_with_spans(&self, line: &str, state: State, goes_on: Option<u8>, out: &mut Vec<Token>) {
+    /// Puts the tokens of `line` in `out`, when the next one starts in the span `goes_on`. Says whether a keyword in it
+    /// may stand for a name.
+    pub(super) fn line_with_spans(&self, line: &str, state: State, goes_on: Option<u8>, out: &mut Vec<Token>) -> bool {
         out.clear();
         let mut sink = Sink::new(Some(out));
         sink.spans.goes_on = goes_on;
         self.read_document(line, state.as_read(), &mut sink);
+        sink.is_soft
     }
 
     /// How the next line starts, which is the first of those `below`; `first` is the first line of the text.

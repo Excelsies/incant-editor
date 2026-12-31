@@ -316,22 +316,40 @@ pub(super) fn follow(lexer: &Lexer, line: &str, state: State, tokens: &mut Vec<T
     next
 }
 
-/// Whether some keywords of the language are names in some places.
-pub(crate) fn has_soft_words(language: &str) -> bool {
-    matches!(
-        language,
-        "C#" | "C++"
-            | "Dart"
-            | "Java"
-            | "JavaScript"
-            | "Kotlin"
-            | "PHP"
-            | "Protobuf"
-            | "Python"
-            | "Shell"
-            | "Swift"
-            | "TypeScript"
-    )
+/// Whether a keyword of the language is a name in some places.
+#[rustfmt::skip]
+pub(crate) fn is_soft(language: &str, word: &str) -> bool {
+    match language {
+        "C#" => matches!(
+            word,
+            "async" | "get" | "init" | "partial" | "record" | "required" | "set" | "value" | "when" | "where" | "yield"
+        ),
+        "C++" => matches!(word, "import" | "module"),
+        // The language's own list of words that are names elsewhere.
+        "Dart" => matches!(
+            word,
+            "async" | "base" | "covariant" | "deferred" | "export" | "extension" | "external" | "factory" | "get"
+                | "implements" | "import" | "interface" | "late" | "library" | "mixin" | "on" | "part" | "required"
+                | "sealed" | "set" | "static" | "sync" | "typedef" | "when"
+        ),
+        "Java" => matches!(word, "permits" | "record" | "sealed" | "var" | "with" | "yield"),
+        "JavaScript" | "TypeScript" => matches!(
+            word,
+            "abstract" | "accessor" | "as" | "asserts" | "async" | "declare" | "delete" | "from" | "get" | "infer"
+                | "is" | "keyof" | "module" | "namespace" | "of" | "out" | "override" | "readonly" | "satisfies" | "set"
+                | "static" | "type"
+        ),
+        "Kotlin" => matches!(
+            word,
+            "abstract" | "actual" | "annotation" | "companion" | "data" | "enum" | "expect" | "external" | "final"
+                | "infix" | "inline" | "inner" | "lateinit" | "open" | "operator" | "out" | "sealed" | "tailrec"
+                | "value" | "where"
+        ),
+        "Python" => matches!(word, "case" | "match" | "type"),
+        "Swift" => matches!(word, "actor" | "lazy" | "open" | "required"),
+        "PHP" | "Protobuf" | "Shell" => true,
+        _ => false,
+    }
 }
 
 /// Makes names of the keywords of a line that stand for one, so that it has the colors of what `uses` finds.
@@ -339,7 +357,7 @@ pub(crate) fn show_names(language: &str, line: &str, tokens: &mut [Token]) {
     let mut from = 0;
     while let Some(next) = tokens[from..].iter().position(|t| t.kind == Kind::Keyword) {
         let at = from + next;
-        if (Neighbors { line, tokens, at }).show_a_name(language) {
+        if (Neighbors { line, tokens, at, or_else: false }).show_a_name(language) {
             let is_called = tokens.get(at + 1).is_some_and(|t| line[t.start as usize..].starts_with('('));
             tokens[at].kind = if is_called { Kind::Function } else { Kind::Name };
         }
@@ -370,7 +388,7 @@ fn soften_all(language: &str, is_text: bool, line: &str, tokens: &mut [Token]) {
 fn soften(language: &str, line: &str, tokens: &mut [Token], at: usize) {
     let is_dot = |t: &Token| &line[t.start as usize..t.end as usize] == ".";
     let name = match tokens[at].kind {
-        Kind::Keyword => (Neighbors { line, tokens, at }).show_a_name(language),
+        Kind::Keyword => (Neighbors { line, tokens, at, or_else: true }).show_a_name(language),
         Kind::String if language == "Terraform" => return soften_label(line, tokens, at),
         // `@limit` names a value, `@doc` does not.
         Kind::Annotation if language == "Elixir" => {
@@ -446,6 +464,8 @@ struct Neighbors<'a> {
     line: &'a str,
     tokens: &'a [Token],
     at: usize,
+    /// What to say of a keyword that ends its line, so that the line does not tell what it is.
+    or_else: bool,
 }
 
 impl<'a> Neighbors<'a> {
@@ -475,96 +495,87 @@ impl<'a> Neighbors<'a> {
         })
     }
 
+    /// Whether a value has to stand where the keyword is, by what is in front of it.
+    fn is_value(&self) -> bool {
+        // Some lead a type or a function there, or a parameter.
+        let word = self.token(self.at);
+        if matches!(word, "abstract" | "asserts" | "async" | "infer" | "keyof" | "readonly" | "where" | "yield") {
+            return false;
+        }
+        match self.before(1) {
+            "(" | "[" | "," => !matches!(word, "final" | "open" | "out" | "override" | "required" | "static"),
+            ">" => matches!(self.before(2), "=" | "-"),
+            mark => {
+                matches!(mark, "=" | ":" | "?" | "!" | "+" | "-" | "*" | "/" | "%" | "&" | "|" | "return" | "throw")
+            }
+        }
+    }
+
     /// Whether the keyword is a name in this place. Only words that are common names are looked at.
     fn show_a_name(&self, language: &str) -> bool {
         let word = self.token(self.at);
+        let next = self.token(self.at + 1);
+        let is_script = matches!(language, "JavaScript" | "TypeScript");
         // For most words the ones around need not be looked at.
-        let is_soft = match language {
-            "Java" => matches!(word, "permits" | "record" | "sealed" | "var" | "with" | "yield"),
-            "C++" => matches!(word, "import" | "module"),
-            "Swift" => matches!(word, "actor" | "lazy" | "open" | "required"),
-            _ => has_soft_words(language),
-        };
-        if !is_soft {
+        if !is_soft(language, word) && !(is_script && next == ":") {
             return false;
         }
-        let next = self.token(self.at + 1);
         let kind = self.kind(self.at + 1);
         let first = self.at == 0;
-        // Nothing that a keyword leads to follows.
-        let ends = match next {
-            "" => true,
-            "=" | "." | "," | ")" | "]" | "}" | ":" | ";" | "?" | "!" | "+" | "-" | "/" | "%" | "&" | "|" | ">" => true,
-            _ => kind.is_none(),
-        };
+        let at_end = kind.is_none() && (self.or_else || self.is_value());
+        // Nothing that a keyword leads to follows, be it an expression with a sign in front.
+        let closes = at_end || matches!(next, "=" | "." | "," | ")" | "]" | "}" | ":" | ";" | "?");
+        let ends = closes || matches!(next, "!" | "+" | "-" | "/" | "%" | "&" | "|" | ">");
         let name_follows = kind.is_some_and(|k| is_name(k) || k == Kind::Keyword);
         match language {
             "Python" => match word {
                 "match" | "case" if first => match next {
-                    "(" | "[" | "{" | "-" | "+" | "*" => self.last() != ":",
+                    // `match (a,` may go on as either, but a call has no blank.
+                    "(" | "[" | "{" | "-" | "+" | "*" => {
+                        self.last() != ":" && (self.or_else || self.tokens[0].end == self.tokens[1].start)
+                    }
                     _ => ends,
                 },
                 "match" | "case" => true,
-                "type" => !(first && name_follows),
-                _ => false,
+                _ => !first || if kind.is_none() { at_end } else { !name_follows },
             },
-            "Kotlin" => match word {
-                "abstract" | "actual" | "annotation" | "companion" | "data" | "enum" | "expect" | "external"
-                | "final" | "infix" | "inline" | "inner" | "lateinit" | "open" | "operator" | "sealed" | "tailrec"
-                | "value" => {
-                    let leads = kind == Some(Kind::Keyword) && !matches!(next, "as" | "in" | "is" | "else");
-                    !(leads || (first && kind.is_none())) && kind != Some(Kind::Annotation)
+            "Kotlin" => {
+                let is_infix = matches!(next, "as" | "in" | "is" | "else");
+                match (word, kind) {
+                    (_, Some(Kind::Annotation)) => false,
+                    ("out" | "where", None) => at_end,
+                    ("out" | "where", _) => !name_follows || is_infix,
+                    (_, None) => at_end && !first,
+                    _ => kind != Some(Kind::Keyword) || is_infix,
                 }
-                "out" | "where" => !name_follows || matches!(next, "as" | "in" | "is" | "else"),
-                _ => false,
-            },
-            "JavaScript" | "TypeScript" => self.shows_a_script_name(word, next, kind, ends),
+            }
+            "JavaScript" | "TypeScript" => self.shows_a_script_name(word, next, kind, closes, ends),
             "Java" => match word {
                 "var" | "yield" => matches!(next, "=" | "." | "," | ")" | ";"),
-                _ => !name_follows,
+                _ if kind.is_none() => at_end,
+                _ => !name_follows && kind != Some(Kind::Annotation),
             },
-            // The language's own list of words that are names elsewhere.
             "Dart" => {
-                let is_soft = matches!(
-                    word,
-                    "async"
-                        | "base"
-                        | "covariant"
-                        | "deferred"
-                        | "export"
-                        | "extension"
-                        | "external"
-                        | "factory"
-                        | "get"
-                        | "implements"
-                        | "import"
-                        | "interface"
-                        | "late"
-                        | "library"
-                        | "mixin"
-                        | "on"
-                        | "part"
-                        | "required"
-                        | "sealed"
-                        | "set"
-                        | "static"
-                        | "sync"
-                        | "typedef"
-                        | "when"
-                );
                 let is_arrow = next == "=" && self.token(self.at + 2) == ">";
-                is_soft && !is_arrow && matches!(next, "=" | "." | "," | ")" | "]" | ";" | ":" | "?")
+                let is_whole = first && word == "library" && next == ";";
+                !is_arrow && !is_whole && matches!(next, "=" | "." | "," | ")" | "]" | ";" | ":" | "?")
             }
             "C#" => match word {
                 "value" => true,
                 "get" | "set" | "init" => ends && next != ";" && !(next == "=" && self.token(self.at + 2) == ">"),
-                "record" | "partial" | "required" | "async" | "when" | "where" | "yield" => ends,
-                _ => false,
+                // `when !a.b`
+                "when" | "where" | "yield" => closes || (self.or_else && ends),
+                _ => ends,
             },
-            "C++" => ends,
+            // `module;` and `module :private;`
+            "C++" => ends && !(first && word == "module" && matches!(next, ";" | ":")),
             "Swift" => ends || next == "(",
-            // `string message = 1;`
-            "Protobuf" => next == "=",
+            // `string message = 1;`, but not `syntax = "proto3";`
+            "Protobuf" => {
+                let says = matches!(word, "edition" | "syntax")
+                    && self.kind(self.at + 2).is_none_or(|kind| kind == Kind::String);
+                next == "=" && !says
+            }
             "PHP" => {
                 let pair = (self.before(2), self.before(1));
                 pair == ("-", ">") || (pair == (":", ":") && word != "class") || pair.1 == "function"
@@ -577,7 +588,7 @@ impl<'a> Neighbors<'a> {
         }
     }
 
-    fn shows_a_script_name(&self, word: &str, next: &str, kind: Option<Kind>, ends: bool) -> bool {
+    fn shows_a_script_name(&self, word: &str, next: &str, kind: Option<Kind>, closes: bool, ends: bool) -> bool {
         let first = self.at == 0;
         // `{ delete: f }` and a method named `delete`.
         if next == ":" && !matches!(word, "default" | "case") && (first || matches!(self.before(1), "{" | ",")) {
@@ -586,45 +597,28 @@ impl<'a> Neighbors<'a> {
         if word == "delete" {
             return next == "(" && self.last() == "{" && (first || self.before(1) == "async");
         }
-        let soft = matches!(
-            word,
-            "abstract"
-                | "accessor"
-                | "as"
-                | "asserts"
-                | "async"
-                | "declare"
-                | "from"
-                | "get"
-                | "infer"
-                | "is"
-                | "keyof"
-                | "module"
-                | "namespace"
-                | "of"
-                | "out"
-                | "override"
-                | "readonly"
-                | "satisfies"
-                | "set"
-                | "static"
-                | "type"
-        );
-        if !soft {
+        if !is_soft("TypeScript", word) {
             return false;
         }
+        let is_infix = matches!(word, "as" | "is" | "of") && self.after_value();
         match next {
-            "" => !first && self.before(1) != "}",
+            _ if kind.is_none() => {
+                if self.or_else {
+                    !first && self.before(1) != "}"
+                } else {
+                    closes
+                }
+            }
             "(" => {
                 let leads = matches!(word, "async" | "asserts" | "infer" | "keyof" | "readonly" | "satisfies");
-                !(leads || (matches!(word, "as" | "is" | "of") && self.after_value()))
+                !leads && !is_infix
             }
             "<" => matches!(word, "get" | "set" | "type" | "from" | "of"),
             "[" => matches!(word, "type" | "from" | "module"),
             "in" | "instanceof" | "as" | "satisfies" if kind == Some(Kind::Keyword) => {
                 matches!(word, "from" | "module" | "namespace" | "out" | "type")
             }
-            _ => ends,
+            _ => closes || (ends && !is_infix),
         }
     }
 }

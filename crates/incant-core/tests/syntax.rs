@@ -54,6 +54,183 @@ fn conformance() {
     assert!(count >= 25, "only {count} cases were found");
 }
 
+/// Files and what the word between bars is in each line below them: a keyword, or a name with a mark in front.
+const WORDS: &str = r#"
+a.cs
+|get|
+|set| // a
+|init|
+|get|;
+|get| ;
+|get| => a;
+|get| {
+|where|
+|yield|
+|partial|
+|record|
+|required|
+|async|
+f(a, |async|
+from a in b |where| !a.c select a
+case A a |when| !a.b:
+case A a |when| -a > 1:
+|yield| return a;
++ a(|record|, b)
++ |record| = 1;
++ a = |record|
++ |async| => 1
++ a = |when|;
++ (|where|)
++ |value|
+a.cpp
+|module|;
+|module|; // a
+|module| :private;
+export |module| a:b;
+|import|
+|import| <a>;
++ |module| = 1;
++ |module|.a();
++ f(|module|);
++ a = |import|
++ return |module|;
+a.dart
+|library|;
+|library| a;
+int |get| a
+|get|
+|required|
++ |library| = 1;
++ a(|library|);
++ a = |library|;
++ |part|.a
+a.java
+|record|
+class A |permits|
+public |sealed|
+|sealed| @A class B {}
+|yield|
+|var|
++ |record|.a()
++ |record|(a)
++ a = |record|
++ f(a, |with|
++ return |record|;
++ |yield| = 1;
+a.kt
+|data|
+public |data|
+|data| // a
+|value|
+|open| @A fun b()
+class A<|out|
+f(|open|
+|out|
++ a = |data|
++ return |value|
++ a(b, |data|
++ a ?: |data|
++ |data|.a
++ |open|(a)
++ |value| { a }
+a.proto
+|syntax| = "proto3";
+|edition| = "2023";
+|syntax| =
+|message| A {
++ string |message| = 1;
++ |syntax| = 1;
++ int32 |syntax| = 2;
+a.py
+|match| (a,
+|match| (a):
+|case| {
+|case| (1, 2): a
+|match|
+|type| A = b
+|case| -1:
++ |match|(a,
++ |match|(a)
++ |match| = 1
++ |case|[1] = a
++ |type| = a
++ |type|(a)
++ a = |type|
+a.swift
+|open|
+public |open|
+|lazy|
+|required| init()
+|open| // a
++ |open|(a)
++ a = |open|
++ |actor|.a()
++ return |lazy|
+a.ts
+|get|
+|static|
+|type|
+public |static|
+export |type|
+a |as|
+for (const a |of| -b
+a: |keyof|
+x |of| !y
+export |abstract|
+|declare| // a
++ a = |type|
++ f(|from|
++ { |get|, a }
++ |type| = 1
++ return |of|
++ { |delete| : a }
++ { |class|: a }
+a.js
+|static|
+export |async|
+a = |async| () => 1
+case |typeof| a:
+|default|: 1
++ { |if|: 1 }
++ |from| - 1
++ a = |async|.b
+a.sh
++ |in|=3
++ echo $|in|
+"#;
+
+/// Only what proves that a keyword is a name where it stands makes it one.
+#[test]
+fn keywords_are_names_where_that_is_sure() {
+    let (mut file, mut count, mut wrong) = ("", 0, Vec::new());
+    for source in WORDS.lines().filter(|line| !line.is_empty()) {
+        let Some((before, rest)) = source.split_once('|') else {
+            file = source;
+            continue;
+        };
+        let (word, after) = rest.split_once('|').unwrap();
+        let name = before.strip_prefix("+ ");
+        let before = name.unwrap_or(before);
+        let line = [before, word, after].concat();
+        for (file, whole) in [(file, line.clone()), ("a.md", format!("```{}\n{line}\n```", &file[2..]))] {
+            let text = Text::new(&whole);
+            let mut highlighter = Highlighter::new(for_file(file), &text);
+            assert!(highlighter.advance(&text, usize::MAX));
+            let number = usize::from(file == "a.md");
+            let mut tokens = Vec::new();
+            highlighter.colors(number, &line, &mut tokens);
+            let kind = tokens.iter().find(|token| token.start as usize == before.len()).map(|token| token.kind);
+            let is_name = matches!(kind, Some(Kind::Name | Kind::Function));
+            if if name.is_some() { !is_name } else { kind != Some(Kind::Keyword) } {
+                wrong.push(format!("{file} {source}: {kind:?}"));
+            }
+            count += 1;
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
+    assert!(count > 200, "only {count} lines were found");
+}
+
 /// What a line starts in is a number, and that of a text up to a word depends on the word.
 #[test]
 fn every_word_ends_a_text_in_a_script() {
