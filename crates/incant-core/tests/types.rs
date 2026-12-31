@@ -245,16 +245,16 @@ fn a_large_type_and_a_name_with_many_declarations_do_not_take_long() {
         let members: String = (0..n).map(|i| format!("void m{i}(){{}} void a(int b){{}}\n")).collect();
         let mut index = TypeIndex::new();
         give(&mut index, 0, "T0.java", &format!("class T0{{void a(){{}}{members}}}"));
-        index
+        (index, n)
     };
-    clock::grows("members of one type", 25_000, ready, |index| {
+    clock::grows("members of one type", 25_000, ready, |(index, _)| {
         let (answer, verdict) = ask_both(index, "class U{void u(T0 t){t.a();}}", (0, 14));
         assert_eq!((answer.knowledge, answer.places.len(), verdict), (Knowledge::Known, 1, Verdict::Meant));
     });
-    clock::grows("declarations of a name", 25_000, ready, |index| {
+    clock::grows("declarations of a name", 25_000, ready, |(index, n)| {
         let mut places = Vec::new();
         assert_eq!(index.named("a", for_file("A.java"), NO_FILE, 0, usize::MAX, &mut places), None);
-        assert!(places.len() > 25_000);
+        assert_eq!(places.len(), *n + 1);
     });
 }
 
