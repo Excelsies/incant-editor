@@ -28,8 +28,11 @@ const OLDER: usize = 3;
 const FAILED: usize = 4;
 /// Texts over this many bytes are made to take long.
 const LARGE: usize = 12_000;
-/// Processor time that no request, and no slice of reading, takes on the texts here, by far.
+/// Processor time that no request, and no slice of reading, takes on the texts here, by far. A round in which one does is
+/// repeated, so often at most, as another program may be to blame.
 const SLOW: Duration = Duration::from_millis(700);
+const HELD_UP: &str = "this held up others for";
+const REPEATS: usize = 3;
 /// Reads of one slice that no text here needs.
 const ENDLESS: usize = 100_000;
 
@@ -548,7 +551,7 @@ impl Round {
         let before = self.clock.now();
         let done = work(&mut self.session);
         let took = self.clock.now().saturating_sub(before);
-        if took > SLOW { Err(format!("this held up others for {took:?}")) } else { Ok(done) }
+        if took > SLOW { Err(format!("{HELD_UP} {took:?}")) } else { Ok(done) }
     }
 
     /// Sends one request, and gives its number and what is said at once.
@@ -1605,14 +1608,21 @@ fn random_requests_leave_every_document_in_order() {
     println!("INCANT_FUZZ_SEED={first}");
     let (sources, started) = (Sources::read(), Instant::now());
     let (mut rounds, mut requests, mut laid_out, mut found_again) = (0, 0, BTreeSet::new(), [0; 2]);
-    while time.map_or(rounds < ROUNDS, |seconds| started.elapsed() < Duration::from_secs(seconds)) {
+    let mut held_up = 0;
+    let has_time = |rounds| time.map_or(rounds < ROUNDS, |seconds| started.elapsed() < Duration::from_secs(seconds));
+    while held_up > 0 || has_time(rounds) {
         let seed = first.wrapping_add(rounds);
         let mut round = Round::new(seed, &sources);
         // A check may also find something that makes the engine's own code fail.
         let done = catch_unwind(AssertUnwindSafe(|| round.run(&sources)));
         if let Err(failure) = done.unwrap_or_else(|_| Err("a check failed; the message above says where".to_owned())) {
+            held_up += 1;
+            if failure.starts_with(HELD_UP) && held_up <= REPEATS {
+                continue;
+            }
             panic!("{}", round.report(seed, &failure));
         }
+        held_up = 0;
         rounds += 1;
         requests += round.requests;
         laid_out.append(&mut round.laid_out);

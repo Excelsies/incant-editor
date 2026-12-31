@@ -855,7 +855,7 @@ fn any_long_line_takes_time_in_proportion() {
             let text = Text::new(&format!("{start}{}", piece.repeat(n / piece.len())));
             (Highlighter::new(for_file(file), &text), text)
         };
-        clock::grows(&format!("{file} {start}{piece}"), COLORED / 2, ready, |(colors, text)| {
+        clock::grows_up_to(&format!("{file} {start}{piece}"), COLORED, ready, |(colors, text)| {
             let mut body = text.line(0);
             body.truncate(COLORED);
             let near = body.len() - 100..body.len();
@@ -867,9 +867,9 @@ fn any_long_line_takes_time_in_proportion() {
         let text = Text::new(&format!("do $a$ do $b$ do $c$ do $d$ {}\n\n", "a + ".repeat(n / 4)));
         (Highlighter::new(for_file("a.sql"), &text), text)
     };
-    clock::grows(
+    clock::grows_up_to(
         "slices of code between dollars",
-        COLORED / 2,
+        COLORED,
         ready,
         |(colors, text)| {
             while !colors.advance(text, 500) {}
@@ -890,7 +890,7 @@ fn any_long_line_takes_time_in_proportion() {
     ];
     for (file, piece) in shapes {
         let ready = |n: usize| colored(file, &(" ".repeat(n / 2) + &piece.repeat(n / 2 / piece.len())));
-        clock::grows(&format!("{file} blanks {piece}"), COLORED / 2, ready, |(text, colors)| {
+        clock::grows_up_to(&format!("{file} blanks {piece}"), COLORED, ready, |(text, colors)| {
             colors.tokens(0, &text.line(0), &mut Vec::new());
         });
     }

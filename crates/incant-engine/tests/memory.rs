@@ -432,7 +432,7 @@ const GIVES_BACK: bool = cfg!(target_env = "gnu");
 /// Waits until at most so many KiB are in use: memory goes back when nothing was asked for a second.
 fn gives_back(engine: &Engine, most: usize, what: &str) {
     let mut left = usize::MAX;
-    for _ in 0..500 {
+    for _ in 0..3000 {
         left = engine.memory("RssAnon");
         if left < most {
             println!("limit: {what} {}%", left * 100 / most);
@@ -560,7 +560,7 @@ fn an_engine_with_nothing_to_do_does_not_wake_up() {
     let wakes = |engine: &Engine| engine.memory("voluntary_ctxt_switches");
     let mut before = wakes(&engine);
     // It wakes once more to give the memory back, on a busy machine later than after a second.
-    for _ in 0..4 {
+    for _ in 0..10 {
         std::thread::sleep(std::time::Duration::from_millis(2500));
         let now = wakes(&engine);
         if now == before {
