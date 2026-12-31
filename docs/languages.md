@@ -133,6 +133,8 @@ described in the [architecture](architecture.md#syntax).
 ## Kotlin
 
 - A name in backticks is found where it stands in them, not where it is written without. So it is in Swift and R.
+- Words such as `value`, `data` and `open` are names unless they lead a declaration. One that is alone on its line is
+  taken to lead the next one, and `catch {` at the start of a line for the end of a `try`.
 
 ## Markdown
 

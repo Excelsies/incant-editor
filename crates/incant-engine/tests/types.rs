@@ -811,8 +811,10 @@ fn the_uses_by_type_are_those_by_name() {
             for (place, _) in text.match_indices("/*=") {
                 let start = place + text[place..].find("*/").unwrap() + 2;
                 let start = start + usize::from(text[start..].starts_with('@'));
-                let length = text[start..].find(|c: char| !c.is_alphanumeric() && c != '_').unwrap();
-                let name = &text[start..start + length];
+                let end = text[start..]
+                    .find(|c: char| !c.is_alphanumeric() && c != '_')
+                    .map_or(text.len(), |end| start + end);
+                let name = &text[start..end];
                 let reply = engine.ask(10, 1, &numbers(&[start as u32, 0, number]));
                 let own = marks(&reply).into_iter().find(|place| (place.0, place.1) == (DOCUMENT, start as u32));
                 // What is declared in a function has no mark.

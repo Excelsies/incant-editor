@@ -138,8 +138,9 @@ Kotlin. In seven libraries of Java it is known for 83 to 99 of 100 names, the fe
 the type is not known, the engine says so and gives all declarations by that name.
 
 What the engine says of the uses of a declaration was compared with the compilers as well, in seven libraries of Java,
-five of Kotlin and the parts of Groovy that are written in it. No place that a compiler takes for a use was missing from
-the lists of Java and Groovy. These are the places of which it was right:
+five of Kotlin and the parts of Groovy that are written in it. In Java, no place that the compiler takes for a use was
+missing. In Kotlin 12 of 184,000 were and in Groovy 25 of 5,200, which finding by name misses too: a `value` alone on its
+line, and the lines behind a text that was misread. These are the places of which it was right:
 
 | | Means this one | Means another one | Not known |
 |---|---|---|---|
