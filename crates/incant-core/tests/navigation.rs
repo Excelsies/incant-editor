@@ -554,6 +554,16 @@ fn the_start_of_sql_shows_what_it_has_in_double_quotes() {
 }
 
 #[test]
+fn a_name_asked_for_in_double_quotes_is_also_found_without_them() {
+    let source = "select Total from a;\nselect a.\"total\" from b;\n";
+    let (doc, highlighter) = open("a.sql", source);
+    let open: Vec<_> = uses(doc.text(), &highlighter, "\"total\"").iter().map(|u| u.start).collect();
+    assert_eq!(open, [7, source.rfind("total").unwrap()]);
+    let closed = scan(source, for_file("a.sql"), "\"total\"", 0, usize::MAX);
+    assert_eq!(closed.iter().map(|f| f.start).collect::<Vec<_>>(), open);
+}
+
+#[test]
 fn names_in_double_quotes_are_the_same_in_a_file_that_is_not_open() {
     let lines = [
         "insert into t (",

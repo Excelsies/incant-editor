@@ -375,16 +375,39 @@ fn in_any_case(text: &str, name: &str, look: impl Fn(&str, &str) -> Option<usize
     if text.len() < name.len() { None } else { look(&text.to_ascii_lowercase(), &name.to_ascii_lowercase()) }
 }
 
+/// Looks for one name in many lines as [`holds`] does, and makes no new texts for each of them.
+struct Finder<'a> {
+    name: &'a str,
+    small: String,
+    line: String,
+}
+
+impl<'a> Finder<'a> {
+    fn new(name: &'a str) -> Self {
+        Self { name, small: bare(name).to_ascii_lowercase(), line: String::new() }
+    }
+
+    fn is_on(&mut self, any_case: bool, line: &str) -> bool {
+        if !any_case {
+            return line.contains(self.name);
+        }
+        self.line.clear();
+        self.line.push_str(line);
+        self.line.make_ascii_lowercase();
+        self.line.contains(&self.small)
+    }
+}
+
 /// Every place `name` stands in code, in order. In SQL it may have its double quotes.
 pub fn uses(text: &Text, highlighter: &Highlighter, name: &str) -> Vec<Use> {
     let (mut found, mut line, mut tokens) = (Vec::new(), String::new(), Vec::new());
-    let mut lines = text.lines_from(0);
+    let (mut lines, mut finder) = (text.lines_from(0), Finder::new(name));
     let mut start = 0;
     for number in 0..text.line_count() {
         lines.next_into(&mut line);
         let language = highlighter.language_of(number, &line);
         // Most lines do not hold the name, and looking for it costs less than reading tokens.
-        if holds(names_ignore_case(language), &line, name) {
+        if finder.is_on(names_ignore_case(language), &line) {
             names_of(highlighter, number, &line, &mut tokens);
             settle(language, &line, &mut tokens, || highlighter.has_quoted_names(text));
             let name = Name::asked(language, name);

@@ -2,7 +2,7 @@
 
 use super::quoted::{Name, SHOWN, are_names, settle};
 use super::words::{Words, follow, name_in};
-use super::{Symbol, SymbolKind, last_of, may_ignore_case, names_ignore_case, reader::OutlineReader};
+use super::{Finder, Symbol, SymbolKind, last_of, may_ignore_case, names_ignore_case, reader::OutlineReader};
 use crate::syntax::{Language, Lexer, Shape, State, Token};
 use crate::text::floor_char_boundary;
 use std::cell::LazyCell;
@@ -33,7 +33,7 @@ pub fn scan(text: &str, language: &'static Language, name: &str, from: usize, mo
     let has_outline = !matches!(language.shape, Shape::None | Shape::Elements);
     let lexer = Lexer::new(language);
     let (mut words, mut tokens) = (has_outline.then(|| Words::over(text)), Vec::new());
-    let (mut state, mut start) = (State::default(), 0);
+    let (mut state, mut start, mut finder) = (State::default(), 0, Finder::new(name));
     let has_quoted_names = LazyCell::new(|| are_names(&text[..floor_char_boundary(text, SHOWN)], &lexer));
     for (number, whole) in text.split_inclusive('\n').enumerate() {
         // Without a use there is nothing to tell of the rest, and nothing more to find without words to keep.
@@ -42,7 +42,7 @@ pub fn scan(text: &str, language: &'static Language, name: &str, from: usize, mo
         }
         let line = without_break(whole);
         let own = lexer.language_of(line, state);
-        let holds = found.len() < most && start + line.len() > from && super::holds(names_ignore_case(own), line, name);
+        let holds = found.len() < most && start + line.len() > from && finder.is_on(names_ignore_case(own), line);
         if holds || words.is_some() {
             state = follow(&lexer, line, state, &mut tokens);
         } else {
