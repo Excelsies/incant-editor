@@ -1493,3 +1493,54 @@ class U {
     for (int /*=i*/i, /*=j*/j in prop) { /*i*/i + /*j*/j }
   }
 }
+## kt calls that look like accessors
+# p/A.kt
+package p
+val /*=a*/one = 1
+val /*=b*/two = 2
+fun set(a: Int, b: Int) = 1
+class S { fun set(a: Int, b: () -> Int) = 1
+ fun set(a: Int, b: Int) = 1
+ val s = S().apply {
+  set(1, /*a*/one)
+  set(/*a*/one, /*b*/two)
+  set(/*a*/one) { /*a*/one }
+ }
+ init {
+  set(/*a*/one, /*b*/two)
+ }
+ fun f() {
+  set(/*a*/one, /*b*/two)
+  set(/*b*/two, 1)
+ }
+}
+# q/B.kt
+package q
+import lib.T
+class U { fun f(t: T) { set(1) { /*c?*/one }
+  put(1) { /*c?*/one } }
+ val a: Int
+  get() { return /*c*/one } }
+# q/C.kt
+package q
+val /*=c*/one = 1
+## kt what stands behind an accessor
+# p/A.kt
+package p
+class A { val /*=n*/next = 1
+ var a: Int = 1
+  set(/*=s*/next) { field = /*s*/next }
+ val b = /*n*/next
+ var c: Int = 1
+  set(/*=t*/next) = put(/*t*/next)
+ val d = /*n*/next
+ var e: Int = 1
+  set(next) = put(next)
+  get() = /*n*/next
+ init { /*n*/next }
+ fun f() = /*n*/next
+ fun put(a: Int) = a }
+var g = 1
+ set(/*=u*/next) = println(/*u*/next)
+val h = /*o*/next
+val /*=o*/next = 2

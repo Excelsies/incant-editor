@@ -259,12 +259,13 @@ impl Scopes<'_> {
         let (mut has_arrow, mut is_left) = (tongue == Tongue::Java || !is_start, tongue != Tongue::Java && is_start);
         let mut passed = Passed::default();
         // Whether `at` is in what reads or writes a property.
+        let is_due = |at: usize| matches!(w.mark(behind(w, at + 1)), b'{' | b':' | b'=');
         let accesses = |at: usize| {
             let follows = |at: usize| is_word(w, at) || matches!(w.mark(at), b'?' | b'>' | b';');
-            let is_due = |next: usize| matches!(w.mark(next), b'{' | b':') || w.mark(next) == b'=';
-            matches!(w.text(at), "get" | "set")
+            is_member
+                && matches!(w.text(at), "get" | "set")
                 && w.mark(at + 1) == b'('
-                && (w.is_first(at) || (at > 0 && follows(at - 1) && is_due(behind(w, at + 1))))
+                && (w.is_first(at) || (at > 0 && follows(at - 1) && is_due(at)))
         };
         let mut is_accessor = accesses(at);
         let mut i = at;
@@ -274,6 +275,7 @@ impl Scopes<'_> {
                 // `set(value) = put(value)`
                 if !is_accessor
                     && w.is(i, "set")
+                    && is_due(i)
                     && at >= behind(w, i + 1)
                     && let Some(found) = self.parameters(name, i + 1)
                 {
@@ -599,7 +601,9 @@ impl Scopes<'_> {
             *in_function = true;
             return self.list(name, start, w.partner(start).unwrap_or(start));
         }
-        let is_accessor = matches!(leads, "get" | "set");
+        // Those of a property stand right in the body of a type or in none; others are calls with a lambda.
+        let is_accessor = matches!(leads, "get" | "set")
+            && self.bracket_around(open) == self.bodies.get(self.body_around(open)).map(|body| body.open);
         let is_block =
             matches!(w.text(before), "else" | "try" | "do" | "finally" | "init" | "static" | "when" | ";" | "{")
                 || w.is_pair(before.saturating_sub(1), "->")

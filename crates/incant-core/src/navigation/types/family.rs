@@ -228,11 +228,10 @@ impl FamilyReader {
             let is_method = member.kind == MemberKind::Method;
             // `@Size(1)` gives `value`.
             let is_value = name == "value" && member.params == 0 && t.kind == TypeKind::Interface;
+            let is_called = is_method && (is_common || is_value || [Tongue::Kotlin, Tongue::Groovy].iter().any(calls));
             if member.kind == MemberKind::Constructor {
                 family.notes = NO_NAME;
-            } else if member.kind == MemberKind::Field && has_unwritten(index, record) {
-                family.notes = ALSO_ELSEWHERE;
-            } else if is_method && (is_common || is_value || [Tongue::Kotlin, Tongue::Groovy].iter().any(calls)) {
+            } else if is_called || (member.kind == MemberKind::Field && has_unwritten(index, record)) {
                 family.notes = ALSO_ELSEWHERE;
             }
             family.names = other_names(record.tongue(), &name, &member);

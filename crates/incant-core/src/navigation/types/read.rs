@@ -1399,7 +1399,13 @@ impl Reader {
                 self.type_word(w, at, at, &Marks::default(), true);
             }
             "fun" if is_keyword => self.kotlin_function(w, at, &Marks::default(), false),
-            _ if self.tongue == Tongue::Kotlin && !matches!(w.mark(at), b'{' | b'(' | b'[') => self.kotlin_code(w, at),
+            // `set(a) { b }` in brackets is a call.
+            _ if self.tongue == Tongue::Kotlin
+                && !matches!(w.mark(at), b'{' | b'(' | b'[')
+                && !self.open.last().is_some_and(|open| open.is_closed) =>
+            {
+                self.kotlin_code(w, at);
+            }
             _ => self.at = at + 1,
         }
     }

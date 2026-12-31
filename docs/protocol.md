@@ -323,14 +323,14 @@ mark, then the number of the file that is looked through, or 4294967295 when the
 declaration in the document itself, the first is the document's own number. The name or position in the request does not
 count then.
 
-The reply leaves nothing out: it has every place that the same request gives by the name, and by the other names of the
-declaration. After the `u8` for more places it has a list with a verdict for each place, a `u8`: 1 when the place means
-this declaration, 2 when it means another one, 0 when that is not known. A verdict is what the engine reads from the
-code. It is no proof as a compiler gives one, though it is seldom wrong; the [README](../README.md#light-on-resources)
-says how often. So this is for looking through uses, not for renaming by type: a host that offers to rename shows the
-list first, with the verdicts, and the person decides which places to change. One that wants a short list takes out the
-places with a 2, and says so. As by name, 10,000 places fill a reply, whatever their verdicts are, and the first place
-asks for those behind them.
+The reply leaves nothing out: it has every place that the same request gives by the name and by the other names of the
+declaration, and those where one of them stands in backticks. After the `u8` for more places it has a list with a
+verdict for each place, a `u8`: 1 when the place means this declaration, 2 when it means another one, 0 when that is
+not known. A verdict is what the engine reads from the code. It is no proof as a compiler gives one, though it is
+seldom wrong; the [README](../README.md#light-on-resources) says how often. So this is for looking through uses, not
+for renaming by type: a host that offers to rename shows the list first, with the verdicts, and the person decides
+which places to change. One that wants a short list takes out the places with a 2, and says so. As by name, 10,000
+places fill a reply, whatever their verdicts are, and the first place asks for those behind them.
 
 Last comes a `u8` with what the places do not show. It is 0, or the sum of these, which are warnings to show with the
 list:
