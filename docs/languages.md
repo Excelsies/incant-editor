@@ -155,12 +155,12 @@ word or behind a dot. Such are `data-toggle="#total"`, `hx-target`, `v-model="to
 `resultMap="total"`, `sourceRef`, `validator` and `begin="total.click"` in XML. In XML the script of a file counts as
 such a value, also behind dots, and so do `#total` and `[id=total]` in its style sheet. An attribute that is known
 counts too when its value is not of the usual form, as `idrefs="a,total"`, `URI="#xpointer(id('total'))"`,
-`filter="ns:total"` or `data-target="[id=total]"`. What is known to name something else does not count, except behind
-`#`, as in `action="#total"`, unless that is a color: `class`, `name`, `title`, `value` and the like in HTML and SVG,
-the attributes that schemas, services, XSLT and Spring have themselves, texts, files and properties in Ant, and what
-does not start with `@` in the files of Android. The `value` of a property may still name a bean or a target, and
-expressions such as `#{total.size}` in Spring, `${toString:total}` in Ant and `@{total.text}` in Android name what they
-start with, so all of these count.
+`data-target="[id=total]"` or, outside of HTML and SVG, `filter="ns:total"`. What is known to name something else does
+not count, except behind `#`, as in `action="#total"`, unless that is a color: `class`, `name`, `title`, `value` and the
+like in HTML and SVG, the attributes that schemas, services, XSLT and Spring have themselves, texts, files and
+properties in Ant, and what does not start with `@` in the files of Android. The `value` of a property may still name a
+bean or a target, and expressions such as `#{total.size}` in Spring, `${toString:total}` in Ant and `@{total.text}` in
+Android name what they start with, so all of these count.
 
 Other uses in the file are not found, and stay as they are when a host renames:
 
