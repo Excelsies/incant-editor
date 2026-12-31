@@ -9,13 +9,15 @@ use incant_core::lines::LineAction;
 use incant_core::motion::Motion;
 use incant_core::navigation::Outline;
 use incant_core::replace::Search;
-use incant_core::syntax::{Highlighter, for_file};
+use incant_core::syntax::{Highlighter, Language, for_file, languages};
 use incant_core::wrap::Wrap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 #[path = "support/clock.rs"]
 mod clock;
 
-use clock::{grows, within};
+use clock::{grows, time, within};
 
 fn open(text: &str) -> Document {
     Document::open(text.as_bytes()).unwrap()
@@ -185,6 +187,56 @@ fn coloring_marks_that_nothing_closes() {
         let ask = |(highlighter, line): &mut (Highlighter, String)| highlighter.tokens(0, line, &mut Vec::new());
         grows(&format!("many {mark}"), 20_000, ready, ask);
     }
+}
+
+/// All that may mean something in a language: any mark by itself, those of more than one character, a letter and a blank.
+fn marks_of(language: &'static Language) -> Vec<String> {
+    let mut marks: Vec<_> =
+        (b' '..=b'~').filter(|b| !b.is_ascii_alphanumeric()).map(|b| char::from(b).into()).collect();
+    let quotes = language.quotes.iter().flat_map(|quote| [quote.open, quote.close]);
+    let comments = language.block_comment.iter().flat_map(|comment| [comment.open, comment.close]);
+    let known = quotes.chain(comments).chain(language.line_comments.iter().copied()).chain(["a", "1"]);
+    marks.extend(known.map(str::to_owned));
+    marks.sort_unstable();
+    marks.dedup();
+    marks
+}
+
+/// What a mark means is not looked up again from each one of a row, whatever language it is.
+#[test]
+fn reading_rows_of_any_marks() {
+    const N: usize = 4_000;
+    let read = |language: &'static Language, text: &str| {
+        let doc = open(text);
+        let mut highlighter = Highlighter::new(language, doc.text());
+        while !highlighter.advance(doc.text(), usize::MAX) {}
+        highlighter.tokens(0, text.lines().next().unwrap_or_default(), &mut Vec::new());
+        drop(folds(doc.text(), &highlighter));
+        drop(Outline::read(doc.text(), &highlighter));
+    };
+    let check = |language: &'static Language, piece: &str| {
+        let ready = |n: usize| piece.repeat(n / piece.len());
+        // Timing all of them well would take long, and most take next to no time.
+        if time(ready(N), |text| read(language, text)) > Duration::from_millis(4) {
+            grows(&format!("{piece:?} in {}", language.name), 10 * N, ready, |text| read(language, text));
+        }
+    };
+    let next = AtomicUsize::new(0);
+    let work = || {
+        while let Some(language) = languages().get(next.fetch_add(1, Ordering::Relaxed)) {
+            let marks = marks_of(language);
+            for one in &marks {
+                for other in marks.iter().map(String::as_str).chain([""]) {
+                    // Which of two comes first says nothing in a row.
+                    if other <= one {
+                        check(language, &format!("{one}{other}"));
+                    }
+                    check(language, &format!("{one}{other}\n"));
+                }
+            }
+        }
+    };
+    std::thread::scope(|scope| (0..4).for_each(|_| drop(scope.spawn(work))));
 }
 
 #[test]

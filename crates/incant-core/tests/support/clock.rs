@@ -13,7 +13,7 @@ fn now() -> Duration {
     used.map_or_else(|| std::time::UNIX_EPOCH.elapsed().unwrap(), Duration::from_nanos)
 }
 
-fn time<T>(mut value: T, ask: impl Fn(&mut T)) -> Duration {
+pub fn time<T>(mut value: T, ask: impl Fn(&mut T)) -> Duration {
     let start = now();
     ask(&mut value);
     now() - start

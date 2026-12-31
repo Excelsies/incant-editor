@@ -135,7 +135,11 @@ impl OutlineReader {
             if let Some(name) = self.type_head(from).filter(|&name| self.words.kind(name) == Some(Kind::Type)) {
                 self.add(name, SymbolKind::Type, 0);
             }
-        } else if self.is_plain(at) && !(self.is(at, "pattern") && self.words.kind(at + 1) == Some(Kind::Type)) {
+        } else if self.is_plain(at)
+            // The first name of a list was read with all of them.
+            && self.mark_before(at) != b','
+            && !(self.is(at, "pattern") && self.words.kind(at + 1) == Some(Kind::Type))
+        {
             let mut last = at;
             while self.mark(last + 1) == b',' && self.is_plain(last + 2) {
                 last += 2;

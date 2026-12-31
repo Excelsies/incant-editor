@@ -222,6 +222,10 @@ impl Lexer {
     /// `@"a\"`, `$@"a\{b}"`, `"""a"b"""` and `$$"""{a {{b}}}"""`; the tables know the others.
     #[inline(never)]
     fn csharp(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
+        // The first of these marks was looked at with all of them.
+        if at > 0 && matches!(line[at - 1], b'$' | b'@') {
+            return None;
+        }
         let marks = line[at..].iter().take_while(|b| matches!(b, b'$' | b'@')).count();
         let (open, dollars) = (at + marks, line[at..at + marks].iter().filter(|&&b| b == b'$').count());
         let quotes = line[open..].iter().take_while(|&&b| b == b'"').count();
