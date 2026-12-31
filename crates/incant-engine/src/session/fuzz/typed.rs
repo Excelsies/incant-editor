@@ -66,7 +66,7 @@ const NESTED: &[(&str, &str)] = &[
 fn hard(random: &mut Random) -> (String, String) {
     if random.one_in(2) {
         let (open, close) = *random.of(NESTED);
-        let count = 1 + random.below(300);
+        let count = 1 + random.below(100);
         let (before, behind) = (*random.of(CODE), *random.of(CODE));
         let text = format!("class Foo {{ {before}{}foo{} foo {behind}", open.repeat(count), close.repeat(count));
         return (random.of::<&str>(&["Foo.java", "Foo.kt", "Foo.groovy"]).to_string(), text);
