@@ -195,7 +195,8 @@ fn marks_of(language: &'static Language) -> Vec<String> {
         (b' '..=b'~').filter(|b| !b.is_ascii_alphanumeric()).map(|b| char::from(b).into()).collect();
     let quotes = language.quotes.iter().flat_map(|quote| [quote.open, quote.close]);
     let comments = language.block_comment.iter().flat_map(|comment| [comment.open, comment.close]);
-    let known = quotes.chain(comments).chain(language.line_comments.iter().copied()).chain(["a", "1"]);
+    let words = ["a", "1", "@a ", "case ", "def "];
+    let known = quotes.chain(comments).chain(language.line_comments.iter().copied()).chain(words);
     marks.extend(known.map(str::to_owned));
     marks.sort_unstable();
     marks.dedup();
