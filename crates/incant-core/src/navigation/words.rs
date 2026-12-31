@@ -51,6 +51,7 @@ pub(super) struct Words {
     start: usize,
     tokens: Vec<Token>,
     token: usize,
+    has_soft: bool,
     first: bool,
     literal: bool,
     in_string: bool,
@@ -85,7 +86,7 @@ impl Words {
                 let end = self.token.saturating_add(left).min(self.tokens.len());
                 left -= end - self.token;
                 while self.token < end {
-                    soften(highlighter.language().name, &self.line, &mut self.tokens, self.token);
+                    soften(highlighter.language().name, self.has_soft, &self.line, &mut self.tokens, self.token);
                     self.add(self.tokens[self.token]);
                     self.token += 1;
                 }
@@ -97,7 +98,7 @@ impl Words {
             }
             self.start = self.all.len();
             lines.next_into(&mut self.line);
-            highlighter.tokens(self.next_line, &self.line, &mut self.tokens);
+            self.has_soft = soft_tokens(highlighter, self.next_line, &self.line, &mut self.tokens);
             markup::show_names(highlighter.language(), &self.line, &mut self.tokens);
             self.all.push_str(&self.line);
             self.all.push_str(match lines.offset() - self.all.len() {
@@ -116,12 +117,15 @@ impl Words {
     fn add(&mut self, t: Token) {
         // A name in a string, as in `"$name"`, never declares.
         let skipped = std::mem::replace(&mut self.in_string, false);
+        if matches!(t.kind, Kind::Comment | Kind::String | Kind::Escape | Kind::Number) {
+            self.literal |= matches!(t.kind, Kind::String | Kind::Number);
+            return;
+        }
         let bytes = &self.all.as_bytes()[self.start + t.start as usize..self.start + t.end as usize];
         let tag = t.kind == Kind::Directive && (bytes.starts_with(b"<?") || bytes == b"?>");
         let in_text = self.in_text;
         self.in_text |= t.kind == Kind::Directive && leads_text(bytes);
-        self.literal |= matches!(t.kind, Kind::String | Kind::Number);
-        if skipped || in_text || tag || matches!(t.kind, Kind::Comment | Kind::String | Kind::Escape | Kind::Number) {
+        if skipped || in_text || tag {
             return;
         }
         if t.kind == Kind::Punctuation && bytes == b"$" {
@@ -326,13 +330,20 @@ pub(crate) fn tokens_in(
     part: Range<usize>,
     tokens: &mut Vec<Token>,
 ) {
-    if part.end >= line.len() && part.start == 0 {
-        highlighter.tokens(number, line, tokens);
+    let has_soft = if part.end >= line.len() && part.start == 0 {
+        soft_tokens(highlighter, number, line, tokens)
     } else {
         highlighter.tokens_in(number, line, part, tokens);
-    }
+        true
+    };
     let code = behind_quotes(highlighter.quotes(number), line, tokens);
-    soften_all(highlighter.language_of(number, line).name, highlighter.is_text(number, line), line, code);
+    soften_all(highlighter.language_of(number, line).name, has_soft, highlighter.is_text(number, line), line, code);
+}
+
+/// Puts the tokens of a line in `tokens`, and says whether a keyword in it may stand for a name. A line of a document may
+/// hold keywords of two languages, so there it is not told.
+fn soft_tokens(highlighter: &Highlighter, number: usize, line: &str, tokens: &mut Vec<Token>) -> bool {
+    highlighter.tokens_with_words(number, line, tokens) || highlighter.language().grammar != Grammar::Code
 }
 
 /// What `@file:Name` in Kotlin puts the annotation on.
@@ -398,10 +409,12 @@ pub(crate) fn names_of_part(
 
 /// The same of a line that is read by itself. Gives how the next one starts.
 pub(super) fn follow(lexer: &Lexer, line: &str, state: State, tokens: &mut Vec<Token>) -> State {
-    let next = lexer.follow(line, state, Some(tokens));
+    let (next, has_soft) = lexer.follow(line, state, Some(tokens));
+    let has_soft = has_soft || lexer.language().grammar != Grammar::Code;
     let code = behind_quotes(lexer.quotes(state), line, tokens);
-    soften_all(lexer.language_of(line, state).name, lexer.is_text(line, state), line, code);
-    markup::hide_attributes(lexer.language(), lexer.language_of(line, state), line, tokens);
+    let language = lexer.language_of(line, state);
+    soften_all(language.name, has_soft, lexer.is_text(line, state), line, code);
+    markup::hide_attributes(lexer.language(), language, line, tokens);
     next
 }
 
@@ -458,9 +471,9 @@ pub(crate) fn behind_quotes<'a>(quotes: usize, line: &str, tokens: &'a mut [Toke
     &mut tokens[marks..]
 }
 
-fn soften_all(language: &str, is_text: bool, line: &str, tokens: &mut [Token]) {
+fn soften_all(language: &str, has_soft: bool, is_text: bool, line: &str, tokens: &mut [Token]) {
     if !is_text {
-        return (0..tokens.len()).for_each(|at| soften(language, line, tokens, at));
+        return (0..tokens.len()).for_each(|at| soften(language, has_soft, line, tokens, at));
     }
     // A color of Markdown text covers a heading, a link or emphasis as a whole, and is no name.
     let covers = |kind: Kind| is_name(kind) || kind == Kind::Keyword;
@@ -468,8 +481,17 @@ fn soften_all(language: &str, is_text: bool, line: &str, tokens: &mut [Token]) {
 }
 
 /// Gives the token at `at` the kind of a name when it is a keyword that stands for one here, and that of a keyword when
-/// it is one only here.
-fn soften(language: &str, line: &str, tokens: &mut [Token], at: usize) {
+/// it is one only here. Without `has_soft` no keyword of the line may stand for one.
+#[inline]
+fn soften(language: &str, has_soft: bool, line: &str, tokens: &mut [Token], at: usize) {
+    match tokens[at].kind {
+        Kind::Operator | Kind::Punctuation if language != "C#" => {}
+        Kind::Keyword if !has_soft => {}
+        _ => soften_word(language, line, tokens, at),
+    }
+}
+
+fn soften_word(language: &str, line: &str, tokens: &mut [Token], at: usize) {
     let text = |t: &Token| &line[t.start as usize..t.end as usize];
     let is_dot = |t: &Token| text(t) == ".";
     let kind = tokens[at].kind;
@@ -496,7 +518,7 @@ fn soften(language: &str, line: &str, tokens: &mut [Token], at: usize) {
         {
             return;
         }
-        Kind::Operator | Kind::Punctuation if language == "C#" => return join_verbatim(line, tokens, at),
+        Kind::Operator | Kind::Punctuation => return join_verbatim(line, tokens, at),
         Kind::Property => at > 1 && is_dot(&tokens[at - 1]) && is_dot(&tokens[at - 2]),
         _ => false,
     };
@@ -928,6 +950,21 @@ impl<'a> Neighbors<'a> {
                 matches!(word, "from" | "module" | "namespace" | "out" | "type")
             }
             _ => closes || (ends && !is_infix),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_is_right_behind_a_dollar_in_a_string_is_no_word() {
+        for kind in [Kind::Name, Kind::Comment, Kind::String, Kind::Escape, Kind::Number] {
+            let token = |start, kind| Token { start, end: start + 1, kind };
+            let mut words = Words::over("$a b");
+            words.take_line("$a b", &[token(0, Kind::Punctuation), token(1, kind), token(3, Kind::Name)]);
+            assert_eq!(words.list.iter().map(|word| word.start).collect::<Vec<_>>(), [3], "{kind:?}");
         }
     }
 }

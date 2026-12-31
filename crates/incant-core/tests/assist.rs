@@ -775,6 +775,20 @@ fn completing_a_long_name_among_short_lines_does_not_take_long() {
 }
 
 #[test]
+fn a_keyword_that_stands_for_a_name_is_one_in_a_part_of_a_long_line_too() {
+    for repeats in [1, 40_000] {
+        let source = "b; ".repeat(repeats) + "type = 1; ty";
+        let text = Text::new(&source);
+        let mut colors = Highlighter::new(for_file("a.ts"), &text);
+        colors.advance(&text, usize::MAX);
+        // A long line is read as far as it is shown.
+        assert!(colors.read_in(0, &source, 0..source.len(), &mut usize::MAX.clone(), &mut Vec::new()));
+        let names: Vec<_> = complete(&text, &colors, source.len()).names.into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["type"], "{repeats}");
+    }
+}
+
+#[test]
 fn replacing_keeps_to_the_room_there_is() {
     let search = Search { pattern: "a", match_case: true, whole_words: false, regex: false };
     let mut doc = Document::open(b"aaa").unwrap();

@@ -89,7 +89,7 @@ impl Dialect {
             Self::Ruby => b"<%/=$?",
             Self::Kotlin => b"`",
             Self::Script => b"#",
-            Self::Sql => b"\"`[",
+            Self::Sql => b"\"`[$",
             Self::Swift => b"`#",
             Self::Terraform => b"<-",
             Self::Zig => b"\\@",
