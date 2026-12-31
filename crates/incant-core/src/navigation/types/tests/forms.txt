@@ -1259,8 +1259,12 @@ class C(val /*=s*/size: String) {
  fun /*=f*/size() = /*s*/size
  override fun toString() = "$/*s*/size and ${/*s*/size}"
 }
-class D(val size: String) {
- val a = "$size" }
+class D(val /*=d*/size: String) {
+ val a = "$/*d*/size" }
+open class E { val /*=e*/size = 1
+ val a = "$/*e*/size" }
+class F : E() { fun f() = "$/*e*/size" }
+fun size() = 1
 ## kt accessors in the line of their property
 # p/A.kt
 package p
@@ -1329,10 +1333,14 @@ package p
 actual class /*=b*/Buf { actual val /*=t*/size: Int = 1
  val all = /*u~r*/read() + /*t~s*/size
  val near: /*b~a*/Buf = this
+ fun far() = this./*e?*/seek() + /*e?*/seek()
+ fun all(c: Buf) = c./*k?*/look()
  actual fun /*=u*/read(): Int = 1 }
 actual fun /*=n*/make(): Int = 1
 # common/B.kt
 package p
+fun Any./*=h*/look() = 1
+fun Buf./*=k*/look() = 1
 fun Buf./*=e*/seek() = /*r|u*/read() + /*s|t*/size
 fun g(b: /*a|b*/Buf) = b./*e*/seek() + b./*r|u*/read() + /*m|n*/make()
 # q/C.kt
@@ -1344,7 +1352,9 @@ fun make() = 1
 # p/A.kt
 package p
 open class /*=s*/S { fun /*=e*/each(a: Int) = 1 }
-class A actual constructor(val /*=c*/col: Int) : /*s*/S() { fun f() = /*e*/each(/*c*/col) }
+interface /*=i*/I
+val I = 1
+class A actual constructor(val /*=c*/col: Int) : /*s*/S(), /*i*/I { fun f() = /*e*/each(/*c*/col) }
 class B<in T>actual constructor (val col: Int) : /*s*/S() { fun f() = /*e*/each(1) }
 class C public expect constructor(val col: Int) : /*s*/S() { fun f() = /*e*/each(1) }
 class D
@@ -1355,6 +1365,7 @@ constructor(val col: Int) : /*s*/S() { fun f() = /*e*/each(1) }
 package p
 class T
 open class A { open fun T./*=a*/show() = 1
+ fun g(t: T) = t./*a~b*/show()
  open fun T.hide() = 1 }
 class B : A() { override fun T./*=b*/show() = 2
  fun f(t: T) = t./*a|b*/show() }
@@ -1364,8 +1375,8 @@ fun T.hide() = 1
 # p/A.kt
 package p
 val /*=k*/k = 1
-fun Map<Int, Int>.x() { for ((k, v) in this) { k + v }
- for (k in this) { k }
+fun Map<Int, Int>.x() { for ((/*=l*/k, v) in this) { /*l*/k + v }
+ for (/*=m*/k in this) { /*m*/k }
  /*k?*/k }
 ## groovy parameters of constructors
 # p/A.java
@@ -1373,7 +1384,7 @@ package p; public class /*=s*/Shell { public int /*=g*/go; }
 # p/U.groovy
 package p
 class U {
-  U(final /*s*/Shell shell, final /*s*/Shell[] rest) { shell./*g?*/go }
+  U(final /*s*/Shell /*=a*/shell, final /*s*/Shell[] /*=r*/rest) { /*a*/shell./*g?*/go + /*r*/rest }
   @Deprecated U(/*s*/Shell shell) { shell./*g?*/go }
   int a = 1
   U(int a, final /*s*/Shell shell) throws Exception { shell./*g?*/go }
@@ -1386,10 +1397,10 @@ package p; public class Shell { public Shell /*=c*/code; }
 # p/U.groovy
 package p
 class U { Shell /*=m*/mask
-  void f(Shell shell, String mask) {
+  void f(Shell shell, String /*=p*/mask) {
     def last = shell
-    use(mask, shell.code) {
-      mask.trim()
+    use(/*p*/mask, shell.code) {
+      /*p*/mask.trim()
     }
     this./*m?*/mask
   }
@@ -1424,8 +1435,61 @@ package p
 class C { fun put(a: Int) = 1
  var /*=v*/value: Int
   get() = /*v*/value
-  set(value) = put(value)
+  set(/*=w*/value) = put(/*w*/value)
  var /*=n*/next: Int
   set(next) = put(next)
   get() = /*n*/next
  val a = /*v*/value }
+## kt declarations of one name that are not parts of one
+# p/A.kt
+package p
+class /*=c*/Buf { fun f(a: /*c^d^o*/Buf) = 1 }
+fun /*=a*/go(a: Int) = 1
+fun Int./*=r*/go(a: Int) = 1
+fun f() = /*a^r*/go(1)
+fun h() = /*a^b*/go(1)
+private fun /*=m*/run(a: Int) = 1
+fun i() = /*m^n*/run(1)
+# q/B.kt
+package q
+class /*=d*/Buf { fun f(a: /*d^c*/Buf) = 1 }
+fun /*=b*/go(a: Int) = 1
+fun f() = /*b^a*/go(1)
+# p/C.kt
+package p
+private fun /*=n*/run(a: Int) = 1
+fun k() = /*n^m*/run(1)
+class Out { class /*=o*/Buf
+ val a: /*o^c*/Buf? = null }
+fun l() { class /*=l*/Buf
+ val a: /*l^c*/Buf? = null }
+## kt what an object around a type has
+# p/A.kt
+package p
+object O { fun String./*=e*/ext() = 1
+ fun /*=f*/own() = 1
+ val /*=v*/v = 1
+ class N { fun f(a: String) = a./*e*/ext() + /*f*/own() + /*v*/v } }
+class A { fun String.ext() = 1
+ fun own() = 1
+ class N { fun f(a: String) = a./*-*/ext() + /*-*/own() } }
+## kt functions that are called like accessors
+# p/A.kt
+package p
+class M(/*=p*/que: Int, a: Boolean) {
+ val /*=q*/que: Int = if (a) 1 else get(/*p*/que)
+ val b: Int = 1; val c = a get(/*p*/que)
+ fun /*=g*/get(/*=w*/que: Int) = /*w*/que }
+## groovy lists behind calls
+# p/U.groovy
+package p
+class U {
+  static f(prop, desc) {
+    String /*=n*/name = desc.cap(prop.a)
+    desc.setField U.FOO_BAR, /*n*/name
+    desc.setField U.FOO_BAR, /*n*/name
+    MAX_SIZE desc, /*n*/name
+    int a = desc[1]
+    for (int /*=i*/i, /*=j*/j in prop) { /*i*/i + /*j*/j }
+  }
+}

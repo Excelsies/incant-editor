@@ -893,6 +893,7 @@ impl Scopes<'_> {
         let (mut start, mut is_unclear) = (comma, false);
         while start > floor && self.work.spend(1) {
             match w.mark(start - 1) {
+                _ if self.tongue == Tongue::Groovy && w.is_first(start) && !goes_on(w, start) => break,
                 b')' | b']' => start = w.partner(start - 1).filter(|&open| open < start)?,
                 b'}' if goes_on(w, start) || w.mark(start) == b',' => start = w.partner(start - 1)?,
                 b';' | b'{' | b'}' | b'(' => break,
@@ -900,7 +901,6 @@ impl Scopes<'_> {
                     Some(end) if end > comma => return None,
                     own => (start, is_unclear) = (start - 1, is_unclear || own.is_none()),
                 },
-                _ if self.tongue == Tongue::Groovy && w.is_first(start) && !goes_on(w, start) => break,
                 _ => start -= 1,
             }
         }
