@@ -640,8 +640,22 @@ fn a_line_that_is_known_is_not_finished_again() {
     let mut left = 100_000;
     colors.finish_line(&text, 0, &mut left);
     assert_eq!(left, 100_000);
-    colors.finish_line(&text, 2, &mut left);
+    assert!(colors.finish_line(&text, 2, &mut left));
     assert_eq!(left, 0);
+}
+
+/// Rows that wait for the ones above them are asked about once: nothing is done for any of them.
+#[test]
+fn a_short_line_is_not_finished() {
+    let text = Text::new(&format!("a\nb\nc\n{}\n", "x + ".repeat(50_000)));
+    let mut colors = Highlighter::new(for_file("a.js"), &text);
+    colors.advance(&text, 1);
+    let mut left = 100_000;
+    assert!((1..5).all(|line| !colors.finish_line(&text, line, &mut left)));
+    assert_eq!(left, 100_000);
+    colors.advance(&text, 2);
+    assert!(colors.finish_line(&text, 4, &mut left));
+    assert!(left < 100_000);
 }
 
 /// Rows far along many lines wait for each other, also where no line needs the one above it.

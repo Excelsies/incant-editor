@@ -225,7 +225,7 @@ impl Open {
         }
         // The line whose text is at hand, and how far the tokens go that were read of it.
         let (mut body, mut colored, mut tokens) = (String::new(), None, Vec::new());
-        let mut left = FOR_ROWS;
+        let (mut left, mut reads_on) = (FOR_ROWS, true);
         let mut places = Vec::with_capacity(shows.len());
         self.guessed = false;
         for row in shows.clone() {
@@ -237,8 +237,8 @@ impl Open {
             let end = column + row.len();
             if colored.is_none_or(|(number, to, _)| number != line || to < end) {
                 if colored.is_none_or(|(number, _, _)| number != line) {
-                    if !self.highlighter.is_known(line) {
-                        self.highlighter.finish_line(text, line, &mut left);
+                    if reads_on && !self.highlighter.is_known(line) {
+                        reads_on = self.highlighter.finish_line(text, line, &mut left);
                     }
                     body.clear();
                     body.push_str(&rows.line_up_to(COLORED));

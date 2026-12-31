@@ -1353,7 +1353,7 @@ impl Open {
         frame.number(first);
         frame.number(last - first);
         let (mut line, mut tokens) = (String::new(), Vec::new());
-        let mut lines = text.lines_from(first);
+        let (mut lines, mut reads_on) = (text.lines_from(first), true);
         for at in first..last {
             let most = if written.text < MAX_TEXT { columns.count } else { columns.count.min(MAX_ROW) };
             let end = columns.first.saturating_add(most);
@@ -1372,8 +1372,8 @@ impl Open {
             let is_whole = columns.first == 0 && line.len() <= most.min(LONG_LINE);
             let row = if is_whole { 0..line.len() } else { place(columns.first)..place(end) };
             let mut known = self.highlighter.is_known(at);
-            if !known {
-                self.highlighter.finish_line(text, at, &mut written.left);
+            if !known && reads_on {
+                reads_on = self.highlighter.finish_line(text, at, &mut written.left);
                 known = self.highlighter.is_known(at);
             }
             if is_whole {

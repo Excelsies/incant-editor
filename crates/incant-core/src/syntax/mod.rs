@@ -338,21 +338,21 @@ impl Highlighter {
     }
 
     /// Reads the last line whose start is known to its end when it is a long one and not below `line`, by `left` bytes
-    /// at most, which are taken from it.
-    pub fn finish_line(&mut self, text: &Text, line: usize, left: &mut usize) {
+    /// at most, which are taken from it. Gives whether it may do something for the unknown lines below `line`.
+    pub fn finish_line(&mut self, text: &Text, line: usize, left: &mut usize) -> bool {
         let last = if self.is_plain { line } else { self.known - 1 };
         if last > line {
-            return;
+            return true;
         }
         let (start, end) = (text.line_start(last), text.line_end(last));
         if end - start <= LONG_LINE || *left == 0 {
-            return;
+            return false;
         }
         let lines = (end - start).min(COLORED).min(*left).div_ceil(ORDINARY_LINE);
         let used = |read: usize, left: usize| left.saturating_sub(read * ORDINARY_LINE);
         if !self.is_plain && self.known < self.states.len() {
             *left = used(self.read_lines(text, 1 + lines), *left);
-            return;
+            return true;
         }
         // Nothing below goes by it, so it is only read for what is asked about places in it.
         let state = self.whole_start(last);
@@ -361,6 +361,7 @@ impl Highlighter {
             let body = text.slice(start..text.clamp(end.min(start + COLORED)));
             *left = used(long.go_on(&self.lexer, &body, lines), *left);
         }
+        true
     }
 }
 
