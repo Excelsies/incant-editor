@@ -50,7 +50,9 @@ The changes of a session with a note between the lines, and a merge request side
 ## What it does
 
 - **Colors** for 46 languages and file formats, from C, C++, Rust, Go, Java and TypeScript to Markdown, YAML and SQL.
-- **Finding code:** where a name is declared, all its uses in a file or a project, and an outline of a file.
+- **Finding code:** where a name is declared, all its uses in a file or a project, and an outline of a file, also of the
+  named elements and headings of XML and HTML. In these two, also what refers to an `id` and to other names in
+  attributes, within the file.
 - **Going by type** in Java, Kotlin and Groovy: `shelf.size()` leads to the `size` of a `Shelf`. A list of its uses has
   every place with the name and says of each whether it means this one, another one, or is not known, as members in
   Groovy never are. It is there to look through, not to rename by, as the engine is no compiler. An application asks for
@@ -86,8 +88,8 @@ What it does not do is listed under [Limits](docs/architecture.md#limits) and, f
 - **Colors and declarations:** Batch, C, C++, C#, CSS, Dart, Elixir, Fish, GLSL, Go, Groovy, Haskell, Java, JavaScript,
   Kotlin, Lua, Perl, PHP, PowerShell, Protobuf, Python, R, Ruby, Rust, SCSS (also Less), Shell, Sigil, SQL, Swift,
   Terraform, TypeScript and Zig.
-- **Colors:** CMake, Diff, Dockerfile, HTML (also Vue and Svelte), INI, JSON, JSON Lines, Makefile, Markdown, Meson,
-  Nix, TOML, XML and YAML.
+- **Colors:** CMake, CODEOWNERS, Diff, Dockerfile, Gherkin, HTML (also Vue and Svelte), INI, JSON, JSON Lines,
+  Makefile, Markdown, Mermaid, Meson, Nix, PlantUML, Properties, TOML, XML, YAML, and lists such as `.gitignore`.
 
 The uses of a name are found in both kinds, as far as a format has names. The engine goes by the name of the file. When
 that says nothing, it goes by the interpreter that a script names in its first line, or by the start of XML or HTML;
@@ -134,18 +136,18 @@ project of 20,600 files with 112 MiB of code, in Java, Kotlin and Groovy:
 | Names of the project's own for which that is known | 97 of 100 in Java, 91 of 100 in Kotlin |
 
 The last row was compared with what the compilers make of every name, in samples of 80,000 names in Java and 120,000 in
-Kotlin. In seven libraries of Java it is known for 83 to 99 of 100 names, the fewest where most code is in lambdas. Where
-the type is not known, the engine says so and gives all declarations by that name.
+Kotlin. In seven libraries of Java it is known for 83 to 99 of 100 names, the fewest where most code is in lambdas.
+Where the type is not known, the engine says so and gives all declarations by that name.
 
 What the engine says of the uses of a declaration was compared with the compilers as well, in seven libraries of Java,
-five of Kotlin and the parts of Groovy that are written in it. In Java, no place that the compiler takes for a use was
-missing. In Kotlin 12 of 184,000 were and in Groovy 25 of 5,200, which finding by name misses too: a `value` alone on its
-line, and the lines behind a text that was misread. These are the places of which it was right:
+five of Kotlin and the parts of Groovy that are written in it. In Java and Groovy, no place that the compiler takes for
+a use was missing. In Kotlin 12 of 184,000 were, which finding by name misses too: a `value` alone on its line, or a
+`catch` that starts one. These are the places of which it was right:
 
 | | Means this one | Means another one | Not known |
 |---|---|---|---|
 | Java | 99.9 of 100 (62,000 places) | 100 of 100 (529,000) | 29 of 100 (13) |
-| Kotlin | 99.9 of 100 (27,000 places) | 100 of 100 (98,000) | 32 of 100 (37) |
+| Kotlin | 99.9 of 100 (27,000 places) | 100 of 100 (99,000) | 32 of 100 (37) |
 | Types in Groovy | 100 of 100 (4,200 places) | 99.9 of 100 (930) | 3 of 100 (75) |
 
 The last column has their share of all places and, in brackets, how many of 100 of them do mean the declaration or the

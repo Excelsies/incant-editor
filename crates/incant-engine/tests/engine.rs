@@ -174,6 +174,49 @@ fn follow_goes_to_the_declaration_and_from_there_to_the_uses() {
 }
 
 #[test]
+fn references_are_the_places_of_a_name_in_values() {
+    let mut host = Host::start();
+    host.open(1, "a.html", "<i id=\"né\">\n<a href=#né>né</a>\n<a href='#né'>");
+    let mut places = |fields: &[&[u8]]| {
+        let mut reply = host.ask(62, 1, fields);
+        assert_eq!(reply.byte(), 3);
+        let (what, name) = (reply.byte(), reply.text());
+        let found: Vec<_> = (0..reply.number())
+            .map(|_| ((reply.number(), reply.number(), reply.number(), reply.number()), reply.byte(), reply.text()))
+            .collect();
+        (what, name, found, reply.0[reply.1..].to_vec())
+    };
+    let own = ((7, 10, 0, 0), 3, "<i id=\"né\">".to_owned());
+    let first = ((22, 25, 1, 0), 255, "<a href=#né>né</a>".to_owned());
+    let second = ((44, 47, 2, 0), 255, "<a href='#né'>".to_owned());
+    assert_eq!(places(&[&number(23), &[0]]), (0, "né".into(), vec![own.clone()], vec![]));
+    assert_eq!(places(&[&number(7), &[1]]), (1, "né".into(), vec![own, first, second.clone()], vec![]));
+    assert_eq!(places(&[&number(46), &[1], &number(23)]), (1, "né".into(), vec![second], vec![0]));
+    assert_eq!(places(&[&number(46), &[0], &number(8)]), (0, "né".into(), vec![], vec![0]));
+    let mut error = |document: usize, at: usize| host.ask(62, document, &[&number(at), &[1]]).error();
+    assert_eq!(error(1, 0), "there is no name here");
+    assert_eq!(error(1, 60), "no such position");
+    // Another attribute may mean one of them, so only the declaration is told.
+    host.open(3, "a.html", "<i id=a><a href=#a><b x=a><i id=b><a href=#b>");
+    assert_eq!(host.ask(62, 3, &[&number(16), &[1]]).error(), "there is no name here");
+    let mut own = host.ask(62, 3, &[&number(17), &[0]]);
+    assert_eq!((own.byte(), own.byte(), own.text(), own.number(), own.number()), (3, 0, "a".into(), 1, 6));
+    assert_eq!(host.ask(62, 3, &[&number(32), &[1]]).byte(), 3);
+    // One that takes several slices, and has more places than a reply holds.
+    host.open(2, "a.xml", &format!("<a id='n'>\n{}</a>", "<b idref='n'/>\n".repeat(12_000)));
+    let mut places = |from: usize| {
+        let mut reply = host.ask(62, 2, &[&number(7), &[1], &number(from)]);
+        reply.0.drain(..4 + 1 + 1 + 4 + 1);
+        reply.1 = 0;
+        (reply.number(), reply.number(), reply.0.last() == Some(&1))
+    };
+    assert_eq!(
+        [places(0), places(8), places(30_007)],
+        [(10_000, 7, true), (10_000, 21, true), (10_000, 30_021, false)]
+    );
+}
+
+#[test]
 fn a_script_without_an_extension_gets_the_language_of_its_first_line() {
     let mut host = Host::start();
     let mut language = |document: usize, name: &str, content: &str| {
@@ -581,6 +624,9 @@ fn a_key_in_a_long_line_reads_what_it_changes() {
     assert_eq!(known(host.ask(5, 1, &[&text("`")])), [true, false]);
     let (request, reply) = host.receive();
     assert_eq!((request, known(reply)), (0, vec![true, true]));
+    // One that is not shown is read for the row below it.
+    host.open(2, "a.js", &("x + 1; ".repeat(70_000) + "\nlet b\n"));
+    assert_eq!(known(host.ask(3, 2, &[&number(1), &number(1)])), [true]);
 }
 
 /// Lines without a language are read so fast that the rows of a whole screen come once.
@@ -630,6 +676,8 @@ fn a_document_the_engine_failed_on_is_never_saved_but_can_be_rescued() {
     assert_eq!(host.ask(255, 1, &[]).error(), broken);
     assert_eq!(host.ask(5, 1, &[&text("x")]).error(), broken);
     assert_eq!(host.ask(13, 1, &[]).error(), broken);
+    assert_eq!(host.ask(25, 1, &[&number(0)]).error(), broken);
+    assert_eq!(host.ask(25, 1, &[&number(0), &[1]]).error(), broken);
     // A request for another document that names this one says so, with the reason of any refusal.
     for (operation, fields) in [(34, &[0][..]), (35, &[0; 17]), (43, &[0; 16])] {
         for (document, other, reason) in [(1, 2, 1), (2, 1, 0)] {

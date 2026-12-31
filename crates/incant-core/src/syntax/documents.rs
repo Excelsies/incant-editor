@@ -3,8 +3,8 @@
 
 use super::Kind;
 use super::languages::{Grammar, Language, for_fence};
-use super::lexer::{Class, Inner, Lexer, Sink, State};
-use super::parts::{LOOK, ahead, before, gap_end};
+use super::lexer::{Class, Inner, JOINED_QUOTES, Lexer, Sink, State};
+use super::parts::{Items, LOOK, ahead, back, before, gap_end, up_to};
 use super::spans::{self, End};
 
 // Frame tags, below those of the code lexer.
@@ -12,16 +12,28 @@ const TAG: u8 = 252; // inside `<...>`; value: what follows it
 const EMBED: u8 = 251; // code of another language; value: an index into the lexer's inner ones
 const FENCE: u8 = 250; // a Markdown code block; value: length of its mark, with bits for `~` and a quote
 const BLOCK: u8 = 249; // YAML text; value: the indent its lines go beyond
+// Behind a line of YAML that ends in a text without quotes, which may go on; value: the least indent of its lines. The
+// tag stands with those of quotes, of which no language has so many.
+pub(super) const GOES_ON: u8 = JOINED_QUOTES;
+// In an element of HTML that holds text and no tags; value: what followed its tag. The tag stands there as well.
+pub(super) const RAW_TEXT: u8 = GOES_ON + 2;
 
 const SCRIPT: u8 = 0;
 const STYLE: u8 = 1;
 const NO_CODE: u8 = 255;
+/// Elements that hold text and no tags, in the order of the numbers behind [`STYLE`]. Those from [`PLAIN`] on hold no
+/// character references, and nothing ends the last one.
+const TEXTS: [&[u8]; 5] = [b"title", b"textarea", b"xmp", b"noembed", b"plaintext"];
+const PLAIN: usize = 2;
 /// What ends a script and a style sheet, whatever it stands in.
 const CLOSES: [&[u8]; 2] = [b"</script", b"</style"];
 
 /// Bytes searched for the mark that ends a link, emphasis or a tag. Without a limit, a line of opening marks would be
 /// searched once for each.
 const NEAR: usize = 1000;
+/// The same in Markdown, where a paragraph is often one line. A longer line neither opens emphasis for the lines below
+/// nor goes on with it.
+pub(super) const NEAR_IN_TEXT: usize = 2 * LOOK;
 /// Quotes and lists inside each other in front of a line.
 const MAX_MARKS: usize = 32;
 /// Brackets inside each other in a link.
@@ -32,15 +44,19 @@ const QUOTED: u8 = 0x40;
 const LENGTH: u8 = 0x3F;
 
 pub(super) fn blanks(line: &[u8]) -> usize {
-    line.iter().take_while(|b| matches!(b, b' ' | b'\t' | b'\r')).count()
+    line.iter().take_while(|b| is_blank_byte(**b)).count()
+}
+
+pub(super) fn is_blank_byte(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\r')
 }
 
 pub(super) fn is_blank(line: &[u8], at: usize) -> bool {
-    line.get(at).is_none_or(|b| matches!(b, b' ' | b'\t' | b'\r'))
+    line.get(at).is_none_or(|b| is_blank_byte(*b))
 }
 
 /// The end of the character at `at`.
-fn after_character(line: &[u8], at: usize) -> usize {
+pub(super) fn after_character(line: &[u8], at: usize) -> usize {
     at + 1 + line[at + 1..].iter().take_while(|&&b| b & 0xC0 == 0x80).count()
 }
 
@@ -61,7 +77,7 @@ fn find(line: &[u8], from: usize, mark: &[u8]) -> Option<usize> {
 
 /// `&amp;` or `&#160;` at `at`: where it ends.
 pub(super) fn entity(line: &[u8], at: usize) -> Option<usize> {
-    let name = ahead(line, at + 1).iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'#').count();
+    let name = ahead(line, at + 1).run(|b| b.is_ascii_alphanumeric() || b == b'#')?;
     (name > 0 && line.get(at + 1 + name) == Some(&b';')).then_some(at + name + 2)
 }
 
@@ -101,9 +117,14 @@ impl Lexer {
             return state;
         };
         sink.outer = depth;
+        let mut at = at;
         let inner = sink.parts.inner.take().unwrap_or_else(|| {
             sink.parts.start = at;
-            lexer.at_start(&text[at..], state.above(depth))
+            let inner = lexer.at_start(&text[at..], state.above(depth));
+            if state.frame(0).0 == EMBED && inner.depth() == 0 {
+                at = html_comment(text.as_bytes(), at, state.frame(0).1, sink);
+            }
+            inner
         });
         sink.parts.around = Some(state);
         let inner = lexer.read_code(text, at, inner, sink);
@@ -160,7 +181,10 @@ impl Lexer {
         }
         while sink.goes_on(line, at, &state) {
             if state.depth() > 0 && state.frame(0).0 == EMBED {
-                let end = find(line, at, CLOSES[state.frame(0).1 as usize]);
+                let (frame, close) = (state.frame(0), CLOSES[state.frame(0).1 as usize]);
+                let found =
+                    sink.search(line, at, (0, frame), || find(line, at, close).map(|end| end..end + close.len()));
+                let end = found.map(|found| found.start);
                 state = self.embedded(&text[..end.unwrap_or(line.len())], at, 1, state, sink);
                 let Some(end) = end.filter(|_| !sink.parts.is_paused()) else { return state };
                 (state, at) = (State::default(), end);
@@ -168,6 +192,7 @@ impl Lexer {
             at = match state.top() {
                 None => self.markup_text(line, at, &mut state, sink),
                 Some((TAG, follows)) => self.markup_tag(line, at, follows, &mut state, sink),
+                Some((RAW_TEXT, element)) => raw_text(line, at, usize::from(element - STYLE - 1), &mut state, sink),
                 Some((tag, value)) => self.in_open(line, at, tag, value, &mut state, sink),
             };
         }
@@ -197,7 +222,8 @@ impl Lexer {
         } else if is(b"style") {
             STYLE
         } else {
-            NO_CODE
+            let text = TEXTS.iter().position(|tag| self.language.raw_text && is(tag));
+            text.map_or(NO_CODE, |element| STYLE + 1 + element as u8)
         };
         sink.add(line, at, name, Kind::Punctuation);
         sink.add(line, name, end, Kind::Keyword);
@@ -212,7 +238,7 @@ impl Lexer {
             b'>' => {
                 state.pop();
                 if follows != NO_CODE && at.checked_sub(1).is_none_or(|i| line[i] != b'/') {
-                    state.push(EMBED, follows);
+                    state.push(if follows > STYLE { RAW_TEXT } else { EMBED }, follows);
                 }
                 sink.add(line, at, at + 1, Kind::Punctuation);
                 at + 1
@@ -252,7 +278,7 @@ impl Lexer {
                 at = code + blanks(&line[code..]);
             }
             let run = line[at..].iter().take_while(|&&b| b == sign).count();
-            if run >= (mark & LENGTH) as usize && blanks(ahead(line, at + run)) == ahead(line, at + run).len() {
+            if run >= (mark & LENGTH) as usize && ahead(line, at + run).all(is_blank_byte) {
                 sink.add(line, at, at + run, Kind::Directive);
                 return State::default();
             }
@@ -335,9 +361,10 @@ impl Lexer {
     /// Reads one piece of Markdown text: emphasis, code, a link or a run of plain characters.
     fn inline(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> usize {
         let byte = line[at];
-        let near = &line[..line.len().min(at + NEAR)];
+        let look = up_to(line, at + NEAR_IN_TEXT);
+        let near = look.bytes;
         let run = match byte {
-            b'`' | b'*' | b'_' | b'~' => near[at..].iter().take_while(|&&b| b == byte).count(),
+            b'`' | b'*' | b'_' | b'~' => line[at..].iter().take_while(|&&b| b == byte).count(),
             _ => 1,
         };
         let mut add = |start: usize, end: usize, kind: Kind| {
@@ -353,9 +380,11 @@ impl Lexer {
             }
             b'`' => {
                 let mut from = at + run;
-                while let Some(next) = near[from..].iter().position(|&b| b == b'`').map(|i| from + i) {
+                while let Some(next) =
+                    near.get(from..).unwrap_or_default().iter().position(|&b| b == b'`').map(|i| from + i)
+                {
                     let close = near[next..].iter().take_while(|&&b| b == b'`').count();
-                    if close == run {
+                    if close == run && (next + close < near.len() || !look.is_cut) {
                         return add(at, next + close, Kind::String);
                     }
                     from = next + close;
@@ -365,8 +394,9 @@ impl Lexer {
             b'*' | b'_' | b'~' => {
                 let inside = byte == b'_' && at > 0 && self.classes[line[at - 1] as usize] == Class::Name;
                 let mark = &line[at..at + run];
-                let close = find(near, at + run, mark).filter(|&end| !is_blank(line, end - 1) && end > at + run);
-                if let (Some(end), false, false) = (close, inside || run > 3, is_blank(line, at + run)) {
+                let opens = !inside && run <= 3 && !is_blank(line, at + run);
+                let close = opens.then(|| find(near, at + run, mark)).flatten();
+                if let Some(end) = close.filter(|&end| !is_blank(line, end - 1) && end > at + run) {
                     let kind = match (byte, run) {
                         (b'~', 1) => return at + run,
                         (b'~', _) => Kind::Comment,
@@ -432,6 +462,14 @@ impl Lexer {
     fn yaml(&self, text: &str, mut state: State, sink: &mut Sink) -> State {
         let line = text.as_bytes();
         let at = blanks(line);
+        let mut goes_on = None;
+        if let Some((GOES_ON, indent)) = state.top() {
+            if at == line.len() {
+                return state;
+            }
+            state.pop();
+            goes_on = (at >= indent as usize).then_some(indent);
+        }
         if let Some((BLOCK, indent)) = state.top() {
             if at == line.len() || at > indent as usize {
                 // The blanks of a line without anything else are text too.
@@ -444,30 +482,35 @@ impl Lexer {
             sink.add(line, 0, 3, Kind::Directive);
             return state;
         }
+        if goes_on.is_some() {
+            (sink.parts.items.value, sink.parts.items.goes_on) = (false, goes_on);
+        }
         self.yaml_items(text, at, state, sink)
     }
 
     fn yaml_items(&self, text: &str, mut at: usize, mut state: State, sink: &mut Sink) -> State {
         let line = text.as_bytes();
-        // Where the innermost list item or key of the line stands, brackets open on the line, and whether a value may
-        // start.
-        let (mut indent, mut depth, mut value) = sink.parts.items;
+        let Items { mut indent, mut depth, mut value, mut goes_on } = sink.parts.items;
         while sink.goes_on(line, at, &state) {
             if let Some((tag, frame)) = state.top() {
                 at = self.in_open(line, at, tag, frame, &mut state, sink);
-                value = false;
-                sink.parts.items.2 = false;
+                (value, goes_on) = (false, None);
+                (sink.parts.items.value, sink.parts.items.goes_on) = (value, goes_on);
                 continue;
             }
             let byte = line[at];
+            if matches!(byte, b' ' | b'\t' | b'\r') {
+                at += 1;
+                continue;
+            }
+            let text_above = goes_on.take().filter(|_| sink.previous.is_none());
             let end = match byte {
-                b' ' | b'\t' | b'\r' => at + 1,
                 b'#' if at == 0 || is_blank(line, at - 1) => {
                     sink.add(line, at, line.len(), Kind::Comment);
                     line.len()
                 }
                 b'-' | b'?' if value && is_blank(line, at + 1) => {
-                    indent = at;
+                    indent = at.min(255) as u8;
                     sink.add(line, at, at + 1, Kind::Punctuation);
                     at + 1
                 }
@@ -477,7 +520,7 @@ impl Lexer {
                     at + 1
                 }
                 b']' | b'}' | b',' if depth > 0 => {
-                    depth -= usize::from(byte != b',');
+                    depth -= u32::from(byte != b',');
                     value = byte == b',';
                     sink.add(line, at, at + 1, Kind::Punctuation);
                     at + 1
@@ -500,17 +543,27 @@ impl Lexer {
                     let end = at + line[at..].iter().take_while(|b| !b.is_ascii_whitespace()).count();
                     sink.add(line, at, end, Kind::Operator);
                     // At the top of the file, text may start at the line's start.
-                    state.push(BLOCK, indent.min(255) as u8);
-                    let comment = gap_end(line, end);
+                    state.push(BLOCK, indent);
+                    let comment = gap_end(line, end).unwrap_or(end);
                     sink.add(line, comment, line.len(), Kind::Comment);
                     return state;
                 }
                 _ => {
                     let end = plain_end(line, at, depth > 0);
                     let word = &text[at..end];
-                    let kind = if line.get(end) == Some(&b':') {
-                        indent = at;
+                    let is_key = line.get(end) == Some(&b':');
+                    // Brackets that go over lines are not counted, so this may be a part of a list in them.
+                    let in_list = matches!(byte, b']' | b'}') || word.ends_with(',');
+                    if !is_key && depth == 0 && !in_list {
+                        // Alone on its line, it has the indent of the others.
+                        let least = if sink.previous.is_none() { at } else { usize::from(indent) + 1 };
+                        goes_on = text_above.or(u8::try_from(least).ok());
+                    }
+                    let kind = if is_key {
+                        indent = at.min(255) as u8;
                         Kind::Property
+                    } else if text_above.is_some() {
+                        Kind::String
                     } else if self.word(word).is_some() {
                         Kind::Constant
                     } else if word.parse::<f64>().is_ok() && word.bytes().any(|b| b.is_ascii_digit()) {
@@ -524,7 +577,10 @@ impl Lexer {
                 }
             };
             at = end;
-            sink.parts.items = (indent, depth, value);
+            sink.parts.items = Items { indent, depth, value, goes_on };
+        }
+        if let Some(indent) = goes_on.filter(|_| state.top().is_none()) {
+            state.push(GOES_ON, indent);
         }
         state
     }
@@ -544,7 +600,7 @@ impl Lexer {
         if matches!(byte, b'#' | b'.') && matches!(self.classes[next as usize], Class::Name | Class::Digit) {
             let end = self.name_end(line, at + 1);
             let hex = matches!(end - at, 4 | 5 | 7 | 9) && line[at + 1..end].iter().all(u8::is_ascii_hexdigit);
-            if byte == b'#' && hex && line[at.saturating_sub(NEAR)..at].contains(&b':') {
+            if byte == b'#' && hex && back(line, at, NEAR).bytes.contains(&b':') {
                 return add(end, Kind::Number, sink);
             }
             return if next.is_ascii_digit() { None } else { add(end, Kind::Type, sink) };
@@ -553,17 +609,62 @@ impl Lexer {
             return None;
         }
         let end = self.name_end(line, at);
-        let before = before(line, at).trim_ascii_end().last();
-        let colon = gap_end(line, end);
-        if line.get(colon) != Some(&b':') || !before.is_none_or(|b| matches!(b, b'{' | b';' | b'(' | b'/')) {
+        let colon = gap_end(line, end).filter(|&colon| line.get(colon) == Some(&b':'))?;
+        let before = before(line, at).trimmed()?.bytes.last();
+        if !before.is_none_or(|b| matches!(b, b'{' | b';' | b'(' | b'/')) {
             return None;
         }
         // `a:hover {` chooses elements; `color: red;` sets a property.
-        let near = colon + 1..line.len().min(colon + 1 + NEAR);
-        let near = near.start..sink.near.semicolon.find(near, |at| line[at] == b';');
+        let look = up_to(line, colon + 1 + NEAR);
+        let near = colon + 1..sink.near.semicolon.find(colon + 1..look.bytes.len(), |at| line[at] == b';');
+        let is_whole = near.end < look.bytes.len() || !look.is_cut;
         let selects = sink.near.brace.find(near.clone(), |at| line[at] == b'{') < near.end
-            || (!is_blank(line, colon + 1) && line[near].trim_ascii_end().ends_with(b","));
+            || (is_whole && !is_blank(line, colon + 1) && line[near].trim_ascii_end().ends_with(b","));
         if selects && before != Some(&b'(') { None } else { add(end, Kind::Property, sink) }
+    }
+}
+
+/// Reads `<!--` and `-->` at the start of a line of a script or style sheet. In a script they open a comment, and in a
+/// style sheet they mean nothing. Gives where the code goes on.
+#[inline(never)]
+fn html_comment(line: &[u8], at: usize, code: u8, sink: &mut Sink) -> usize {
+    let start = at + blanks(&line[at..]);
+    let Some(mark) = [&b"<!--"[..], b"-->"].into_iter().find(|mark| line[start..].starts_with(mark)) else {
+        return at;
+    };
+    let end = if code == STYLE { start + mark.len() } else { line.len() };
+    sink.add(line, start, end, Kind::Comment);
+    end
+}
+
+/// Reads the text of an element up to its end tag, or up to the character reference that comes first.
+#[inline(never)]
+fn raw_text(line: &[u8], mut at: usize, element: usize, state: &mut State, sink: &mut Sink) -> usize {
+    let name = TEXTS[element];
+    if element == TEXTS.len() - 1 {
+        return line.len();
+    }
+    loop {
+        at = sink.next_mark(line, at, |b| matches!(b, b'&' | b'<'));
+        if at == line.len() || sink.leaves(at, at, Kind::Name) {
+            return at;
+        }
+        if line[at] == b'&'
+            && element < PLAIN
+            && let Some(end) = entity(line, at)
+        {
+            sink.add(line, at, end, Kind::Escape);
+            return end;
+        }
+        let end = at + 2 + name.len();
+        let ends = line[at..].starts_with(b"</")
+            && line.get(at + 2..end).is_some_and(|word| word.eq_ignore_ascii_case(name))
+            && line.get(end).is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/'));
+        if ends {
+            state.pop();
+            return at;
+        }
+        at += 1;
     }
 }
 
@@ -614,7 +715,7 @@ pub(super) fn is_rule(line: &[u8]) -> bool {
 pub(super) fn fence(line: &[u8], at: usize) -> Option<(usize, u8)> {
     let mark = *line.get(at)?;
     let run = line[at..].iter().take_while(|&&b| b == mark).count();
-    let opens = run >= 3 && (mark == b'~' || (mark == b'`' && !ahead(line, at + run).contains(&b'`')));
+    let opens = run >= 3 && (mark == b'~' || (mark == b'`' && ahead(line, at + run).all(|b| b != b'`')));
     opens.then(|| (run, run.min(LENGTH as usize) as u8 | if mark == b'~' { TILDE } else { 0 }))
 }
 

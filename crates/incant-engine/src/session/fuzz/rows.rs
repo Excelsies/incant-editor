@@ -61,7 +61,7 @@ impl Round {
             }
             let kinds = read_colors(fields, &row)?;
             if bits & 1 != 0 && open.highlighter.is_known(number) {
-                open.highlighter.tokens(number, &line, &mut tokens);
+                open.highlighter.colors(number, &line, &mut tokens);
                 let mut wanted = vec![PLAIN; line.len()];
                 tokens.iter().for_each(|t| wanted[t.start as usize..t.end as usize].fill(token_number(t.kind)));
                 if kinds != wanted[from..to] {

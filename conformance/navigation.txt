@@ -1132,3 +1132,48 @@ abstract class ⟦1⟧A {
     X
   { ⟦?6⟧n = 3 }
 }
+
+=== a.html names in scripts, apart from values
+<style>
+#main { color: red } .main { top: 0 }
+</style>
+<main id="main" class="main"><a name="last"></a></main>
+<script>
+let ⟦?⟧size = ⟦?⟧main; f(⟦?⟧last);
+</script><p id="size">
+
+=== b.html decorators and private names in the script of a page
+<p id="old" size="1"><script>
+@⟦?⟧old(1) class ⟦?⟧A { #⟦?⟧size = 1; ⟦?⟧old() { return this.#⟦?⟧size } }
+</script>
+
+=== A.groovy names in strings with code
+class A {
+  String ⟦1⟧title = ""
+  String ⟦2⟧text() {
+    def ⟦3⟧other = new A()
+    println "${⟦?3⟧other}: $⟦?3⟧other.⟦?1⟧title"
+    def ⟦4⟧found = "a" =~ /$⟦?3⟧other.⟦?1⟧title "b/
+    ⟦?4⟧found
+  }
+  def "a $⟦?1⟧title.⟦?2⟧text"() { }
+}
+
+=== a.sql names are the same in any case, with quotes and without
+create table ⟦1⟧Orders (id int);
+create table "⟦2⟧Order Lines" (id int);
+create function [shop].[⟦3⟧Total]() returns int as $$ select 1 from "⟦?1⟧orders", [⟦?1⟧ORDERS] join "⟦?2⟧Order Lines" $$;
+select ⟦?3⟧total() from ⟦?1⟧ORDERS join "⟦?⟧order lines", 'Orders';
+
+=== a.sql between double quotes case matters, unless all letters are small or all are capital
+create table "⟦1⟧Orders" ("Id" int);
+create table ⟦2⟧orders (id int);
+select 1 from "⟦?1⟧Orders" join "⟦?2⟧ORDERS" on ⟦?2⟧Orders.id = "⟦?1⟧Orders"."Id";
+
+=== a.sql a file that shows no name in double quotes has strings there
+create function "total"() returns int as $$ select 1 $$;
+select ⟦?⟧total(), "total";
+
+=== a.sql in a file with names in backticks, double quotes hold strings
+create table `⟦1⟧orders` (`id` int);
+select 1 as "orders" from `⟦?1⟧Orders`, ⟦?1⟧ORDERS;

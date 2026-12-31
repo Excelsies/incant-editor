@@ -251,6 +251,27 @@ fn found(file: &[u8]) -> &'static str {
 }
 
 #[test]
+fn a_few_signs_of_a_sentence_are_enough() {
+    let western = [
+        "say “Press ” now",
+        "“Press ”",
+        "// aHelp® Copyright© aHelp® BoardHELP®",
+        "the customer’s “name” – or none…",
+        "Name™ is a mark",
+        "«name» 5 £",
+    ];
+    for text in western {
+        assert_eq!(found(&write(Encoding::named("windows-1252").unwrap(), text).unwrap()), "windows-1252", "{text}");
+    }
+    let text = "a “Contributor” or “Larger Work” or “Covered Software”";
+    assert_eq!(found(&write(Encoding::named("macintosh").unwrap(), text).unwrap()), "macintosh");
+    // A byte of such a sign that stands inside a word is a letter of another encoding.
+    for (name, text) in [("IBM437", "die Männer hätten Käse"), ("IBM850", "købt smør og brød på Østerbro")] {
+        assert_eq!(found(&write(Encoding::named(name).unwrap(), text).unwrap()), name, "{text}");
+    }
+}
+
+#[test]
 fn a_file_says_what_it_is_in() {
     // Text that is guessed as another one than any here.
     let text = b"\xE4\xF6 \xE4\xDF";

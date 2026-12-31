@@ -840,6 +840,18 @@ fn the_uses_by_type_are_those_by_name() {
     assert!(count > 1000, "{count}");
 }
 
+/// Members in the texts of Groovy are there by name, and so they are by type.
+#[test]
+fn names_in_texts_of_groovy_are_among_the_uses() {
+    let text = "def f(Shelf a) { \"$a.size\"; \"$a.next.size and ${a.size}\"; \"\"\"$a.size\"\"\"\n\
+                 def b = /w $a.size/\n def c = $/c $a.size/$\n '$a.size' }";
+    let shelf = ("Shelf.java", "public class Shelf { public int size; public Shelf next; }");
+    let mut engine = Engine::with(&[shelf, ("a.groovy", text)]);
+    let size = engine.mark(0, shelf, at(shelf.1, "size"));
+    let wanted: Vec<_> = text.match_indices("size").map(|found| (found.0 as u32, 0)).collect();
+    assert_eq!(starts(&engine.scan("a.groovy", text.as_bytes(), size, 1)), wanted[..6]);
+}
+
 /// What a rename has to know of a declaration beside its uses: 1 for one that something outside may declare or call
 /// too, 2 for one that misses a file, 4 for one without a name of its own.
 #[test]

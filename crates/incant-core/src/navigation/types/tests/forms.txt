@@ -1558,3 +1558,20 @@ class /*=b*/B { int next
   /*b*/B set(int index, /*b*/B /*=p*/one) { /*p*/one }
   static def set(/*b*/B /*=u*/two, /*b*/B one) { /*u*/two }
   def b = /*b*/B }
+## groovy names in texts
+# p/A.java
+package p; public class /*=t*/A { public int /*=s*/size; public A /*=n*/next; }
+# p/U.groovy
+package p
+class U { int /*=w*/width
+  void f(/*t*/A /*=a*/a, int /*=b*/b) {
+    println "$/*a*/a./*s?*/size"
+    println "$/*a*/a./*n?*/next./*s?*/size and ${/*a*/a./*s?*/size}"
+    println """$/*a*/a./*s?*/size
+      $/*a*/a./*s?*/size. $/*b*/b."""
+    def c = /w $/*w?*/width/
+    def d = $/c $/*b*/b $/*a*/a./*s?*/size/$
+    def e = '$a.size'
+    /*a*/a./*s?*/size
+  }
+}

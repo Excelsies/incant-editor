@@ -9,6 +9,7 @@ mod rows;
 mod typed;
 
 use super::*;
+use incant_core::brackets::REACH;
 use incant_core::document::HISTORY_BYTES;
 use incant_core::layout::LONG;
 use incant_core::syntax::{Language, Token, for_file};
@@ -76,13 +77,38 @@ const PIECES: &[&str] = &[
     "set /", "set /é=", "if /", "if /日 ", "set /a ", "%~", "%%~", "!",
     "$", "€", "😀", "<?xml version='1.0'?>", "<html>", "# coding: koi8-r\n",
     "<meta charset=shift_jis>",
+    "<p id=foo>", "<h1>foo</h1>", " id='foo'", "<a href=\"#foo\">", " for=\"a foo\"", "url(#foo)", "<script>", "</script>",
+    "<li><td>", "</p>", "@id/foo", "<label for=foo>", "<style>#foo {", "getElementById('foo')", "<target name=\"foo\" depends='foo'>",
+    "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'>", "<x:element name='foo' type='foo'/>", "\n<p id='foo\n",
     "\n```bat\nset Foo=", "\n```ps1\nFoo ", "\n> ```ps1\n> Foo ", "\n```js\nthis.#",
+];
+/// Names in values, and what they stand in.
+#[rustfmt::skip]
+const MARKUP: &[&str] = &[
+    "<p id=foo>\n", "<b id=\"a\" name='foo'>", "<a href=\"#foo\">foo</a>\n", "<label for='foo'>", "<i aria-owns=\"a foo\n foo\">\n", "<img usemap=#foo>",
+    "<style>#foo { fill: url(#foo) }</style>\n", "<script>foo = document.getElementById('foo');\n</script>", "<i onclick=\"getElementById('foo')\">", "<!-- <p id=foo> -->",
+    "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'>\n", "<x:element name='foo' type=\"foo\" ref='x:foo'/>\n", "<x:complexType name='foo'/>",
+    "<project default='foo'>\n", "<target name=\"foo\" depends='a, foo'/>\n", "<beans>", "<bean id='foo' parent=\"foo\" depends-on='foo a'/>\n", "<a refid='foo'/>", "<b x='foo, a'/>", "<i data-x=\"#a\">",
+    "<a xmlns:android='http://schemas.android.com/apk/res/android' android:id='@+id/foo' b='@id/foo'/>\n", "</p>", "</project>", "\n", "<", ">", "\"", "'",
+];
+/// What is looked at of a line to tell what it holds ends after so many bytes, and so do its parts, colors and searches.
+const LIMITS: &[usize] = &[17, 200, 1_000, 2_000, 2_000, 2_000, 2_000, 8_192, 20_000, 65_536];
+const LINE_LIMITS: usize = 7;
+/// What a name, a mark or a text of any length may follow.
+#[rustfmt::skip]
+const BEFORE_LONG: &[&str] = &[
+    "cat <<", "\nRUN a <<", "\n```sh\ncat <<-'", "$a = <<<", "x = <<~", "do $", "\ndelimiter ", "\ngoto ", "\n:",
+    "if defined ", "\nset ", "%", "&", "x = <", "x = <A<", "x = /", "R\"", "R\"(", "[", "{-", "{-#", "~s(", "$h{", "a:", "a.",
+    "\"$", "\"{", "\n", "\n# ", "\n```", "`", "*", "class ",
+    "<p id=\"", "<p id=", "<a href=\"#", "<label for='a ", "<style>#", "def \"",
 ];
 #[rustfmt::skip]
 const PATTERNS: &[&str] = &[
     "a*", "(a|b)*c", "\\b", "^", "$", "\\n", "(?:a?){5}", "[^a-z]+", "(\\w+)\\s(\\w+)", "", "x{2,3}?", "\\s*$",
     "(?<x>\\w)(?<y>.)?", "(|a)+", "(a*)*", "é|\\u00e9", "[\\]-a]", "^\\s*\\n", "((a)|(b))+?", "\\B.", "[İß]", "(",
 ];
+/// How many pieces of markup are of one page.
+const PAGE: usize = 10;
 const KEYS: &[&str] = &["(", ")", "[", "]", "{", "}", "\"", "'", "`", "\n", "a", "é", ":"];
 /// Every operation but open and close; what edits stands more than once.
 #[rustfmt::skip]
@@ -90,10 +116,10 @@ const ASKED: &[u8] = &[
     3, 4, 4, 5, 5, 6, 7, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 22, 23, 24, 25, 26, 27, 27,
     27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 41, 41, 42,
     43, 43, 39, 39, 40, 40, 44, 44, 45, 46, 46, 46, 47, 47, 48, 51, 51, 52, 52, 53,
-    54, 54, 50, 50, 50, 50, 55, 56, 56, 57, 58, 59, 59, 60, 60, 61, 61, 61,
+    54, 54, 50, 50, 50, 50, 55, 56, 56, 57, 58, 59, 59, 60, 60, 61, 61, 61, 62, 62, 62, 62,
 ];
 /// Those that change nothing. Some are sent before others are done, so that they wait or go by guessed colors.
-const READING: &[u8] = &[3, 3, 10, 10, 11, 11, 12, 12, 17, 18, 18, 18, 24, 25, 26, 32, 33, 34, 35, 39, 39, 47];
+const READING: &[u8] = &[3, 3, 10, 10, 11, 11, 12, 12, 17, 18, 18, 18, 24, 25, 26, 32, 33, 34, 35, 39, 39, 47, 62];
 
 struct Random(u64);
 
@@ -137,11 +163,23 @@ impl Random {
             if self.one_in(6) {
                 let (_, text) = self.of(&sources.files);
                 mixture.push_str(self.part(text, 200));
+            } else if self.one_in(20) {
+                mixture.push_str(&self.long_run(LIMITS));
             } else {
                 mixture.push_str(self.of::<&str>(PIECES));
             }
         }
         mixture
+    }
+
+    /// A word, a mark or blanks about as long as something is looked at, which may end in the middle of a character.
+    fn long_run(&mut self, limits: &[usize]) -> String {
+        let length = *self.of(limits) + 10 - self.below(21);
+        let letter = *self.of(&["x", "x", "é", "日", "😀", " ", "-", "\\", "é", "日", "😀", "ab "]);
+        let starts = if self.one_in(3) { PIECES } else { BEFORE_LONG };
+        let before = *self.of(starts);
+        let shift = "x".repeat(self.below(4));
+        before.to_owned() + &shift + &letter.repeat(length / letter.len()) + self.of::<&str>(PIECES)
     }
 
     /// A text of many lines, of long ones, or of both, which shows what takes far too long.
@@ -223,7 +261,13 @@ impl Sources {
             let (title, body) = case.split_once('\n').unwrap();
             let name = title.split(' ').next().filter(|word| word.contains('.')).unwrap_or("a.md");
             let source = body.split("\n---\n").next().unwrap().split("\n-->\n").next().unwrap();
-            let source = source.replace('␍', "\r").replace('␊', "\n");
+            let mut source = source.replace('␍', "\r").replace('␊', "\n");
+            // Without the numbers of names.
+            while let Some((before, (_, after))) =
+                source.split_once('⟦').and_then(|s| Some((s.0, s.1.split_once('⟧')?)))
+            {
+                source = [before, after].concat();
+            }
             if file == "format.txt" {
                 // Without the marks of cursors.
                 self.layouts.push((name.to_owned(), source.replace(['|', '^'], "")));
@@ -275,9 +319,9 @@ fn places(text: &str, old: &str) -> Vec<usize> {
     text.match_indices(old).map(|(at, _)| at).collect()
 }
 
-/// The text after `change places` or `rewrite` with these fields, in which case may matter; nothing when they have to be
-/// refused.
-fn changed_places(text: &str, own: &str, any_case: impl Fn(usize) -> bool, fields: &[u8]) -> Option<String> {
+/// The text after `change places` or `rewrite` with these fields, where `is_same` says whether a place that has another
+/// case holds a name too; nothing when they have to be refused.
+fn changed_places(text: &str, own: &str, is_same: impl Fn(usize, &str) -> bool, fields: &[u8]) -> Option<String> {
     let mut fields = Fields(fields);
     let (old, new) = (fields.text().ok()?, fields.text().ok()?);
     let mut starts = (0..fields.number().ok()?).map(|_| fields.number()).collect::<Result<Vec<_>, _>>().ok()?;
@@ -287,7 +331,7 @@ fn changed_places(text: &str, own: &str, any_case: impl Fn(usize) -> bool, field
     let (mut out, mut last) = (String::new(), 0);
     for at in starts {
         let end = at + old.len();
-        let is_old = |there: &str| there == old || there.eq_ignore_ascii_case(old) && any_case(at);
+        let is_old = |there: &str| there == old || there.eq_ignore_ascii_case(old) && is_same(at, old);
         if at < last || old.is_empty() || !text.get(at..end).is_some_and(is_old) || inside(at) || inside(end) {
             return None;
         }
@@ -297,12 +341,12 @@ fn changed_places(text: &str, own: &str, any_case: impl Fn(usize) -> bool, field
     (!old.is_empty() && !new.contains('\0')).then(|| out + &text[last..])
 }
 
-/// Whether names are the same in any case in the line of a place.
-fn ignores_case(text: &str, language: &'static Language) -> impl Fn(usize) -> bool {
+/// Whether a name is the same as what stands at a place.
+fn is_same(text: &str, language: &'static Language) -> impl Fn(usize, &str) -> bool {
     let text = Text::new(text);
     let mut colors = Highlighter::new(language, &text);
     colors.advance(&text, usize::MAX);
-    move |at| navigation::ignores_case_at(&text, &colors, at)
+    move |at, name| navigation::is_same_at(&text, &colors, at, name)
 }
 
 /// The text with every line indented by `blanks`, or with these for all others too, which changes it in many places.
@@ -401,12 +445,29 @@ impl Round {
             }
             // A few of the languages have types that an index knows.
             _ if random.one_in(5) => typed::file(&mut random),
+            // Each of these limits is met in many ways.
+            _ if random.one_in(10) => {
+                let lines: Vec<_> = (0..40).map(|_| random.long_run(&LIMITS[..LINE_LIMITS])).collect();
+                (random.name(), lines.join("\n"))
+            }
             0 => random.of(&sources.cases).clone(),
             1 => random.of(&sources.layouts).clone(),
             2 | 3 => {
                 let (name, text) = random.of(&sources.files);
                 let name = if random.one_in(2) { name.clone() } else { random.name() };
                 (name, random.part(text, LARGE).to_owned())
+            }
+            4 => {
+                let name = random.of(&["x.html", "x.xml", "x.svg", "x.vue"]).to_string();
+                let count = 1 + random.below(12);
+                // The first ones are of one page, where nothing else may mean a name.
+                let is_page = random.one_in(2);
+                let text = (0..count).map(|_| match random.below(4) {
+                    _ if is_page => random.of::<&str>(&MARKUP[..PAGE]).to_string(),
+                    0 => random.mixture(sources),
+                    _ => random.of::<&str>(MARKUP).to_string(),
+                });
+                (name, text.collect())
             }
             _ => {
                 let count = random.below(12);
@@ -718,6 +779,10 @@ impl Round {
             4 if reply.kind != 0 => self.check_sides(&fields)?,
             46 if reply.kind != 0 && Self::has_too_many(&fields) => return Err("a list was too long".to_owned()),
             10..=12 if reply.kind != 0 && !odd && !ends_early => self.check_places(operation, &fields, &reply)?,
+            62 if reply.kind != 0 && !odd && !ends_early => {
+                self.check_places(operation, &fields, &reply)?;
+                self.check_references(&before.0, &fields)?;
+            }
             20 if !odd && !ends_early => {
                 self.check_places(operation, &fields, &reply)?;
                 self.check_scan(&fields, &reply)?;
@@ -747,8 +812,8 @@ impl Round {
             43 if reply.kind != 0 => self.check_taken(&before.0, &after.0, &fields)?,
             41 if !ends_early && fields.len() >= 12 => {
                 let colors = &self.session.documents[&own].highlighter;
-                let any_case = ignores_case(&before.0, colors.language());
-                let wanted = changed_places(&before.0, self.document().line_break(), any_case, &fields);
+                let is_same = is_same(&before.0, colors.language());
+                let wanted = changed_places(&before.0, self.document().line_break(), is_same, &fields);
                 if (reply.kind != 0) != wanted.is_some() || after.0 != wanted.unwrap_or(before.0.clone()) {
                     return Err(format!("places were changed to {:?}", after.0));
                 }
@@ -763,8 +828,8 @@ impl Round {
                 let own = if crlf { "\r\n" } else { "\n" };
                 let is_named = Self::length_needed(42, &fields) < fields.len();
                 let own_language = if is_named { language(&self.name, &Text::new(body)) } else { for_file("") };
-                let any_case = ignores_case(body, own_language);
-                let wanted = changed_places(body, own, any_case, &fields).map(|text| mark.to_owned() + &text);
+                let is_same = is_same(body, own_language);
+                let wanted = changed_places(body, own, is_same, &fields).map(|text| mark.to_owned() + &text);
                 // What is not ASCII is not written into a file whose name of an encoding counts.
                 let (encoding, _) = by_content(before.0.as_bytes(), true).unwrap_or((UTF_8, 0));
                 let is_kept = |text: &String| text.is_ascii() || !before.0.is_ascii() || !encoding.is_older();
@@ -772,6 +837,7 @@ impl Round {
                     return Err(format!("the rewritten file is {given:?}"));
                 }
             }
+            25 if reply.kind != 0 && !odd => self.check_bracket(&fields, &reply)?,
             22 if reply.kind != 0 => self.check_format(&before.0, &after.0)?,
             51 if !odd && !fields.is_empty() => {
                 let wanted = if fields[0] == 1 { Some(before.0.clone().into_bytes()) } else { self.file() };
@@ -849,6 +915,65 @@ impl Round {
         let fields = [&text(name)[..], &text(file), &number(wide.len()), &wide, &rest].concat();
         let other = self.ask(20, EDITED[self.own], &fields)?;
         if other == *reply { Ok(()) } else { Err(format!("in UTF-16 it is {:?}", other.fields.escape_ascii())) }
+    }
+
+    /// All places of a name in values have it and say the same, and so they do with a new name. Where only its
+    /// declarations are told, others may be missing.
+    fn check_references(&mut self, before: &str, fields: &[u8]) -> Result<(), String> {
+        let own = EDITED[self.own];
+        let ask = |round: &mut Self, at: usize| -> Result<_, String> {
+            let reply = round.ask(62, own, &[&number(at)[..], &[1]].concat())?;
+            let mut said = Fields(&reply.fields);
+            if reply.kind != 3 || said.byte()? != 1 {
+                return Err(format!("the name at {at} is lost: {}", reply.fields.escape_ascii()));
+            }
+            let (name, count) = (said.text()?.to_owned(), said.number()?);
+            let mut places = Vec::new();
+            for _ in 0..count {
+                places.push((said.number()?, said.number()?));
+                // Line, depth, kind and the text of the line.
+                said.number()?;
+                said.number()?;
+                said.byte()?;
+                said.text()?;
+            }
+            Ok((name, places))
+        };
+        let at = Fields(fields).number()?;
+        if fields.get(4) == Some(&0) {
+            let reply = self.ask(62, own, &[&number(at)[..], &[1]].concat())?;
+            if reply.kind == 0 && reply.fields.starts_with(&text(NO_NAME)) {
+                return Ok(());
+            }
+        }
+        let (name, places) = ask(self, at)?;
+        let wrong = places.iter().find(|place| before.get(place.0..place.1) != Some(&name));
+        if name.is_empty() || places.is_empty() || wrong.is_some() || places.windows(2).any(|p| p[0].1 >= p[1].0) {
+            return Err(format!("{name:?} is not at {places:?}"));
+        }
+        let from = self.random.of(&places).0;
+        if ask(self, from)? != (name.clone(), places.clone()) {
+            return Err(format!("{name:?} has other places from {from}"));
+        }
+        if places.len() == MAX_PLACES || before.contains("zq") {
+            return Ok(());
+        }
+        let starts: Vec<_> = places.iter().flat_map(|place| number(place.0)).collect();
+        self.ask(41, own, &[&text(&name)[..], &text("zq"), &number(places.len()), &starts].concat())?;
+        let after = self.text();
+        self.edited[self.own].history += (before.len() + after.len()) * 64;
+        self.coming[self.own].iter_mut().for_each(|again| again.quiet = false);
+        let moved = |(i, place): (usize, &(usize, usize))| {
+            let start = place.0 + 2 * i - name.len() * i;
+            (start, start + 2)
+        };
+        let wanted: Vec<_> = places.iter().enumerate().map(moved).collect();
+        let found = ask(self, wanted[0].0)?;
+        if found != ("zq".to_owned(), wanted) || after.replace("zq", &name) != before {
+            return Err(format!("{name:?} at {places:?} got a new name, which is at {:?}: {after:?}", found.1));
+        }
+        self.ask(8, own, &[])?;
+        if self.text() != before { Err("undo does not take the name away".to_owned()) } else { Ok(()) }
     }
 
     /// The places from one on are those of all of them that start there or behind it.
@@ -942,7 +1067,8 @@ impl Round {
         match operation {
             3 => 8,
             4 | 33 => 4 + 8 * count(0),
-            10 | 11 => 4,
+            10 | 11 | 25 => 4,
+            62 => 5,
             12 => 0,
             16 => 6,
             24 => 8,
@@ -1017,11 +1143,24 @@ impl Round {
             }
             5 => out = text(&random.mixture(sources)),
             7 => out = vec![random.below(2) as u8, random.below(3) as u8],
-            25 => out.extend(number(random.below(past))),
+            25 => {
+                out.extend(number(random.below(past)));
+                out.extend(random.one_in(2).then_some(1));
+            }
             10..=12 => {
                 if operation != 12 {
                     out.extend(number(random.below(past)));
                 }
+                if random.one_in(2) {
+                    out.extend(number(random.below(past)));
+                }
+            }
+            62 => {
+                // Most other places have no name.
+                let is_value = |&at: &usize| current[..at].ends_with(['=', '"', '\'', '#']);
+                let words: Vec<_> = current.match_indices("foo").map(|(at, _)| at).filter(is_value).collect();
+                let at = if words.is_empty() || random.one_in(4) { random.below(past) } else { *random.of(&words) };
+                out = [&number(at)[..], &[*random.of(&[0, 0, 0, 1, 1, 1, 2])]].concat();
                 if random.one_in(2) {
                     out.extend(number(random.below(past)));
                 }
@@ -1266,12 +1405,63 @@ impl Round {
                 return Err("a name of a wrong kind".to_owned());
             }
         }
-        let fits = |name: &&str| name.starts_with(part) && !name.is_empty() && text.contains(*name);
-        let once = (1..given.len()).all(|i| !given[..i].contains(&given[i]));
+        let language = self.session.documents[&EDITED[self.own]].highlighter.language();
+        // Whether two words that differ in case are the same name there.
+        let any_case = is_same(&[&text[..start], " a ", &text[end..]].concat(), language)(start + 1, "A");
+        let is_same = |one: &str, other: &str| one == other || any_case && one.eq_ignore_ascii_case(other);
+        let starts = |name: &str| name.get(..part.len()).is_some_and(|start| is_same(start, part));
+        // Between double quotes, SQL has names that differ only in case.
+        let may_differ = any_case && text[..start].ends_with('"');
+        let fits = |name: &&str| starts(name) && !name.is_empty() && text.contains(*name);
+        let is_known =
+            |name: &str, given: &[&str]| given.iter().any(|one| name == *one || !may_differ && is_same(name, one));
+        let once = (1..given.len()).all(|i| !is_known(given[i], &given[..i]));
         if end != self.document().text().clamp(at) || given.len() > 50 || !given.iter().all(fits) || !once {
             return Err(format!("wrong names for {part:?} at {start}: {given:?}"));
         }
         Ok(())
+    }
+
+    /// The partner is the one that a count of all brackets gives. Only a search nearby may say that it does not know.
+    fn check_bracket(&self, asked: &[u8], reply: &Reply) -> Result<(), String> {
+        let (content, far) = (self.document().text(), asked.get(4).is_some_and(|options| options & 1 != 0));
+        let mut colors = Highlighter::new(self.session.documents[&EDITED[self.own]].highlighter.language(), content);
+        colors.advance(content, usize::MAX);
+        let (mut found, mut tokens) = (Vec::new(), Vec::new());
+        for i in 0..content.line_count() {
+            let line = content.line(i);
+            colors.read(&line, colors.start(i), &mut tokens);
+            tokens.retain(|t| matches!(t.kind, Kind::Comment | Kind::String | Kind::Escape));
+            for (at, byte) in line.bytes().enumerate().filter(|(_, b)| b"()[]{}".contains(b)) {
+                if !tokens.iter().any(|t| (t.start as usize..t.end as usize).contains(&at)) {
+                    found.push((content.line_start(i) + at, byte));
+                }
+            }
+        }
+        let at = content.clamp(Fields(asked).number()?);
+        let own = [Some(at), at.checked_sub(1)].into_iter().flatten();
+        let own = own.filter_map(|at| found.iter().position(|b| b.0 == at)).next();
+        let wanted = own.map(|own| {
+            let (at, byte) = found[own];
+            let pair = [b"()", b"[]", b"{}"].into_iter().find(|pair| pair.contains(&byte)).unwrap();
+            let mut depth = 0;
+            let mut ends = |b: &&(usize, u8)| {
+                depth += i32::from(b.1 == pair[0]) - i32::from(b.1 == pair[1]);
+                depth == 0
+            };
+            let partner = if byte == pair[0] {
+                found[own..].iter().find(&mut ends)
+            } else {
+                found[..=own].iter().rfind(&mut ends)
+            };
+            (if partner.is_some() { 1 } else { 2 }, at, partner.map_or(0, |b| b.0))
+        });
+        let mut fields = Fields(&reply.fields);
+        let given = (fields.byte()?, fields.number()?, fields.number()?);
+        if given == wanted.unwrap_or((0, 0, 0)) || !far && given.0 == 3 && content.len() > REACH / 32 {
+            return Ok(());
+        }
+        Err(format!("the bracket is {given:?} and not {wanted:?}"))
     }
 
     /// Any of the names given stands in place of the part before the caret once it is taken.

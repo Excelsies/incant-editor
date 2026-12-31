@@ -51,7 +51,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 22 format | | rows |
 | 23 replace all | text | rows |
 | 24 blocks | first line, line count, options `u8` (bit 0: footnotes, alerts, titles and more colors in code) | blocks |
-| 25 bracket | position | bracket |
+| 25 bracket | position; optional: options `u8` (1: look far) | bracket |
 | 26 folds | | folds |
 | 27 type | text of one keystroke | rows |
 | 28 replace | text, options `u8` as in find, new text, scope `u8` (0 everywhere, 1 the selections) | rows |
@@ -87,6 +87,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 59 save index | | parts of a file |
 | 60 load index in parts | length in bytes, its first part | done, or files of the index |
 | 61 index part | the next part | done, or files of the index |
+| 62 references | position, what `u8` (0 the declaration, 1 all places), first place or nothing | places |
 
 ### Opening, viewing and saving
 
@@ -105,11 +106,35 @@ holds until the next `view`. In a reply with 8 MiB of text, further rows have 20
 host writes the content and sends `saved`; edits made meanwhile stay unsaved.
 
 `follow` answers with the declarations of the name at the position, or with its uses when it is a declaration itself or
-is declared elsewhere. Uses are places in code: a name in a comment or in the text of a string is none, and neither is
-a word in the text of Markdown, or one in code that has no colors, or those of a string, by the
-[limits](languages.md#all-languages). Where code in strings is nested too deep to be read, words in quotes are among
-them as well, so a host that renames shows the list before it changes anything. `find` gives the other places of the
-name. `outline` gives every declaration but parameters and imports.
+is declared elsewhere. Uses are places in code: a name in a comment or in the text of a string is none, and neither is a
+value or the name of an attribute in HTML and XML, a word in the text of Markdown, or one in code that has no colors, or
+those of a string, by the [limits](languages.md#all-languages). Where code in strings is nested too deep to be read,
+words in quotes are among them as well, so a host that renames shows the list before it changes anything. `find` gives
+the other places of the name. `outline` gives every declaration but parameters and imports. In HTML and XML these are
+the elements that have a name, and headings: a heading has the kind of a module, an element that of a variable unless
+its own name says more.
+
+`references` is for the names that `follow` leaves out: those in the values of attributes in HTML and XML, such as an
+`id` and what refers to it. It answers with the places in the document that name the same thing as the value at the
+position, and with 0 with those only that declare it: none when it is declared in another file, and several when the
+file declares it several times. The error `there is no name here` also comes where the engine cannot tell what a value
+names. With 1 it comes besides when the text of the name stands where something may use it in a way the engine does not
+know, such as an attribute it has no rule for. So where 0 answers and 1 does not, there may be other uses, and a host
+can say this to the user; pages of Vue, Angular's reactive forms, Thymeleaf and htmx are often of that kind. These names
+hold within one file: a host does not `scan` a project for them, and to rename one it gives the places of 1 to
+`change places`. A new name of letters, digits, `-` and `_` that does not start with a digit then has exactly the places
+of the old one, unless its text stood in the file already, for which a host looks with `find`. Some uses are not among
+the places and stay as they are, in the file and in others: `$("#total")`, `querySelector("#total")`, `page.html#total`
+and the rest of what [HTML and XML](languages.md#names-in-values) lists. So a host that renames warns of them, and
+offers to `find` the old name.
+
+In SQL, places come without the marks around a name, as in `"total"`, `` `total` `` and `[total]`, and the same name may
+stand with them here and without them there. A new name needs marks when it has a blank or a dash, when it is a word of
+the language, and in many databases when it has a capital letter. So a host that renames looks at the byte in front of
+each place, and puts marks around the new name where it needs them and has none. In a file whose texts in double quotes
+[may be strings](languages.md#sql), none of them is among the places, but the name without them still is, so a host
+warns before a rename when the file has the name in double quotes and they are left out. `scan` takes a name with its
+double quotes too: `"Total"` finds only what is the same with them.
 
 ### Files of any kind, size and encoding
 
@@ -228,11 +253,11 @@ read them.
 
 A host reads replies while it sends: the engine takes no more requests while an answer waits to be read.
 
-Answers come in the order of the requests, except those of `follow`, `uses`, `outline` and `find`: the first three need
-the whole file read, and a search may take long. Both are done in slices while other requests are answered, so a host
-tells answers apart by their numbers. An edit of the document ends them with the error `the text changed`, and a later
-request of the same kind with `a later request took its place`. A `find` that is done within about 10 ms, as most are,
-is answered in its turn.
+Answers come in the order of the requests, except those of `follow`, `uses`, `outline`, `references`, `find` and a
+`bracket` that looks far: the first four need the whole file read, and a search may take long. All are done in slices
+while other requests are answered, so a host tells answers apart by their numbers. An edit of the document ends them
+with the error `the text changed`, and a later request of the same kind with `a later request took its place`. A `find`
+that is done within about 10 ms, as most are, is answered in its turn, and so is a `bracket` whose partner is near.
 
 What fills the [index](#going-by-type) and what asks it is done in slices too, and in the order in which it came: a
 question by type knows the files given before it and none given after it, also when it is about another document. All
@@ -240,12 +265,12 @@ else waits for none of it.
 
 A position inside a code point or a line break counts as the one before it. One between the code points of a character,
 such as a letter and its accent, is taken as it is; from there, a step leads to the edge of that character. One past the
-end of the text counts as the end, but `follow`, `uses`, `bracket` and `complete` refuse it.
+end of the text counts as the end, but `follow`, `uses`, `references`, `bracket` and `complete` refuse it.
 
-A reply holds at most 10,000 places, in order. `follow`, `uses`, `outline` and `scan` may end with the first place that
-a host wants: then the reply holds only places that start there or behind it, and says whether there are more. A host
-that has to have all of them, as for renaming, sends 0, and while there are more asks again from one past the start of
-the last place, before anything else changes the document.
+A reply holds at most 10,000 places, in order. `follow`, `uses`, `outline`, `references` and `scan` may end with the
+first place that a host wants: then the reply holds only places that start there or behind it, and says whether there
+are more. A host that has to have all of them, as for renaming, sends 0, and while there are more asks again from one
+past the start of the last place, before anything else changes the document.
 
 `open` takes a file of up to 256 MiB and `open in parts` one of up to 1 GiB, also counted as UTF-8, and no edit makes a
 document larger than what the way it was opened allows. One request adds at most 64 MiB, over all cursors, less what it
@@ -253,22 +278,23 @@ takes away; what does not fit is refused, and so is text with a zero byte. `repl
 refused when there is more than 512 MiB of text between them. `reload` takes files of the same size as `open` and
 `reload in parts` as `open in parts`, and `undo` and `redo` bring back every text in the history whatever its size; the
 history takes 8 MiB, and besides that only its last step. What was undone keeps the text it had put in until the next
-edit, so it and the document take no more than the document and the history did before. `follow` and `outline` refuse a
-file over 32 MiB.
+edit, so it and the document take no more than the document and the history did before. `follow`, `outline` and
+`references` refuse a file over 32 MiB.
 
 ### Searching a project
 
 `scan` finds the uses of a name in a file that is not open; its document number means nothing. A use that declares the
 name has the kind of what it declares. A file that is not UTF-8 is read as `open in parts` reads it, in the encoding
-that is given or the one that its bytes tell, and its places are those of its text in UTF-8. One that is no text gets an
-error, unless it has no zero byte and does not hold the bytes of a name in ASCII: then it has no uses, as every file has
-none of an empty name. With an encoding given, a file that cannot be in it always gets an error. To find all uses in a
-project, a host starts a second engine, so that typing does not wait, and sends it the files, a few at a time. The host
-ends that engine to cancel. It may leave out a file that does not hold the bytes of the name when that file is UTF-8, or
-when the name is ASCII and the file has no zero byte. In others, such as one in UTF-16, the name has other bytes, and so
-it has in a file that a person chose an encoding for: a host sends all of those. In a file of Batch and PowerShell, or a
-code block of them in Markdown, ASCII letters count in any case: `scan` for `Get-Size` finds `get-size` too. A host that
-cannot tell the language compares so in every file, and sends a few more.
+that is given or the one that its bytes tell, and its places are those of its text in UTF-8. One that is no text gets
+an error, unless it has no zero byte and does not hold the bytes of a name in ASCII: then it has no uses, as every file
+has none of an empty name. With an encoding given, a file that cannot be in it always gets an error. To find all uses
+in a project, a host starts a second engine, so that typing does not wait, and sends it the files, a few at a time. The
+host ends that engine to cancel. It may leave out a file that does not hold the bytes of the name when that file is
+UTF-8, or when the name is ASCII and the file has no zero byte. In others, such as one in UTF-16, the name has other
+bytes, and so it has in a file that a person chose an encoding for: a host sends all of those. The double quotes of a
+name do not count. In a file of Batch, PowerShell and SQL, or a code block of them in Markdown, ASCII letters count in
+any case: `scan` for `Get-Size` finds `get-size` too. A host that cannot tell the language compares so in every file,
+and sends a few more.
 
 ### Going by type
 
@@ -408,15 +434,15 @@ where none is called so. One new text may ask for nine different groups.
 
 `change places` puts the new text in place of the old one at every start given, as for renaming. The starts may come in
 any order, such as from `uses` and `scan`. Unless each of them holds the old text, byte for byte, and no two places
-share text, the request gets an error and nothing changes. In Batch and PowerShell, whose names ignore case, also in a
-code block of Markdown, ASCII letters may have another one than in the old text. An empty old text is refused. It is one
-undo step, and the selections and marks stay on their text, as a mark around the old text is around the new one. A
-cursor inside of it goes as with `replace`. `rewrite` does the same to a file that is not open and answers with all of
-it, with save number 0; its document number means nothing, and without a file name case matters in every file. Every
-byte beside the places stays, and starts count from behind a byte order mark, as those of `scan` do. New line breaks are
-those most lines of the file have. It takes UTF-8 only: a file that is not gets an error with reason 6, and so does one
-of ASCII alone that names an older encoding when the new text is not ASCII. The host opens that one in parts, changes it
-with `change places` and saves it.
+share text, the request gets an error and nothing changes. In Batch, PowerShell and SQL, whose names ignore case, also
+in a code block of Markdown, ASCII letters may have another one than in the old text where the name is the same. An
+empty old text is refused. It is one undo step, and the selections and marks stay on their text, as a mark around the
+old text is around the new one. A cursor inside of it goes as with `replace`. `rewrite` does the same to a file that is
+not open and answers with all of it, with save number 0; its document number means nothing, and without a file name case
+matters in every file. Every byte beside the places stays, and starts count from behind a byte order mark, as those of
+`scan` do. New line breaks are those most lines of the file have. It takes UTF-8 only: a file that is not gets an error
+with reason 6, and so does one of ASCII alone that names an older encoding when the new text is not ASCII. The host
+opens that one in parts, changes it with `change places` and saves it.
 
 A mark that belongs to a name, as in `#size` of JavaScript, `@limit` of Elixir, `r#type` of Rust or in backticks, is in
 the places of `follow`, `uses` and `scan`, so it is part of the old text, and a host puts it in the new one. In PHP,
@@ -428,17 +454,20 @@ nearest first and 50 at most, each with what it is at its nearest place. The nam
 but one that is the same elsewhere does. With nothing before the position all names fit, and in a number or behind a
 name of more than 1,000 bytes none do. A name is made of letters, marks, digits and `_`, and of what else the language
 has in one, such as `$` or `-`; a dash or a quotation mark ends it. Words of comments, strings and running text, in
-Markdown also those of headings, links and emphasis, are given only when the position is in one. Case matters. The
-search looks at most 1 MiB each way and ends sooner when about 10 ms are up, so far names may be missing. Keywords are
-not names, and neither are words such as `null` and Java's `int`, which the language keeps for itself. Behind a dot,
-`->` or `::` such a word is given when a member may be called by it and stands in the document, as `true` in
-`{ true: 1 }`. An application that offers the others has a list of its own. `put name` takes the chosen one: at every
-cursor it replaces the part of a name before it, if `complete` would give one, and what is selected, as one undo step.
-What stands behind a cursor stays.
+Markdown also those of headings, links and emphasis, are given only when the position is in one, and attributes of HTML
+and XML only in a tag. Case matters, but not in Batch, PowerShell and SQL, where a name comes once, as it is written at
+its nearest place. The search looks at most 1 MiB each way and ends sooner when about 10 ms are up, so far names may be
+missing. Keywords are not names, and neither are words such as `null` and Java's `int`, which the language keeps for
+itself. Behind a dot, `->` or `::` such a word is given when a member may be called by it and stands in the document, as
+`true` in `{ true: 1 }`. An application that offers the others has a list of its own. `put name` takes the chosen one:
+at every cursor it replaces the part of a name before it, if `complete` would give one, and what is selected, as one
+undo step. What stands behind a cursor stays.
 
 `bracket` is meant for every move of the caret: it finds the bracket at the position, else the one just before it, and
-its partner, looking no further than about 32 KiB of colored lines. `folds` reads the whole text, so a host asks some
-time after typing stops.
+its partner, looking no further than about 32 KiB of colored lines; what is further away is not within reach. With
+option 1 the search goes on from there through the whole text, and the answer comes late. Then a partner is out of reach
+only where one of the two stands behind the first 1 MiB of a line, which have the colors, or a line that is longer lies
+between them. `folds` reads the whole text, so a host asks some time after typing stops.
 
 ### Formatting and project settings
 

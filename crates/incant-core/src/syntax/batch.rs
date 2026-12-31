@@ -4,7 +4,7 @@
 use super::Kind;
 use super::lexer::{Class, Lexer, Sink, State};
 use super::literals::LOWEST;
-use super::parts::ahead;
+use super::parts::{Items, NO_ITEMS, ahead, near};
 use super::spans::SPAN;
 
 /// What a line leaves open for the next one; value: a [`Mode`], and above it how many blocks are open.
@@ -76,6 +76,7 @@ struct Reader<'a, 'b, 'c> {
 
 impl Lexer {
     /// Reads the rest of a line, or up to where a place is due.
+    #[inline(never)]
     pub(super) fn batch(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> usize {
         let open = state.top().filter(|frame| frame.0 == BATCH).map(|frame| frame.1);
         if open.is_some() {
@@ -84,8 +85,22 @@ impl Lexer {
         let open = open.unwrap_or(0);
         let mode = MODES[usize::from(open % BLOCK)];
         let mut reader = Reader { lexer: self, line, at, mode, blocks: open / BLOCK, goes_on: false, sink };
+        if reader.is_in_string() {
+            let from = reader.sink.token_start(at);
+            let name_end = at + reader.sink.parts.items.depth as usize;
+            reader.string(from);
+            if reader.mode == Mode::Set {
+                reader.name_with_marks(name_end);
+            }
+        }
         while reader.at < line.len() {
+            // What the last step stopped in goes on at the next place.
+            if reader.is_in_string() || reader.sink.leaves(reader.at, reader.at, Kind::Name) {
+                return reader.leave(state);
+            }
             match reader.mode {
+                Mode::Calculation if reader.sink.parts.items != NO_ITEMS => reader.calculation(),
+                _ if reader.sink.parts.items != NO_ITEMS => reader.operand(),
                 // A caret here says that what comes next stands in the next line.
                 _ if &line[reader.at..] == b"^" => reader.part(),
                 Mode::Command => reader.command(),
@@ -93,9 +108,6 @@ impl Lexer {
                 Mode::Set => reader.set(),
                 Mode::Calculation => reader.calculation(),
                 Mode::Arguments | Mode::Text | Mode::For | Mode::List => reader.part(),
-            }
-            if reader.at < line.len() && reader.sink.leaves(reader.at, reader.at, Kind::Name) {
-                return reader.leave(state);
             }
         }
         if !reader.goes_on && reader.mode != Mode::List {
@@ -113,9 +125,7 @@ fn ends_word(byte: u8) -> bool {
 /// The variable at `at`, in one of the forms `%name%`, `%name:a=b%`, `!name!`, `%1`, `%~dp0`, `%%i` and `%%~nxi`; also
 /// `%%`, which is a percent sign.
 fn variable(line: &[u8], at: usize) -> Option<Variable> {
-    let count = |from: usize, is: &dyn Fn(u8) -> bool| {
-        line[from..].iter().take(MAX_VARIABLE).take_while(|&&byte| is(byte)).count()
-    };
+    let count = |from: usize, is: &dyn Fn(u8) -> bool| near(line, from, MAX_VARIABLE).run(is);
     let is_change = |byte: u8| b"fdpnxsatz".contains(&byte.to_ascii_lowercase());
     let letter = |at: usize| line.get(at).is_some_and(u8::is_ascii_alphabetic);
     let mark = line[at];
@@ -123,14 +133,14 @@ fn variable(line: &[u8], at: usize) -> Option<Variable> {
         let double = usize::from(line.get(at + 1) == Some(&b'%'));
         let from = at + 1 + double;
         let is_changed = line.get(from) == Some(&b'~');
-        let changes = if is_changed { 1 + count(from + 1, &is_change) } else { 0 };
+        let changes = if is_changed { 1 + count(from + 1, &is_change).unwrap_or(0) } else { 0 };
         let next = from + changes;
         if double == 0 && line.get(next).is_some_and(|&b| b.is_ascii_digit() || b == b'*' && !is_changed) {
             return Some(Variable { kind: Kind::Constant, name: at, name_end: next + 1, end: next + 1 });
         }
         if double == 1 {
             // `%%name%%` is written for another file, which has it as `%name%`.
-            let word = if is_changed { 0 } else { count(from, &|byte| byte.is_ascii_alphanumeric()) };
+            let word = if is_changed { 0 } else { count(from, &|byte| byte.is_ascii_alphanumeric()).unwrap_or(0) };
             let is_other = word > 1 && line[from + word..].starts_with(b"%%");
             let name = if letter(next) { next } else { next - usize::from(changes > 1) };
             if letter(name) && !is_other {
@@ -140,8 +150,8 @@ fn variable(line: &[u8], at: usize) -> Option<Variable> {
         }
     }
     let part = |byte: u8| !byte.is_ascii_whitespace() && !b"%!:\"<>|&^=*/\\,;~".contains(&byte);
-    let name_end = at + 1 + count(at + 1, &part);
-    let changes = if line.get(name_end) == Some(&b':') { count(name_end, &|b| b != mark) } else { 0 };
+    let name_end = at + 1 + count(at + 1, &part)?;
+    let changes = if line.get(name_end) == Some(&b':') { count(name_end, &|b| b != mark)? } else { 0 };
     let end = name_end + changes;
     let is_one = name_end > at + 1 && line.get(end) == Some(&mark);
     is_one.then_some(Variable { kind: Kind::Name, name: at + 1, name_end, end: end + 1 })
@@ -155,6 +165,11 @@ impl Reader<'_, '_, '_> {
             state.push(BATCH, open);
         }
         self.at
+    }
+
+    /// Whether reading stopped in a string.
+    fn is_in_string(&self) -> bool {
+        self.sink.parts.token.is_some()
     }
 
     fn byte(&self) -> u8 {
@@ -175,10 +190,10 @@ impl Reader<'_, '_, '_> {
         self.lexer.name_end(self.line, self.at)
     }
 
-    /// What the word up to `end` is anywhere, and the same in small letters.
-    fn word(&self, end: usize) -> (Option<Kind>, String) {
-        let word = String::from_utf8_lossy(&self.line[self.at..end]).to_ascii_lowercase();
-        (self.lexer.word(&word), word)
+    /// What the word up to `end` is anywhere, and in small letters if it has a meaning.
+    fn word(&self, end: usize) -> (Option<Kind>, &'static str) {
+        let known = std::str::from_utf8(&self.line[self.at..end]).ok().and_then(|word| self.lexer.known_word(word));
+        known.map_or((None, ""), |(word, kind, _)| (Some(kind), word))
     }
 
     fn command(&mut self) {
@@ -231,7 +246,7 @@ impl Reader<'_, '_, '_> {
             return self.add(self.line.len(), Kind::Comment);
         }
         self.add(end, Kind::Keyword);
-        match &word[..] {
+        match word {
             "if" => self.mode = Mode::Condition,
             "else" => self.mode = Mode::Command,
             "for" => self.mode = Mode::For,
@@ -248,8 +263,10 @@ impl Reader<'_, '_, '_> {
                 self.mode = Mode::Text;
                 self.skip_blanks();
                 let end = self.name_end();
-                let rest = ahead(self.line, end).trim_ascii_start();
-                if matches!(&self.word(end).1[..], "on" | "off") && rest.first().is_none_or(|&byte| ends_word(byte)) {
+                let next =
+                    ahead(self.line, end).run(|byte| byte.is_ascii_whitespace()).map(|gap| self.line.get(end + gap));
+                let is_alone = next.is_some_and(|next| next.is_none_or(|&byte| ends_word(byte)));
+                if is_alone && matches!(self.word(end).1, "on" | "off") {
                     self.add(end, Kind::Constant);
                 }
             }
@@ -261,8 +278,10 @@ impl Reader<'_, '_, '_> {
     fn label(&mut self) {
         let colon = usize::from(self.byte() == b':');
         let name = ahead(self.line, self.at + colon);
-        let length = name.iter().take_while(|&&byte| !ends_word(byte) && !b":+%!^".contains(&byte)).count();
-        if length == 0 || matches!(name.get(length), Some(b'%' | b'!')) {
+        let length = name.run(|byte| !ends_word(byte) && !b":+%!^".contains(&byte));
+        let Some(length) = length.filter(|&length| length > 0) else { return };
+        let name = name.bytes;
+        if matches!(name.get(length), Some(b'%' | b'!')) {
             return;
         }
         if colon > 0 && name[..length].eq_ignore_ascii_case(b"eof") {
@@ -288,7 +307,7 @@ impl Reader<'_, '_, '_> {
         let end = self.name_end();
         let word = self.word(end).1;
         match self.mode {
-            Mode::Condition => match &word[..] {
+            Mode::Condition => match word {
                 _ if self.option().is_some() => {}
                 "not" => self.add(end, Kind::Keyword),
                 "exist" | "errorlevel" | "cmdextversion" => {
@@ -298,40 +317,42 @@ impl Reader<'_, '_, '_> {
                 "defined" => {
                     self.add(end, Kind::Keyword);
                     self.skip_blanks();
-                    let length = ahead(self.line, self.at).iter().take_while(|&&byte| !ends_word(byte)).count();
+                    let length = ahead(self.line, self.at).run(|byte| !ends_word(byte));
                     self.mode = Mode::Value;
-                    if length > 0 && !self.line[self.at..self.at + length].iter().any(|byte| b"%!^".contains(byte)) {
+                    if let Some(length) = length.filter(|&length| length > 0)
+                        && !self.line[self.at..self.at + length].iter().any(|byte| b"%!^".contains(byte))
+                    {
                         self.add(self.at + length, Kind::Name);
                         self.mode = Mode::Command;
                     }
                 }
-                _ => {
-                    self.operand();
-                    self.mode = Mode::Comparison;
-                }
+                _ => self.operand(),
             },
             Mode::Comparison => {
                 self.mode = Mode::Value;
                 if self.line[self.at..].starts_with(b"==") {
                     self.add(self.at + 2, Kind::Operator);
-                } else if matches!(&word[..], "equ" | "neq" | "lss" | "leq" | "gtr" | "geq") {
+                } else if matches!(word, "equ" | "neq" | "lss" | "leq" | "gtr" | "geq") {
                     self.add(end, Kind::Keyword);
                 } else {
                     self.mode = Mode::Command;
                 }
             }
-            _ => {
-                self.operand();
-                self.mode = Mode::Command;
-            }
+            _ => self.operand(),
         }
     }
 
-    /// Reads one word with the strings and variables in it, also `(%1)`.
+    /// Reads one word with the strings and variables in it, also `(%1)`. When it stops in one, the items say so, and
+    /// whether a bracket is open.
     fn operand(&mut self) {
         let mode = std::mem::replace(&mut self.mode, Mode::Arguments);
-        let mut open = false;
+        let mut open = std::mem::replace(&mut self.sink.parts.items, NO_ITEMS).depth > 1;
         while self.at < self.line.len() {
+            if self.is_in_string() || self.sink.leaves(self.at, self.at, Kind::Name) {
+                self.sink.parts.items.depth = 1 + u32::from(open);
+                self.mode = mode;
+                return;
+            }
             match self.byte() {
                 b'(' => (open, self.at) = (true, self.at + 1),
                 b')' if open => (open, self.at) = (false, self.at + 1),
@@ -339,7 +360,11 @@ impl Reader<'_, '_, '_> {
                 _ => self.part(),
             }
         }
-        self.mode = mode;
+        self.mode = match mode {
+            Mode::Condition => Mode::Comparison,
+            Mode::Value => Mode::Command,
+            _ => mode,
+        };
     }
 
     fn set(&mut self) {
@@ -355,7 +380,7 @@ impl Reader<'_, '_, '_> {
         }
         let is_quoted = self.byte() == b'"';
         let from = self.at + usize::from(is_quoted);
-        let rest = ahead(self.line, from);
+        let rest = ahead(self.line, from).bytes;
         let ends: &[u8] = match () {
             () if is_quoted => b"=\"",
             () if self.blocks > 0 => b"=&|<>)",
@@ -370,15 +395,11 @@ impl Reader<'_, '_, '_> {
         }
         let name = &rest[..length];
         if name.iter().any(|byte| b"%!^".contains(byte)) {
-            while self.at < from + length {
-                self.part();
-            }
+            self.name_with_marks(from + length);
         } else {
             self.skip_blanks();
             self.add(from + name.trim_ascii_end().len().max(self.at - from), Kind::Name);
             self.at = from + length;
-        }
-        if self.byte() == b'=' {
             self.add(self.at + 1, Kind::Operator);
         }
         if is_quoted {
@@ -386,11 +407,29 @@ impl Reader<'_, '_, '_> {
         }
     }
 
+    /// Reads a name that is set up to `end`, with the strings and variables in it, and the sign behind it. When it stops
+    /// in a string, the items say how much is left of the name.
+    fn name_with_marks(&mut self, end: usize) {
+        self.sink.parts.items = NO_ITEMS;
+        self.mode = Mode::Text;
+        while self.at < end && !self.is_in_string() {
+            self.part();
+        }
+        if self.is_in_string() {
+            self.sink.parts.items.depth = end.saturating_sub(self.at) as u32;
+            self.mode = Mode::Set;
+        } else if self.byte() == b'=' {
+            self.add(self.at + 1, Kind::Operator);
+        }
+    }
+
     /// Reads what `set /a` calculates.
     fn calculation(&mut self) {
-        let (mut is_quoted, mut open) = (false, 0usize);
+        let Items { indent: quotes, depth: mut open, .. } = std::mem::replace(&mut self.sink.parts.items, NO_ITEMS);
+        let mut is_quoted = quotes > 0;
         while self.at < self.line.len() {
-            if !is_quoted && open == 0 && self.sink.leaves(self.at, self.at, Kind::Name) {
+            if self.sink.leaves(self.at, self.at, Kind::Name) {
+                self.sink.parts.items = Items { indent: u8::from(is_quoted), depth: open, ..NO_ITEMS };
                 return;
             }
             let byte = self.byte();
@@ -436,6 +475,10 @@ impl Reader<'_, '_, '_> {
     fn string(&mut self, from: usize) {
         let mut plain = from;
         while self.at < self.line.len() {
+            if self.sink.leaves(plain, self.at, Kind::String) {
+                self.sink.parts.token = Some((plain, Kind::String));
+                return;
+            }
             let found = if matches!(self.byte(), b'%' | b'!') { variable(self.line, self.at) } else { None };
             if let Some(found) = found {
                 self.sink.add(self.line, plain, self.at, Kind::String);
@@ -516,13 +559,13 @@ impl Reader<'_, '_, '_> {
         let ends = |byte: Option<&u8>| byte.is_none_or(|&byte| ends_word(byte));
         let is_whole = ends(self.at.checked_sub(1).map(|at| &self.line[at])) && ends(self.line.get(end));
         match self.mode {
-            Mode::For if is_whole && matches!(&word[..], "in" | "do") => {
+            Mode::For if is_whole && matches!(word, "in" | "do") => {
                 self.add(end, Kind::Keyword);
                 self.mode = if word == "do" { Mode::Command } else { Mode::For };
             }
             Mode::Text => {}
             _ if is_whole && kind == Some(Kind::Constant) => self.add(end, Kind::Constant),
-            _ if is_whole && word.bytes().all(|byte| byte.is_ascii_digit()) => self.add(end, Kind::Number),
+            _ if is_whole && self.line[self.at..end].iter().all(u8::is_ascii_digit) => self.add(end, Kind::Number),
             _ => {}
         }
         self.at = end;

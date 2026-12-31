@@ -155,6 +155,31 @@ fn changes_of_places_are_refused_as_a_whole() {
 }
 
 #[test]
+fn a_place_in_double_quotes_of_sql_is_changed_where_it_is_the_same_name() {
+    let mut host = Host::start();
+    let source = "create table a (total int, \"Total\" int); select a.\"TOTAL\"";
+    host.open(1, "a.sql", source);
+    let starts = [16, source.rfind("TOTAL").unwrap()];
+    let (fits, other) = (change("TOTAL", "sum", &starts), change("TOTAL", "sum", &[starts[0], 28, starts[1]]));
+    let closed = |fields: &[u8]| [fields, &text(source), &text("a.sql")].concat();
+    let refused = "the text at byte 28 is not the one to change";
+    assert_eq!(host.error(41, 1, &other), refused);
+    assert_eq!(host.error(42, 0, &closed(&other)), refused);
+    let changed = "create table a (sum int, \"Total\" int); select a.\"sum\"";
+    assert_eq!(host.ask(42, 0, &closed(&fits)), (4, [number(0).to_vec(), text(changed)].concat()));
+    assert_eq!(host.ask(41, 1, &fits).0, 2);
+    assert_eq!(host.rescued(1), changed);
+
+    // Nothing shows that names stand there.
+    let source = "select total, \"TOTAL\"";
+    host.open(2, "a.sql", source);
+    let fields = change("total", "sum", &[7, 15]);
+    let refused = "the text at byte 15 is not the one to change";
+    assert_eq!(host.error(41, 2, &fields), refused);
+    assert_eq!(host.error(42, 0, &[&fields[..], &text(source), &text("a.sql")].concat()), refused);
+}
+
+#[test]
 fn places_in_any_case_are_changed_where_names_have_any() {
     let mut host = Host::start();
     let script = "function Get-Size($Path) { $PATH }\nget-size $path";

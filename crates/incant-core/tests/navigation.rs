@@ -1,6 +1,9 @@
 use incant_core::document::Document;
-use incant_core::navigation::{Found, Outline, OutlineReader, Symbol, SymbolKind, name_at, scan, uses};
-use incant_core::syntax::{COLORED, Highlighter, fenced, for_file};
+use incant_core::navigation::{
+    Found, Outline, OutlineReader, Symbol, SymbolKind, is_same_at, name_at, name_to_ask, scan, uses,
+};
+use incant_core::syntax::{COLORED, Highlighter, Kind, fenced, for_file};
+use incant_core::text::Text;
 use std::collections::HashMap;
 
 #[path = "support/clock.rs"]
@@ -150,8 +153,11 @@ fn conformance() {
             };
             let mut expected: Vec<_> = targets.iter().map(|n| declared[n]).collect();
             expected.sort_unstable();
-            let found: Vec<_> =
-                outline.definitions(doc.text(), &name).iter().map(|&i| outline.symbols()[i].start).collect();
+            let found: Vec<_> = outline
+                .definitions(doc.text(), &highlighter, &name)
+                .iter()
+                .map(|&i| outline.symbols()[i].start)
+                .collect();
             if found != expected {
                 let list = |all: &[usize]| all.iter().map(|&a| show(a)).collect::<Vec<_>>().join(" ");
                 wrong.push(format!("{head}: {} means [{}], not [{}]", show(at), list(&expected), list(&found)));
@@ -180,7 +186,7 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
     let kotlin = "fun get(i: Int) = 1\nval x: Int get() = 1\n get() = get(1)\n get(): Int { return get(2) }\n";
     let accessors = "class A {\n var a = 1\n  set(v) { }\n var b = 1\n  private set\n var c = 1\n  @B set(v: Int) = f(v)\n  internal inline get() = 1 }";
     let java = "@interface Old {}\n@Old class A { @b.Old @Oldest int old; } // @Old\n";
-    let cases: [(&str, &str, &str, &[usize]); 79] = [
+    let cases: [(&str, &str, &str, &[usize]); 80] = [
         ("a.groovy", "class A { def \"b c\"() { 'b c'; b c } }", "b c", &[15]),
         ("a.java", java, "Old", &[11, 19, 36]),
         ("a.java", java, "@Old", &[]),
@@ -200,7 +206,6 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
         ("a.ex", ex, "@a", &[28, 53]),
         ("a.ex", ex, "a", &[41, 49]),
         ("a.ex", ex, "@doc", &[]),
-        ("a.sql", "select a from A", "a", &[7]),
         ("a.swift", swift, "main", &[29]),
         ("a.swift", swift, "objc", &[51]),
         ("a.swift", swift, "Row", &[62, 73]),
@@ -350,6 +355,8 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
         ),
         ("a.swift", "var a: B { get\n set { } }", "get", &[]),
         ("a.cs", "@String a; String b;", "String", &[1, 11]),
+        ("a.sql", "select a from A where 'a' = \"a\" and [A] = \"A b\"", "a", &[7, 14, 37]),
+        ("a.sql", "select \"\", a from \"\".b", "\"\"", &[]),
     ];
     for (file, source, name, expected) in cases {
         let (doc, highlighter) = open(file, source);
@@ -357,6 +364,248 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
         assert_eq!(found, expected, "{name} in {file}: {source}");
         assert_eq!(scan(source, for_file(file), name, 0, usize::MAX), found_when_open(file, source, name));
     }
+}
+
+/// Asked for the first name in braces, the others are its uses and nothing else is. `‹total›` is none.
+#[test]
+fn a_modifier_on_a_line_of_its_own_is_no_use() {
+    let source = "fun f(data: Int) {\n  data\n  class A\n  data.b()\n}";
+    let (doc, highlighter) = open("a.kt", source);
+    let found: Vec<_> = uses(doc.text(), &highlighter, "data").iter().map(|u| u.start).collect();
+    assert_eq!(found, [6, source.rfind("data").unwrap()]);
+}
+
+#[test]
+fn names_in_double_quotes_of_sql_count_in_a_file_that_shows_that_it_has_them() {
+    let deep = format!("select {{total}}, \"{{total}}\";\n{}select a.\"b\"", "select 1;\n".repeat(5000));
+    let names =
+        "select {total}, \"{total}\" from a where \"{total}\" in (\"{total}\", 'total') order by \"{total}\";\n";
+    let strings = "select {total}, \"‹total›\" from a where \"‹total›\" in (\"‹total›\", 'total');\n";
+    // Where no string can stand.
+    let evidence = [
+        "select a.\"b\"",
+        "select \"b\".c",
+        "select \"b\".* from a",
+        "select \"b\".[c]",
+        "select \"b%c\".\"d\"",
+        "select \"b\".\"c%d\"",
+        "select [b].\"c\"",
+        "select 1 from a join \"b\" using (c)",
+        "select 1 into \"b\" from a",
+        "update \"b\" set c = 1",
+        "update a set \"b\" = 1",
+        "update s.a b set \"c\" = e'It\\'s'",
+        "update \"b\" set c = 'C:\\', d = 'e'",
+        "drop table \"b\"",
+        "create temp table if not exists \"b\" (c int)",
+        "create table a (b int references \"c\")",
+        "create table a (\"b\" int)",
+        "create table a (b int default 1, -- (\n c decimal(1, 2) not null, /* ) */\n \"d\" int)",
+        "create table a (b int references c, \"d\" int)",
+        "create or replace table s.a (b int,\n\n \"c\" int)",
+        "create table [a] (\"b\" int)",
+        "insert into a (\"b\") select 1",
+        "INSERT INTO s.a (b, \"c\") SELECT 1",
+        "create index on a (\"b\")",
+        "create unique index if not exists i on s.a (b, \"c\")",
+        "create function f() as $$ update \"b\" set c = 1 $$",
+    ];
+    let none = [
+        "select 1 as \"b\" from \"c\"",
+        "select f(\"b\"), (\"c\"), count(\"d\")",
+        "insert into a values (\"b\", \"c\")",
+        "insert into a (b) values (\"c\"),\n(\"d\", \"e\")",
+        "insert into a (b, coalesce(\"c\", 1), f(1, \"d\")) values (1)",
+        "insert into a partition (b) values (\"c\")",
+        "insert into a (select \"b\", \"c\" from d)",
+        "insert into a set b = \"c\"",
+        "insert into openrowset(\"b\", \"c\")",
+        "select insert(b, 1, 2, \"c\")",
+        "create table a (b enum(\"c\", \"d\"), e text default \"f\", g text comment \"h\", check (e in (\"f\", \"g\")))",
+        "create table a (select \"b\", \"c\")",
+        "create table a as select \"b\", \"c\"",
+        "create view a (\"b\")",
+        "create trigger a on b (\"c\")",
+        "alter table a modify b enum(\"c\", \"d\")",
+        "alter table a change b c enum(\"d\", \"e\")",
+        "alter table a add (b text default \"c\")",
+        "drop table a\nraiserror(\"b\", 1, 1)",
+        "truncate table a\nraiserror(\"b\", 1, 1)",
+        "create table a\nraiserror(\"b\", 1, 1)",
+        "create table a b (\"c\")",
+        "create table a\nif (\"b\" = c) select 1",
+        "create table a (b int;\nexec c 1, \"d\"",
+        "alter table a (\"b\")",
+        "drop index a on b (\"c\")",
+        "insert into a (b) (\"c\")",
+        "fetch a into b (\"c\")",
+        "set \"b\" = 1",
+        "set names \"b\"",
+        "select 1 from a join b\nset \"c\" = 1",
+        "select 1 from a for update\nset \"b\" = 1",
+        "create trigger a before update on b for each row set \"c\" = 1",
+        "select 1 # see \"b\".",
+        "select 1 # see .\"b\"",
+        "update \"b\" set c = 'It\\'s b\\'s'",
+        "if update(\"b\") select 1",
+        "if update = \"b\" select 1",
+        "update b\"c\" set d = 1",
+        "select trim(both \"b\" from \"c\")",
+        "select a is distinct from \"b\"",
+        "load data infile \"a\" into table b fields terminated by \"c\" (d)",
+        "select 'a join ' \"b\", 1. \"c\"",
+        "select 1 -- join\n\"b\"",
+        "'\nupdate ' \"b\"",
+        // The names of MySQL.
+        "select `b`; update \"c\" set d = 1; select a.\"b\"",
+        "update \"c\" set d = 1;\nselect a.\"b\";\nselect `b`",
+    ];
+    let more = [
+        // Case matters between double quotes, unless all letters are small or all are capital.
+        "create table a (\"Total\" int, {total} int); select a.\"Total\", {TOTAL}, a.\"{total}\", \"{TOTAL}\" from a",
+        "create table a (\"{Total}\" int, total int); select a.\"{Total}\", total, \"TOTAL\", Total from a",
+        "create table a (\"{total}\" int); select {Total}, \"TOTAL\", a.\"Total\", [{TOTAL}] from a",
+        "select {total} from a.\"{total}\" -- `b`",
+        "select `{Total}`, {total}, `{TOTAL}` from \"total\"",
+        "select {Total}\"b\", {total}, a.\"Total\" from a",
+        "select a.\"b\"{Total}, {total}, \"Total\" from a",
+        "select \"b, c\"{total}, {total}\"b, c\", \"‹total›\"",
+        "select {total}, \"‹total›\" -- a.\"b\"",
+        "select {total}, \"‹total›\", 'a.\"b\"'",
+        &deep,
+    ];
+    let cases = evidence.iter().flat_map(|place| [format!("{names}{place}"), format!("{place};\n{names}")]);
+    let cases =
+        cases.chain(none.iter().flat_map(|place| [format!("{strings}{place}"), format!("{place};\n{strings}")]));
+    let cases = cases.chain(more.iter().map(|&marked| marked.to_owned()));
+    for marked in cases {
+        for (file, around) in [("a.sql", ("", "")), ("a.md", ("# total\n\n> ```sql\n", "\n> ```\n\ntotal\n"))] {
+            let marked = if file == "a.md" { format!("> {}", marked.replace('\n', "\n> ")) } else { marked.clone() };
+            let (mut source, mut places, mut strings) = (around.0.to_owned(), Vec::new(), Vec::new());
+            for c in marked.chars() {
+                match c {
+                    '{' => places.push(source.len()),
+                    '‹' => strings.push(source.len()),
+                    '}' | '›' => {}
+                    _ => source.push(c),
+                }
+            }
+            source.push_str(around.1);
+            let (doc, highlighter) = open(file, &source);
+            let at = |at: usize| name_at(doc.text(), &highlighter, at + 1);
+            let name = name_to_ask(doc.text(), &highlighter, at(places[0]).unwrap());
+            let found = |all: Vec<usize>| assert_eq!(all, places, "{name} in {source}");
+            found(uses(doc.text(), &highlighter, &name).iter().map(|u| u.start).collect());
+            found(scan(&source, for_file(file), &name, 0, usize::MAX).iter().map(|f| f.start).collect());
+            for string in strings {
+                assert_eq!(at(string), None, "at {string} in {source}");
+            }
+        }
+    }
+    // A statement ends with its block of code.
+    let (doc, highlighter) = open("a.md", "```sql\ncreate table a (b int\n```\n```sql\ntotal, \"total\"\n```\n");
+    assert_eq!(uses(doc.text(), &highlighter, "total").len(), 1);
+    // A place that somebody else gives may be in the middle of a word.
+    let (doc, highlighter) = open("a.sql", "select →total→");
+    assert!(is_same_at(doc.text(), &highlighter, 10, "TOTAL"));
+}
+
+#[test]
+fn an_edit_may_show_that_sql_has_names_in_double_quotes() {
+    let (mut doc, mut highlighter) = open("a.sql", "select total, \"total\";\n");
+    let mut count = |text: &str| {
+        highlighter.edited(&doc.insert(text, 0));
+        highlighter.advance(doc.text(), usize::MAX);
+        uses(doc.text(), &highlighter, "total").len()
+    };
+    assert_eq!((count("a;"), count("join \"b\";"), count("`c`;")), (1, 2, 1));
+}
+
+#[test]
+fn code_in_dollar_quotes_shows_what_sql_has_in_double_quotes() {
+    for (body, count) in [
+        ("do $a$ begin select 1 join \"b\"; end $a$;", 2),
+        ("do $a$\nbegin\n  select 1 join \"b\";\nend\n$a$;", 2),
+        ("do $a$ do $b$ update \"b\" set c = 1; $b$; $a$;", 2),
+        // A string, and one for MySQL.
+        ("select $$ select 1 join \"b\" $$;", 1),
+        ("do $a$ begin select 1 join \"b\"; select `c`; end $a$;", 1),
+    ] {
+        let source = format!("{body}\nselect total, \"total\";\n");
+        let (doc, highlighter) = open("a.sql", &source);
+        assert_eq!(uses(doc.text(), &highlighter, "total").len(), count, "{body}");
+        assert_eq!(scan(&source, for_file("a.sql"), "total", 0, usize::MAX).len(), count, "{body}");
+    }
+}
+
+#[test]
+fn the_start_of_sql_shows_what_it_has_in_double_quotes() {
+    const MIB: usize = 1024 * 1024;
+    let start = "select total, \"total\"; -- ";
+    // The limit is in the middle of a letter or of the name.
+    for (gap, count) in [((MIB - start.len()) / 2 - 20, 2), ((MIB - start.len()) / 2, 1), (MIB / 2, 1)] {
+        for lead in ["", "a"] {
+            let source = [start, lead, &"é".repeat(gap), "\njoin \"b\""].concat();
+            let (doc, highlighter) = open("a.sql", &source);
+            assert_eq!(uses(doc.text(), &highlighter, "total").len(), count, "{gap}");
+            assert_eq!(scan(&source, for_file("a.sql"), "total", 0, usize::MAX).len(), count, "{gap}");
+        }
+    }
+}
+
+#[test]
+fn names_in_double_quotes_are_the_same_in_a_file_that_is_not_open() {
+    let lines = [
+        "insert into t (",
+        "\"total\",",
+        "\"total\", b,",
+        ") values (",
+        ")",
+        ");",
+        "create table t (",
+        "  \"total\" int,",
+        "select f(\"total\", a.\"total\")",
+        "from \"total\"",
+        "-- (",
+        "/* a",
+        "*/",
+        "'",
+        "\"Total\"",
+        "total",
+        "Total",
+        "(",
+        "x ('",
+        "do $a$ begin",
+        "$a$;",
+        "select $$ join \"b\"",
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    ];
+    let mut random = 7_u64;
+    let mut next = |limit: usize| {
+        random = random.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (random >> 33) as usize % limit
+    };
+    let mut quoted = 0;
+    for round in 0..60 {
+        let count = if round % 2 == 0 { 40 } else { 1500 };
+        let mut source: String = (0..count).map(|_| lines[next(lines.len())].to_owned() + "\n").collect();
+        if round % 8 == 0 {
+            let start = next(count);
+            source.insert_str(source.match_indices('\n').nth(start).unwrap().0, " `b`");
+        }
+        for name in ["total", "Total", "\"Total\""] {
+            let (doc, highlighter) = open("a.sql", &source);
+            let open: Vec<_> = uses(doc.text(), &highlighter, name).iter().map(|u| u.start).collect();
+            let closed: Vec<_> =
+                scan(&source, for_file("a.sql"), name, 0, usize::MAX).iter().map(|f| f.start).collect();
+            assert_eq!(open, closed, "{name} in round {round}: {source}");
+            quoted += open.iter().filter(|&&at| source[..at].ends_with('"')).count();
+            for &at in open.iter().take(20) {
+                assert!(name_at(doc.text(), &highlighter, at).is_some(), "{name} at {at} in round {round}");
+            }
+        }
+    }
+    assert!(quoted > 1000, "{quoted}");
 }
 
 #[test]
@@ -768,6 +1017,271 @@ fn small_steps_give_the_same_outline() {
     }
 }
 
+/// The outline of a text, with its names as they stand there.
+fn outline_of(file: &str, source: &str) -> String {
+    let (doc, highlighter) = open(file, source);
+    shown(&Outline::read(doc.text(), &highlighter), source)
+}
+
+#[test]
+fn a_declared_name_that_may_be_a_keyword_has_a_color_and_uses() {
+    let kotlin = "abstract actual annotation by catch companion constructor crossinline data delegate dynamic enum \
+                  expect external field file final finally get import infix init inline inner internal lateinit \
+                  noinline open operator out override private protected public reified sealed set suspend tailrec \
+                  value vararg where";
+    let of_kotlin =
+        ["val # = 1\n", "var a = 1; val #: Int = a\n", "fun #() {}\n", "fun a(#: Int) = 1\n", "class A(val #: Int)\n"];
+    let groovy = "as def in trait record permits sealed get set new";
+    let of_groovy = ["def # = 1\n", "int #(int a) { a }\n", "class A { def # }\n", "def a(#) { 1 }\n"];
+    let mut declared = 0;
+    for (file, words, places) in [("a.kt", kotlin, &of_kotlin[..]), ("a.groovy", groovy, &of_groovy[..])] {
+        let language = for_file(file);
+        for (word, place) in words.split_whitespace().flat_map(|word| places.iter().map(move |place| (word, place))) {
+            let source = place.replace('#', word);
+            let text = Text::new(&source);
+            let mut colors = Highlighter::new(language, &text);
+            colors.advance(&text, usize::MAX);
+            let outline = Outline::read(&text, &colors);
+            let at = place.find('#').unwrap()..place.find('#').unwrap() + word.len();
+            if !outline.symbols().iter().any(|symbol| (symbol.start..symbol.end) == at) {
+                continue;
+            }
+            declared += 1;
+            let mut tokens = Vec::new();
+            colors.colors(0, source.lines().next().unwrap(), &mut tokens);
+            let own = tokens.iter().find(|token| (token.start as usize..token.end as usize) == at).unwrap();
+            assert_ne!(own.kind, Kind::Keyword, "{source}");
+            assert!(uses(&text, &colors, word).iter().any(|found| (found.start..found.end) == at), "{source}");
+            assert_eq!(name_at(&text, &colors, at.start), Some(at), "{source}");
+        }
+    }
+    assert!(declared > 180, "{declared}");
+}
+
+#[test]
+fn elements_are_listed_by_what_names_them() {
+    let cases = [
+        // Of several names an element has one, and what is inside of a listed one is deeper.
+        ("a.html", "<div id=a name=b><p><i id='c'></i></div><p name=d id=e>", "Variable a\n Variable c\nVariable e\n"),
+        ("a.xml", "<a id='b' name='c'><d name=\"e f\"/></a><g ID=' h '/>", "Variable b\n Variable e f\nVariable h\n"),
+        ("a.xsd", "<xs:element id='a' name='b'/><element name='c' id='d'/>", "Variable b\nVariable c\n"),
+        // What stands in the file is the name.
+        ("a.xml", "<a id='b&amp;c'/><a id=''/><a id=' '/><a id/><a/>", "Variable b&amp;c\n"),
+        (
+            "a.xml",
+            "<a\n  id = 'b'\n  c='d'>\n<e id=\n'f'/>\n<g id='hh\ni'/><g id='\ni'/><j id='k'/></a>",
+            "Variable b\n Variable k\n",
+        ),
+        (
+            "a.xml",
+            "<li id='a' xml:id='b'><li id='c'/></li><p id='d'><p id='e'/></p>",
+            "Variable a\n Variable c\nVariable d\n Variable e\n",
+        ),
+        // Case matters in XML only.
+        ("a.html", "<P ID=a><P Id=B></p><DIV id=c></Div><p id=d>", "Variable a\nVariable B\nVariable c\nVariable d\n"),
+        ("a.xml", "<p id='a'><P id='b'></P></P></p><p id='c'/>", "Variable a\n Variable b\nVariable c\n"),
+        // None of these is an element.
+        (
+            "a.xml",
+            "<?a id='b'?><!DOCTYPE a [<!ENTITY c name='d'>]><!-- <a id='e'> --><![CDATA[<a id='f'>]]><a b=\"<c id='g'>\"/>",
+            "",
+        ),
+        (
+            "a.html",
+            "<script>a.id='b';\nd='<p id=\"c\">';</script><style>a{}</style><script id=e></script>",
+            "Variable e\n",
+        ),
+        ("a.html", "<meta name='a'><param name='b'><meta id='c'>", ""),
+        (
+            "a.xsl",
+            "<x:call-template name='a'><x:with-param name='b'/></x:call-template><include name='c'/><exclude name='d'/>",
+            "",
+        ),
+        // What stands in these is text.
+        (
+            "a.html",
+            "<title><b id=a></title><TEXTAREA id=b><b id=c>&lt;<!-- --></b></textarea><b id=d></b><iframe><b id=e></iframe>",
+            "Variable b\nVariable d\n",
+        ),
+        ("a.html", "<svg id=a><title><b id=b></title></svg><title/><b id=c>", "Variable a\nVariable c\n"),
+        ("a.xml", "<title><b id='a'/></title>", "Variable a\n"),
+        // Resources of Android have their kind in front of their name.
+        (
+            "a.xml",
+            "<a id='@+id/b'/><a id='@c.d:e_1/b'/><a id='@/b'/><a id='@f-g/b'/>",
+            "Variable b\nVariable b\nVariable @/b\nVariable @f-g/b\n",
+        ),
+        ("a.html", "<a id='@+id/b'></a>", "Variable @+id/b\n"),
+        ("a.vue", "<a :id='b' v-bind:id='c' @name='d' [id]='e' data-id='f'/>", ""),
+        // Kinds.
+        (
+            "a.xml",
+            "<x:complexType name='a'/><target name='b'/><x:attribute name='c'/><include name='d'/><param name='e'/>",
+            "Type a\nFunction b\nMember c\nVariable e\n",
+        ),
+    ];
+    for (file, source, expected) in cases {
+        assert_eq!(outline_of(file, source), expected, "{file}: {source}");
+    }
+}
+
+#[test]
+fn elements_without_an_end_tag_do_not_go_deeper() {
+    let cases = [
+        ("<ul id=a><li id=b>x<li id=c><ul><li id=d><li id=e></ul><li id=f></ul><p id=g>", "a, b, c,  d,  e, f,g"),
+        ("<p id=a><p id=b><b><p id=c><div id=d><p id=e></div><td><p id=f><table><td><p id=g>", "a,b,c,d, e,f,g"),
+        ("<br id=a><img id=b><input id=c><hr id=d/><p id=e>", "a,b,c,d,e"),
+        (
+            "<table id=a><tr id=b><td id=c><td id=d><tr id=e><th id=f><table><tr id=g></table><tr id=h></table><p id=i>",
+            "a, b,  c,  d, e,  f,   g, h,i",
+        ),
+        ("<table><thead id=a><tr id=b><tbody id=c><tr id=d></table><p id=e>", "a, b,c, d,e"),
+        ("<dl><dt id=a><dd id=b><dt id=c></dl><p id=d>", "a,b,c,d"),
+        (
+            "<select id=a><option id=b><option id=c><optgroup id=d><option id=e><optgroup id=f></select>",
+            "a, b, c, d,  e, f",
+        ),
+        // Without a start, and closed by what is around.
+        ("</div></p><p id=a></div></b><b id=b></p><p id=c>", "a, b,c"),
+        ("<div id=a><i id=b><i><div></div></div><p id=c></i><p id=d>", "a, b,c,d"),
+        ("<x-a id=a><x-a id=b></x-a></x-a><x-a id=c /><x-b id=d>", "a, b,c,d"),
+        ("<h1 id=a><h2 id=b></h2><p id=c><h1 id=d><b id=e><h2 id=f>", "a,b,c,d, e,  f"),
+        ("<p id=a><li id=b></li><p id=c><dt id=d></dt><p id=e><dd id=f>", "a,b,c,d,e,f"),
+        ("<p id=a><button id=b><p id=c></button><i id=d></p><p id=e>", "a, b,  c, d,e"),
+        ("<wbr id=a><p id=b>", "a,b"),
+        ("<table id=a><colgroup id=b><tr id=c><td id=d></table>", "a, b, c,  d"),
+        ("<ruby id=a><rt id=b><rp id=c><rt id=d></ruby><rp id=e><i id=f>", "a, b, c, d,e, f"),
+        ("<b id=a / ><i id=c>", "a, c"),
+    ];
+    for (source, expected) in cases {
+        let (doc, highlighter) = open("a.html", source);
+        let outline = Outline::read(doc.text(), &highlighter);
+        let line = |s: &Symbol| " ".repeat(s.depth) + &source[s.start..s.end];
+        let found: Vec<_> = outline.symbols().iter().map(line).collect();
+        // An empty attribute without quotes takes the slash in.
+        let expected: Vec<_> = expected.split(',').collect();
+        assert_eq!(found.iter().map(|name| name.trim_end_matches('/')).collect::<Vec<_>>(), expected, "{source}");
+    }
+}
+
+#[test]
+fn headings_are_listed_by_their_text() {
+    let cases = [
+        ("a.html", "<h1>A b</h1><H2 class=c> C\n d </H2><h3></h3><h4>&nbsp;</h4><h7>e</h7>", "Module A b\nModule C\n"),
+        (
+            "a.html",
+            "<h1><a name=a></a><b><!-- <x> --> T <i>u</i> v</b> <!-- w --></h1>w",
+            "Variable a\nModule T <i>u</i> v\n",
+        ),
+        (
+            "a.html",
+            "<div id=a><h2 id=b>&nbsp;T&nbsp;\n</h2><p id=c></div>",
+            "Variable a\n Variable b\n  Module T\n Variable c\n",
+        ),
+        ("a.html", "<div><h1>A</div>b<h1>C<h2>D</h2>", "Module A\nModule C\nModule D\n"),
+        (
+            "a.html",
+            "<h1><script>let a = 1 > 2;</script>B</h1><h1><!-- c --></h1><h1>D --></h1>",
+            "Module B\nModule D -->\n",
+        ),
+        ("a.xml", "<h1>a</h1><key>b</key><id>c</id>", ""),
+        ("a.html", "<h2><a href='#x'>T</a> u</h2><h2><a>V</a></h2>", "Module T</a> u\nModule V\n"),
+        // One that has no end yet.
+        ("a.html", "<h1>A</h1><h2>B <i>c", "Module A\nModule B <i>c\n"),
+        ("a.html", "<h1>A <b\n", "Module A\n"),
+        ("a.html", "<h1>A</h1 <b>c", "Module A\n"),
+        ("a.html", "<h1><script>a", ""),
+        // The end of a heading ends one of any level.
+        ("a.html", "<h2>A</h1>x<h1>B</h3>y</h1></h2><h4>D</H4>", "Module A\nModule B\nModule D\n"),
+        (
+            "pom.xml",
+            "<project><artifactId>app</artifactId><dependency>\n<artifactId>\n lib </artifactId></dependency><profile>\
+             <id>ci</id></profile><execution><id>x</id></execution><repository><id>r</id></repository></project>",
+            "Module app\nModule lib\nModule ci\nModule x\n",
+        ),
+    ];
+    for (file, source, expected) in cases {
+        assert_eq!(outline_of(file, source), expected, "{file}: {source}");
+    }
+}
+
+/// What a value holds, and what an attribute is called, is no name of the code on the page.
+#[test]
+fn a_new_name_in_the_code_of_a_page_leaves_its_elements_alone() {
+    let source = |name: &str| {
+        format!(
+            "<!DOCTYPE content><meta content='content' name=content>\n<p id='content'\ncontent='1'></p content>\n\
+             <a href='#content' content></a><style>[{name}] {{ {name}: 0 }}</style>\n\
+             <script>a.{name} = {name};\nb.{name}; '<i content=1>';</script><i content for=content>"
+        )
+    };
+    let html = source("content");
+    let (doc, highlighter) = open("a.html", &html);
+    let found = scan(&html, for_file("a.html"), "content", 0, usize::MAX);
+    assert_eq!(found, found_when_open("a.html", &html, "content"));
+    let mut text = html.clone();
+    found.iter().rev().for_each(|place| text.replace_range(place.start..place.end, "new"));
+    assert_eq!(text, source("new"));
+    for at in 0..html.len() {
+        let name = name_at(doc.text(), &highlighter, at).filter(|name| &html[name.clone()] == "content");
+        assert!(name.is_none_or(|name| found.iter().any(|place| place.start == name.start)), "{at}");
+    }
+    let xml = "<?a content='1'?><a content='content' id='content'\ncontent='1'/><b ref='content'/>";
+    assert_eq!(scan(xml, for_file("a.xml"), "content", 0, usize::MAX), []);
+    let (doc, highlighter) = open("a.xml", xml);
+    assert!((0..xml.len()).all(|at| name_at(doc.text(), &highlighter, at).is_none()));
+}
+
+/// Whatever stands in markup, a file that is not open has the uses of one that is, and small steps give the outline of
+/// large ones.
+#[test]
+fn random_markup_is_read_in_one_way() {
+    #[rustfmt::skip]
+    let pieces = [
+        "<p", "<a", "<h1", "<li", "<b", "<td", "<i", "<div", "</p", "</a", "</h1", "</li>", "</div>", "</b>", "<table>",
+        "</table>", "<script", "</script", "<style>", "</style>", ">", ">", ">", "/>", "=", " id=", " name=", " ID=", " href=", " ref=", " for=", " type=", " a:b=", "\"a\"",
+        "'b'", "a", "\"#a\"", "'#b'", "\"a b\"", "'x:a, b '", "\"@id/a\"", "'url(#a) url(#b)'", "\"", "'", "\n", "\r\n",
+        " ", "a", "b", "&nbsp;", "<!--", "-->", "<![CDATA[", "]]>", "<?a ", "?>", "<!a ", "let a = '<b>';", "{", "}", "é",
+    ];
+    let mut random = 7u64;
+    let mut below = |limit: usize| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        (random % limit as u64) as usize
+    };
+    let (mut declared, mut used) = (0, 0);
+    for round in 0..3000 {
+        let mut source = String::new();
+        for _ in 0..below(40) {
+            // A whole tag, or anything.
+            let (tag, attribute, value) = (pieces[below(8)], pieces[25 + below(7)], pieces[33 + below(11)]);
+            match below(3) {
+                0 => source.push_str(pieces[below(pieces.len())]),
+                _ => source.extend([tag, attribute, value, ">"]),
+            }
+        }
+        let file = ["a.html", "a.xml"][round % 2];
+        let (doc, highlighter) = open(file, &source);
+        let whole = Outline::read(doc.text(), &highlighter);
+        let mut reader = OutlineReader::new(doc.text(), &highlighter);
+        while !reader.advance(doc.text(), &highlighter, 1) {}
+        assert_eq!(reader.finish().symbols(), whole.symbols(), "{file}: {source:?}");
+        assert!(whole.symbols().is_sorted_by_key(|s| s.start), "{file}: {source:?}");
+        declared += whole.symbols().len();
+        for name in ["a", "b", "a b", "id"] {
+            let found = scan(&source, for_file(file), name, 0, usize::MAX);
+            assert_eq!(found, found_when_open(file, &source, name), "{name:?} in {file}: {source:?}");
+            used += found.len();
+            for place in found {
+                let word = place.start..place.end;
+                assert_eq!(name_at(doc.text(), &highlighter, place.start), Some(word), "{file}: {source:?}");
+            }
+        }
+    }
+    assert!(declared > 5_000 && used > 100, "{declared} declared, {used} used");
+}
+
 /// Twice the input may take about twice the time; a walk to the end for each declaration takes four times.
 #[test]
 fn time_grows_with_the_input_and_not_with_its_square() {
@@ -861,6 +1375,22 @@ fn time_grows_with_the_input_and_not_with_its_square() {
         ("a.cs", "@string "),
         ("a.kt", "fun (A)."),
         ("a.kt", "class A { set(a) {"),
+        ("a.html", "<p id=a>"),
+        ("a.html", "<b id=a>\n"),
+        ("a.html", "<table><td><p id=a>"),
+        ("a.html", "<ul><li>"),
+        ("a.html", "</b><i>"),
+        ("a.html", "<h1>a "),
+        ("a.html", "<h1>a<!-- "),
+        ("a.html", "<p for='a a' "),
+        ("a.html", "<h1>&nbsp;a&nbsp;</b>"),
+        ("a.html", "<script></script id=a>"),
+        ("a.xml", "<a id='a'/>"),
+        ("a.xml", "<a id='a' "),
+        ("a.xml", " a='url(#"),
+        ("a.xml", "url(#a) "),
+        ("a.xml", "<a:a"),
+        ("a.xml", "<artifactId>a"),
     ];
     for (file, piece) in pieces {
         let read = |(doc, highlighter): &mut (Document, Highlighter)| drop(Outline::read(doc.text(), highlighter));
@@ -871,16 +1401,27 @@ fn time_grows_with_the_input_and_not_with_its_square() {
 }
 
 #[test]
+fn many_elements_of_different_names_do_not_take_long() {
+    let ready = |n: usize| {
+        let names: String = (0..n).map(|i| format!("<a{i}>")).collect();
+        open("a.xml", &(names + &"<b><c></b>".repeat(n)))
+    };
+    clock::grows("elements in many others", 8_000, ready, |(doc, highlighter)| {
+        drop(Outline::read(doc.text(), highlighter));
+    });
+}
+
+#[test]
 fn many_properties_declared_as_parameters_do_not_take_long() {
     let ready = |n: usize| {
         let class = "class A { function __construct(private int $size) { f($size); } }\n";
         let source = "<?php\n".to_owned() + &class.repeat(n);
         let (doc, highlighter) = open("a.php", &source);
         let outline = Outline::read(doc.text(), &highlighter);
-        (doc, outline, source.rfind("$size").unwrap())
+        (doc, highlighter, outline, source.rfind("$size").unwrap())
     };
-    clock::grows("follow a parameter that is a property", 8_000, ready, |(doc, outline, at)| {
-        assert_eq!(outline.definitions(doc.text(), &(*at..*at + 5)).len(), 1);
+    clock::grows("follow a parameter that is a property", 8_000, ready, |(doc, highlighter, outline, at)| {
+        assert_eq!(outline.definitions(doc.text(), highlighter, &(*at..*at + 5)).len(), 1);
     });
 }
 
@@ -891,10 +1432,10 @@ fn many_parameters_of_classes_do_not_take_long() {
             let source = class.repeat(n) + "class A(a: Int, a: Int) { val b = a }";
             let (doc, highlighter) = open("a.kt", &source);
             let outline = Outline::read(doc.text(), &highlighter);
-            (doc, outline, source.rfind('a').unwrap())
+            (doc, highlighter, outline, source.rfind('a').unwrap())
         };
-        clock::grows(&format!("follow a parameter of classes {what}"), 8_000, ready, |(doc, outline, at)| {
-            assert_eq!(outline.definitions(doc.text(), &(*at..*at + 1)).len(), 1);
+        clock::grows(&format!("follow a parameter of classes {what}"), 8_000, ready, |(doc, colors, outline, at)| {
+            assert_eq!(outline.definitions(doc.text(), colors, &(*at..*at + 1)).len(), 1);
         });
     }
 }

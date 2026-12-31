@@ -329,8 +329,10 @@ String """
 String c
 > """
 String """
-12-14 code from 13 | mermaid
+12-14 code from 13 | Mermaid
 > graph TD
+Keyword graph
+Name TD
 15-17 code from 16 | YAML
 > a: 1
 Property a
