@@ -196,6 +196,14 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
 
 /// Asked for the first name in braces, the others are its uses and nothing else is. `‹total›` is none.
 #[test]
+fn a_modifier_on_a_line_of_its_own_is_no_use() {
+    let source = "fun f(data: Int) {\n  data\n  class A\n  data.b()\n}";
+    let (doc, highlighter) = open("a.kt", source);
+    let found: Vec<_> = uses(doc.text(), &highlighter, "data").iter().map(|u| u.start).collect();
+    assert_eq!(found, [6, source.rfind("data").unwrap()]);
+}
+
+#[test]
 fn a_name_in_double_quotes_of_sql_is_one_where_it_cannot_be_a_string() {
     let near = format!("create table a ({{total}} int,\n{} \"{{total}}\" int\n)", "b int,\n".repeat(500));
     let far = format!("create table a ({{total}} int,\n{} \"‹total›\" int\n)", "b int,\n".repeat(1200));
