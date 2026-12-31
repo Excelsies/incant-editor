@@ -68,7 +68,7 @@ struct Work<'a> {
     seen: Cell<usize>,
 }
 
-/// Looks at words that take as long as one step, which is some 20 ns. What else is done counts as many as it takes.
+/// Looks at words that take as long as one step, which is up to 20 ns. What else is done counts as many as it takes.
 const LOOKS: usize = 8;
 
 impl<'a> Work<'a> {

@@ -517,7 +517,7 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
   `import a.A as B`, `INSTANCE` of an `object`, and what `@get:JvmName` says.
 - Types declared in a function are known in their own file only.
 - The index takes no file of 2 MiB or more.
-- A question does at most 2 million steps for one name, and 120 million for all uses in one file; each takes some 20 ns.
+- A question does at most 2 million steps for a name, and 120 million for all uses in one file; each takes up to 20 ns.
   In a project of 20,000 files no name took more than 120,000, and no file more than 18 million. What is not told by
   then is not known, and its place is in the list all the same. One name is asked about in one go: ordinary ones take
   well below a millisecond, and the worst made-up code up to 0.05 s. So does what a file near 2 MiB declares, when a

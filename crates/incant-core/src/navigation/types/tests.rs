@@ -1624,6 +1624,26 @@ fn places_of_the_document_that_come_first_are_told_once() {
     assert_eq!(answer.places, wanted.map(place).collect::<Vec<_>>());
 }
 
+/// Each name behind the brackets is asked for through all of them.
+#[test]
+fn a_name_that_takes_longer_than_a_slice_counts_in_full() {
+    let user = format!("class A {{ def a\ndef b() {{ {}{} }} }}", "(".repeat(5_000), ") -> a".repeat(5_000));
+    let mut index = TypeIndex::new();
+    assert!(index.give(0, "A.groovy", for_file("A.groovy"), &user));
+    let family = family_of(&mut index, 0, user.find("a\n").unwrap(), 50_000);
+    let code = CodeReader::of("A.groovy", for_file("A.groovy"), &user).expect("a file");
+    let uses = || user.match_indices("> a").take(20).map(|(at, _)| at + 2..at + 3);
+    let mut steps = |mut amount: usize, from: usize| {
+        let (verdicts, _) = index.judge(&code, 0, &family, uses().skip(from), &mut amount);
+        (verdicts.len(), amount)
+    };
+    assert_eq!(steps(1, 0).0, 1);
+    let (told, whole) = steps(usize::MAX, 0);
+    let parts: usize = (0..20).map(|from| steps(100, from).1).sum();
+    // What was found out once is not looked for again in the same slice.
+    assert!(told == 20 && whole > 20 * 10_000 && parts.abs_diff(whole) < whole / 100, "{told}: {parts} of {whole}");
+}
+
 /// What inherits from a type is not looked for to the end either, and then any other type may have to do with it.
 #[test]
 fn a_file_with_very_many_types_leaves_uses_open() {

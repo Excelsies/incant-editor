@@ -193,13 +193,12 @@ impl Judging {
             && self.left > 0
             && self.verdicts.len() < uses.len()
         {
-            let mut amount = STEPS.min(self.left);
-            let steps = amount;
+            let mut steps = STEPS.min(self.left);
             let next = uses[self.verdicts.len()..].iter().cloned();
-            let (verdicts, has_gaps) = types.index.judge(code, self.of.own, family, next, &mut amount);
+            let (verdicts, has_gaps) = types.index.judge(code, self.of.own, family, next, &mut steps);
             self.verdicts.extend(verdicts);
             self.has_gaps |= has_gaps;
-            self.left -= steps - amount;
+            self.left = self.left.saturating_sub(steps);
             return self.verdicts.len() == uses.len();
         }
         self.verdicts.resize(uses.len(), Verdict::Possible);
