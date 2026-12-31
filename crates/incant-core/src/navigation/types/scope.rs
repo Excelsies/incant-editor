@@ -146,7 +146,7 @@ impl Scopes<'_> {
         let name = bare(w.text(at));
         let sees = |from: usize| self.find(name, from, &mut Vec::new()).filter(|local| local.word == at);
         let of_class = self.head_around(at).filter(|_| self.tongue == Tongue::Kotlin && w.mark(at + 1) == b':');
-        let of_class = of_class.and_then(|body| self.constructed(name, self.bodies[body].head, self.bodies[body].open));
+        let of_class = of_class.and_then(|body| self.constructed(name, body));
         let found = of_class.filter(|local| local.word == at).or_else(|| sees(at + 1));
         if found.is_some_and(|found| found.source != Source::Unsure) {
             return found;
@@ -196,7 +196,7 @@ impl Scopes<'_> {
             return Some(found);
         }
         if body != NONE && self.tongue == Tongue::Kotlin && !in_function {
-            return self.constructed(name, self.bodies[body].head, self.bodies[body].open);
+            return self.constructed(name, body);
         }
         None
     }
@@ -293,7 +293,7 @@ impl Scopes<'_> {
                 _ if tongue == Tongue::Kotlin && self.declares(i, is_member) => {
                     if w.is(i, "class")
                         && !is_left
-                        && let Some(found) = self.constructed(name, i, at)
+                        && let Some(found) = self.constructor(i, at).and_then(|open| self.parameters(name, open))
                     {
                         return Some(found);
                     }
@@ -463,11 +463,9 @@ impl Scopes<'_> {
         let first = if w.mark(last) == b')' { w.partner(last).filter(|&open| open < last)? } else { last };
         let before = first.checked_sub(1).filter(|&before| before >= floor);
         let leads = before.map_or("", |before| w.text(before));
-        // `case FOO ->` names a value, and `case Point(int x) ->` declares one.
-        let is_label = leads == "," && w.mark(floor.wrapping_sub(1)) == b'{';
         let is_lambda = matches!(leads, "" | "(" | "," | "=" | "?" | ":" | ")" | "return")
             || w.is_pair(first.wrapping_sub(2), "->");
-        if !is_lambda || is_label {
+        if !is_lambda || self.is_label(floor, first) {
             return None;
         }
         if first < last {
@@ -475,6 +473,24 @@ impl Scopes<'_> {
         }
         let is_it = is_word(w, last) && w.is(last, name);
         is_it.then_some(Local { word: last, kind: SymbolKind::Parameter, source: Source::Unknown })
+    }
+
+    /// Whether the arrow behind the word at `last` ends a label: `case FOO, BAR ->`, `case Foo a when a.b() == BAR ->`.
+    fn is_label(&self, floor: usize, last: usize) -> bool {
+        let (w, mut i, mut colons) = (self.w, last, 0_usize);
+        while i > floor && self.work.spend(1) {
+            i -= 1;
+            match w.mark(i) {
+                b')' | b']' | b'}' => i = w.partner(i).filter(|&open| open < i).unwrap_or(i),
+                b';' => return false,
+                b':' => colons += 1,
+                b'?' if !matches!(w.mark(i.wrapping_sub(1)), b'<' | b',') => colons = colons.saturating_sub(1),
+                b'>' if i > floor && w.is_pair(i - 1, "->") => return false,
+                _ if w.is(i, "case") && w.kind(i) == Some(Kind::Keyword) => return colons == 0,
+                _ => {}
+            }
+        }
+        false
     }
 
     /// The parameters in the brackets at `open`, of Java or Groovy.
@@ -518,10 +534,19 @@ impl Scopes<'_> {
         let kotlin = self.tongue == Tongue::Kotlin;
         if w.mark(open) != b'{' {
             // `fun size(a: Foo, b: Bar = a.b())`
-            let function = self.function_with(open, |f| f.params == open)?;
-            *in_function = true;
-            *at = function.keyword;
-            return self.parameter(name, function);
+            if let Some(function) = self.function_with(open, |f| f.params == open) {
+                *in_function = true;
+                *at = function.keyword;
+                let found = self.parameter(name, function);
+                implicit.extend(function.receiver.filter(|_| found.is_none()).map(Implicit::Extension));
+                return found;
+            }
+            // `class Size(a: Foo, b: Bar = a.b())`
+            let body = &self.bodies[self.head_around(open).filter(|_| kotlin)?];
+            return self
+                .constructor(body.head, body.open)
+                .filter(|&own| own == open)
+                .and_then(|_| self.parameters(name, open));
         }
         if kotlin && let Some(function) = self.function_with(open, |f| f.body == open) {
             // What writes a property goes on with that.
@@ -671,15 +696,34 @@ impl Scopes<'_> {
         None
     }
 
+    /// Whether a type of Kotlin that is declared in another one knows the object of that.
+    pub(super) fn is_inner(&self, body: usize) -> bool {
+        let Body { head, open, .. } = self.bodies[body];
+        let mut i = head;
+        while i < open && !matches!(self.w.text(i), "class" | "object" | "interface") && self.work.spend(1) {
+            if self.w.is(i, "inner") {
+                return true;
+            }
+            i = if is_annotation(self.w, i) { behind_annotation(self.w, i) } else { i + 1 };
+        }
+        false
+    }
+
     /// A parameter of the constructor in the head of a class.
-    fn constructed(&self, name: &str, head: usize, end: usize) -> Option<Local> {
+    fn constructed(&self, name: &str, body: usize) -> Option<Local> {
+        let Body { head, open, .. } = self.bodies[body];
+        self.parameters(name, self.constructor(head, open)?)
+    }
+
+    /// The bracket of the parameters in the head of a class.
+    fn constructor(&self, head: usize, end: usize) -> Option<usize> {
         let mut i = head;
         while i < end {
             let is_head = is_word(self.w, i.wrapping_sub(1))
                 || self.w.is(i.wrapping_sub(1), "constructor")
                 || self.w.mark(i.wrapping_sub(1)) == b'>';
             match self.w.mark(i) {
-                b'(' if is_head => return self.parameters(name, i),
+                b'(' if is_head => return Some(i),
                 // What it inherits from is built behind the colon.
                 b':' => return None,
                 b'(' => i = behind(self.w, i),

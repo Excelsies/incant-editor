@@ -8,7 +8,7 @@ use crate::wire::{Fields, Frame};
 use incant_core::encoding::Encoding;
 use incant_core::navigation::{
     self, CodeReader, Family, FamilyReader, Found, HAS_GAPS, IndexReader, IndexWriter, Knowledge, MAX_TYPED_FILE,
-    NO_FILE, Now, StoreError, TypeIndex, TypeReader, TypedAnswer, TypedPlace, Use, Verdict, has_types, name_at,
+    NO_FILE, StoreError, TypeIndex, TypeReader, TypedAnswer, TypedPlace, Use, Verdict, has_types, name_at,
 };
 use incant_core::sort::by_key;
 use incant_core::syntax::{Highlighter, Language, for_content};
@@ -26,8 +26,6 @@ const DECLARATIONS: usize = 50_000;
 const STEPS: usize = 30_000;
 /// Steps for all uses in one file. Those that are left then are not told apart.
 const MAX_STEPS: usize = 20_000_000;
-/// Uses that are looked for at once in a file that is not open.
-const MAX_FOUND: usize = 10 * MAX_PLACES;
 const NO_DECLARATION: &str = "the index knows of no declaration there";
 pub(super) const MOVED: &str = "the file changed; its declarations have to be asked for again";
 const NO_TYPES: &str = "the index does not read files of this language";
@@ -43,7 +41,8 @@ pub(super) const FAILED: &str = "the engine failed on this; the index is empty n
 #[derive(Clone, Copy)]
 pub(super) struct Declared {
     file: u32,
-    start: usize,
+    /// What `follow` told of it.
+    mark: u32,
     own: u32,
 }
 
@@ -52,14 +51,14 @@ pub(super) fn declared(fields: &mut Fields) -> Result<Option<Declared>, String> 
     if fields.is_empty() {
         return Ok(None);
     }
-    Ok(Some(Declared { file: fields.number()? as u32, start: fields.number()?, own: fields.number()? as u32 }))
+    Ok(Some(Declared { file: fields.number()? as u32, mark: fields.number()? as u32, own: fields.number()? as u32 }))
 }
 
 /// Tells the uses of a declaration from others, in steps.
 struct Judging {
     of: Declared,
-    /// Where the declaration is in an index of this version.
-    now: Option<(usize, u64)>,
+    /// The version of the index that knows where the declaration is.
+    version: Option<u64>,
     reader: Option<FamilyReader>,
     family: Option<Rc<Family>>,
     verdicts: Vec<Verdict>,
@@ -104,10 +103,7 @@ struct Scan {
     reader: Option<TypeReader>,
     code: Option<CodeReader>,
     from: usize,
-    /// The uses that are looked at now, and whether there may be more behind them.
-    found: Option<(Vec<Found>, bool)>,
-    /// Those of the reply, each with whether it is sure.
-    kept: Vec<(Found, bool)>,
+    found: Option<Vec<Found>>,
 }
 
 /// What a document is asked.
@@ -120,8 +116,11 @@ pub(super) struct Follow {
     own: u32,
     code: CodeReader,
     is_read: bool,
-    /// Its places by name are looked for from a file on, in an index of this version.
-    answer: Option<(TypedAnswer, u32, u64)>,
+    /// Its places by name are looked for from a file on, in an index of this version, and nowhere when they are found.
+    answer: Option<(TypedAnswer, Option<u32>, u64)>,
+    /// The marks of the first places of the reply, and those of the file that came last.
+    marks: Vec<u32>,
+    file: Option<(u32, Vec<(u64, u32)>)>,
 }
 
 pub(super) struct Uses {
@@ -142,46 +141,49 @@ pub(super) struct Types {
     // How many requests came that go by the index.
     turns: u64,
     // That of the last declaration asked for, whose uses are looked for in many files.
-    family: Option<Rc<Family>>,
+    family: Option<(u32, u32, Rc<Family>)>,
     /// An index that comes in parts. There are no files while it does.
     coming: Option<IndexReader>,
 }
 
 impl Judging {
     fn new(of: Declared) -> Self {
-        Self { of, now: None, reader: None, family: None, verdicts: Vec::new(), has_gaps: false, left: MAX_STEPS }
+        Self { of, version: None, reader: None, family: None, verdicts: Vec::new(), has_gaps: false, left: MAX_STEPS }
     }
 
     /// Finds out what the declaration is. Nothing when that takes longer.
     fn family(&mut self, types: &mut Types, amount: usize) -> Result<Option<Rc<Family>>, String> {
         let (index, of) = (&mut types.index, self.of);
         let version = index.version();
-        let start = match self.now {
-            Some((start, known)) if known == version => start,
+        if self.version.is_some_and(|known| known != version) {
             // The index only changes meanwhile when it failed.
-            Some(_) => return Err(MOVED.to_owned()),
-            None => match index.now_at(of.file, of.start) {
-                Now::At(start) => start,
-                Now::Lost => return Err(MOVED.to_owned()),
-            },
-        };
-        self.now = Some((start, version));
-        let is_it = |family: &Rc<Family>| family.version() == version && family.is_of(of.file, start);
-        if let Some(family) = self.family.iter().chain(&types.family).find(|family| is_it(family)) {
+            return Err(MOVED.to_owned());
+        }
+        self.version = Some(version);
+        if self.family.is_none()
+            && let Some((file, mark, family)) = &types.family
+            && (*file, *mark, family.version()) == (of.file, of.mark, version)
+        {
             self.family = Some(Rc::clone(family));
+        }
+        if self.family.is_some() {
             return Ok(self.family.clone());
         }
-        let mut reader = self.reader.take();
-        if reader.is_none() {
-            reader = Some(FamilyReader::new(index, of.file, start).ok_or(NO_DECLARATION)?);
-        }
-        let Some(mut reader) = reader else { return Ok(None) };
+        let mut reader = match self.reader.take() {
+            Some(reader) => reader,
+            None if of.mark == 0 || !index.holds(of.file) => return Err(NO_DECLARATION.to_owned()),
+            None => {
+                let start = index.marked(of.file, of.mark).ok_or(MOVED)?;
+                FamilyReader::new(index, of.file, start).ok_or(NO_DECLARATION)?
+            }
+        };
         if !reader.advance(index, amount) {
             self.reader = Some(reader);
             return Ok(None);
         }
-        types.family = Some(Rc::new(reader.finish()));
-        self.family.clone_from(&types.family);
+        let family = Rc::new(reader.finish());
+        types.family = Some((of.file, of.mark, Rc::clone(&family)));
+        self.family = Some(family);
         Ok(self.family.clone())
     }
 
@@ -204,21 +206,12 @@ impl Judging {
         true
     }
 
-    /// Ends a reply with whether each use in it is sure, and with what there is to know of the declaration.
-    fn write_end(&self, frame: &mut Frame, sure: impl ExactSizeIterator<Item = bool>) {
-        frame.number(sure.len());
-        sure.for_each(|is_sure| frame.byte(u8::from(is_sure)));
+    /// Ends a reply with what is known of each use in it and of the declaration.
+    fn write_end(&self, frame: &mut Frame) {
+        frame.number(self.verdicts.len());
+        self.verdicts.iter().for_each(|&verdict| frame.byte(verdict as u8));
         let notes = self.family.as_ref().map_or(0, |family| family.notes());
         frame.byte(notes | if self.has_gaps { HAS_GAPS } else { 0 });
-    }
-}
-
-/// Whether a use stays in a reply, and whether it is sure there.
-fn is_sure(verdict: Verdict) -> Option<bool> {
-    match verdict {
-        Verdict::Meant => Some(true),
-        Verdict::Possible => Some(false),
-        Verdict::Other => None,
     }
 }
 
@@ -272,46 +265,32 @@ impl Scan {
         }
         let (text, from) = (&self.text, self.from);
         let language = for_content(&self.file, text.as_bytes());
-        let (found, _) = self.found.get_or_insert_with(|| {
-            let mut found = Vec::new();
-            for name in family.names(language) {
-                found.extend(navigation::scan(text, language, &name, from, MAX_FOUND + 1));
-            }
+        let found = self.found.get_or_insert_with(|| {
+            let names = family.names(language);
+            let found = names.iter().flat_map(|name| navigation::scan(text, language, name, from, MAX_PLACES + 1));
+            let mut found: Vec<_> = found.collect();
             by_key(&mut found, |place| place.start as u64);
-            let has_more = found.len() > MAX_FOUND;
-            found.truncate(MAX_FOUND);
-            (found, has_more)
+            found
         });
         // Most files do not hold the name.
         if self.code.is_none() && !found.is_empty() && !self.read(lines) {
             return Ok(false);
         }
-        let Some((found, has_more)) = &mut self.found else { return Ok(false) };
-        let uses: Vec<_> = found.iter().map(|place| place.start..place.end).collect();
-        if !self.judging.judge(types, self.code.as_ref(), &uses) {
-            return Ok(false);
-        }
-        let next = found.last().filter(|_| *has_more).map(|last| last.end);
-        let found = found.drain(..).zip(self.judging.verdicts.drain(..));
-        self.kept.extend(found.filter_map(|(place, verdict)| Some((place, is_sure(verdict)?))));
-        self.found = None;
-        let Some(next) = next.filter(|_| self.kept.len() <= MAX_PLACES) else { return Ok(true) };
-        self.from = next;
-        Ok(false)
+        let shown = self.found.iter().flatten().take(MAX_PLACES);
+        let uses: Vec<_> = shown.map(|place| place.start..place.end).collect();
+        Ok(self.judging.judge(types, self.code.as_ref(), &uses))
     }
-
     fn answer(mut self, request: usize) -> Frame {
         let mut frame = Frame::new(request, 3);
         frame.byte(1);
         frame.text(self.judging.family.as_ref().map_or("", |family| family.name()));
-        let more = self.kept.len() > MAX_PLACES;
-        self.kept.truncate(MAX_PLACES);
-        frame.number(self.kept.len());
-        for (place, _) in &self.kept {
-            write_found(&mut frame, &self.text, place);
-        }
-        frame.byte(u8::from(more));
-        self.judging.write_end(&mut frame, self.kept.iter().map(|kept| kept.1));
+        let mut found = self.found.take().unwrap_or_default();
+        let has_more = found.len() > MAX_PLACES;
+        found.truncate(MAX_PLACES);
+        frame.number(found.len());
+        found.iter().for_each(|place| write_found(&mut frame, &self.text, place));
+        frame.byte(u8::from(has_more));
+        self.judging.write_end(&mut frame);
         frame
     }
 }
@@ -409,7 +388,6 @@ impl Types {
             code: None,
             from,
             found: None,
-            kept: Vec::new(),
         };
         self.add(request, Task::Scan(Box::new(scan)));
         Ok(())
@@ -542,7 +520,7 @@ impl Question {
     /// Nothing when the document is too large for it.
     pub(super) fn follow(own: u32, name: &str, colors: &Highlighter, text: &Text) -> Option<Self> {
         let code = CodeReader::new(name, colors, text)?;
-        Some(Self::Follow(Box::new(Follow { own, code, is_read: false, answer: None })))
+        Some(Self::Follow(Box::new(Follow { own, code, is_read: false, answer: None, marks: Vec::new(), file: None })))
     }
 
     pub(super) fn uses(of: Declared, name: &str, colors: &Highlighter, text: &Text) -> Self {
@@ -587,25 +565,43 @@ impl Follow {
         let (index, own) = (&mut types.index, self.own);
         let version = index.version();
         let answer = self.answer.take().filter(|answer| answer.2 == version);
-        let (mut answer, from, _) =
-            answer.unwrap_or_else(|| (index.ask(&self.code, self.own, name.clone()), 0, version));
+        let (mut answer, from, _) = answer.unwrap_or_else(|| {
+            (self.marks, self.file) = (Vec::new(), None);
+            let answer = index.ask(&self.code, self.own, name.clone());
+            let from = (answer.knowledge == Knowledge::Unknown).then_some(0);
+            (answer, from, version)
+        });
         let name = text.slice(name);
-        if answer.knowledge == Knowledge::Unknown {
+        if let Some(from) = from {
             let next = index.named(&name, colors.language(), self.own, from, DECLARATIONS, &mut answer.places);
-            if let Some(next) = next {
-                self.answer = Some((answer, next, version));
-                return Ok(None);
+            if next.is_none() {
+                answer.drop_twice();
             }
-            answer.drop_twice();
+            self.answer = Some((answer, next, version));
+            return Ok(None);
         }
-        let shown = answer.places.iter().skip(first).take(MAX_PLACES);
-        index.told(|file| shown.clone().any(|place| file == if place.file == NO_FILE { own } else { place.file }));
-        Ok(Some(followed(request, &name, &answer, first)))
+        let mut left = DECLARATIONS;
+        for place in answer.places.iter().skip(first).take(MAX_PLACES).skip(self.marks.len()) {
+            let file = if place.file == NO_FILE { own } else { place.file };
+            if self.file.as_ref().is_none_or(|last| last.0 != file) {
+                if left == 0 {
+                    self.answer = Some((answer, None, version));
+                    return Ok(None);
+                }
+                let marks = index.marks(file);
+                left = left.saturating_sub(1 + marks.len());
+                self.file = Some((file, marks));
+            }
+            let marks = self.file.as_ref().map_or(&[][..], |file| &file.1);
+            let at = marks.binary_search_by_key(&(place.start as u64), |own| own.0);
+            self.marks.push(at.map_or(0, |at| marks[at].1));
+        }
+        Ok(Some(followed(request, &name, &answer, first, &self.marks)))
     }
 }
 
 /// The reply to `follow` by type.
-fn followed(request: usize, name: &str, answer: &TypedAnswer, first: usize) -> Frame {
+fn followed(request: usize, name: &str, answer: &TypedAnswer, first: usize, marks: &[u32]) -> Frame {
     let mut frame = Frame::new(request, 23);
     frame.text(name);
     frame.byte(match answer.knowledge {
@@ -614,14 +610,14 @@ fn followed(request: usize, name: &str, answer: &TypedAnswer, first: usize) -> F
         Knowledge::Outside => 2,
     });
     let places = answer.places.get(first..).unwrap_or_default();
-    let shown = &places[..places.len().min(MAX_PLACES)];
-    frame.number(shown.len());
-    for &TypedPlace { file, start, end, line, kind } in shown {
+    frame.number(marks.len());
+    for (&TypedPlace { file, start, end, line, kind }, &mark) in places.iter().zip(marks) {
         [file as usize, start, end, line].into_iter().for_each(|value| frame.number(value));
         frame.byte(symbol_number(kind));
         frame.byte(u8::from(answer.knowledge == Knowledge::Known));
+        frame.number(mark as usize);
     }
-    frame.byte(u8::from(places.len() > shown.len()));
+    frame.byte(u8::from(places.len() > marks.len()));
     frame.number(answer.others.len());
     answer.others.iter().for_each(|other| frame.text(other));
     frame
@@ -651,18 +647,16 @@ impl Uses {
             by_key(&mut found, |place| place.start as u64);
             found
         });
-        let uses: Vec<_> = found.iter().map(|place| place.start..place.end).collect();
+        let uses: Vec<_> = found.iter().take(MAX_PLACES).map(|place| place.start..place.end).collect();
         if !self.judging.judge(types, self.code.as_ref(), &uses) {
             return Ok(None);
         }
-        let kept: Vec<_> =
-            found.iter().zip(&self.judging.verdicts).filter_map(|(u, &v)| Some((u, is_sure(v)?))).collect();
-        let places: Vec<Place> = kept.iter().map(|(u, _)| (u.start, u.end, u.line, 0, 255)).collect();
+        let places: Vec<Place> = found.iter().map(|u| (u.start, u.end, u.line, 0, 255)).collect();
         let mut frame = Frame::new(request, 3);
         frame.byte(1);
         frame.text(family.name());
         write_places(&mut frame, text, places, Some(0));
-        self.judging.write_end(&mut frame, kept.iter().take(MAX_PLACES).map(|kept| kept.1));
+        self.judging.write_end(&mut frame);
         Ok(Some(frame))
     }
 }
@@ -708,8 +702,13 @@ mod tests {
         types
     }
 
-    fn size_of(text: &str) -> Judging {
-        Judging::new(Declared { file: 0, start: text.find("size").expect("one"), own: NO_FILE })
+    fn mark_of_size(types: &mut Types) -> u32 {
+        let start = SHELF.find("size").expect("one") as u64;
+        types.index.marks(0).into_iter().find(|place| place.0 == start).expect("a mark").1
+    }
+
+    fn judging(mark: u32) -> Judging {
+        Judging::new(Declared { file: 0, mark, own: NO_FILE })
     }
 
     fn whole(judging: &mut Judging, types: &mut Types) -> Rc<Family> {
@@ -725,17 +724,18 @@ mod tests {
     #[test]
     fn an_answer_belongs_to_the_index_it_began_with() {
         let mut types = types(&[(0, SHELF)]);
-        let mut judging = size_of(SHELF);
-        assert!(matches!(judging.family(&mut types, 1), Ok(None)));
+        let size = mark_of_size(&mut types);
+        let mut first = judging(size);
+        assert!(matches!(first.family(&mut types, 1), Ok(None)));
         types.index.forget(5);
         types.index.give(5, "B.java", for_content("B.java", b""), "class B extends Shelf { int size() { return 2; } }");
-        assert_eq!(judging.family(&mut types, 1).err(), Some(MOVED.to_owned()));
+        assert_eq!(first.family(&mut types, 1).err(), Some(MOVED.to_owned()));
 
-        let mut next = size_of(SHELF);
+        let mut next = judging(size);
         let first = whole(&mut next, &mut types);
-        assert!(Rc::ptr_eq(&first, &whole(&mut size_of(SHELF), &mut types)));
+        assert!(Rc::ptr_eq(&first, &whole(&mut judging(size), &mut types)));
         types.index.forget(5);
-        let later = whole(&mut size_of(SHELF), &mut types);
+        let later = whole(&mut judging(size), &mut types);
         assert!(!Rc::ptr_eq(&first, &later) && later.version() == types.index.version());
     }
 

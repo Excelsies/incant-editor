@@ -52,6 +52,38 @@ fn known(files: &[(&str, &str)]) {
     }
 }
 
+#[test]
+fn groovy_reads_methods_of_java_as_properties() {
+    let ways =
+        [("isOK", "OK"), ("isURLSafe", "URLSafe"), ("isXAxis", "XAxis"), ("getURL", "URL"), ("isEmpty", "empty")];
+    for (method, property) in ways {
+        let declared = format!("package p; public class A {{ public boolean »{method}() {{ return true; }} }}");
+        let user = format!("package p; class U {{ def f(A a) {{ a.«{property} }} }}");
+        likely(&[("A.java", &declared), ("U.groovy", &user)]);
+        judged(&[("A.java", &declared), ("U.groovy", &user)], &[Possible]);
+    }
+}
+
+#[test]
+fn methods_that_are_made_from_a_field_are_told_of() {
+    let ways = [
+        ("import lombok.Data; @Data ", ALSO_ELSEWHERE),
+        ("import lombok.*; ", ALSO_ELSEWHERE),
+        ("import lombok.experimental.Accessors; ", ALSO_ELSEWHERE),
+        ("import lombok.NonNull; ", 0),
+        ("import lombok.extern.slf4j.Slf4j; ", 0),
+        ("import java.util.*; ", 0),
+        ("", 0),
+    ];
+    for (imports, wanted) in ways {
+        let text = format!("package p; {imports}class A {{ private int size; int count() {{ return 1; }} }}");
+        let mut index = TypeIndex::new();
+        assert!(index.give(0, "A.java", for_file("A.java"), &text));
+        let mut notes = |name: &str| family_of(&mut index, 0, text.find(name).expect("a name"), 100).notes();
+        assert_eq!((notes("size"), notes("count")), (wanted, 0), "{imports}");
+    }
+}
+
 /// The types lead there, but it is not sure.
 #[track_caller]
 fn likely(files: &[(&str, &str)]) {
@@ -1176,31 +1208,50 @@ fn put(index: &mut TypeIndex, file: u32, text: &str) {
     index.put(file, reader, [1; 8]);
 }
 
+/// Where the declarations of a text have their names, and the marks of these.
+fn marks_of(index: &mut TypeIndex, text: &str, names: &[&str]) -> Vec<u32> {
+    put(index, 1, text);
+    let marks = index.marks(1);
+    assert!(marks.is_sorted_by(|a, b| a.0 < b.0) && marks.iter().all(|mark| mark.1 != 0), "{marks:?}");
+    let at = |name: &&str| marks.binary_search_by_key(&(text.find(name).expect("a name") as u64), |mark| mark.0);
+    let found: Vec<_> = names.iter().map(|name| marks[at(name).expect("a mark")].1).collect();
+    for (mark, name) in found.iter().zip(names) {
+        assert_eq!(index.marked(1, *mark), text.find(name), "{name}");
+    }
+    found
+}
+
 #[test]
-fn a_declaration_is_found_again_in_a_text_that_changed() {
+fn a_mark_holds_as_long_as_its_declaration() {
     let mut index = TypeIndex::new();
-    let texts = [
-        "class A { int a; int b; }",
-        "class A { int c; int a; int b; }",
-        "class A { int a; void f(int a) {} void f(int b) {} int b; int b; }",
-    ];
-    let start = |text: usize, name: &str| texts[text].find(name).expect("a name");
-    put(&mut index, 1, texts[0]);
-    assert!(!index.renew(&code("A.java", texts[0]), 1) && !index.renew(&code("A.java", texts[1]), 2));
-    assert_eq!(index.now_at(1, 7), Now::At(7));
-    assert!(index.renew(&code("A.java", texts[1]), 1));
-    assert_eq!(index.now_at(1, start(0, "a;")), Now::Lost, "`c` starts there now");
-    put(&mut index, 1, texts[0]);
-    assert!(index.renew(&code("A.java", texts[1]), 1));
-    assert_eq!(index.now_at(1, start(0, "b;")), Now::Lost, "`a` starts there now");
-    // What is given anew is a new start.
-    put(&mut index, 1, texts[0]);
-    assert!(index.renew(&code("A.java", texts[1]), 1));
-    put(&mut index, 1, texts[1]);
-    assert_eq!(index.now_at(1, start(0, "b;")), Now::At(start(0, "b;")));
-    // One of two with the same name.
-    assert!(index.renew(&code("A.java", texts[2]), 1));
-    assert_eq!(index.now_at(1, start(1, "b;")), Now::Lost);
+    let names = ["A", "a;", "f(int"];
+    let first = marks_of(&mut index, "class A { int a; void f(int b) {} }", &names);
+    assert_eq!(marks_of(&mut index, "class B { int  a ; } class A { int c; int a; void f(int c) {} }", &names), first);
+    // Another name, another place, other parameters, another kind.
+    for (text, is_there) in [
+        ("class A { int b; void f(int b) {} }", [true, false, true]),
+        ("class B { int a; void f(int b) {} }", [false; 3]),
+        ("class C { class A { int a; void f(int b) {} } }", [false; 3]),
+        ("class A { int a; void f(long b) {} void f(int a, int b) {} }", [true, true, false]),
+        ("class A { int a() {} int f; }", [true, false, false]),
+    ] {
+        put(&mut index, 1, text);
+        assert_eq!(first.iter().map(|&mark| index.marked(1, mark).is_some()).collect::<Vec<_>>(), is_there, "{text}");
+    }
+    index.forget(1);
+    assert_eq!((index.marked(1, first[0]), index.marks(1)), (None, Vec::new()));
+}
+
+#[test]
+fn a_mark_of_one_of_several_that_are_the_same_is_for_one_text() {
+    let mut index = TypeIndex::new();
+    let text = "class A { int a; int  a; int b; }";
+    let marks = marks_of(&mut index, text, &["a; int  a", "a; int b", "b;"]);
+    assert!(marks[0] != marks[1]);
+    let one = marks_of(&mut index, "class A { int a; int b; }", &["a;", "b;"]);
+    assert!(one[1] == marks[2] && !marks[..2].contains(&one[0]));
+    put(&mut index, 1, "class A { int c; int a; int  a; int b; }");
+    assert_eq!(marks.iter().map(|&mark| index.marked(1, mark).is_some()).collect::<Vec<_>>(), [false, false, true]);
 }
 
 #[test]
@@ -1210,21 +1261,6 @@ fn a_text_that_is_asked_about_is_not_the_one_that_was_given() {
     put(&mut index, 1, texts[0]);
     index.ask(&code("A.java", texts[1]), 1, 6..7);
     assert_eq!(texts.map(|text| index.has_other_text(1, text)), [false, true]);
-}
-
-#[test]
-fn declarations_of_earlier_texts_have_a_limit() {
-    let mut index = TypeIndex::new();
-    let text = |first: &str| format!("class A {{ int {first}{}; }}", "a,".repeat(260_000).trim_end_matches(','));
-    put(&mut index, 1, &text("cc, "));
-    assert!(index.renew(&code("A.java", &text("cc,")), 1));
-    // Nothing is known of where `A` was.
-    assert_eq!(index.now_at(1, 6), Now::Lost);
-    for file in 0..=MAX_CHANGED as u32 {
-        put(&mut index, file, "class A { int a; }");
-        assert!(index.renew(&code("A.java", "class A { int a, b; }"), file));
-    }
-    assert_eq!((index.now_at(0, 6), index.now_at(MAX_CHANGED as u32, 6)), (Now::Lost, Now::At(6)));
 }
 
 #[test]

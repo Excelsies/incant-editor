@@ -202,6 +202,30 @@ fn a_file_with_very_many_types_does_not_take_long() {
         while !reader.advance(index, 1000) {}
         reader.finish();
     });
+    // Each type stands in another one, beside the one above it.
+    let ready = |n: usize| {
+        let java: String = (1..n).map(|i| format!("static class T{i} extends T{}{{}}\n", i - 1)).collect();
+        let kotlin: String = (1..n).map(|i| format!("open class T{i} : T{}()\n", i - 1)).collect();
+        let mut index = TypeIndex::new();
+        give(&mut index, 0, "O.java", &format!("class O {{ static class T0{{void a(){{}}}}\n{java}}}"));
+        give(&mut index, 1, "K.kt", &format!("class K {{ open class T0 {{ open fun a() {{}} }}\n{kotlin} }}"));
+        (index, n)
+    };
+    clock::grows("types in one type", 10_000, ready, |(index, n)| {
+        ask_both(index, &format!("class U{{void u(O.T{} t){{t.a();}}}}", *n - 1), (0, 31));
+        ask_both(index, &format!("class U{{void u(K.T{} t){{t.a();}}}}", *n - 1), (1, 35));
+    });
+    // Each type names the one above it with its package.
+    let ready = |n: usize| {
+        let types: String = (1..n).map(|i| format!("class T{i} extends a.b.c.d.T{}{{}}\n", i - 1)).collect();
+        let mut index = TypeIndex::new();
+        let first = "package a.b.c.d;class T0{void a(){}}\n";
+        give(&mut index, 0, "T0.java", &format!("{first}{types}class Last extends T{}{{}}", n - 1));
+        index
+    };
+    clock::grows("types with their package", 10_000, ready, |index| {
+        ask_both(index, "class U{void u(a.b.c.d.Last t){t.a();}}", (0, 30));
+    });
     // Each type stands in another file than the one above it.
     let ready = |n: usize| {
         let mut files = ["class T0{void a(){}}\n".to_owned(), "class Last extends T1{}\n".to_owned()];

@@ -4,8 +4,8 @@ use super::find::{Finder, Hit, Named, Ty, Want};
 use super::names::Name;
 use super::outside::{has_every_object, has_every_value, is_plain};
 use super::read::{
-    BY_CLASS, Generic, bare, before_angles, behind, behind_angles, count, goes_on, is_keyword, is_word, path_start,
-    type_at,
+    BY_CLASS, Generic, bare, before_angles, behind, behind_angles, count, goes_on, is_annotation, is_keyword, is_word,
+    path_start, type_at,
 };
 use super::record::{Import, MemberKind, Tongue, TypeKind, Written, is_same};
 use super::scope::{Implicit, Local, NONE, Scopes, Source};
@@ -123,7 +123,6 @@ pub(super) struct Code<'a> {
     // What the lambdas are for that were asked about, by where they open.
     receivers: RefCell<(Map, Vec<Option<Value>>)>,
     depth: Cell<usize>,
-    is_own: Cell<bool>,
 }
 
 impl<'a> Code<'a> {
@@ -153,7 +152,6 @@ impl<'a> Code<'a> {
             declared,
             receivers: RefCell::default(),
             depth: Cell::new(0),
-            is_own: Cell::new(false),
         }
     }
 
@@ -470,7 +468,7 @@ impl<'a> Code<'a> {
         }
         let is_object = matches!(kind, TypeKind::Object | TypeKind::Companion | TypeKind::File);
         let companions: Vec<Ty> = if tongue == Tongue::Kotlin && !is_object {
-            finder.children(ty).filter(|(_, t)| t.kind == TypeKind::Companion).map(|(ty, _)| ty).collect()
+            finder.companion(ty).into_iter().collect()
         } else {
             Vec::new()
         };
@@ -585,19 +583,20 @@ impl<'a> Code<'a> {
         let record = finder.record(finder.own);
         let mut tiers = Vec::new();
         // The head of a class sees its companion only.
-        let mut head = self.headed(at);
-        let mut around = head.unwrap_or_else(|| self.type_around(at));
-        while around != 0 && finder.work.spend(1) {
-            let ty = self.own(around - 1);
+        let head = self.scopes.head_around(at);
+        let (mut body, mut is_apart) = (head.unwrap_or_else(|| self.scopes.body_around(at)), head.is_some());
+        while body != NONE && finder.work.spend(1) {
+            let ty = self.own(self.scopes.bodies[body].owner);
             let mut inside = Vec::new();
-            let above = if head.take().is_none() { finder.line(ty).types.clone() } else { Vec::new() };
+            let above = if is_apart && !self.is_object(ty) { Vec::new() } else { finder.line(ty).types.clone() };
             for ty in above.into_iter().chain(finder.companions(ty)) {
                 let record = finder.record(ty.file);
                 let named = record.named(ty.at, name).filter(|_| finder.work.spend(1));
                 inside.extend(named.filter(|&at| record.member(at).receiver.is_some()).map(|at| (ty, at)));
             }
             tiers.push(inside);
-            around = record.type_at(around - 1).outer;
+            is_apart = (is_apart && head != Some(body)) || self.is_apart(body);
+            body = self.scopes.parents[body];
         }
         tiers.push(finder.imports_as(finder.own, name).flat_map(|i| self.imported(&i)).collect());
         tiers.push(self.in_package(record.package(), name));
@@ -839,7 +838,7 @@ impl<'a> Code<'a> {
     fn read_chain(&self, last: usize) -> Found {
         let (head, mut links) = self.chain(last);
         links.reverse();
-        let (mut links, mut is_own) = (links.into_iter(), false);
+        let mut links = links.into_iter();
         let mut found = match head {
             Head::Unknown => return UNKNOWN,
             Head::Literal => (Meaning::Outside, Value::Outside("String".to_owned(), false)),
@@ -850,29 +849,17 @@ impl<'a> Code<'a> {
             }
             Head::Name => {
                 let Some(link) = links.next() else { return UNKNOWN };
-                let found = self.plain(&link);
-                if self.tongue == Tongue::Groovy
-                    && let Some(around) = self.type_around(link.word).checked_sub(1)
-                    && let Meaning::Known(places, _) = &found.0
-                {
-                    let line = self.finder.line(self.own(around));
-                    let is_in = |place: &Place| matches!(*place, Place::Member(ty, _) if line.types.contains(&ty));
-                    is_own = places.iter().all(is_in) && self.owns(&Value::Of(self.own(around)), &found.0, link.word);
-                }
-                self.behind(found, &link)
+                self.behind(self.plain(&link), &link)
             }
         };
-        let last = links.len().wrapping_sub(1);
-        for (number, link) in links.enumerate() {
+        for link in links {
             let name = bare(self.w.text(link.word));
             if matches!(found.1, Value::Path(_)) && link.is_called && self.tongue != Tongue::Kotlin {
                 found.1 = Value::Unknown;
             }
             let own = self.select(&found.1, name, self.want(&link), link.word);
-            is_own = number == last && self.tongue == Tongue::Groovy && self.owns(&found.1, &own.0, link.word);
             found = self.behind(own, &link);
         }
-        self.is_own.set(is_own);
         found
     }
 
@@ -1100,8 +1087,7 @@ impl<'a> Code<'a> {
         if let (Some(Value::Type(ty)), Tongue::Kotlin) = (&found, self.tongue) {
             // `with(Foo) { }` gives the object, or the companion of the class.
             let is_object = self.finder.type_of(*ty).kind == TypeKind::Object;
-            let mut inside = self.finder.children(*ty).filter(|(_, t)| t.kind == TypeKind::Companion);
-            let own = if is_object { Some(*ty) } else { inside.next().map(|(ty, _)| ty) };
+            let own = if is_object { Some(*ty) } else { self.finder.companion(*ty) };
             found = Some(own.map_or(Value::Unknown, Value::Of));
         }
         let mut receivers = self.receivers.borrow_mut();
@@ -1272,6 +1258,8 @@ impl<'a> Code<'a> {
         // What a function that extends a type may be called for without a dot.
         let mut receivers = Vec::new();
         let mut value = None;
+        // Whether what is around has no object that is known here.
+        let mut is_apart = self.scopes.head_around(at).is_some_and(|body| kotlin && self.is_apart(body));
         // What the head of a class of Kotlin says goes by its companion as well.
         if kotlin
             && let Some(own) = self.headed(at)
@@ -1316,6 +1304,10 @@ impl<'a> Code<'a> {
             let ty = self.own(self.scopes.bodies[body].owner);
             let line = finder.line(ty);
             let mut hit = finder.members(ty, name, want, false);
+            let is_seen = !is_apart || self.is_object(ty);
+            if !is_seen {
+                hit = hit.filter(|hit| hit.members.iter().all(|&own| self.is_static(own)));
+            }
             if kotlin && hit.as_ref().is_none_or(|hit| !hit.fits) {
                 hit = self.in_companion(ty, name, want).or(hit);
             }
@@ -1332,7 +1324,10 @@ impl<'a> Code<'a> {
                     is_hidden = true;
                 }
             }
-            receivers.push(Value::Of(ty));
+            if is_seen {
+                receivers.push(Value::Of(ty));
+            }
+            is_apart |= kotlin && self.is_apart(body);
             is_open |= line.is_open;
             is_hidden |= !line.is_known;
             // A class may inherit the name from one that is not here.
@@ -1381,6 +1376,23 @@ impl<'a> Code<'a> {
                 found.push(own);
             }
         }
+    }
+
+    /// Whether a type of Kotlin does not know the object of the type around it.
+    fn is_apart(&self, body: usize) -> bool {
+        let own = self.finder.record(self.finder.own).type_at(self.scopes.bodies[body].owner);
+        !own.is_local && !self.scopes.is_inner(body)
+    }
+
+    /// Whether there is only one object of a type.
+    fn is_object(&self, ty: Ty) -> bool {
+        matches!(self.finder.type_of(ty).kind, TypeKind::Object | TypeKind::Companion)
+    }
+
+    /// Whether a member belongs to no object.
+    fn is_static(&self, (ty, at): (Ty, usize)) -> bool {
+        let member = self.finder.record(ty.file).member(at);
+        member.is_static || member.kind == MemberKind::Constant
     }
 
     /// Whether the functions around a type of Kotlin declare the name. That may come before a member of the type.
@@ -1540,7 +1552,6 @@ impl<'a> Code<'a> {
 
     /// What the name at a place means, when looking for that does not take too long.
     pub(super) fn meaning_of(&self, name: Range<usize>) -> Meaning {
-        self.is_own.set(false);
         let found = match self.w.position(name.start) {
             Some(word) => self.meaning(word),
             None => {
@@ -1587,39 +1598,6 @@ impl<'a> Code<'a> {
     /// Whether the file declares what starts at an offset.
     pub(super) fn is_declared(&self, start: usize) -> bool {
         self.declared(start).is_some()
-    }
-
-    /// Whether the name that was asked about last surely is a member of its own of what stands before it.
-    pub(super) fn is_own(&self) -> bool {
-        self.is_own.get()
-    }
-
-    /// Whether what stands before a name of Groovy has a member that the name means there, whoever runs the code.
-    fn owns(&self, value: &Value, found: &Meaning, at: usize) -> bool {
-        let (Value::Of(ty) | Value::Above(ty) | Value::Type(ty), Meaning::Known(_, true)) = (value, found) else {
-            return false;
-        };
-        let line = self.finder.line(*ty);
-        // A type may answer for names in its own way.
-        let answers = |name: &&str| self.finder.members(*ty, name, Want::Call(None), false).is_some();
-        let answers = ["getProperty", "setProperty", "invokeMethod"].iter().any(answers);
-        line.is_known && !line.is_open && !answers && !self.in_closure(at)
-    }
-
-    /// Whether a closure is around a word, which may be given another object to ask for names.
-    fn in_closure(&self, mut at: usize) -> bool {
-        loop {
-            let mut implicit = Vec::new();
-            self.scopes.find("", at, &mut implicit);
-            let body = self.scopes.body_around(at);
-            if !implicit.is_empty() || !self.finder.work.spend(1) {
-                return true;
-            }
-            if body == NONE {
-                return false;
-            }
-            at = self.scopes.bodies[body].head;
-        }
     }
 
     /// What the name at a word means.
@@ -1901,7 +1879,9 @@ impl<'a> Code<'a> {
             && w.mark(next) == b')'
             && is_value(next + 1)
             && first > 1
-            && !(is_word(w, first - 2) || matches!(w.mark(first - 2), b')' | b']' | b'>'))
+            && !(is_word(w, first - 2)
+                || is_annotation(w, first - 2)
+                || matches!(w.mark(first - 2), b')' | b']' | b'>'))
             && !matches!(
                 w.text(first - 2),
                 "if" | "while" | "for" | "switch" | "synchronized" | "catch" | "super" | "this"

@@ -42,9 +42,6 @@ pub const MAX_TYPED_FILE: usize = 2 * 1024 * 1024;
 pub const NO_FILE: u32 = u32::MAX;
 /// How much is looked at for one name before it is not known.
 const WORK: usize = 200_000;
-/// How many places of declarations in earlier texts are known of one file, and of how many files.
-const MAX_KNOWN: usize = 500_000;
-const MAX_CHANGED: usize = 64;
 /// Bytes that cost as much to read as one line does at least.
 const LINE: usize = 40;
 
@@ -148,24 +145,6 @@ pub struct TypeIndex {
     names: Names,
     version: u64,
     lent: Option<Lent>,
-    texts: Vec<Texts>,
-}
-
-/// The texts of a file that was read again by itself.
-struct Texts {
-    file: u32,
-    /// What it declared in every text it had since it was given: a number for what that is, and where its name starts.
-    known: Vec<(u64, u32)>,
-    /// Whether a declaration was asked for that is not certain. Then no place in it is, until it is told anew.
-    is_lost: bool,
-}
-
-/// Where a declaration is by now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Now {
-    At(usize),
-    /// The text changed since, and it cannot be told which declaration was meant.
-    Lost,
 }
 
 impl Default for TypeIndex {
@@ -235,7 +214,6 @@ impl TypeIndex {
             names: Names::new(),
             version: 0,
             lent: None,
-            texts: Vec::new(),
         }
     }
 
@@ -313,7 +291,6 @@ impl TypeIndex {
     /// Takes in a file that is read, in place of what was known of it. The stamp is kept with it.
     pub fn put(&mut self, file: u32, reader: TypeReader, stamp: [u8; 8]) {
         self.take_back();
-        self.texts.retain(|text| text.file != file);
         let hash = Sum::of(reader.words.text_so_far().as_bytes());
         let mut record = reader.reader.draft.record(&mut self.names, hash, false);
         record.set_stamp(stamp);
@@ -335,7 +312,6 @@ impl TypeIndex {
 
     pub fn forget(&mut self, file: u32) {
         self.take_back();
-        self.texts.retain(|text| text.file != file);
         if let Some(slot) = self.slot_of(file) {
             self.version += 1;
             self.remove(slot);
@@ -364,74 +340,55 @@ impl TypeIndex {
             return false;
         }
         self.take_back();
-        let at = self.texts.iter().position(|text| text.file == file).unwrap_or_else(|| {
-            self.texts.push(Texts { file, known: self.declarations(file), is_lost: false });
-            self.texts.len() - 1
-        });
         let record = code.reader.draft.record(&mut self.names, code.hash, false);
         self.version += 1;
         self.add(file, record);
-        let now = self.declarations(file);
-        let known = &mut self.texts[at].known;
-        known.extend(now);
-        sort(known);
-        known.dedup();
-        // With too many, those of this file are told apart no more.
-        if known.len() > MAX_KNOWN {
-            *known = Vec::new();
-        }
-        if self.texts.len() > MAX_CHANGED {
-            self.texts[..=MAX_CHANGED / 2].iter_mut().for_each(|text| text.known = Vec::new());
-        }
         true
     }
 
-    /// What a file declares: a number for the names around each and its own, what it is and its parameters, and where
-    /// its name starts.
-    fn declarations(&self, file: u32) -> Vec<(u64, u32)> {
+    /// Marks for all that a file declares, each with where its name starts, in that order. A mark is a number for the names
+    /// around a declaration and its own, what it is and its parameters, so it stays when the text around it changes. Of
+    /// several that are the same in that, each has a mark for this text only.
+    pub fn marks(&mut self, file: u32) -> Vec<(u64, u32)> {
+        self.take_back();
         let Some(slot) = self.slot_of(file) else { return Vec::new() };
-        let (record, mut all) = (&self.files[slot as usize].1, Vec::new());
-        let mut paths: Vec<u64> = Vec::with_capacity(record.type_count());
+        let record = &self.files[slot as usize].1;
+        let short = |sum: &Sum| ((sum.0 ^ sum.0 >> 32) as u32).max(1);
+        let mut all = Vec::with_capacity(record.type_count() + record.member_count());
+        let mut paths: Vec<Sum> = Vec::with_capacity(record.type_count());
         for at in 0..record.type_count() {
             let t = record.type_at(at);
-            let mut sum = Sum(if t.outer == 0 { 0 } else { paths[t.outer - 1] });
+            let mut sum = if t.outer == 0 { Sum::new() } else { paths[t.outer - 1].clone() };
             sum.add(self.names.text(t.name).as_bytes());
-            paths.push(sum.0);
             if t.name != 0 && t.kind != TypeKind::File {
-                all.push((sum.0, t.start as u32));
+                all.push((u64::from(short(&sum)), t.start as u32));
             }
             for member in record.members_of(at).map(|at| record.member(at)) {
                 let mut own = sum.clone();
                 own.add(self.names.text(member.name).as_bytes());
                 own.mix(member.kind as u64 | u64::from(member.params) << 8 | u64::from(member.signature) << 16);
-                all.push((own.0, member.start as u32));
+                all.push((u64::from(short(&own)), member.start as u32));
+            }
+            paths.push(sum);
+        }
+        sort(&mut all);
+        let mut places = Vec::with_capacity(all.len());
+        for same in all.chunk_by(|a, b| a.0 == b.0) {
+            for &(mark, start) in same {
+                let mut own = Sum(record.hash());
+                own.mix(mark);
+                own.mix(u64::from(start));
+                places.push((u64::from(start), if same.len() == 1 { mark as u32 } else { short(&own) }));
             }
         }
-        all
+        sort(&mut places);
+        places
     }
 
-    /// Where a declaration is now that started at an offset of a file, in this text or an earlier one since the file was
-    /// given. After [`Now::Lost`], no offset of the file is taken until [`Self::told`].
-    pub fn now_at(&mut self, file: u32, start: usize) -> Now {
-        let Some(at) = self.texts.iter().position(|text| text.file == file) else { return Now::At(start) };
-        self.take_back();
-        let own = &self.texts[at];
-        let mut meant = own.known.iter().filter(|known| known.1 as usize == start).map(|known| known.0);
-        if let (false, Some(own), None) = (own.is_lost, meant.next(), meant.next()) {
-            let now = self.declarations(file);
-            let mut places = now.iter().filter(|place| place.0 == own);
-            if let (Some(place), None) = (places.next(), places.next()) {
-                return Now::At(place.1 as usize);
-            }
-        }
-        self.texts[at].is_lost = true;
-        Now::Lost
-    }
-
-    /// Notes that places in the texts it knows by now were told of some files. For those of which offsets were not
-    /// certain any more, others than these are not taken from here on.
-    pub fn told(&mut self, files: impl Fn(u32) -> bool) {
-        self.texts.retain(|text| !((text.is_lost || text.known.is_empty()) && files(text.file)));
+    /// Where the declaration with a mark starts in what the index knows of a file, when it is the only one.
+    pub fn marked(&mut self, file: u32, mark: u32) -> Option<usize> {
+        let mut places = self.marks(file).into_iter().filter(|place| place.1 == mark);
+        places.next().filter(|_| places.next().is_none()).map(|place| place.0 as usize)
     }
 
     /// Forgets all files.

@@ -3,6 +3,7 @@
 use super::names::Name;
 use super::read::one_param;
 use super::record::{ANY_COUNT, Import, Member, MemberKind, Record, Tongue, Type, TypeKind, is_same};
+use super::tops::COMPANION;
 use super::{Map, TypeIndex, Work, outside};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -97,11 +98,11 @@ pub(super) fn capitalized(name: &str) -> String {
     chars.next().map_or(String::new(), |c| c.to_uppercase().chain(chars).collect())
 }
 
-/// The names of the properties that a method such as `getSize` may read or write: `size`, `Size`, `isSize`.
+/// The names of the properties that a method such as `getSize` or `isSize` may read or write: `size`, `Size`, `isSize`.
 fn properties_of(method: &str) -> Vec<String> {
-    let Some(rest) = method.strip_prefix("get").or_else(|| method.strip_prefix("set")).filter(|r| !r.is_empty()) else {
-        return Vec::new();
-    };
+    let of_is = method.strip_prefix("is").filter(|rest| rest.starts_with(char::is_uppercase));
+    let rest = method.strip_prefix("get").or_else(|| method.strip_prefix("set")).or(of_is);
+    let Some(rest) = rest.filter(|rest| !rest.is_empty()) else { return Vec::new() };
     let mut chars = rest.chars();
     let small = chars.next().map_or(String::new(), |c| c.to_lowercase().chain(chars).collect());
     let mut names = vec![small, rest.to_owned()];
@@ -149,7 +150,6 @@ pub(super) fn other_names(tongue: Tongue, name: &str, member: &Member) -> Vec<St
     if member.kind == MemberKind::Method && tongue != Tongue::Kotlin {
         names.extend(read_by(name));
         names.extend(properties_of(name));
-        names.extend(name.strip_prefix("is").and_then(|rest| read_by(&format!("get{rest}"))));
     } else if member.kind == MemberKind::Field && tongue != Tongue::Java && !member.is_private {
         let part = capitalized(name);
         match name.strip_prefix("is").filter(|rest| rest.starts_with(char::is_uppercase)) {
@@ -216,7 +216,7 @@ impl<'a> Finder<'a> {
     fn top_in(&self, file: u32, name: Name) -> Option<Ty> {
         self.work.spend(1);
         let at = if self.record(file).type_count() > MANY {
-            self.index.tops.type_in(self.record(file), file, name)
+            self.index.tops.type_in(self.record(file), file, 0, name)
         } else {
             self.record(file).types().position(|t| self.work.spend(1) && t.name == name && self.record(file).is_top(&t))
         };
@@ -269,7 +269,7 @@ impl<'a> Finder<'a> {
     }
 
     /// The types right in another one.
-    pub(super) fn children(&self, ty: Ty) -> impl Iterator<Item = (Ty, Type)> {
+    fn children(&self, ty: Ty) -> impl Iterator<Item = (Ty, Type)> {
         let record = self.record(ty.file);
         let inside = (ty.at + 1..record.type_count()).map(move |at| (at, record.type_at(at)));
         let inside = inside.take_while(move |(_, t)| t.outer > ty.at && self.work.spend(1));
@@ -277,7 +277,18 @@ impl<'a> Finder<'a> {
     }
 
     fn child(&self, ty: Ty, name: Name) -> Option<Ty> {
-        self.children(ty).find(|(_, t)| t.name == name).map(|(ty, _)| ty)
+        if self.record(ty.file).type_count() > MANY {
+            self.work.spend(1);
+            let at = self.index.tops.type_in(self.record(ty.file), ty.file, ty.at + 1, name);
+            return at.map(|at| Ty { at, ..ty });
+        }
+        let is_it = |t: &Type| if name == COMPANION { t.kind == TypeKind::Companion } else { t.name == name };
+        self.children(ty).find(|(_, t)| is_it(t)).map(|(ty, _)| ty)
+    }
+
+    /// The companion of Kotlin of a type itself.
+    pub(super) fn companion(&self, ty: Ty) -> Option<Ty> {
+        self.child(ty, COMPANION)
     }
 
     /// The type `name` in another one or in what that inherits from. `Outside` says that there is none.
@@ -296,12 +307,12 @@ impl<'a> Finder<'a> {
         }
     }
 
-    /// The companions of Kotlin of a type and of what it inherits from.
+    /// The companions of Kotlin of a type and of the classes it inherits from.
     pub(super) fn companions(&self, ty: Ty) -> Vec<Ty> {
         let line = self.line(ty);
-        let kotlin = line.types.iter().filter(|ty| self.record(ty.file).tongue() == Tongue::Kotlin);
-        let all = kotlin.flat_map(|&ty| self.children(ty)).filter(|(_, t)| t.kind == TypeKind::Companion);
-        all.map(|(ty, _)| ty).collect()
+        let is_seen = |above: &&Ty| above.key() == ty.key() || self.type_of(**above).kind != TypeKind::Interface;
+        let kotlin = line.types.iter().filter(|ty| self.record(ty.file).tongue() == Tongue::Kotlin).filter(is_seen);
+        kotlin.filter_map(|&ty| self.companion(ty)).collect()
     }
 
     /// What stands behind an alias, or the same.
@@ -673,7 +684,9 @@ impl<'a> Finder<'a> {
         }
         let by_accessor = || {
             let has_none = asks == Tongue::Java || (asks == Tongue::Kotlin && answers == Tongue::Kotlin && !is_mixed);
-            if has_none || name.starts_with(char::is_uppercase) {
+            // Groovy reads `getURL` as `URL`, and no other language a name that starts so.
+            let is_short = asks == Tongue::Groovy && name.chars().take(2).filter(|c| c.is_uppercase()).count() == 2;
+            if has_none || (name.starts_with(char::is_uppercase) && !is_short) {
                 return Vec::new();
             }
             let (reads, writes) =
@@ -818,7 +831,6 @@ impl<'a> Finder<'a> {
         }
         let is_kotlin = self.record(self.own).tongue() == Tongue::Kotlin;
         let mut names = properties_of(name);
-        names.extend(name.strip_prefix("is").and_then(|rest| properties_of(&format!("get{rest}")).into_iter().next()));
         if is_kotlin {
             names.push(name.to_owned());
         }

@@ -19,11 +19,14 @@ pub(super) struct Tops {
     changed: Vec<u32>,
     fresh: Vec<(u64, u32)>,
     is_unsettled: bool,
-    /// The types of files with very many of them by name and slot, and with [`READ`] the slots of these files.
+    /// The types of files with very many of them, by the number of the type around them, by name and by slot, and with
+    /// [`READ`] the slots of these files.
     large: RefCell<Map>,
 }
 
 const READ: u64 = u64::MAX;
+/// Stands for the name of a companion of Kotlin.
+pub(super) const COMPANION: Name = Name::MAX;
 
 fn key(package: Name, name: Name) -> u64 {
     u64::from(package) << 32 | u64::from(name)
@@ -105,15 +108,21 @@ impl Tops {
             || (self.sorted.binary_search(&top).is_ok() && self.changed.binary_search(&slot).is_err())
     }
 
-    /// The first type of a name right in a file. All of them are noted for the next question.
-    pub(super) fn type_in(&self, record: &Record, slot: u32, name: Name) -> Option<usize> {
+    /// The first type of a name right in a file, or in its type numbered `outer` from 1. All of them are noted for the
+    /// next question.
+    pub(super) fn type_in(&self, record: &Record, slot: u32, outer: usize, name: Name) -> Option<usize> {
         let mut large = self.large.borrow_mut();
         if large.insert((READ, slot), 0).is_none() {
-            for (at, t) in record.types().enumerate().filter(|(_, t)| record.is_top(t)) {
-                large.entry((u64::from(t.name), slot)).or_insert(at as u32);
+            for (at, t) in record.types().enumerate().filter(|(_, t)| record.is_top(t) || (t.outer > 0 && !t.is_local))
+            {
+                let outer = t.outer as u32;
+                large.entry((key(outer, t.name), slot)).or_insert(at as u32);
+                if t.kind == TypeKind::Companion {
+                    large.entry((key(outer, COMPANION), slot)).or_insert(at as u32);
+                }
             }
         }
-        large.get(&(u64::from(name), slot)).map(|&at| at as usize)
+        large.get(&(key(outer as u32, name), slot)).map(|&at| at as usize)
     }
 
     /// Whether files declare something in a package.

@@ -55,13 +55,26 @@ struct Followed {
     others: Vec<String>,
 }
 
-/// The first place of a reply to `follow` by type: its file and where it starts.
-fn first(reply: &[u8]) -> (u32, u32) {
+/// The places of a reply to `follow` by type: file, start and mark.
+fn marks(reply: &[u8]) -> Vec<(u32, u32, u32)> {
+    assert_eq!(reply[4], 23, "{}", String::from_utf8_lossy(reply));
     let mut fields = Fields(&reply[5..]);
     fields.text();
     fields.byte();
-    assert!(fields.number() > 0);
-    (fields.number(), fields.number())
+    let mut places = Vec::new();
+    for _ in 0..fields.number() {
+        let (file, start) = (fields.number(), fields.number());
+        (0..2).for_each(|_| _ = fields.number());
+        (0..2).for_each(|_| _ = fields.byte());
+        places.push((file, start, fields.number()));
+    }
+    places
+}
+
+/// The first place of a reply to `follow` by type: its file and where it starts.
+fn first(reply: &[u8]) -> (u32, u32) {
+    let place = marks(reply)[0];
+    (place.0, place.1)
 }
 
 fn followed(reply: &[u8]) -> Followed {
@@ -72,6 +85,8 @@ fn followed(reply: &[u8]) -> Followed {
     for _ in 0..count {
         let (file, _, _) = (fields.number(), fields.number(), fields.number());
         places.push((file, fields.number(), fields.byte(), fields.byte()));
+        // The mark.
+        fields.number();
     }
     let more = fields.byte();
     let others = (0..fields.number()).map(|_| fields.text()).collect();
@@ -79,7 +94,8 @@ fn followed(reply: &[u8]) -> Followed {
     Followed { name, what, places, more, others }
 }
 
-/// Lines of the uses in a reply, each with what it declares and whether it is sure; then whether there are more.
+/// Lines of the uses in a reply, each with what it declares and with its verdict: 1 when it means the declaration, 2 when
+/// it means another one, 0 when it is not known; then whether there are more.
 fn uses(reply: &[u8]) -> (Vec<(u32, u8, u8)>, u8) {
     assert_eq!(reply[4..6], [3, 1], "{}", String::from_utf8_lossy(reply));
     let mut fields = Fields(&reply[6..]);
@@ -153,6 +169,17 @@ impl Engine {
     /// Follows the first `name` of a document from a place on, which is not in the index.
     fn follow(&mut self, text: &str, name: &str, first: u32) -> Vec<u8> {
         self.ask(10, 1, &numbers(&[text.find(name).unwrap() as u32, first, DOCUMENT]))
+    }
+
+    /// What to ask for the uses of a declaration with, which starts at a place of a file of the index.
+    fn mark(&mut self, file: u32, (name, text): (&str, &str), start: u32) -> (u32, u32) {
+        self.open(1000, name, text);
+        let reply = self.ask(10, 1000, &numbers(&[start, 0, file]));
+        self.ask(2, 1000, &[]);
+        let marks = marks(&reply);
+        let own = marks.iter().find(|place| (place.0, place.1) == (DOCUMENT, start)).expect("a declaration");
+        assert!(own.2 != 0);
+        (file, own.2)
     }
 
     fn scan(&mut self, name: &str, text: &[u8], of: (u32, u32), own: u32) -> Vec<u8> {
@@ -323,26 +350,29 @@ fn text_in_another_encoding_is_read_as_it_opens() {
     engine.open(1, "Use.java", text);
     assert_eq!(followed(&engine.follow(text, "size", 0)).places, [(3, 1, 5, 1)]);
     // The uses in it as well.
-    assert_eq!(uses(&engine.scan("A.java", &wide, (3, 21), 3)), (vec![(1, 5, 1)], 0));
+    let size = marks(&engine.follow(text, "size", 0))[0];
+    assert_eq!(uses(&engine.scan("A.java", &wide, (3, size.2), 3)), (vec![(1, 5, 1)], 0));
 }
 
 #[test]
-fn scan_by_type_leaves_out_what_surely_means_another_declaration() {
+fn scan_by_type_tells_of_each_use_whether_it_means_the_declaration() {
     let mut engine = Engine::with(&[SHELF, CRATE]);
     let text = "class Use {\n int a(Shelf a) {\n  return a.size();\n }\n int b(Crate b) {\n  return b.size();\n }\n int c(Object c) {\n  return c.d().size();\n }\n}\n";
-    let size = (0, SHELF.1.find("size").unwrap() as u32);
-    assert_eq!(uses(&engine.scan("Use.java", text.as_bytes(), size, DOCUMENT)), (vec![(2, 255, 1), (8, 255, 0)], 0));
+    let size = engine.mark(0, SHELF, at(SHELF.1, "size"));
+    let found = vec![(2, 255, 1), (5, 255, 2), (8, 255, 0)];
+    assert_eq!(uses(&engine.scan("Use.java", text.as_bytes(), size, DOCUMENT)), (found, 0));
     // Its own file, by its number, and that of the other one.
     assert_eq!(uses(&engine.scan(SHELF.0, SHELF.1.as_bytes(), size, 0)), (vec![(1, 2, 1)], 0));
-    assert_eq!(uses(&engine.scan(CRATE.0, CRATE.1.as_bytes(), size, 1)), (vec![], 0));
+    assert_eq!(uses(&engine.scan(CRATE.0, CRATE.1.as_bytes(), size, 1)), (vec![(2, 2, 2)], 0));
     // Files that the index does not read have all of them, without being sure.
     assert_eq!(uses(&engine.scan("use.py", b"a.size()\n", size, DOCUMENT)), (vec![(0, 255, 0)], 0));
     // Without its name, a file does not have to be text.
     assert_eq!(uses(&engine.scan("a.java", b"length \x01\xFF", size, DOCUMENT)), (vec![], 0));
     assert_eq!(engine.scan("a.java", b"size \x01\xFF", size, DOCUMENT)[4], 0);
-    let nothing = message(&engine.scan("Use.java", text.as_bytes(), (0, 3), DOCUMENT));
+    assert_eq!(refused(&engine.scan("Use.java", text.as_bytes(), (0, 3), DOCUMENT)).1, 8);
+    let nothing = message(&engine.scan("Use.java", text.as_bytes(), (0, 0), DOCUMENT));
     assert_eq!(nothing, "the index knows of no declaration there");
-    assert_eq!(message(&engine.scan("Use.java", text.as_bytes(), (9, 0), DOCUMENT)), nothing);
+    assert_eq!(message(&engine.scan("Use.java", text.as_bytes(), (9, size.1), DOCUMENT)), nothing);
 }
 
 #[test]
@@ -354,10 +384,12 @@ fn a_getter_and_its_property_are_found_from_either_side() {
     let reply = engine.follow("fun use(a: A) = a.size", "size", 0);
     assert_eq!(first(&reply), (0, java.1.find("getSize").unwrap() as u32));
     assert!(followed(&reply).others.contains(&"getSize".to_owned()));
-    assert_eq!(uses(&engine.scan(kotlin.0, kotlin.1.as_bytes(), first(&reply), 1)).0.len(), 2);
-    let size = (1, kotlin.1.find("size").unwrap() as u32);
+    let of = marks(&reply)[0];
+    let found = uses(&engine.scan(kotlin.0, kotlin.1.as_bytes(), (0, of.2), 1)).0;
+    assert_eq!(found, [(0, 5, 2), (0, 255, 1), (0, 255, 1), (0, 255, 2)]);
+    let size = engine.mark(1, kotlin, at(kotlin.1, "size"));
     let text = "class Use { int a(A a, B b) { return a.getSize() +\n b.getSize(); } }";
-    assert_eq!(uses(&engine.scan("Use.java", text.as_bytes(), size, DOCUMENT)).0, [(1, 255, 1)]);
+    assert_eq!(uses(&engine.scan("Use.java", text.as_bytes(), size, DOCUMENT)).0, [(0, 255, 2), (1, 255, 1)]);
 }
 
 #[test]
@@ -365,8 +397,8 @@ fn the_uses_of_an_open_document_go_by_type_as_well() {
     let mut engine = Engine::with(&[SHELF, CRATE]);
     let text = "class Use {\n int a(Shelf a) { return a.size(); }\n int b(Crate b) { return b.size(); }\n}\n";
     engine.open(1, "Use.java", text);
-    let of = [0, 0, 0, SHELF.1.find("size").unwrap() as u32, DOCUMENT];
-    assert_eq!(uses(&engine.ask(11, 1, &numbers(&of))), (vec![(1, 255, 1)], 0));
+    let of = [0, 0, 0, engine.mark(0, SHELF, at(SHELF.1, "size")).1, DOCUMENT];
+    assert_eq!(uses(&engine.ask(11, 1, &numbers(&of))), (vec![(1, 255, 1), (2, 255, 2)], 0));
     // Without the declaration they go by name.
     assert_eq!(engine.ask(11, 1, &numbers(&[text.find("size").unwrap() as u32]))[4..6], [3, 1]);
     assert_eq!(
@@ -380,7 +412,7 @@ fn more_uses_than_a_reply_holds_come_with_the_next_ones() {
     let mut engine = Engine::with(&[SHELF, CRATE]);
     let line = " void a(Shelf s, Crate c) { s.size(); c.size(); }\n";
     let text = format!("class Use {{\n{}}}\n", line.repeat(12_000));
-    let size = SHELF.1.find("size").unwrap() as u32;
+    let size = engine.mark(0, SHELF, at(SHELF.1, "size")).1;
     let ask = |engine: &mut Engine, from: u32| {
         let fields = [
             string(b""),
@@ -395,10 +427,13 @@ fn more_uses_than_a_reply_holds_come_with_the_next_ones() {
     };
     let reply = ask(&mut engine, 0);
     let (found, more) = uses(&reply);
-    assert_eq!((found.len(), found[9_999], more), (10_000, (10_000, 255, 1), 1));
-    let next = text.match_indices("s.size").nth(10_000).unwrap().0 as u32;
+    assert_eq!((found.len(), &found[9_998..], more), (10_000, &[(5_000, 255, 1), (5_000, 255, 2)][..], 1));
+    let next = text.match_indices("c.size").nth(4_999).unwrap().0 as u32 + 3;
     let (found, more) = uses(&ask(&mut engine, next));
-    assert_eq!((found.len(), more), (2_000, 0));
+    assert_eq!((found.len(), found[0], more), (10_000, (5_001, 255, 1), 1));
+    let next = text.match_indices("c.size").nth(9_999).unwrap().0 as u32 + 3;
+    let (found, more) = uses(&ask(&mut engine, next));
+    assert_eq!((found.len(), more), (4_000, 0));
 }
 
 #[test]
@@ -471,33 +506,24 @@ fn a_million_small_files_and_the_hardest_questions_leave_time_for_others() {
     assert_eq!((all.what, all.places.len(), all.more), (0, 10_000, 1));
     let last = followed(&engine.follow(text, "a(); } }", 100_000));
     assert_eq!((last.places, last.more), (vec![(99_999, 0, 2, 0)], 0));
-    let start = "class A7 extends A3 { void ".len() as u32;
-    let found = uses(&engine.scan("Use.java", text.as_bytes(), (7, start), DOCUMENT));
-    assert_eq!(found.0, [(0, 255, 1), (0, 255, 0)]);
+    let own = marks(&engine.follow(text, "a(); c", 0))[0];
+    let found = uses(&engine.scan("Use.java", text.as_bytes(), (7, own.2), DOCUMENT));
+    assert_eq!(found.0, [(0, 2, 2), (0, 255, 1), (0, 255, 0)]);
 }
 
 #[test]
 fn uses_go_by_the_index_as_it_is_now() {
     let above = ("Base.java", "interface Base { int size(); }");
-    let mut engine = Engine::with(&[above, ("A.java", "class A { public int size() { return 1; } }")]);
-    let size = (1, 21);
+    let own = ("A.java", "class A { public int size() { return 1; } }");
+    let mut engine = Engine::with(&[above, own]);
+    let size = engine.mark(1, own, at(own.1, "size"));
     let text = "class Use { int a(Base b) { return b.size(); } }";
     let scan = |engine: &mut Engine| uses(&engine.scan("Use.java", text.as_bytes(), size, DOCUMENT)).0;
-    assert_eq!(scan(&mut engine), []);
+    assert_eq!(scan(&mut engine), [(0, 255, 2)]);
     engine.give(2, "B.java", b"class B extends A implements Base { }");
     assert_eq!(scan(&mut engine), [(0, 255, 0)]);
     engine.ask(57, 2, &[]);
-    assert_eq!(scan(&mut engine), []);
-}
-
-/// A reply holds 10,000 places, and those of other declarations do not take their room.
-#[test]
-fn a_use_behind_very_many_of_another_type_is_found() {
-    let mut engine = Engine::with(&[SHELF, CRATE]);
-    let others = format!("void a(Crate b) {{{}}}\n", " b.size();".repeat(10)).repeat(11_000);
-    let text = format!("class Use {{\n{others}void a(Shelf a) {{ a.size(); }}\n}}");
-    let size = (0, SHELF.1.find("size").unwrap() as u32);
-    assert_eq!(uses(&engine.scan("Use.java", text.as_bytes(), size, DOCUMENT)), (vec![(11_001, 255, 1)], 0));
+    assert_eq!(scan(&mut engine), [(0, 255, 2)]);
 }
 
 #[test]
@@ -614,7 +640,7 @@ fn other_requests_are_answered_while_an_index_comes_and_goes() {
     assert_eq!(stamps(&replies[1]).len(), 700);
 }
 
-/// Where the uses in a reply start, each with whether it is sure.
+/// Where the uses in a reply start, each with its verdict.
 fn starts(reply: &[u8]) -> Vec<(u32, u8)> {
     let mut fields = Fields(&reply[6..]);
     fields.text();
@@ -635,19 +661,18 @@ fn at(text: &str, name: &str) -> u32 {
     text.find(name).unwrap() as u32
 }
 
-/// Where a declaration is goes by the text that the host knew when it was told of it, and what a file holds by the one
-/// at hand.
+/// A mark goes by what a declaration is, and the text around it may be another one than when the host was told of it.
 #[test]
 fn a_file_that_changed_since_is_read_again_by_itself() {
     let old = "class Pot { int size; int count; int all() { return size + count; } }";
     let new =
         "// A comment that moves all.\nclass Pot { int more; int size; int count; int all() { return size + count; } }";
     let use_of_it = "class Use { int a(Pot a) { return a.size + a.more; } }";
-    let (size, moved) = ((0, at(old, "size")), (0, at(new, "size")));
     let own = [(at(new, "size"), 1), (at(new, "size +"), 1)];
     // A file on the disk, and an open document that is not saved.
     for is_open in [false, true] {
         let mut engine = Engine::with(&[("Pot.java", old), ("Use.java", use_of_it)]);
+        let size = engine.mark(0, ("Pot.java", old), at(old, "size"));
         let mut found = |of: (u32, u32)| {
             if is_open {
                 engine.open(3, "Pot.java", new);
@@ -658,9 +683,9 @@ fn a_file_that_changed_since_is_read_again_by_itself() {
             starts(&engine.scan("Pot.java", new.as_bytes(), of, 0))
         };
         assert_eq!(found(size), own);
-        // The index has the new text now, and knows both places.
+        // The index has the new text now.
         assert_eq!(found(size), own);
-        assert_eq!(found(moved), own);
+        assert_eq!(engine.mark(0, ("Pot.java", new), at(new, "size")), size);
         let elsewhere = engine.scan("Use.java", use_of_it.as_bytes(), size, 1);
         assert_eq!(starts(&elsewhere), [(at(use_of_it, "size"), 1)]);
         engine.open(1, "Use.java", use_of_it);
@@ -669,71 +694,148 @@ fn a_file_that_changed_since_is_read_again_by_itself() {
     }
 }
 
-/// What stood where the declaration did is another one, and there is none that is surely the same.
+/// There is none that is surely the same any more, whatever the host is told of meanwhile.
 #[test]
 fn a_declaration_that_is_gone_has_to_be_asked_for_again() {
     let old = "class Pot { int size; int count; }";
     let lost = ("the file changed; its declarations have to be asked for again".to_owned(), 8);
+    let text = "class Use { int f(Pot a, Object b) { return a.count + a.size + b.c().size; } }";
     for new in [
         "class Pot { int many; int count; }",
         "class Jar { int size; int count; }",
         "class Pot { int size; int size; int count; }",
-        "class Pot { int size() { return 1; } }",
+        "class Pot { int size() { return 1; } int count; }",
         "",
     ] {
         let mut engine = Engine::with(&[("Pot.java", old)]);
-        assert_eq!(refused(&engine.scan("Pot.java", new.as_bytes(), (0, at(old, "size")), 0)), lost, "{new}");
-        // That stays so for every file that is looked through, until the host is told of a place in the new text.
-        let Some(start) = new.find("count") else { continue };
-        let count = (0, start as u32);
-        assert_eq!(refused(&engine.scan("Pot.java", new.as_bytes(), (0, at(old, "size")), 0)), lost, "{new}");
-        assert_eq!(refused(&engine.scan("Use.java", b"class Use { int size; }", (0, at(old, "size")), 1)), lost);
-        let text = "class Use { int f(Pot a) { return a.count + a.size; } }";
+        let size = engine.mark(0, ("Pot.java", old), at(old, "size"));
+        let count = engine.mark(0, ("Pot.java", old), at(old, "count"));
+        assert_eq!(refused(&engine.scan("Pot.java", new.as_bytes(), size, 0)), lost, "{new}");
         engine.open(1, "Use.java", text);
-        assert_eq!(first(&engine.follow(text, "count", 0)), if new.contains("Pot") { count } else { (0, count.1) });
-        assert_eq!(starts(&engine.scan("Pot.java", new.as_bytes(), count, 0)), [(count.1, 1)]);
+        // Places in the file, of another name and of one that is not known.
+        for name in ["count", "size", "size; }"] {
+            engine.follow(text, name, 0);
+            assert_eq!(refused(&engine.scan("Pot.java", new.as_bytes(), size, 0)), lost, "{new}");
+            assert_eq!(refused(&engine.scan("Use.java", b"class Use { int size; }", size, DOCUMENT)), lost, "{new}");
+        }
+        // So it is for an index that is written and read back.
+        let (bytes, _) = engine.written();
+        stamps(&engine.read_back(&bytes, 1000));
+        assert_eq!(refused(&engine.scan("Use.java", text.as_bytes(), size, DOCUMENT)), lost, "{new}");
+        if new.contains("Pot") {
+            let own = (at(new, "count"), 1);
+            assert_eq!(starts(&engine.scan("Pot.java", new.as_bytes(), count, 0)), [own], "{new}");
+        }
     }
 }
 
-/// A file with another declaration at the place that a host knows, and other files after it.
+/// Another declaration stands where one was, which is found where it is now.
 #[test]
-fn an_old_place_is_refused_for_every_file() {
+fn a_mark_does_not_go_by_the_place() {
     let old = "class A {\n int size() { return 1; }\n int area() { return 2; }\n}\n";
     let new = "class A {\n int area() { return 2; }\n int size() { return 1; }\n}\n";
     let text = "class U { int f(A a) { return a.size() + a.area(); } }";
     let mut engine = Engine::with(&[("A.java", old), ("B.java", "class B { int depth; }")]);
-    engine.open(3, "A.java", new);
-    // The host is told of the new text before it asks with the old place.
-    engine.ask(10, 3, &numbers(&[at(new, "area"), 0, 0]));
-    let place = (0, at(old, "size"));
-    assert_eq!(place.1, at(new, "area"));
-    for _ in 0..3 {
-        assert_eq!(refused(&engine.scan("U.java", text.as_bytes(), place, 2)).1, 8);
-    }
-    // To be told of another file does not help.
-    let other = "class V { int f(B b) { return b.depth; } }";
-    engine.open(1, "V.java", other);
-    assert_eq!(first(&engine.follow(other, "depth", 0)).0, 1);
-    assert_eq!(refused(&engine.scan("U.java", text.as_bytes(), place, 2)).1, 8);
-    engine.ask(10, 3, &numbers(&[at(new, "area"), 0, 0]));
-    assert_eq!(starts(&engine.scan("U.java", text.as_bytes(), place, 2)), [(at(text, "area"), 1)]);
+    let size = engine.mark(0, ("A.java", old), at(old, "size"));
+    assert_eq!(at(old, "size"), at(new, "area"));
+    let wanted = [(at(text, "size"), 1)];
+    assert_eq!(starts(&engine.scan("U.java", text.as_bytes(), size, 2)), wanted);
+    engine.give(0, "A.java", new.as_bytes());
+    assert_eq!(starts(&engine.scan("U.java", text.as_bytes(), size, 2)), wanted);
+    let (bytes, _) = engine.written();
+    let mut other = Engine::start();
+    stamps(&other.read_back(&bytes, 1000));
+    assert_eq!(starts(&other.scan("U.java", text.as_bytes(), size, 2)), wanted);
+    assert_eq!(starts(&other.scan("A.java", new.as_bytes(), size, 0)), [(at(new, "size"), 1)]);
 }
 
-/// Only the places that a reply has count, not those of the next one.
+/// Each place of a reply has its mark, also when they are in more declarations than are looked at in one go.
 #[test]
-fn a_place_that_was_not_told_yet_leaves_a_file_uncertain() {
-    let many = format!("class B {{ {} }}", "int size; ".repeat(10_000));
-    let old = "class A { int size; int area; }";
-    let new = "class A { int area; int size; }";
+fn every_place_that_is_told_of_has_its_mark() {
+    let one = format!("class B {{ {} }}", "int size; int a;".repeat(20_000));
+    let files: Vec<_> = (0..4).map(|_| ("B.java", &one[..])).chain([SHELF]).collect();
     let text = "class U { int f(Object o) { return o.b().size; } }";
-    let mut engine = Engine::with(&[("B.java", &many), ("A.java", old)]);
-    let place = (1, at(old, "size"));
-    assert_eq!(refused(&engine.scan("A.java", new.as_bytes(), place, 1)).1, 8);
+    let mut engine = Engine::with(&files);
     engine.open(1, "U.java", text);
-    assert_eq!(followed(&engine.follow(text, "size", 0)).more, 1);
-    assert_eq!(refused(&engine.scan("A.java", new.as_bytes(), place, 1)).1, 8);
-    assert_eq!(first(&engine.follow(text, "size", 10_000)), (1, at(new, "size")));
-    assert_eq!(starts(&engine.scan("A.java", new.as_bytes(), place, 1)), [(place.1, 1)]);
+    let mut all = Vec::new();
+    while all.len() % 10_000 == 0 {
+        all.extend(marks(&engine.follow(text, "size", all.len() as u32)));
+    }
+    assert_eq!(all.len(), 80_001);
+    assert!(all.iter().all(|place| place.2 != 0));
+    let last = all[80_000];
+    assert_eq!((last.0, last.1), (4, at(SHELF.1, "size")));
+    assert_eq!(starts(&engine.scan(SHELF.0, SHELF.1.as_bytes(), (4, last.2), 4)), [(last.1, 1)]);
+}
+
+/// Where the uses in a reply start and end.
+fn spans(reply: &[u8]) -> Vec<(u32, u32)> {
+    uses(reply);
+    let mut fields = Fields(&reply[6..]);
+    fields.text();
+    let mut spans = Vec::new();
+    for _ in 0..fields.number() {
+        spans.push((fields.number(), fields.number()));
+        (0..2).for_each(|_| _ = fields.number());
+        fields.byte();
+        fields.text();
+    }
+    spans
+}
+
+/// Whatever is misread in the code, no use is missing: those by type are all that there are by the names that the
+/// declaration goes by.
+#[test]
+fn the_uses_by_type_are_those_by_name() {
+    let all = include_str!("../../incant-core/src/navigation/types/tests/forms.txt").strip_prefix("## ").unwrap();
+    let mut count = 0;
+    for form in all.split("\n## ") {
+        let files: Vec<_> = form.split("\n# ").skip(1).map(|file| file.split_once('\n').unwrap()).collect();
+        let mut engine = Engine::with(&files);
+        let by_name = |engine: &mut Engine, (path, text): (&str, &str), name: &str| {
+            let fields = [string(name.as_bytes()), string(path.as_bytes()), string(text.as_bytes()), numbers(&[0])];
+            let reply = engine.ask(20, 0, &fields.concat());
+            let mut fields = Fields(&reply[6..]);
+            assert_eq!(fields.text(), name);
+            let mut spans = Vec::new();
+            for _ in 0..fields.number() {
+                spans.push((fields.number(), fields.number()));
+                (0..2).for_each(|_| _ = fields.number());
+                fields.byte();
+                fields.text();
+            }
+            spans
+        };
+        for (number, &(path, text)) in (0..).zip(&files) {
+            engine.open(1, path, text);
+            for (place, _) in text.match_indices("/*=") {
+                let start = place + text[place..].find("*/").unwrap() + 2;
+                let start = start + usize::from(text[start..].starts_with('@'));
+                let length = text[start..].find(|c: char| !c.is_alphanumeric() && c != '_').unwrap();
+                let name = &text[start..start + length];
+                let reply = engine.ask(10, 1, &numbers(&[start as u32, 0, number]));
+                let own = marks(&reply).into_iter().find(|place| (place.0, place.1) == (DOCUMENT, start as u32));
+                // What is declared in a function has no mark.
+                let Some((_, _, mark)) = own.filter(|own| own.2 != 0) else { continue };
+                for (other, &file) in (0..).zip(&files) {
+                    let found = spans(&engine.scan(file.0, file.1.as_bytes(), (number, mark), other));
+                    let mut names: Vec<_> = found
+                        .iter()
+                        .map(|place| file.1[place.0 as usize..place.1 as usize].trim_matches('`'))
+                        .collect();
+                    names.push(name);
+                    names.sort_unstable();
+                    names.dedup();
+                    let mut wanted: Vec<_> = names.iter().flat_map(|name| by_name(&mut engine, file, name)).collect();
+                    wanted.sort_unstable();
+                    assert_eq!(found, wanted, "{name} of {path} in {}: {form}", file.0);
+                    count += found.len();
+                }
+            }
+            engine.ask(2, 1, &[]);
+        }
+    }
+    assert!(count > 1000, "{count}");
 }
 
 /// What a rename has to know of a declaration beside its uses: 1 for one that something outside may declare or call
@@ -769,20 +871,28 @@ fn a_reply_tells_what_the_uses_do_not_show() {
         ("B.java", "class B { public B plus(B a) { return a; } }", "plus", 0),
     ] {
         let mut engine = Engine::with(&[file, (name, text)]);
-        let reply = engine.scan(name, text.as_bytes(), (1, at(text, of)), 1);
+        // What has no name is only found where it is used.
+        let use_of_it = "class Use { int f() { return B.Companion.a(); } }";
+        let place = if of == "object" { (use_of_it, "Companion") } else { (text, of) };
+        engine.open(1, if of == "object" { "Use.java" } else { name }, place.0);
+        let reply = engine.ask(10, 1, &numbers(&[at(place.0, place.1), 0, if of == "object" { DOCUMENT } else { 1 }]));
+        let own = marks(&reply).into_iter().find(|place| place.1 == at(text, of));
+        let reply = engine.scan(name, text.as_bytes(), (1, own.expect("a declaration").2), 1);
         assert_eq!(notes(&reply), wanted, "{text}");
-        assert_eq!(uses(&reply).0.len(), usize::from(of != "object"), "{text}");
+        let meant = uses(&reply).0.iter().filter(|own| own.2 == 1).count();
+        assert_eq!(meant, usize::from(of != "object"), "{text}");
     }
     let plus = "class B { public B plus(B a) { return a; } }";
     let mut engine = Engine::with(&[("A.kt", "class A"), ("B.java", plus)]);
-    assert_eq!(notes(&engine.scan("B.java", plus.as_bytes(), (1, at(plus, "plus")), 1)), 1);
+    let own = engine.mark(1, ("B.java", plus), at(plus, "plus"));
+    assert_eq!(notes(&engine.scan("B.java", plus.as_bytes(), own, 1)), 1);
 }
 
 /// A use that would be known if no file were missing says so, and those that have nothing to do with it do not.
 #[test]
 fn a_reply_tells_when_a_missing_file_may_change_it() {
     let foo = ("p/Foo.java", "package p; public class Foo { public int size() { return 1; } }");
-    let size = (0, at(foo.1, "size"));
+    let size = Engine::with(&[foo]).mark(0, foo, at(foo.1, "size"));
     let big = "package p; public class Big { public int size() { return 2; } }";
     for (text, sure, wanted) in [
         ("package p; class U { int f(Foo a) { return a.size(); } }", 1, 0),
@@ -799,13 +909,15 @@ fn a_reply_tells_when_a_missing_file_may_change_it() {
         engine.give(1, "p/Big.java", big.as_bytes());
         let reply = engine.scan("U.java", text.as_bytes(), size, DOCUMENT);
         assert_eq!(notes(&reply), 0, "{text}");
-        assert_eq!(uses(&reply).0.is_empty(), text.contains("Big"), "{text}");
+        let wanted = if text.contains("Big") { 2 } else { sure };
+        assert_eq!(uses(&reply).0, [(0, 255, wanted)], "{text}");
     }
     // What is sure all the same does not.
     let foo_below = ("p/Foo.java", "package p; public class Foo extends Big { public int size; }");
     let text = "package p; class U { int f(Foo a) { return a.size; } }";
     let mut engine = Engine::with(&[foo_below]);
-    let reply = engine.scan("U.java", text.as_bytes(), (0, at(foo_below.1, "size")), DOCUMENT);
+    let field = engine.mark(0, foo_below, at(foo_below.1, "size"));
+    let reply = engine.scan("U.java", text.as_bytes(), field, DOCUMENT);
     assert_eq!((uses(&reply).0, notes(&reply)), (vec![(0, 255, 1)], 0));
     // One that inherits from a type that is not there may be above or below any other.
     let below = ("p/V.java", "package p; class V extends Big { public int size() { return 1; } }");
@@ -826,32 +938,19 @@ fn a_reply_tells_when_a_missing_file_may_change_it() {
     assert_eq!(notes(&engine.scan("U.java", text.as_bytes(), size, DOCUMENT)), 2);
 }
 
-/// Another declaration stands where the one was that is meant. Which of them that is, only the host can tell, until it
-/// gives the file again: then what was known of earlier texts counts no more.
-#[test]
-fn a_file_that_is_given_again_starts_anew() {
-    let (old, new) = ("class Pot { int size; int count; }", "class Pot { int many; int size; }");
-    let place = (0, at(old, "size"));
-    assert_eq!(at(new, "many"), place.1);
-    let mut engine = Engine::with(&[("Pot.java", old)]);
-    assert_eq!(refused(&engine.scan("Pot.java", new.as_bytes(), place, 0)).1, 8);
-    let mut engine = Engine::with(&[("Pot.java", old)]);
-    engine.give(0, "Pot.java", new.as_bytes());
-    assert_eq!(starts(&engine.scan("Pot.java", new.as_bytes(), place, 0)), [(place.1, 1)]);
-}
-
 /// Questions and changes of the index go in the order in which they come.
 #[test]
 fn a_question_is_answered_by_the_index_as_it_was_when_it_came() {
     let text = format!("class Use {{ int a(Shelf a) {{ return a.size(); }}\n{} }}", "int b;\n".repeat(20_000));
     for change in [57, 58] {
         let mut engine = Engine::with(&[SHELF]);
+        let size = engine.mark(0, SHELF, at(SHELF.1, "size"));
         engine.open(1, "Use.java", &text);
         let ask = numbers(&[at(&text, "size"), 0, DOCUMENT]);
         engine.send(100, 10, 1, &ask);
         engine.send(101, change, 0, &[]);
         engine.send(102, 56, 3, &[string(b"Other.java"), string(b"class Other { }")].concat());
-        engine.send(103, 11, 1, &numbers(&[at(&text, "size"), 0, 0, at(SHELF.1, "size"), DOCUMENT]));
+        engine.send(103, 11, 1, &numbers(&[at(&text, "size"), 0, 0, size.1, DOCUMENT]));
         let replies: Vec<_> = (0..4).map(|_| engine.receive()).collect();
         let order: Vec<_> = replies.iter().map(|reply| reply[0]).collect();
         assert_eq!(order, [100, 101, 102, 103], "{change}");
@@ -887,7 +986,7 @@ fn questions_of_several_documents_go_in_their_order() {
         engine.open(user_number, "Use.java", &user);
         engine.open(own_number, "Mid.java", own);
         engine.open(3, "Use.java", &user);
-        let of = numbers(&[at(&user, "size"), 0, 0, at(files[0].1, "size"), DOCUMENT]);
+        let of = numbers(&[at(&user, "size"), 0, 0, engine.mark(0, files[0], at(files[0].1, "size")).1, DOCUMENT]);
         engine.send(100, 11, user_number, &of);
         engine.send(101, 10, own_number, &numbers(&[at(own, "size"), 0, 1]));
         engine.send(102, 11, 3, &of);
@@ -923,7 +1022,7 @@ fn a_question_waits_for_the_files_before_it() {
 fn a_text_that_got_too_large_takes_its_file_back() {
     let mut engine = Engine::with(&[SHELF]);
     let text = "class Use { int a(Shelf a) { return a.size(); } }";
-    let size = (0, at(SHELF.1, "size"));
+    let size = engine.mark(0, SHELF, at(SHELF.1, "size"));
     assert_eq!(starts(&engine.scan("Use.java", text.as_bytes(), size, DOCUMENT)).len(), 1);
     let large = format!("{}{}", SHELF.1, "int b;\n".repeat(400_000));
     engine.scan("Shelf.java", large.as_bytes(), size, 0);

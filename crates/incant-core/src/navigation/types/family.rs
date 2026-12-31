@@ -5,7 +5,7 @@ use super::code::{Code, Meaning, Place};
 use super::find::{Finder, Named, Ty, other_names};
 use super::names::Name;
 use super::outside::{is_called_by, may_have};
-use super::record::{ANY_COUNT, Member, MemberKind, Tongue, TypeKind, is_same};
+use super::record::{ANY_COUNT, Import, Member, MemberKind, Record, Tongue, TypeKind, is_same};
 use super::{CodeReader, Map, TypeIndex, WORK, Work, last_name, tongue_of};
 use crate::sort::sort;
 use crate::syntax::Language;
@@ -20,14 +20,15 @@ pub const HAS_GAPS: u8 = 2;
 /// It has no name of its own: a constructor, or a companion of Kotlin without a name.
 pub const NO_NAME: u8 = 4;
 
-/// Whether a use of a name means a declaration.
+/// Whether a use of a name means a declaration, as far as the code tells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// It surely does.
-    Meant,
-    Possible,
-    /// It surely means another one.
-    Other,
+    /// It is not known.
+    Possible = 0,
+    /// It does.
+    Meant = 1,
+    /// It means another one.
+    Other = 2,
 }
 
 /// What a declaration is, as far as it tells which uses mean it.
@@ -44,7 +45,6 @@ enum What {
 
 /// A declaration, and the types whose member of the same name may be the same one.
 pub struct Family {
-    file: u32,
     start: usize,
     names: Vec<String>,
     tongue: Tongue,
@@ -91,10 +91,6 @@ impl Family {
     /// The [`TypeIndex::version`] it goes with.
     pub fn version(&self) -> u64 {
         self.version
-    }
-
-    pub fn is_of(&self, file: u32, start: usize) -> bool {
-        (self.file, self.start) == (file, start)
     }
 
     /// Whether a member may be the same one in another type.
@@ -159,6 +155,18 @@ fn is_virtual(member: &Member, tongue: Tongue, owner: TypeKind) -> bool {
         }
 }
 
+/// Whether a file may have methods that Lombok makes from its fields, by what it imports.
+fn has_unwritten(index: &TypeIndex, record: &Record) -> bool {
+    let is_it = |import: Import| match index.names.text(import.path) {
+        "lombok" => !matches!(
+            index.names.text(import.name),
+            "Cleanup" | "Generated" | "NonNull" | "SneakyThrows" | "Synchronized" | "val" | "var"
+        ),
+        path => path == "lombok.experimental",
+    };
+    record.tongue() == Tongue::Java && record.imports().any(is_it)
+}
+
 fn ty(file: u32, at: usize) -> Ty {
     Ty { file, at, is_shared: false }
 }
@@ -177,7 +185,6 @@ impl FamilyReader {
         let text = |name| index.names.text(name).to_owned();
         let named = |t: super::record::Type| t.start == start && t.kind != TypeKind::File && t.name != 0;
         let mut family = Family {
-            file,
             start,
             names: Vec::new(),
             tongue: record.tongue(),
@@ -218,6 +225,8 @@ impl FamilyReader {
             let is_value = name == "value" && member.params == 0 && t.kind == TypeKind::Interface;
             if member.kind == MemberKind::Constructor {
                 family.notes = NO_NAME;
+            } else if member.kind == MemberKind::Field && has_unwritten(index, record) {
+                family.notes = ALSO_ELSEWHERE;
             } else if is_method && (is_common || is_value || [Tongue::Kotlin, Tongue::Groovy].iter().any(calls)) {
                 family.notes = ALSO_ELSEWHERE;
             }
@@ -466,11 +475,6 @@ impl Family {
                 }
                 let may_be = places.iter().any(|own| self.may_be(code, own, &place));
                 if may_be { Verdict::Possible } else { Verdict::Other }
-            }
-            // In Groovy what a value has may be anything, but for one that surely has another of its own.
-            Meaning::Known(places, false) if code.is_own() => {
-                let may_be = |own: &Place| self.is_it(code, own) || self.may_be(code, own, &place);
-                if places.iter().any(may_be) { Verdict::Possible } else { Verdict::Other }
             }
             Meaning::Outside if !self.is_open && !(code.is_groovy() && !matches!(self.what, What::Type)) => {
                 Verdict::Other

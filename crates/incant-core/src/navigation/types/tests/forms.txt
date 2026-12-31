@@ -858,7 +858,7 @@ fun f() {
 ## kt functions of a companion that extend a type
 # p/A.kt
 package p
-class A(val all: List<String>, a: String = all./*e?*/text(), b: String = all./*-*/other()) : lib.Base(all./*e*/text(), all./*-*/other()) {
+class A(val all: List<String>, a: String = all./*e*/text(), b: String = all./*-*/other()) : lib.Base(all./*e*/text(), all./*-*/other()) {
  fun f() = all./*e*/text() + all./*o*/other()
  fun List<String>./*=o*/other() = ""
  companion object { private fun List<String>./*=e*/text() = "" } }
@@ -984,7 +984,7 @@ class U { int /*=u*/size = 50
  a./*g?*/count()
  a./*t?*/@Foo
  new Foo(/*f?*/size: 1)
- b./*b?^f*/size
+ b./*b?~f*/size
  [1].each { b./*b?~f*/size } } }
 # p/B.groovy
 package p
@@ -1162,3 +1162,93 @@ package q
 import p.*
 /*m*/@Mark class A { /*m*/@Mark(/*s?*/size = 2) int a
  @p./*m*/Mark def f(/*m*/@Mark int b) { /*-*/@Newify int c = 1 } }
+## java values in annotations before what they are for
+# p/Mark.java
+package p; @interface /*=t*/Mark { int /*=v*/value(); }
+# p/A.java
+package p; import java.util.List; class A { static final int /*=m*/MAX = 1;
+ /*t*/@Mark(/*m*/MAX) int a; /*t*/@Mark(/*m*/MAX) String b;
+ /*t*/@Mark(/*m*/MAX) void f(/*t*/@Mark(/*m*/MAX) int c, final @p./*t*/Mark(/*m*/MAX) String d) { /*t*/@Mark(/*m*/MAX) int e = 1; /*t*/@Mark(/*m*/MAX) final int g = 1; }
+ List</*t*/@Mark(/*m*/MAX) String> h; /*t*/@Mark(/*m*/MAX) A() { } /*t*/@Mark(/*m*/MAX) <T> void i() { } /*t*/@Mark(/*m*/MAX) class B { }
+ int j(Object o) { return (/*m*/MAX) + 1; } }
+## java guards of labels
+# p/Box.java
+package p; class Box { int /*=s*/size() { return 1; } boolean /*=o*/ok; }
+# p/U.java
+package p; class U { static final int /*=l*/LIMIT = 1; static final boolean /*=y*/YES = true; int f(Object o, java.util.function.IntUnaryOperator p) {
+ return switch (o) { case /*-*/Box b when b./*s*/size() == /*l*/LIMIT -> 1; case Box b when b./*o*/ok && /*y*/YES -> /*l*/LIMIT;
+ case Box b when b./*s*/size() > 2 ? /*y*/YES : /*y*/YES -> 2; case Box b when b./*s*/size() != /*l*/LIMIT -> b./*s*/size() + /*l*/LIMIT; case Box b when (/*y*/YES) -> 3; default -> /*l*/LIMIT; }; }
+ int g(int n) { java.util.function.IntUnaryOperator p = /*-*/LIMIT -> /*-*/LIMIT; switch (n) { case 1: p = /*-*/LIMIT -> /*-*/LIMIT; default: p = n > 1 ? p : /*-*/LIMIT -> /*-*/LIMIT; } return /*l*/LIMIT; } }
+## kt what a type in another one does not know
+# p/A.kt
+package p
+class Out { val /*=s*/size = 1
+ fun /*=f*/far() = 1
+ class In { fun f() = /*-*/size + /*-*/far()
+  inner class Deep { fun f() = /*-*/size } }
+ inner class Near { fun f() = /*s*/size + /*f*/far() }
+ object One { val a = /*-*/size }
+ interface Way { fun f() = /*-*/size }
+ enum class Sort { A, B; fun f() = /*-*/size }
+ companion object { val /*=c*/count = 1
+  fun f() = /*-*/size + /*c*/count }
+ class Low { fun f() = /*c*/count }
+ fun g() { val o = object : Runnable { override fun run() { /*s*/size } }
+  class Local { fun f() = /*s*/size } } }
+## kt what a type in another one means instead
+# p/A.kt
+package p
+val /*=t*/size = 2
+fun /*=u*/far() = 2
+class Out { val /*=s*/size = 1
+ fun /*=f*/far() = 1
+ class In { fun f() = /*t*/size + /*u*/far() }
+ object One { val a = /*t*/size + /*u*/far() }
+ val b = /*s*/size }
+## kt values that are left out of extensions
+# p/A.kt
+package p
+class B { fun /*=s*/size() = 1
+ val /*=w*/wide = 1 }
+fun B.cut(to: Int = /*s*/size(), by: Int = this./*s*/size(), of: Int = /*w*/wide) = 1
+fun B.trim(/*=x*/wide: Int, to: Int = wide) = 1
+val k = fun B.() = /*s*/size()
+val l = fun B.(n: Int): Int { return /*s*/size() + /*w*/wide }
+fun @receiver:X B.f() = /*s*/size()
+fun @X B.g(n: Int = /*w*/wide) = /*s*/size()
+annotation class X
+## kt companions of interfaces
+# p/A.kt
+package p
+interface Way { companion object { val /*=m*/max = 1 }
+ fun f() = /*m*/max }
+class C : Way { fun g() = /*-*/max + Way./*m*/max }
+open class Base { companion object { val /*=n*/most = 1 } }
+class D : Base(), Way { fun g() = /*n*/most + /*-*/max }
+## kt labels that are called as types
+# p/A.kt
+package p
+class /*=m*/Mark
+fun f() { listOf(1).forEach Mark@{ return@Mark }
+ Mark@ for (i in 1..2) { break@Mark }
+ val a = /*m*/Mark() }
+## kt values that are left out of constructors
+# p/A.kt
+package p
+val /*=t*/size = 1
+class C(size: Int, val /*=b*/b: Int = /*-*/size) { val a = /*-*/size
+ fun f() = /*t*/size + /*b*/b }
+class D(val /*=d*/size: Int, val c: Int = /*d*/size)
+class E(val c: Int = /*t*/size)
+class F constructor(size: Int, c: Int = /*-*/size)
+## groovy properties of capitals
+# p/A.java
+package p; public class A { public boolean /*=o*/isOK() { return true; } public boolean /*=u*/isURLSafe() { return true; } public boolean /*=x*/isXAxis() { return true; } public int /*=h*/getURL() { return 1; } public boolean /*=e*/isEmpty() { return true; } }
+# p/U.groovy
+package p
+class U { def f(A a) { a./*o?*/OK
+ a./*u?*/URLSafe
+ a./*x?*/XAxis
+ a./*h?*/URL
+ a./*e?*/empty
+ a./*o?*/isOK() } }

@@ -84,7 +84,7 @@ af 00 00 00                                     bytes that follow
 ff ff ff ff                                     the document in the index: not there
 
 === reply: in the type of `shelf`
-29 00 00 00                                     bytes that follow
+2d 00 00 00                                     bytes that follow
 04 00 00 00                                     number of the request
 17                                              kind: places by type
 04 00 00 00                                     name, its length in bytes
@@ -97,6 +97,7 @@ ff ff ff ff                                     the document in the index: not t
 00 00 00 00                                     line
 02                                              kind: function
 01                                              sure: yes
+72 92 56 7e                                     mark
 00                                              more: no
 00 00 00 00                                     other names
 
@@ -110,7 +111,7 @@ ff ff ff ff                                     the document in the index: not t
 ff ff ff ff                                     the document in the index: not there
 
 === reply: all by that name, none of them sure
-3b 00 00 00                                     bytes that follow
+43 00 00 00                                     bytes that follow
 05 00 00 00                                     number of the request
 17                                              kind: places by type
 04 00 00 00                                     name, its length in bytes
@@ -123,12 +124,14 @@ ff ff ff ff                                     the document in the index: not t
 00 00 00 00                                     line
 02                                              kind: function
 00                                              sure: no
+72 92 56 7e                                     mark
 02 00 00 00                                     place, number of its file
 12 00 00 00                                     start
 16 00 00 00                                     end
 00 00 00 00                                     line
 02                                              kind: function
 00                                              sure: no
+65 9b d5 80                                     mark
 00                                              more: no
 00 00 00 00                                     other names
 
@@ -160,17 +163,17 @@ ff ff ff ff                                     the document in the index: not t
 00 00 00 00                                     position, which does not count
 00 00 00 00                                     first place
 01 00 00 00                                     declaration, number of its file
-12 00 00 00                                     its start
+72 92 56 7e                                     its mark, as `follow` told it
 ff ff ff ff                                     the document in the index: not there
 
-=== reply: without that of `crate`
-ca 00 00 00                                     bytes that follow
+=== reply: all by that name, each with its verdict
+37 01 00 00                                     bytes that follow
 07 00 00 00                                     number of the request
 03                                              kind: places
 01                                              what: uses
 04 00 00 00                                     name, its length in bytes
 73 69 7a 65                                     `size`
-02 00 00 00                                     places
+03 00 00 00                                     places
 32 00 00 00                                     place, its start
 36 00 00 00                                     end
 01 00 00 00                                     line
@@ -180,6 +183,18 @@ ff                                              kind: use
 20 20 20 20 69 6e 74 20 61 28 53 68 65 6c 66 20 `    int a(Shelf shelf) { return shelf.size(); }`
 73 68 65 6c 66 29 20 7b 20 72 65 74 75 72 6e 20
 73 68 65 6c 66 2e 73 69 7a 65 28 29 3b 20 7d
+6c 00 00 00                                     place, its start
+70 00 00 00                                     end
+02 00 00 00                                     line
+00 00 00 00                                     depth
+ff                                              kind: use
+57 00 00 00                                     text of the line, its length in bytes
+20 20 20 20 69 6e 74 20 62 28 43 72 61 74 65 20 `    int b(Crate crate, Object o) { return crate.size() + o.b().size() + o.hashCode(); }`
+63 72 61 74 65 2c 20 4f 62 6a 65 63 74 20 6f 29
+20 7b 20 72 65 74 75 72 6e 20 63 72 61 74 65 2e
+73 69 7a 65 28 29 20 2b 20 6f 2e 62 28 29 2e 73
+69 7a 65 28 29 20 2b 20 6f 2e 68 61 73 68 43 6f
+64 65 28 29 3b 20 7d
 7b 00 00 00                                     place, its start
 7f 00 00 00                                     end
 02 00 00 00                                     line
@@ -193,9 +208,10 @@ ff                                              kind: use
 69 7a 65 28 29 20 2b 20 6f 2e 68 61 73 68 43 6f
 64 65 28 29 3b 20 7d
 00                                              more: no
-02 00 00 00                                     places that are told to be sure or not
-01                                              sure: yes
-00                                              sure: no
+03 00 00 00                                     verdicts
+01                                              it means the declaration
+02                                              it means another one
+00                                              not known
 00                                              nothing else to know
 
 === request: its uses in a file that is not open
@@ -213,7 +229,7 @@ ff                                              kind: use
 00 00 00 00                                     first place
 00 00 00 00                                     encoding, its length in bytes
 01 00 00 00                                     declaration, number of its file
-12 00 00 00                                     its start
+72 92 56 7e                                     its mark, as `follow` told it
 01 00 00 00                                     this file in the index
 
 === reply: the declaration
@@ -234,8 +250,8 @@ ff                                              kind: use
 74 20 73 69 7a 65 28 29 20 7b 20 72 65 74 75 72
 6e 20 31 3b 20 7d 20 7d
 00                                              more: no
-01 00 00 00                                     places that are told to be sure or not
-01                                              sure: yes
+01 00 00 00                                     verdicts
+01                                              it means the declaration
 00                                              nothing else to know
 
 === request: take a file out of the index
@@ -257,7 +273,7 @@ ff                                              kind: use
 00 00 00 00                                     position, which does not count
 00 00 00 00                                     first place
 01 00 00 00                                     declaration, number of its file
-12 00 00 00                                     its start
+72 92 56 7e                                     its mark, as `follow` told it
 ff ff ff ff                                     the document in the index: not there
 
 === reply: error

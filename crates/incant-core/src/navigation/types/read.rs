@@ -1032,10 +1032,14 @@ impl Reader {
         self.at = keyword + 1;
         let known = self.known.len();
         let generics = self.generics.len();
-        let from = self.generics(w, keyword + 1, keyword, NONE);
+        let from = behind_marks(w, self.generics(w, keyword + 1, keyword, NONE));
         let named = name_of_function(w, from);
-        // A function without a name is a value.
-        let Some((name, params)) = named.or((w.mark(from) == b'(').then_some((from, from))) else {
+        // A function without a name is a value: `fun (a: A) = b`, `fun Foo.() = b`.
+        let unnamed = || {
+            let params = if w.mark(from) == b'(' { from } else { type_at(w, from, self.tongue)?.next + 1 };
+            (w.mark(params) == b'(' && (params == from || w.mark(params - 1) == b'.')).then_some((params, params))
+        };
+        let Some((name, params)) = named.or_else(unnamed) else {
             self.known.truncate(known);
             self.generics.truncate(generics);
             return;

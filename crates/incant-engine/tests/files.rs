@@ -599,7 +599,16 @@ fn the_index_reads_a_file_in_the_encoding_that_is_given() {
     let at = used.find("größe").unwrap();
     for (encoding, shelf, file) in [("ISO-8859-1", old(shelf), old(used)), ("utf-16be", utf_16(shelf), utf_16(used))] {
         assert_eq!(host.ask(56, 3, &[text("Shelf.java"), bytes(&shelf), text(encoding)].concat()), (DONE, vec![]));
-        let of = [number(3), number(18), number(NO_SAVE)].concat();
+        assert_eq!(host.ask(1, 5, &[text("Use.java"), text(used)].concat()).0, 1);
+        let (kind, reply) = host.ask(10, 5, &[number(at), number(0), number(NO_SAVE)].concat());
+        let mut fields = Fields(&reply);
+        assert_eq!((kind, fields.text(), fields.byte(), fields.number()), (23, "größe", 1, 1));
+        assert_eq!((fields.number(), fields.number()), (3, 18));
+        (0..2).for_each(|_| _ = fields.number());
+        (0..2).for_each(|_| _ = fields.byte());
+        let mark = fields.number();
+        host.ask(2, 5, &[]);
+        let of = [number(3), number(mark), number(NO_SAVE)].concat();
         let fields = [text(""), text("Use.java"), bytes(&file), number(0).to_vec(), text(encoding), of].concat();
         let reply = host.ask(20, 0, &fields);
         assert_eq!(places(&reply), [[at, at + "größe".len(), 0]], "{encoding}");

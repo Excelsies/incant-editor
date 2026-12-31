@@ -70,6 +70,7 @@ impl Stored {
 /// A place in a reply to `follow` by type.
 struct Declared {
     file: u32,
+    mark: usize,
     start: usize,
     end: usize,
     line: usize,
@@ -167,20 +168,20 @@ impl Round {
         5
     }
 
-    /// Asks for the uses of a declaration where it was before the document changed. Its place is found again, or it is
-    /// said that it was not.
+    /// Asks for the uses of a declaration as it was before the document changed. It is found again, or it is said that
+    /// it was not.
     fn ask_as_before(&mut self) -> Result<(), String> {
-        let Some((file, start, name)) = self.older.take() else { return Ok(()) };
-        let own = [number(file as usize), number(start), number(NO_FILE as usize)].concat();
+        let Some((file, mark, name)) = self.older.take() else { return Ok(()) };
+        let own = [number(file as usize), number(mark), number(NO_FILE as usize)].concat();
         let reply = self.ask(11, EDITED[self.own], &[&number(0)[..], &number(0), &own].concat())?;
         let mut fields = Fields(&reply.fields);
         if reply.kind == 0 {
             let (said, reason) = (fields.text()?.to_owned(), fields.byte()?);
-            return if reason == LOST { Ok(()) } else { Err(format!("{name} at {start} before gets {said}")) };
+            return if reason == LOST { Ok(()) } else { Err(format!("{name} before gets {said}")) };
         }
         fields.byte()?;
         let found = fields.text()?;
-        if found == name { Ok(()) } else { Err(format!("{name} at {start} before is {found} now")) }
+        if found == name { Ok(()) } else { Err(format!("{name} before is {found} now")) }
     }
 
     /// Asks by type what a name means, and then for the uses of what that leads to.
@@ -209,11 +210,12 @@ impl Round {
         let mut places = Vec::new();
         for _ in 0..count {
             let (file, start) = (fields.number()? as u32, fields.number()?);
-            places.push(Declared { file, start, end: fields.number()?, line: fields.number()? });
+            let (end, line) = (fields.number()?, fields.number()?);
             fields.byte()?;
             if (fields.byte()? == 1) != (what == 1) {
                 return Err("a place is as sure as what is known".to_owned());
             }
+            places.push(Declared { file, start, end, line, mark: fields.number()? });
         }
         if fields.byte()? != 0 || (what == 1) == places.is_empty() && what != 0 {
             return Err(format!("{what} and {count} places"));
@@ -228,34 +230,28 @@ impl Round {
             if !is_there || text[..place.start].matches('\n').count() != place.line {
                 return Err(format!("{name} is not at {} in line {}", place.start, place.line));
             }
-            if place.file != NO_FILE {
-                let follow = [number(at), number(0), number(own)].concat();
-                self.check_uses(place.file, place.start, place.end, &follow)?;
-                self.older = Some((place.file, place.start, name.clone()));
+            let file = if place.file == NO_FILE { own as u32 } else { place.file };
+            if place.mark != 0 {
+                self.check_uses(file, &place)?;
+                self.older = Some((file, place.mark, name.clone()));
+            } else if place.file != NO_FILE {
+                return Err(format!("{name} at {} of file {file} has no mark", place.start));
             }
         }
         Ok(())
     }
 
-    /// The uses of a declaration in its own file have the declaration, and are among those of its names.
-    /// `follow` are the fields of what told of it.
-    fn check_uses(&mut self, file: u32, start: usize, end: usize, follow: &[u8]) -> Result<(), String> {
-        let (document, (path, content)) = (EDITED[self.own], self.given[&file].clone());
-        let declared = [number(file as usize), number(start), number(file as usize)].concat();
+    /// The uses of a declaration in its own file have the declaration, and are all by the names that are found.
+    fn check_uses(&mut self, file: u32, place: &Declared) -> Result<(), String> {
+        let (document, (path, content), start) = (EDITED[self.own], self.given[&file].clone(), place.start);
+        let declared = [number(file as usize), number(place.mark), number(file as usize)].concat();
         let fields = [&text("")[..], &text(&path), &text(&content), &number(0), &text(""), &declared].concat();
-        let mut reply = self.ask(20, document, &fields)?;
-        if reply.kind == 0 && reply.fields.last() == Some(&LOST) {
-            // An earlier text has another declaration at that place. That holds until the host is told of it anew.
-            let again = self.ask(20, document, &fields)?;
-            if again.kind != 0 || again.fields.last() != Some(&LOST) {
-                return Err(format!("the declaration at {start} of file {file} is certain by itself"));
-            }
-            self.ask(10, document, follow)?;
-            reply = self.ask(20, document, &fields)?;
-        }
+        let reply = self.ask(20, document, &fields)?;
         let (found, sure) = Self::read_uses(&reply)?;
+        let name = &content[start..place.end];
+        self.check_all(&path, &content, name, &found)?;
         // What has no name of its own is found nowhere.
-        let is_named = content[start..end].chars().any(char::is_alphanumeric) && &content[start..end] != "object";
+        let is_named = name.chars().any(char::is_alphanumeric) && name != "object";
         if is_named && !found.iter().zip(&sure).any(|(&at, &sure)| at == start && sure) {
             return Err(format!("the declaration at {start} of file {file} is no use of itself: {found:?}"));
         }
@@ -269,7 +265,8 @@ impl Round {
         }
         // The document's own ones, which may be of another language.
         let fields =
-            [&number(0)[..], &number(0), &number(file as usize), &number(start), &number(NO_FILE as usize)].concat();
+            [&number(0)[..], &number(0), &number(file as usize), &number(place.mark), &number(NO_FILE as usize)]
+                .concat();
         let reply = self.ask(11, document, &fields)?;
         let (found, _) = Self::read_uses(&reply)?;
         let current = self.text();
@@ -280,7 +277,37 @@ impl Round {
         }
     }
 
-    /// Where the uses start, and which of them are sure.
+    /// The uses by type in a file are all that there are by the name of the declaration, and by each other name of one.
+    fn check_all(&mut self, path: &str, content: &str, name: &str, found: &[usize]) -> Result<(), String> {
+        let of = |at: usize| {
+            let rest = &content[at..];
+            let quoted = rest.strip_prefix('`').and_then(|rest| rest.find('`')).map(|end| end + 2);
+            let plain = rest.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).unwrap_or(rest.len());
+            &rest[..quoted.unwrap_or(plain)]
+        };
+        let mut names: Vec<_> = found.iter().map(|&at| of(at)).chain([name]).collect();
+        names.sort_unstable();
+        names.dedup();
+        for name in names {
+            let fields = [text(name), text(path), text(content), number(0).to_vec()].concat();
+            let reply = self.ask(20, EDITED[self.own], &fields)?;
+            let mut fields = Fields(&reply.fields);
+            fields.byte()?;
+            fields.text()?;
+            for _ in 0..fields.number()? {
+                let at = fields.number()?;
+                (0..3).try_for_each(|_| fields.number().map(|_| ()))?;
+                fields.byte()?;
+                fields.text()?;
+                if found.binary_search(&at).is_err() {
+                    return Err(format!("{name} at {at} is not among {found:?}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Where the uses start, and which of them mean the declaration.
     fn read_uses(reply: &Reply) -> Result<(Vec<usize>, Vec<bool>), String> {
         let mut fields = Fields(&reply.fields);
         if reply.kind != 3 || fields.byte()? != 1 {
@@ -297,7 +324,11 @@ impl Round {
         if fields.byte()? != 0 || fields.number()? != found.len() || !found.is_sorted_by(|a, b| a < b) {
             return Err("uses out of order, or not as many as there are".to_owned());
         }
-        let sure = (0..found.len()).map(|_| fields.byte().map(|sure| sure == 1)).collect::<Result<_, _>>()?;
+        let verdicts = (0..found.len()).map(|_| fields.byte()).collect::<Result<Vec<_>, _>>()?;
+        if verdicts.iter().any(|&verdict| verdict > 2) {
+            return Err(format!("the verdicts {verdicts:?}"));
+        }
+        let sure = verdicts.into_iter().map(|verdict| verdict == 1).collect();
         let notes = fields.byte()?;
         if fields.is_empty() && notes < 8 { Ok((found, sure)) } else { Err(format!("{notes} follows the uses")) }
     }
