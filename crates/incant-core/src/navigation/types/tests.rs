@@ -1612,6 +1612,18 @@ fn a_type_above_that_was_not_looked_for_is_not_known() {
     }
 }
 
+#[test]
+fn places_of_the_document_that_come_first_are_told_once() {
+    let place = |(file, start)| TypedPlace { file, start, end: start + 1, line: 0, kind: SymbolKind::Function };
+    let likely = [(NO_FILE, 5), (1, 3), (1, 9), (7, 1)];
+    let named = [(NO_FILE, 1), (NO_FILE, 5), (1, 3), (1, 4), (1, 9), (2, 5), (7, 1)];
+    let places = likely.iter().chain(&named).copied().map(place).collect();
+    let mut answer = TypedAnswer { knowledge: Knowledge::Unknown, places, likely: likely.len(), others: Vec::new() };
+    answer.drop_twice();
+    let wanted = likely.into_iter().chain([(NO_FILE, 1), (1, 4), (2, 5)]);
+    assert_eq!(answer.places, wanted.map(place).collect::<Vec<_>>());
+}
+
 /// What inherits from a type is not looked for to the end either, and then any other type may have to do with it.
 #[test]
 fn a_file_with_very_many_types_leaves_uses_open() {

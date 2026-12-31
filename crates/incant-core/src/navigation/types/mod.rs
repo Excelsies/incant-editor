@@ -217,10 +217,11 @@ pub struct TypedAnswer {
 impl TypedAnswer {
     /// Takes away the places by name that the types led to as well.
     pub fn drop_twice(&mut self) {
-        let (likely, mut at) = (self.places[..self.likely].to_vec(), 0);
+        let (mut likely, mut at) = (self.places[..self.likely].to_vec(), 0);
+        likely.sort_unstable();
         self.places.retain(|place| {
             at += 1;
-            at <= likely.len() || !likely.contains(place)
+            at <= likely.len() || likely.binary_search(place).is_err()
         });
     }
 }

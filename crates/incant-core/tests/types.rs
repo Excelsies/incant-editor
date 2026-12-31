@@ -355,6 +355,26 @@ fn aliases_that_lead_to_each_other_twice_are_looked_at_once() {
     }
 }
 
+#[test]
+fn places_that_types_and_the_name_lead_to_are_told_once() {
+    let user = "class U{void f(A b){b.a(1);}}";
+    let ready = |n: usize| {
+        let mut index = TypeIndex::new();
+        let own: String = (0..n).map(|i| format!("A a(int a,B{i} b){{}}")).collect();
+        give(&mut index, 1, "A.java", &format!("class A{{{own}}}"));
+        give(&mut index, 2, "D.java", &format!("class D{{{}}}", "int a;".repeat(4 * n)));
+        let answer = ask_last(&mut index, "U.java", &code("U.java", user), user);
+        (n, index, answer)
+    };
+    clock::grows("places by name", 8_000, ready, |(n, index, answer)| {
+        assert_eq!((answer.knowledge, answer.likely, answer.places.len()), (Knowledge::Unknown, *n, *n));
+        assert_eq!(index.named("a", for_file("U.java"), NO_FILE, 0, usize::MAX, &mut answer.places), None);
+        assert_eq!(answer.places.len(), 6 * *n);
+        answer.drop_twice();
+        assert_eq!(answer.places.len(), 5 * *n);
+    });
+}
+
 /// The name of a file, and what is in it by a size.
 type Growing = (&'static str, fn(usize) -> String);
 
