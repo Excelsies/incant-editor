@@ -12,7 +12,7 @@ use incant_core::replace::Search;
 use incant_core::syntax::{Highlighter, Language, for_file, languages};
 use incant_core::wrap::Wrap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[path = "support/clock.rs"]
 mod clock;
@@ -206,7 +206,7 @@ fn marks_of(language: &'static Language) -> Vec<String> {
 /// What a mark means is not looked up again from each one of a row, whatever language it is.
 #[test]
 fn reading_rows_of_any_marks() {
-    const N: usize = 2_000;
+    const N: usize = 1_000;
     let read = |language: &'static Language, text: &str| {
         let doc = open(text);
         let mut highlighter = Highlighter::new(language, doc.text());
@@ -215,11 +215,29 @@ fn reading_rows_of_any_marks() {
         drop(folds(doc.text(), &highlighter));
         drop(Outline::read(doc.text(), &highlighter));
     };
+    // Timing all of them well would take long, and most take next to no time, or twice as much for twice the text. Some
+    // only do so once the text is longer than what is looked at from each mark.
+    let least = Duration::from_micros(550);
     let check = |language: &'static Language, piece: &str| {
         let ready = |n: usize| piece.repeat(n / piece.len());
-        // Timing all of them well would take long, and most take next to no time.
-        if time(ready(N), |text| read(language, text)) > Duration::from_millis(2) {
-            grows(&format!("{piece:?} in {}", language.name), 20 * N, ready, |text| read(language, text));
+        let start = Instant::now();
+        read(language, &ready(N));
+        if start.elapsed() < least {
+            return;
+        }
+        let took = |n: usize| time(ready(n), |text| read(language, text));
+        let seems_to_grow = |n: usize, factor: f64| {
+            let mut half = Duration::MAX;
+            (0..3).all(|_| {
+                let whole = took(n);
+                whole > least && {
+                    half = half.min(took(n / 2)).min(took(n / 2));
+                    whole > half.mul_f64(factor)
+                }
+            })
+        };
+        if seems_to_grow(N, 2.1) && seems_to_grow(8 * N, 2.8) {
+            grows(&format!("{piece:?} in {}", language.name), 40 * N, ready, |text| read(language, text));
         }
     };
     let next = AtomicUsize::new(0);

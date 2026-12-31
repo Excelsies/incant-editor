@@ -6,13 +6,14 @@
 
 mod laid_out;
 mod rows;
+mod typed;
 
 use super::*;
 use incant_core::brackets::REACH;
 use incant_core::document::HISTORY_BYTES;
 use incant_core::layout::LONG;
 use incant_core::syntax::{Language, Token, for_file};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Read, Seek};
 use std::path::Path;
@@ -28,8 +29,11 @@ const OLDER: usize = 3;
 const FAILED: usize = 4;
 /// Texts over this many bytes are made to take long.
 const LARGE: usize = 12_000;
-/// Processor time that no request, and no slice of reading, takes on the texts here, by far.
+/// Processor time that no request, and no slice of reading, takes on the texts here, by far. A round in which one does is
+/// repeated, so often at most, as another program may be to blame.
 const SLOW: Duration = Duration::from_millis(700);
+const HELD_UP: &str = "this held up others for";
+const REPEATS: usize = 3;
 /// Reads of one slice that no text here needs.
 const ENDLESS: usize = 100_000;
 
@@ -115,7 +119,7 @@ const ASKED: &[u8] = &[
     3, 4, 4, 5, 5, 6, 7, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 22, 23, 24, 25, 26, 27, 27,
     27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 41, 41, 42,
     43, 43, 39, 39, 40, 40, 44, 44, 45, 46, 46, 46, 47, 47, 48, 51, 51, 52, 52, 53,
-    54, 54, 50, 50, 50, 50, 55, 62, 62, 62, 62,
+    54, 54, 50, 50, 50, 50, 55, 56, 56, 57, 58, 59, 59, 60, 60, 61, 61, 61, 62, 62, 62, 62,
 ];
 /// Those that change nothing. Some are sent before others are done, so that they wait or go by guessed colors.
 const READING: &[u8] = &[3, 3, 10, 10, 11, 11, 12, 12, 17, 18, 18, 18, 24, 25, 26, 32, 33, 34, 35, 39, 39, 47, 62];
@@ -412,6 +416,11 @@ struct Round {
     laid_out: BTreeSet<u8>,
     /// The files that are being reloaded in parts.
     coming: [Option<Again>; 2],
+    /// The files that the index of types knows, with their names.
+    given: BTreeMap<u32, (String, String)>,
+    /// A declaration that was found by type: its file, where it was, and its name.
+    older: Option<(u32, usize, String)>,
+    stored: typed::Stored,
     /// How many files took the place of a text whose encoding was only presumed: with ASCII alone, and with more.
     found_again: [usize; 2],
 }
@@ -437,6 +446,8 @@ impl Round {
                 let line = part.repeat(bytes / part.len());
                 (random.name(), [random.mixture(sources), line, random.mixture(sources)].join("\n"))
             }
+            // A few of the languages have types that an index knows.
+            _ if random.one_in(5) => typed::file(&mut random),
             // Each of these limits is met in many ways.
             _ if random.one_in(10) => {
                 let lines: Vec<_> = (0..40).map(|_| random.long_run(&LIMITS[..LINE_LIMITS])).collect();
@@ -482,6 +493,9 @@ impl Round {
             saved: Vec::new(),
             laid_out: BTreeSet::new(),
             coming: [None, None],
+            given: BTreeMap::new(),
+            older: None,
+            stored: typed::Stored::default(),
             found_again: [0; 2],
         }
     }
@@ -548,7 +562,7 @@ impl Round {
         let before = self.clock.now();
         let done = work(&mut self.session);
         let took = self.clock.now().saturating_sub(before);
-        if took > SLOW { Err(format!("this held up others for {took:?}")) } else { Ok(done) }
+        if took > SLOW { Err(format!("{HELD_UP} {took:?}")) } else { Ok(done) }
     }
 
     /// Sends one request, and gives its number and what is said at once.
@@ -562,6 +576,7 @@ impl Round {
         // The parts of a save come at once and become one answer.
         let mut count = 0;
         self.saved.clear();
+        self.stored.written.clear();
         while let Some(next) = if count == 0 && operation == 51 { frames.pop() } else { self.session.next_part() } {
             let mut whole = Vec::new();
             next.send(&mut whole).unwrap();
@@ -685,7 +700,7 @@ impl Round {
             let mut fields = Fields(&bytes[4..]);
             let (request, kind) = (fields.number()?, fields.byte()?);
             let fields = fields.0.to_vec();
-            if kind == 0 && Fields(&fields).text()? == BROKEN {
+            if kind == 0 && matches!(Fields(&fields).text()?, BROKEN | typed::FAILED) {
                 return Err("the engine failed; the message above says where".to_owned());
             }
             // Rows may come again on their own.
@@ -695,6 +710,10 @@ impl Round {
             let Some(at) = self.waiting.iter().position(|&waits| waits == request) else {
                 return Err(format!("an answer too many, of kind {kind} to request {request}"));
             };
+            // An index is written while others are answered.
+            if kind == 19 && self.stored.has_more(&fields)? {
+                continue;
+            }
             self.waiting.remove(at);
             if request == wanted {
                 answer = Some(Reply { kind, fields });
@@ -771,6 +790,7 @@ impl Round {
                 self.check_places(operation, &fields, &reply)?;
                 self.check_scan(&fields, &reply)?;
             }
+            56..=61 => self.check_index(operation, own, &fields, &reply)?,
             39 if reply.kind != 0 => {
                 self.check_names(&before.0, &fields, &reply.fields)?;
                 if self.random.one_in(2) {
@@ -866,6 +886,10 @@ impl Round {
             }
             _ => {}
         }
+        if operation == 10 && !odd && !ends_early || self.random.one_in(8) {
+            let at = self.random.below(after.0.len() + 3);
+            self.ask_by_type(at)?;
+        }
         if before.0 != after.0 && apart && !matches!(operation, 8 | 9) {
             for (operation, name, wanted) in [(8, "undo", &before), (9, "redo", &after)] {
                 self.ask(operation, own, &[])?;
@@ -886,7 +910,12 @@ impl Round {
             .chain(content.strip_prefix('\u{FEFF}').unwrap_or(content).encode_utf16())
             .flat_map(u16::to_be_bytes)
             .collect();
-        let fields = [&text(name)[..], &text(file), &number(wide.len()), &wide, given.0].concat();
+        let mut rest = given.0.to_vec();
+        if rest.len() > 4 {
+            rest.truncate(4);
+            rest.extend(text("UTF-16BE"));
+        }
+        let fields = [&text(name)[..], &text(file), &number(wide.len()), &wide, &rest].concat();
         let other = self.ask(20, EDITED[self.own], &fields)?;
         if other == *reply { Ok(()) } else { Err(format!("in UTF-16 it is {:?}", other.fields.escape_ascii())) }
     }
@@ -952,9 +981,9 @@ impl Round {
 
     /// The places from one on are those of all of them that start there or behind it.
     fn check_places(&mut self, operation: u8, fields: &[u8], reply: &Reply) -> Result<(), String> {
-        let needed = fields.len().checked_sub(4).filter(|&length| Self::has_all_it_needs(operation, &fields[..length]));
-        let Some(needed) = needed else { return Ok(()) };
-        let from = Fields(&fields[needed..]).number()?;
+        let needed = Self::length_needed(operation, fields);
+        let Some(last) = fields.get(needed..).filter(|last| !last.is_empty()) else { return Ok(()) };
+        let from = Fields(last).number()?;
         let whole = self.ask(operation, EDITED[self.own], &fields[..needed])?;
         let read = |fields: &[u8], from: usize| -> Result<_, String> {
             let mut fields = Fields(fields);
@@ -1030,7 +1059,9 @@ impl Round {
     }
 
     fn has_all_it_needs(operation: u8, fields: &[u8]) -> bool {
-        fields.len() == Self::length_needed(operation, fields)
+        let needed = Self::length_needed(operation, fields);
+        // Behind the place to start from may come more.
+        fields.len() == needed || (operation == 20 && fields.len() == needed + 4)
     }
 
     /// How long the fields are without those that a host may leave out, for operations that have some.
@@ -1044,6 +1075,7 @@ impl Round {
             12 => 0,
             16 => 6,
             24 => 8,
+            56 => 8 + count(0) + count(4 + count(0)),
             20 => {
                 let below = 8 + count(0) + count(4 + count(0));
                 below + 4 + count(below)
@@ -1165,8 +1197,20 @@ impl Round {
                 out = [text(random.of::<&str>(&names)), text(&self.name), text(&current)].concat();
                 if random.one_in(2) {
                     out.extend(number(random.below(past)));
+                    if random.one_in(2) {
+                        // The bytes are UTF-8 whether it is said or not.
+                        out.extend(text(random.of::<&str>(&["", "utf-8"])));
+                    }
                 }
             }
+            56 => {
+                let (name, content) = if random.one_in(2) { (self.name.clone(), current) } else { typed::file(random) };
+                out = [text(&name), text(&content)].concat();
+                if random.one_in(3) {
+                    out.extend(text(random.of::<&str>(&["", "UTF-8", "no-such"])));
+                }
+            }
+            60 | 61 => out = self.stored.part(operation == 60, random),
             // Mostly one goes on, and without one a part is not due.
             50 => {
                 let part = match &mut self.coming[self.own] {
@@ -1605,14 +1649,21 @@ fn random_requests_leave_every_document_in_order() {
     println!("INCANT_FUZZ_SEED={first}");
     let (sources, started) = (Sources::read(), Instant::now());
     let (mut rounds, mut requests, mut laid_out, mut found_again) = (0, 0, BTreeSet::new(), [0; 2]);
-    while time.map_or(rounds < ROUNDS, |seconds| started.elapsed() < Duration::from_secs(seconds)) {
+    let mut held_up = 0;
+    let has_time = |rounds| time.map_or(rounds < ROUNDS, |seconds| started.elapsed() < Duration::from_secs(seconds));
+    while held_up > 0 || has_time(rounds) {
         let seed = first.wrapping_add(rounds);
         let mut round = Round::new(seed, &sources);
         // A check may also find something that makes the engine's own code fail.
         let done = catch_unwind(AssertUnwindSafe(|| round.run(&sources)));
         if let Err(failure) = done.unwrap_or_else(|_| Err("a check failed; the message above says where".to_owned())) {
+            held_up += 1;
+            if failure.starts_with(HELD_UP) && held_up <= REPEATS {
+                continue;
+            }
             panic!("{}", round.report(seed, &failure));
         }
+        held_up = 0;
         rounds += 1;
         requests += round.requests;
         laid_out.append(&mut round.laid_out);

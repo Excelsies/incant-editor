@@ -1,6 +1,7 @@
 //! What differs between two texts, for a view of the changes: whole lines first, then the words in them.
 
 use crate::reader::Reader;
+use crate::sort::{by_key, sort};
 use crate::text::Text;
 use crate::version::{Block, Search, compare};
 use std::ops::Range;
@@ -141,7 +142,7 @@ fn anchors(a: &[u64], b: &[u64]) -> Vec<(usize, usize)> {
     let once = |lines: &[u64]| {
         // With their hashes beside them, as those are far apart in `lines`.
         let mut order: Vec<(u64, u32)> = lines.iter().copied().zip(0..).collect();
-        order.sort_unstable();
+        sort(&mut order);
         let hash = |i: usize| order.get(i).map(|line| line.0);
         let single = |i: &usize| hash(*i) != hash(i + 1) && (*i == 0 || hash(*i) != hash(i - 1));
         (0..order.len()).filter(single).map(|i| order[i].1).collect::<Vec<_>>()
@@ -157,7 +158,7 @@ fn anchors(a: &[u64], b: &[u64]) -> Vec<(usize, usize)> {
             pairs.push((i, b_once[at]));
         }
     }
-    pairs.sort_unstable();
+    by_key(&mut pairs, |pair| u64::from(pair.0));
     // The longest ascending run of places in `b`: the pair each length of run ends with, and what comes before each.
     let mut ends: Vec<u32> = Vec::new();
     let mut before = vec![u32::MAX; pairs.len()];

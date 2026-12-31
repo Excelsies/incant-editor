@@ -49,10 +49,14 @@ The changes of a session with a note between the lines, and a merge request side
 
 ## What it does
 
-- **Colors** for 46 languages and file formats, from C, C++, Rust, Go, Java and TypeScript to Markdown, YAML and SQL.
+- **Colors** for 52 languages and file formats, from C, C++, Rust, Go, Java and TypeScript to Markdown, YAML and SQL.
 - **Finding code:** where a name is declared, all its uses in a file or a project, and an outline of a file, also of the
   named elements and headings of XML and HTML. In these two, also what refers to an `id` and to other names in
   attributes, within the file.
+- **Going by type** in Java, Kotlin and Groovy: `shelf.size()` leads to the `size` of a `Shelf`. A list of its uses has
+  every place with the name and says of each whether it means this one, another one, or is not known, as members in
+  Groovy never are. It is there to look through, not to rename by, as the engine is no compiler. An application asks for
+  it and gives the engine the files of the project.
 - **Editing** with several cursors, also one after another at the places that hold the same text: undo and redo,
   partners for brackets and quotes, indentation, moving, copying and commenting lines, and folding.
 - **Completion** with the names of the document, nearest first.
@@ -77,7 +81,7 @@ The changes of a session with a note between the lines, and a merge request side
   moved lines and reloads.
 
 What it does not do is listed under [Limits](docs/architecture.md#limits) and, for each language, in
-[Languages](docs/languages.md). It reads names, not types: it is not a language server.
+[Languages](docs/languages.md). It does not check code and knows nothing of libraries: it is not a language server.
 
 ### Languages
 
@@ -87,15 +91,15 @@ What it does not do is listed under [Limits](docs/architecture.md#limits) and, f
 - **Colors:** CMake, CODEOWNERS, Diff, Dockerfile, Gherkin, HTML (also Vue and Svelte), INI, JSON, JSON Lines,
   Makefile, Markdown, Mermaid, Meson, Nix, PlantUML, Properties, TOML, XML, YAML, and lists such as `.gitignore`.
 
-The uses of a name are found in both kinds, as far as a format has names. The engine goes by the name of the file. When
-that says nothing, it goes by the interpreter that a script names in its first line, or by the start of XML or HTML;
-anything else is plain text.
+HTML and XML have an outline of their elements as well. The uses of a name are found in both kinds, as far as a format
+has names. The engine goes by the name of the file. When that says nothing, it goes by the interpreter that a script
+names in its first line, or by the start of XML or HTML; anything else is plain text.
 
 ## Light on resources
 
 | | |
 |---|---|
-| The program | 2.1 MB, needs only the system's C runtime |
+| The program | 2.5 MB, needs only the system's C runtime |
 | Memory with a 1 MB source file open | about 4.5 MB, of which 2.5 MB is its own and the rest shared program code |
 | Memory with a 32 MB source file open | about 45 MB |
 | Memory with a 1 GB log open | about its size, and 5 s to open |
@@ -117,6 +121,27 @@ times for a project of 28,000 files with 171 MiB of code, mostly Java and Kotlin
 
 Each engine takes at most 6 MB for it. Half of the single files that have the name take 0.2 ms or less, and 99 of 100
 less than 2 ms. The files were in memory already, and the processor was a Core i7-10850H at about 3 GHz.
+
+Going by type needs an index of the project, which an application builds by giving the engine its files once. For a
+project of 20,600 files with 112 MiB of code, in Java, Kotlin and Groovy:
+
+| | |
+|---|---|
+| Building the index, with one engine | 2.1 s |
+| Giving it one file again, after a save | 0.1 ms, and 10 ms for the largest files |
+| Its memory | 19 MiB |
+| Storing it for the next start, in 15 MB | 0.05 s |
+| Reading it back instead of building it | 0.15 s, and as long to look at all files for changes |
+| Where a name is declared | less than 1 ms for half of the files, 10 ms for 99 of 100, reading the file included |
+| Names of the project's own for which that is known | 97 of 100 in Java, 91 of 100 in Kotlin |
+
+The last row was compared with what the compilers make of every name, in samples of 80,000 names in Java and 120,000 in
+Kotlin. In seven libraries of Java it is known for 83 to 99 of 100 names, the fewest where most code is in lambdas.
+Where the type is not known, the engine says so and gives all declarations by that name.
+
+A list of uses by type was compared with the compilers in twelve libraries as well. What it says to mean a declaration
+did so for 99.9 of 100 places in Java and Kotlin; about 30 of 100 are not known. [More on
+this](docs/architecture.md#how-often-a-verdict-is-right).
 
 ## How it fits into an application
 

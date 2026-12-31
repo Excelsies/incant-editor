@@ -232,6 +232,69 @@ are looked through for the name, and become the words that the declarations are 
 memory of the text, so after 1 MiB without a use they are not kept, and are read again if one comes after all. A project
 is searched by a second engine process, which reads one file at a time and never holds up typing.
 
+### By type
+
+`types/` finds declarations by the types of a project. `read.rs` goes over the words of a file once and notes its
+package, imports, types with what they inherit from, and members with their kind, their type as it is written, the
+number of their parameters and where they stand. A member without a written type keeps what its value begins with, as
+`Shelf` of `val a = Shelf(1)`. `record.rs` packs this into one array of 32-bit numbers for a file, and `names.rs` holds
+each name once and counts how many files use it. So a file is replaced or taken away without looking at others, and
+nothing is looked up when it is put in: what a name means is found when somebody asks. `tops.rs` tells which files
+declare a name for all of a package. Another language needs a way to read its files into the same records.
+
+A question reads the file it is about, puts what that declares into the index for as long as it takes, and goes from the
+name backward. `scope.rs` finds locals and parameters by walking out of the brackets around a name. `code.rs` tells the
+type of an expression: a local by its type or its value, a call by what the method gives back, a chain from its first
+name on. `find.rs` finds a type by its written name the way the languages do, through the types around it, imports, the
+package and what each language imports by itself, and members through the types above.
+
+A name starts as not known. It is known only when each step to it is one of the forms that the reader has a rule for,
+and the text and the index prove it; a form without a rule, or with two readings, leaves it so, and what is not known
+makes the rest of a chain so. A name is said to be another's only when it is known to be. A type that no file declares
+is one of a library only when an import, a list of names in `outside.rs` or its package says so; else its file may be
+missing, and what hangs on it is not known. In Groovy a member is never known, as the code that runs decides.
+`tests/forms.txt` has the forms of the three languages with what each name in them means, and both the declarations and
+the uses are held to it: whoever adds a rule adds its form.
+
+`outside.rs` has the members of the runtime's types that most code uses, such as those of `Object`, and the names of the
+fields that its classes hand down, as a type above may be one that nobody gave.
+
+A file in the index has a number for its text. A question about a file whose text has another number puts that text into
+the index first, for good. A declaration goes by a mark, a number made of its name, what it is in and its parameters, so
+a host can ask about it after its file changed. Two that are alike in one file have marks that hold for that text only.
+
+`store.rs` writes the index as bytes and reads it back, a file at a time, for a host that keeps them between two starts.
+A line in front has the version and a number that `build.rs` makes of all sources of `incant-core`, where files are
+decoded and read, so any change of either makes older bytes unfit, without anybody having to think of it. A sum shows
+damage. Bytes with a sum that fits are not trusted either: each number in them is held to what is there, and memory is
+taken for what came, not for what is said to come.
+
+For the uses of a declaration, `family.rs` collects the types above its own, and all below those of them that declare
+the same member, once, and then tells for each place with the name what it means: the declaration itself, another one,
+or that it is not known, as for one that may stand in for it when the code runs. No place is left out for its verdict:
+the reader knows the forms it was given, and one it misreads must show as a wrong word in a full list, not as a place
+that is not there. The tests hold the places by type to those by name.
+
+Questions and changes of the index have turns, by which they are worked on one after another. So the index is the same
+until a question is answered, and a question sees what came before it.
+
+### How often a verdict is right
+
+What the engine says of the uses of a declaration was compared with what the compilers make of it, in seven libraries of
+Java, five of Kotlin and the parts of Groovy that are written in it. In Java and Groovy, no place that the compiler
+takes for a use was missing. In Kotlin 12 of 184,000 were, which finding by name misses too: a `value` alone on its
+line, or a `catch` that starts one. These are the places of which it was right:
+
+| | Means this one | Means another one | Not known |
+|---|---|---|---|
+| Java | 99.9 of 100 (62,000 places) | 100 of 100 (529,000) | 29 of 100 (13) |
+| Kotlin | 99.9 of 100 (27,000 places) | 100 of 100 (99,000) | 32 of 100 (37) |
+| Types in Groovy | 100 of 100 (4,200 places) | 99.9 of 100 (930) | 3 of 100 (75) |
+
+The last column has their share of all places and, in brackets, how many of 100 of them do mean the declaration or the
+same method in a type above or below. All this holds for that code: a form that the engine misreads may be common in
+yours. Members in Groovy are never known. The `expect` and the `actual` of a declaration count as one here.
+
 ## Memory
 
 An open file takes its own size plus about 1 MiB for the program and 13 bytes per line, and in lines over 8 KiB about 2%
@@ -247,6 +310,14 @@ the file for prose and 10 to 30 times for code, short items and tables, the repl
 A reload or `replace all` with very many selections takes much more for a moment: up to about 160 MiB for a file of 7
 MiB with 100,000 of them when all of its lines change. A third to almost half of that is for keeping text from elsewhere
 out of what is selected.
+
+The index of types takes 20 bytes for each member, 24 for a type, 8 for an import, about 100 for a file, and for each
+different name its own length and about 16. For a project of 20,600 files with 112 MiB of code, which declare 27,000
+types and 352,000 members with 177,000 names, that is 19 MiB, and 1 MiB more after all files were given again. A file is
+read from its text without a copy of it as a document. Of ordinary code that takes 8 times its size meanwhile, and of
+nothing but marks and names of one letter up to 30 times, which is 60 MiB for the largest file that the index takes.
+Files that wait to be read take up to 32 MiB; with more, the engine reads some before it takes the next request. The
+index of that project is stored in 15 MB. An engine without an index keeps nothing for it.
 
 Compiled patterns, matches and folds are not kept either. A regular expression takes a few KiB while it runs and about 1
 MiB at its limits, plus a copy of the file when it matches line breaks. A replacement keeps the text from its first
@@ -354,10 +425,10 @@ answer does too.
 
 `conformance/` holds the expected colors, declarations, Markdown blocks and results of edits as text, apart from the
 tests that read them. The tests of `incant-engine` talk to the program named by `INCANT_ENGINE` when it is set. Together
-they are what another implementation of the engine has to pass. `frames.txt` and `files.txt` hold whole frames, byte by
-byte with what each means, for the tests of hosts as well; `answers.txt` holds those of a host that lays nothing out.
-`layout.txt` shows where rows end. `encodings.txt` holds texts and their bytes in many encodings, `codepages.txt`
-the characters of those with one byte for each, and `pairs.txt` sums of those of the others.
+they are what another implementation of the engine has to pass. `frames.txt`, `files.txt` and `types.txt` hold whole
+frames, byte by byte with what each means, for the tests of hosts as well; `answers.txt` holds those of a host that lays
+nothing out. `layout.txt` shows where rows end. `encodings.txt` holds texts and their bytes in many encodings,
+`codepages.txt` the characters of those with one byte for each, and `pairs.txt` sums of those of the others.
 
 ## Limits
 
@@ -401,19 +472,57 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
 
 ### Names and search
 
-- Navigation goes by names, not types: members of the same name in different classes are all offered.
+- Without an index, navigation goes by names, not types: members of the same name in different classes are all offered.
 - A pattern has no lookaround and no references back. `\d` is 0 to 9.
 - `find` with whole words, and `occurrence` after a plain cursor, end a word before a mark that is a character of its
-  own: `cafe` is also found in `cafe` followed by a combining accent, and a Thai letter before its vowel.
+  own: `cafe` is also found in `cafe` followed by a combining accent, and a Thai letter before a mark of its tone.
 - To `complete`, words in a script without blanks between them, such as Chinese and Japanese, are one name up to the
   next mark. Emoji end a name, also where a language allows them in one. `complete` and `put name` may take different
   parts for a name while colors are a guess.
+
+### Types
+
+- Only Java, Kotlin and Groovy have an index. What libraries declare is not in it, and neither is what a compiler or a
+  plugin adds, except for the getters and setters of Lombok. So a name is not known where a library's type may have it:
+  in a class that extends one, a name without a dot that nothing in the project declares nearer.
+- A type that no file declares is taken for one of a library when an import names it in a package without a file in the
+  index, when every file of the language knows it, as `String`, or when it is one of the common packages of Java and the
+  file imports a package of Java with `.*`. When a file with a type by such a name is missing, nothing tells. Any other
+  type may be in a file that is not there, and its members are not known; neither are those of a type that comes by
+  `import lib.*`.
+- Members in Groovy are never known.
+- What a library or the Java runtime calls by its name shows nowhere: `main`, `writeObject` and others for
+  serialization, and what is found by reflection or by a text with its name, as in `Color.valueOf("RED")`.
+- Not in the index are methods of Java called `var`, functions of Kotlin called `by`, `catch`, `finally` or `suspend`,
+  methods of Groovy called `trait`, and what is declared with an annotation between its type and `[]`, as in
+  `char[] @Nullable [] a`. `follow` does not lead to them, and their uses get an error.
+- Of several methods with one name, those with as many parameters as the call has arguments are given, whatever types
+  these have. When more than one is left, the name is surely one of them.
+- Not known are parameters of lambdas without a type, `it`, what a type parameter stands for, the receivers of `apply`,
+  `with` and `run`, what a check with `is` or `!= null` tells, the names of arguments in `f(size = 1)`, and values
+  without a type in Groovy, unless they are assigned something plain where they are declared and nothing later. What a
+  call of such a value gives is not known either.
+- `getSize` leads to the field `size` that Lombok makes it for, but the uses of that field are only those by its name.
+  The reply about them warns when the file imports Lombok, not when its annotations stand there with their full path.
+- What a form means that the reader has no rule for is not known, but one that looks like another form can be misread,
+  and a verdict be wrong then. So uses by type are a list to look through, and nothing is renamed by them alone.
+- `expect` and `actual` of Kotlin are not joined to one declaration.
+- The uses of a type have none of those by a name that an import gives it.
+- Types declared in a function are known in their own file only.
+- The index takes no file of 2 MiB or more.
+- A question does at most 200,000 steps for one name, and 20 million for all uses in one file. What is not told by then
+  is not known. One name is asked about in one go: ordinary ones take well below a millisecond, and the worst made-up
+  code, with 20,000 lambdas in each other, up to 0.3 s. So does what a file near 2 MiB declares, when a question puts it
+  into the index: up to 0.25 s. A chain has at most 100,000 names, and a name at most 1,000 bytes. Nothing is known of a
+  type that more than 100 files declare alike, of a name behind more than 20 others that stand for each other, and of a
+  parameter behind the first 100 words of a list.
+- A name that is declared very often is looked for by going through all files, up to 10,000 places for each reply.
 
 ### Text and caret
 
 - A character is a letter with its marks, a flag or a joined emoji; Indic conjuncts count as several.
 - Whatever stands behind a zero width joiner belongs to the character before it, also a blank or a comma: the caret
-  passes over both at once, and erasing backward takes them together.
+  passes over both at once, and erasing backward takes them together, but for a letter, which goes alone.
 - Without a layout, up and down keep the column in characters, so a tab or a wide character counts as one, and a row
   holds a part of its line, the first 20,000 bytes for a host that asks for no other and never more than 1 MiB.
 - Rows end after blanks and beside wide characters, not after hyphens or slashes, and not by the rules of Thai or other

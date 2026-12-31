@@ -179,6 +179,11 @@ impl Words {
         own
     }
 
+    /// The word that starts at an offset.
+    pub(super) fn position(&self, start: usize) -> Option<usize> {
+        self.list.binary_search_by_key(&start, |w| w.start as usize).ok()
+    }
+
     /// The first word that starts at the offset `start` or behind it.
     pub(super) fn at(&self, start: usize) -> usize {
         self.list.partition_point(|word| (word.start as usize) < start)
@@ -191,6 +196,11 @@ impl Words {
     /// The text of a word; empty when there is none.
     pub(super) fn text(&self, at: usize) -> &str {
         if at < self.list.len() { &self.all[self.start(at)..self.end(at)] } else { "" }
+    }
+
+    /// The text up to the end of the last line that was read.
+    pub(super) fn text_so_far(&self) -> &str {
+        &self.all
     }
 
     pub(super) fn slice(&self, range: Range<usize>) -> &str {
