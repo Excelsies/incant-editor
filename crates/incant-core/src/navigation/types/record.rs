@@ -11,6 +11,8 @@ const PLACE: u32 = (1 << PLACE_BITS) - 1;
 /// Names of imports and supertypes have two marks beside them.
 const NAME: u32 = (1 << 30) - 1;
 const FIRST_MARK: u32 = 1 << 30;
+/// Set in what stands for parameters, which has a bit less.
+const FIELD_MARK: u32 = 1 << 29;
 const SECOND_MARK: u32 = 1 << 31;
 
 // Where things are in the head, and the sizes of what follows it.
@@ -111,7 +113,10 @@ pub(super) struct Member {
     pub(super) start: usize,
     pub(super) line: usize,
     pub(super) is_quoted: bool,
+    /// For Kotlin, whether `@JvmStatic` says so.
     pub(super) is_static: bool,
+    /// Whether it is a property of Kotlin that others see as a field, by `const`, `lateinit` or `@JvmField`.
+    pub(super) is_field: bool,
     pub(super) is_private: bool,
     pub(super) is_public: bool,
     pub(super) is_protected: bool,
@@ -139,7 +144,7 @@ pub(super) struct Import {
 }
 
 /// How much of a word stands for the parameters; it has two marks beside it.
-pub(super) const SIGNATURE: u32 = u32::MAX >> 2;
+pub(super) const SIGNATURE: u32 = u32::MAX >> 3;
 
 /// Whether two functions have parameters of the same types; `None` when that is not known. In Kotlin a type may have two
 /// names.
@@ -342,6 +347,7 @@ impl Record {
             name: w[0],
             kind: MEMBER_KINDS[(w[2] >> PLACE_BITS) as usize & 3],
             is_static: mark(2, 2),
+            is_field: w[4] & FIELD_MARK != 0,
             is_private: mark(2, 3),
             written: Written { name, is_array: mark(2, 4), is_call: mark(2, 5) },
             receiver,
@@ -355,10 +361,6 @@ impl Record {
             is_quoted: mark(3, 5),
             has_receiver: mark(3, 6),
         }
-    }
-
-    pub(super) fn import_count(&self) -> usize {
-        self.size(IMPORTS)
     }
 
     pub(super) fn imports(&self) -> impl Iterator<Item = Import> {
@@ -505,6 +507,7 @@ impl Draft {
             place(m.start, kind | bits(&marks) << 2),
             place(m.line, u32::from(m.params) | bits(&[m.is_public, m.is_quoted, m.has_receiver]) << 4),
             m.signature & SIGNATURE
+                | (u32::from(m.is_field) * FIELD_MARK)
                 | (u32::from(m.is_override) * FIRST_MARK)
                 | (u32::from(m.is_protected) * SECOND_MARK),
         ];

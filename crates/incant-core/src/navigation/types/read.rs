@@ -7,14 +7,15 @@ use super::scope::has_context;
 use crate::navigation::words::Words;
 use crate::syntax::Kind;
 use std::borrow::Cow;
+use std::ops::Range;
 
 /// How many words a list in angle brackets may have, and how many names a path.
 const MAX_ANGLES: usize = 120;
 const MAX_PATH: usize = 60;
 /// How deep types are in each other.
 const MAX_DEPTH: usize = 8;
-/// How far the end of an expression is looked for.
-const MAX_EXPRESSION: usize = 10_000;
+/// How many words the end of an expression is looked for in.
+const MAX_EXPRESSION: usize = 200;
 const NONE: usize = usize::MAX;
 /// Stands for the type that an argument such as `Foo.class` names.
 pub(super) const BY_CLASS: &str = "<class>";
@@ -174,7 +175,7 @@ pub(super) fn path_start(w: &Words, at: usize) -> usize {
 }
 
 /// Whether a file of Java imports something of Lombok that makes methods from fields, or has its annotation with the full
-/// path. It goes by the words alone, as broken code is not read the same when it is read less deep.
+/// path. It goes by the words alone, also in code that is broken.
 fn uses_lombok(w: &Words) -> bool {
     w.text_so_far().match_indices("lombok").any(|(start, _)| {
         let annotation = start.checked_sub(1).and_then(|start| w.position(start)).filter(|&at| w.is(at, "@lombok"));
@@ -405,6 +406,7 @@ pub(super) struct Generic {
 #[derive(Clone, Copy, Default)]
 struct Marks {
     is_static: bool,
+    is_field: bool,
     is_private: bool,
     is_public: bool,
     is_protected: bool,
@@ -417,8 +419,6 @@ struct Marks {
 
 pub(super) struct Reader {
     tongue: Tongue,
-    // Whether it reads the code in functions as well.
-    deep: bool,
     pub(super) draft: Draft,
     file: String,
     file_type: Option<usize>,
@@ -434,15 +434,16 @@ pub(super) struct Reader {
     pub(super) generics: Vec<Generic>,
     // How many of `generics` were added, and those that are still known.
     known: Vec<(usize, usize)>,
+    // Words among which no type of a lambda is that knows members, up to one or as far as was looked.
+    plain: Range<usize>,
 }
 
 impl Reader {
     /// `file` is the name of the file.
-    pub(super) fn new(tongue: Tongue, file: &str, deep: bool) -> Self {
+    pub(super) fn new(tongue: Tongue, file: &str) -> Self {
         let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
         Self {
             tongue,
-            deep,
             draft: Draft::new(tongue),
             file: name.split('.').next().unwrap_or("").to_owned(),
             file_type: None,
@@ -455,6 +456,7 @@ impl Reader {
             functions: Vec::new(),
             generics: Vec::new(),
             known: Vec::new(),
+            plain: 0..0,
         }
     }
 
@@ -489,20 +491,18 @@ impl Reader {
         self.open.last().map_or((NONE, NONE), |open| (open.owner, open.end))
     }
 
-    /// Goes on inside of the bracket at `open` when code is read, else behind it.
+    /// Goes on inside of the bracket at `open`.
     fn enter(&mut self, w: &Words, open: usize) {
-        self.at = if self.deep { open + 1 } else { behind(w, open) };
-        if self.deep
-            && let Some(end) = w.partner(open).filter(|&end| end > open)
-        {
+        self.at = open + 1;
+        if let Some(end) = w.partner(open).filter(|&end| end > open) {
             self.open.push(Open { what: What::Code, owner: self.top().0, end, is_closed: true });
         }
     }
 
-    /// Reads the words up to `end` as code, or passes over them.
+    /// Reads the words up to `end` as code.
     fn enter_value(&mut self, from: usize, end: usize) {
-        self.at = if self.deep { from } else { end };
-        if self.deep && from < end {
+        self.at = from;
+        if from < end {
             self.open.push(Open { what: What::Code, owner: self.top().0, end, is_closed: false });
         }
     }
@@ -598,6 +598,7 @@ impl Reader {
             line: self.line_of(w, start),
             is_quoted: text.starts_with('`'),
             is_static: marks.is_static,
+            is_field: marks.is_field,
             is_private: marks.is_private,
             has_receiver: marks.has_receiver,
             is_public: marks.is_public || kind == MemberKind::Constant || self.is_open(owner, marks),
@@ -694,7 +695,14 @@ impl Reader {
                 if owner == NONE && w.is(at, "@file") {
                     self.name_of_file(w, at);
                 }
-                at = behind_annotation(w, at);
+                let next = behind_annotation(w, at);
+                if self.tongue == Tongue::Kotlin {
+                    // `@JvmStatic`, `@get:JvmStatic`, `@kotlin.jvm.JvmStatic`
+                    let has = |name: &str| (at..next).any(|at| w.text(at).trim_start_matches('@') == name);
+                    marks.is_static |= has("JvmStatic");
+                    marks.is_field |= has("JvmField");
+                }
+                at = next;
                 continue;
             }
             match w.text(at) {
@@ -705,11 +713,11 @@ impl Reader {
                 "enum" if self.tongue == Tongue::Kotlin => marks.is_enum = true,
                 "companion" => marks.is_companion = true,
                 "override" if self.tongue == Tongue::Kotlin => marks.is_override = true,
+                "const" | "lateinit" if self.tongue == Tongue::Kotlin => marks.is_field = true,
                 "final" | "abstract" | "synchronized" | "native" | "transient" | "volatile" | "default"
                 | "strictfp" | "sealed" => {}
-                "open" | "internal" | "data" | "inner" | "lateinit" | "const" | "suspend" | "inline" | "operator"
-                | "tailrec" | "infix" | "value" | "annotation" | "vararg" | "noinline" | "crossinline" | "actual"
-                | "expect" | "external"
+                "open" | "internal" | "data" | "inner" | "suspend" | "inline" | "operator" | "tailrec" | "infix"
+                | "value" | "annotation" | "vararg" | "noinline" | "crossinline" | "actual" | "expect" | "external"
                     if self.tongue == Tongue::Kotlin => {}
                 _ => break,
             }
@@ -806,7 +814,7 @@ impl Reader {
         if word == "record" && !matches!(w.mark(name + 1), b'(' | b'<') {
             return self.typed_member(w, at, first, marks);
         }
-        if !has_name && !unnamed || (unnamed && !marks.is_companion && !self.deep) {
+        if !has_name && !unnamed {
             self.at = at + 1;
             return;
         }
@@ -855,14 +863,12 @@ impl Reader {
     }
 
     fn add_body(&mut self, body: Body) {
-        if self.deep {
-            let mut around = self.bodies.len().wrapping_sub(1);
-            while around != NONE && self.bodies[around].close <= body.open {
-                around = self.parents[around];
-            }
-            self.parents.push(around);
-            self.bodies.push(body);
+        let mut around = self.bodies.len().wrapping_sub(1);
+        while around != NONE && self.bodies[around].close <= body.open {
+            around = self.parents[around];
         }
+        self.parents.push(around);
+        self.bodies.push(body);
     }
 
     fn start_body(&mut self, open: usize, close: usize, owner: usize, head: usize, what: What) {
@@ -1027,7 +1033,7 @@ impl Reader {
     /// Passes over a word of Kotlin that declares nothing by itself.
     fn kotlin_code(&mut self, w: &Words, at: usize) {
         match w.text(at) {
-            "constructor" | "set" if self.deep && w.mark(at + 1) == b'(' => {
+            "constructor" | "set" if w.mark(at + 1) == b'(' => {
                 let close = behind(w, at + 1) - 1;
                 let mut i = close + 1;
                 if w.is(at, "constructor") && w.mark(i) == b':' {
@@ -1088,14 +1094,12 @@ impl Reader {
             b'=' => Some(next + 1),
             _ => None,
         };
-        if self.deep {
-            let receiver = receiver.map(|_| from);
-            // One without a body still has names for its parameters.
-            self.functions.push(Function { keyword, params, body: body.unwrap_or(NONE), receiver });
-        }
+        // One without a body still has names for its parameters.
+        let place = receiver.map(|_| from);
+        self.functions.push(Function { keyword, params, body: body.unwrap_or(NONE), receiver: place });
         if is_member && named.is_some() {
             let owner = self.top().0;
-            let has_receiver = (params..close).any(|at| self.is_scoped(w, at));
+            let has_receiver = self.has_scoped(w, params, close);
             let marks = Marks { has_receiver, ..*marks };
             self.add_to(w, owner, name, MemberKind::Method, &marks, written, receiver);
         }
@@ -1109,21 +1113,33 @@ impl Reader {
         self.known.truncate(known);
         self.generics[generics..].iter_mut().for_each(|generic| generic.to = end);
         // What a parameter is by itself may be code as well.
-        self.at = if self.deep { params } else { next };
+        self.at = params;
     }
 
-    /// Whether `Foo.() -> Bar` starts at the dot at `at`: the type of a lambda that knows the members of `Foo`.
-    fn is_scoped(&self, w: &Words, at: usize) -> bool {
-        w.mark(at) == b'.' && w.mark(at + 1) == b'(' && w.is_pair(behind(w, at + 1), "->")
+    /// Whether `Foo.() -> Bar` stands between two words: the type of a lambda that knows the members of `Foo`. Functions
+    /// may be in the parameters of others, so no word is looked at again for those.
+    fn has_scoped(&mut self, w: &Words, from: usize, to: usize) -> bool {
+        let is_scoped = |at: usize| w.mark(at) == b'.' && w.mark(at + 1) == b'(' && w.is_pair(behind(w, at + 1), "->");
+        if from < self.plain.start || from > self.plain.end {
+            self.plain = from..from;
+        }
+        while self.plain.end < to && !is_scoped(self.plain.end) {
+            self.plain.end += 1;
+        }
+        self.plain.end < to
     }
 
-    /// About where an expression at the end of a member ends.
+    /// About where an expression at the end of a member ends; that of what is around it when it is a long one, as a name
+    /// that may be a parameter then is not known to be a type.
     fn expression_end(&self, w: &Words, mut at: usize) -> usize {
-        let end = self.top().1.min(w.len()).min(at + MAX_EXPRESSION);
-        while at < end && !self.starts_member(w, at) && w.mark(at) != b'}' {
+        let end = self.top().1.min(w.len());
+        for _ in 0..MAX_EXPRESSION {
+            if at >= end || self.starts_member(w, at) || w.mark(at) == b'}' {
+                return at.min(end);
+            }
             at = if opens(w.mark(at)) { behind(w, at) } else { at + 1 };
         }
-        at.min(end)
+        end
     }
 
     /// The type that an extension is for, written at `from`. That of a parameter is empty.
@@ -1151,7 +1167,7 @@ impl Reader {
         }
         name = (0..MAX_PATH).try_fold(name, |name, _| next_in_path(w, name).ok_or(name)).unwrap_or_else(|last| last);
         let receiver = if name > from { self.receiver(w, from) } else { None };
-        if self.deep && (receiver.is_some() || has_context(w, keyword)) {
+        if receiver.is_some() || has_context(w, keyword) {
             let receiver = receiver.map(|_| from);
             self.functions.push(Function { keyword, params: name + 1, body: name + 1, receiver });
         }
@@ -1378,9 +1394,7 @@ impl Reader {
             return;
         }
         self.at = behind(w, next);
-        if self.deep
-            && let Some(close) = w.partner(next).filter(|&close| close > next)
-        {
+        if let Some(close) = w.partner(next).filter(|&close| close > next) {
             self.unnamed(w, at, next, close, None);
         }
     }

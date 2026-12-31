@@ -23,9 +23,9 @@ const FIRST_LINES: usize = 5000;
 const MAX_WAITING: usize = 32 * 1024 * 1024;
 /// Declarations that are looked at in one slice, and steps to tell uses apart; both take some milliseconds.
 const DECLARATIONS: usize = 50_000;
-const STEPS: usize = 30_000;
-/// Steps for all uses in one file. Those that are left then are not told apart.
-const MAX_STEPS: usize = 20_000_000;
+const STEPS: usize = 200_000;
+/// Steps for all uses in one file, some two seconds. Those that are left then are not told apart.
+const MAX_STEPS: usize = 120_000_000;
 const NO_DECLARATION: &str = "the index knows of no declaration there";
 pub(super) const MOVED: &str = "the file changed; its declarations have to be asked for again";
 const NO_TYPES: &str = "the index does not read files of this language";
@@ -219,7 +219,7 @@ impl Scan {
     /// Reads the code of the file; false when that takes longer.
     fn read(&mut self, lines: usize) -> bool {
         let language = for_content(&self.file, self.text.as_bytes());
-        let reader = || TypeReader::for_code(&self.file, language, &self.text);
+        let reader = || TypeReader::new(&self.file, language, &self.text);
         let Some(mut own) = self.reader.take().or_else(reader) else { return true };
         if own.advance(&self.text, lines) {
             self.code = Some(own.into_code());
@@ -258,7 +258,7 @@ impl Scan {
                 return Ok(false);
             }
         }
-        let Some(family) = self.judging.family(types, DECLARATIONS)? else { return Ok(false) };
+        let Some(family) = self.judging.family(types, STEPS)? else { return Ok(false) };
         if let Some(content) = self.content.take() {
             let names = family.names(for_content(&self.file, &content));
             self.text = readable(&self.file, (&content, self.encoding), &names)?.into_owned();
@@ -639,7 +639,7 @@ impl Uses {
         if let Some(code) = &self.code {
             types.index.renew(code, self.judging.of.own);
         }
-        let Some(family) = self.judging.family(types, DECLARATIONS)? else { return Ok(None) };
+        let Some(family) = self.judging.family(types, STEPS)? else { return Ok(None) };
         let found = self.found.get_or_insert_with(|| {
             let names = family.names(colors.language());
             let mut found: Vec<_> = names.iter().flat_map(|name| navigation::uses(text, colors, name)).collect();

@@ -127,7 +127,7 @@ pub(super) struct Code<'a> {
 
 impl<'a> Code<'a> {
     /// The index has to hold what `read` knows of its file.
-    pub(super) fn new(index: &'a TypeIndex, read: &'a CodeReader, work: &'a Work) -> Self {
+    pub(super) fn new(index: &'a TypeIndex, read: &'a CodeReader, work: &'a Work<'a>) -> Self {
         let (own, declared, locals) =
             index.lent.as_ref().map_or((0, &[][..], &[][..]), |lent| (lent.slot, &lent.declared[..], &lent.locals[..]));
         let finder = Finder::new(index, own, work);
@@ -140,6 +140,7 @@ impl<'a> Code<'a> {
             functions: &read.reader.functions,
             behind_text: Cell::new(usize::MAX),
             brackets: &read.brackets,
+            heads: Cell::new(0),
             work,
         };
         Self {
@@ -216,11 +217,8 @@ impl<'a> Code<'a> {
 
     /// The parameter that a type is, of which nothing is known.
     fn generic(&self, at: usize, name: &str) -> Option<Place> {
-        let is_it = |g: &&Generic| {
-            self.finder.work.spend(1);
-            g.from <= at && at <= g.to && bare(self.w.text(g.name)) == name
-        };
-        let own = self.generics.iter().rev().find(is_it)?;
+        let is_it = |g: &&Generic| g.from <= at && at <= g.to && bare(self.w.text(g.name)) == name;
+        let own = self.generics.iter().rev().take_while(|_| self.finder.work.spend(1)).find(is_it)?;
         Some(Place::Local(Local { word: own.name, kind: SymbolKind::Type, source: Source::Unknown }))
     }
 
@@ -252,7 +250,7 @@ impl<'a> Code<'a> {
         let (record, finder) = (self.finder.record(ty.file), &self.finder);
         let m = record.member(member);
         let Written { name, is_array, is_call } = m.written;
-        if name == 0 {
+        if name == 0 || !finder.work.spend(6) {
             return Value::Unknown;
         }
         let t = record.type_at(ty.at);
@@ -301,15 +299,10 @@ impl<'a> Code<'a> {
     /// The functions and values that a file of Kotlin declares outside of types.
     fn functions_in(&self, file: u32, name: Name) -> impl Iterator<Item = (Ty, usize)> {
         let record = self.finder.record(file);
-        let is_file = |t: super::record::Type| {
-            self.finder.work.spend(1);
-            t.kind == TypeKind::File
-        };
-        let own = record.types().position(is_file);
-        let found = own.into_iter().flat_map(move |at| {
-            let members = record.named(at, name).filter(|_| self.finder.work.spend(1));
-            members.map(move |member| (Ty { file, at, is_shared: false }, member))
-        });
+        let own = record.types().position(|t| t.kind == TypeKind::File);
+        let found = own
+            .into_iter()
+            .flat_map(move |at| record.named(at, name).map(move |member| (Ty { file, at, is_shared: false }, member)));
         found.filter(move |&(ty, member)| ty.file == self.finder.own || !record.member(member).is_private)
     }
 
@@ -472,11 +465,13 @@ impl<'a> Code<'a> {
         }
         let is_object = matches!(kind, TypeKind::Object | TypeKind::Companion | TypeKind::File);
         // Those of an object of the type are only named by `::`, or by `.&` in Groovy.
-        let is_static = match self.tongue {
-            Tongue::Java => want != Want::Call(None),
-            Tongue::Kotlin => false,
-            Tongue::Groovy => !matches!(want, Want::Any | Want::Call(None)),
-        };
+        // A companion is one itself.
+        let is_static = kind != TypeKind::Companion
+            && match self.tongue {
+                Tongue::Java => want != Want::Call(None),
+                Tongue::Kotlin => false,
+                Tongue::Groovy => !matches!(want, Want::Any | Want::Call(None)),
+            };
         let companions: Vec<Ty> = if tongue == Tongue::Kotlin && !is_object && !is_static {
             finder.companion(ty).into_iter().collect()
         } else {
@@ -558,6 +553,9 @@ impl<'a> Code<'a> {
         let finder = &self.finder;
         let record = finder.record(ty.file);
         let Some(receiver) = record.member(member).receiver else { return Some(false) };
+        if !finder.work.spend(6) {
+            return None;
+        }
         // A type that is a parameter has no name here, and is not known.
         let path = finder.text(receiver);
         let outer = if record.type_at(ty.at).kind == TypeKind::File { 0 } else { ty.at + 1 };
@@ -603,7 +601,7 @@ impl<'a> Code<'a> {
             let above = if is_apart && !self.is_object(ty) { Vec::new() } else { finder.line(ty).types.clone() };
             for ty in above.into_iter().chain(finder.companions(ty)) {
                 let record = finder.record(ty.file);
-                let named = record.named(ty.at, name).filter(|_| finder.work.spend(1));
+                let named = record.named(ty.at, name);
                 inside.extend(named.filter(|&at| record.member(at).receiver.is_some()).map(|at| (ty, at)));
             }
             tiers.push(inside);
@@ -840,7 +838,7 @@ impl<'a> Code<'a> {
     }
 
     fn nested<T>(&self, find: impl FnOnce() -> T) -> Option<T> {
-        if self.depth.get() > MAX_VALUES {
+        if self.depth.get() > MAX_VALUES || !self.finder.work.spend(1) {
             return None;
         }
         self.depth.set(self.depth.get() + 1);
@@ -922,7 +920,7 @@ impl<'a> Code<'a> {
         let floor = if body == NONE { 0 } else { self.scopes.bodies[body].open };
         let name = w.text(at);
         let mut i = at;
-        while i > floor + 1 && self.finder.work.spend(1) {
+        while i > floor + 1 && self.finder.work.look(1) {
             i -= 1;
             if w.is(i, "fun") && w.is_first(i) && self.scopes.body_around(i) == body {
                 break;
@@ -1257,7 +1255,7 @@ impl<'a> Code<'a> {
         let name = w.text(local.word);
         let end = self.scopes.bracket_around(local.word).map_or(w.len(), |open| behind(w, open));
         let is_it = |at: usize| w.mark(at + 1) == b'=' && w.is(at, name) && !w.is_pair(at + 1, "==");
-        (local.word + 1..end).take_while(|_| self.finder.work.spend(1)).any(is_it) || self.finder.work.is_done()
+        (local.word + 1..end).take_while(|_| self.finder.work.look(1)).any(is_it) || self.finder.work.is_done()
     }
 
     /// What a class of Kotlin declares in its head is a member as well.
@@ -1289,6 +1287,9 @@ impl<'a> Code<'a> {
             return self.hit(&hit);
         }
         loop {
+            if !finder.work.spend(1) {
+                return UNKNOWN;
+            }
             let mut implicit = Vec::new();
             if let Some(local) = self.scopes.find(name, from, &mut implicit)
                 && (!is_call || self.tongue != Tongue::Java)
@@ -1326,6 +1327,9 @@ impl<'a> Code<'a> {
             let ty = self.own(self.scopes.bodies[body].owner);
             let line = finder.line(ty);
             let mut hit = finder.members(ty, name, want, false);
+            if !kotlin {
+                hit = finder.with_companions(ty, name, want, hit);
+            }
             let is_seen = !is_apart || self.is_object(ty);
             if !is_seen {
                 hit = hit.filter(|hit| hit.members.iter().all(|&own| self.is_static(own)));
@@ -1391,10 +1395,10 @@ impl<'a> Code<'a> {
             let other = member(own);
             let is_hidden = |&near: &(Ty, usize)| {
                 let near = member(near);
-                self.finder.work.spend(1);
-                near.1.receiver.is_none()
-                    && other.1.receiver.is_none()
-                    && is_same((near.0, &near.1), (other.0, &other.1)) == Some(true)
+                !self.finder.work.spend(1)
+                    || (near.1.receiver.is_none()
+                        && other.1.receiver.is_none()
+                        && is_same((near.0, &near.1), (other.0, &other.1)) == Some(true))
             };
             if !found[..known].iter().any(is_hidden) {
                 found.push(own);
@@ -1622,6 +1626,9 @@ impl<'a> Code<'a> {
             Place::Member(ty, member) => (ty, Some(member)),
             Place::Local(_) => return true,
         };
+        if !self.finder.work.spend(6) {
+            return false;
+        }
         let (record, t) = (self.finder.record(ty.file), self.finder.type_of(ty));
         let start = member.map_or(t.start, |member| record.start_of(member));
         let member = member.map(|member| record.member(member));
@@ -1629,7 +1636,7 @@ impl<'a> Code<'a> {
         let text = bare(self.w.slice(name.clone()));
         text == own
             || (ty.file, start) == (self.finder.own, name.start)
-            || names_in(Some(self.tongue), record.tongue(), member.as_ref(), all_names(record, own, member.as_ref()))
+            || names_in(Some(self.tongue), record.tongue(), member.as_ref(), all_names(&record, own, member.as_ref()))
                 .iter()
                 .any(|own| own == text)
     }
@@ -1834,7 +1841,7 @@ impl<'a> Code<'a> {
                 let mut own = Vec::new();
                 for ty in self.finder.twins(ty) {
                     let record = self.finder.record(ty.file);
-                    let named = record.named(ty.at, name).filter(|_| name != 0 && self.finder.work.spend(1));
+                    let named = record.named(ty.at, name).filter(|_| name != 0);
                     let constants = named.filter(|&at| record.member(at).kind == MemberKind::Constant);
                     own.extend(constants.map(|at| Place::Member(ty, at)));
                 }
@@ -2099,7 +2106,7 @@ impl<'a> Code<'a> {
     /// Whether a name is the first one of a package that the file knows of.
     fn is_package(&self, name: &str) -> bool {
         let record = self.finder.record(self.finder.own);
-        let paths = self.finder.imports(self.finder.own).map(|import| import.path).chain([record.package()]);
+        let paths = record.imports().map(|import| import.path).chain([record.package()]);
         matches!(name, "java" | "javax" | "kotlin" | "groovy" | "com" | "org" | "net")
             || paths.into_iter().any(|path| self.finder.text(path).split('.').next() == Some(name))
     }

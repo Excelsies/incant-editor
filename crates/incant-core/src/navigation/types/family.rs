@@ -20,6 +20,9 @@ pub const HAS_GAPS: u8 = 2;
 /// It has no name of its own: a constructor, or a companion of Kotlin without a name.
 pub const NO_NAME: u8 = 4;
 
+/// Steps to look for the types that have to do with a declaration, some two seconds. More of them are not known.
+const MAX_STEPS: usize = 120_000_000;
+
 /// Whether a use of a name means a declaration, as far as the code tells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -137,8 +140,9 @@ pub struct FamilyReader {
     lost: Vec<Ty>,
     // The type that declares it.
     own: Option<Ty>,
-    // What it took to look for that type above others.
+    // What it took to look for that type above others, and the steps that are left for all.
     spent: usize,
+    left: usize,
 }
 
 /// Whether a type below may have a member of its own in the place of this one.
@@ -240,6 +244,7 @@ impl FamilyReader {
             links: Vec::new(),
             own: left.first().copied(),
             spent: 0,
+            left: MAX_STEPS,
             lost: Vec::new(),
             up: left.clone(),
             down: left,
@@ -252,7 +257,7 @@ impl FamilyReader {
     pub fn advance(&mut self, index: &mut TypeIndex, amount: usize) -> bool {
         index.take_back();
         index.settle();
-        let work = Work::new(WORK);
+        let work = Work::new(WORK, None);
         let finder = Finder::loose(index, self.family.slot, &work);
         let mut left = amount;
         while left > 0 {
@@ -265,11 +270,15 @@ impl FamilyReader {
                 Step::Types => self.look(&finder),
                 Step::Done => return true,
             }
+            let steps = 1 + WORK - work.left();
+            (left, self.left) = (left.saturating_sub(steps), self.left.saturating_sub(steps));
             // What was looked at last is not known then.
-            if work.is_done() {
+            if work.is_done() || self.left == 0 {
                 (self.family.is_open, self.family.is_known) = (true, false);
             }
-            left = left.saturating_sub(1 + WORK - work.left());
+            if self.left == 0 {
+                self.step = Step::Done;
+            }
         }
         false
     }
@@ -320,7 +329,7 @@ impl FamilyReader {
     fn declares(&self, finder: &Finder, own: Ty) -> bool {
         let (record, kind) = (finder.record(own.file), finder.type_of(own).kind);
         let named = |&name: &Name| record.named(own.at, name);
-        let mut all = self.names.iter().flat_map(named).filter(|_| finder.work.spend(1));
+        let mut all = self.names.iter().flat_map(named);
         all.any(|at| self.family.is_like(record.tongue(), &record.member(at), kind))
     }
 
@@ -437,7 +446,8 @@ impl TypeIndex {
             let mut verdicts = Vec::new();
             for place in places {
                 code.finder.work.renew(WORK);
-                verdicts.push(family.judge(code, place));
+                let verdict = family.judge(code, place);
+                verdicts.push(if code.finder.work.is_done() { Verdict::Possible } else { verdict });
                 *amount = amount.saturating_sub(1 + WORK - code.finder.work.left());
                 if *amount == 0 {
                     break;
@@ -451,7 +461,7 @@ impl TypeIndex {
 
 impl Family {
     fn judge(&self, code: &Code, place: Range<usize>) -> Verdict {
-        // Broken code may be read in two ways, and only one of them shows it as declared there.
+        // The declaration itself.
         if (code.finder.own, place.start) == (self.slot, self.start) {
             return Verdict::Meant;
         }
@@ -466,7 +476,8 @@ impl Family {
                 if own > 0 {
                     return if own == places.len() { Verdict::Meant } else { Verdict::Possible };
                 }
-                let may_be = places.iter().any(|own| self.may_be(code, own, &place) || self.is_part(code, own));
+                let may_be = |own| self.may_be(code, own, &place) || self.is_part(code, own);
+                let may_be = places.iter().any(|own| !code.finder.work.spend(1) || may_be(own));
                 if may_be { Verdict::Possible } else { Verdict::Other }
             }
             Meaning::Outside if !self.is_open && !(code.is_groovy() && !matches!(self.what, What::Type)) => {

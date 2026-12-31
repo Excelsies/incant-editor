@@ -89,6 +89,12 @@ impl Frame {
         u32::from_le_bytes([self.0[4], self.0[5], self.0[6], self.0[7]]) as usize
     }
 
+    /// Whether no other part of the answer comes behind this one.
+    #[cfg(test)]
+    pub fn is_last(&self) -> bool {
+        self.0[8] != 19 || self.0[13] == 0
+    }
+
     pub fn byte(&mut self, value: u8) {
         self.0.push(value);
     }

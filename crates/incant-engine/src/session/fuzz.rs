@@ -668,7 +668,7 @@ impl Round {
             let (more, busy) = self.timed(Session::read_on)?;
             frames.extend(more);
             // An answer to the next request may come before all is read, or a layout counted.
-            let answered = |&request: &usize| frames.iter().any(|frame| frame.request() == request);
+            let answered = |&request: &usize| frames.iter().any(|frame| frame.request() == request && frame.is_last());
             if !busy && self.timed(Session::read_on)?.1 {
                 return Err("it goes on after it came to rest".to_owned());
             }

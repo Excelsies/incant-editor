@@ -40,8 +40,8 @@ use tops::Tops;
 pub const MAX_TYPED_FILE: usize = 2 * 1024 * 1024;
 /// The number of a file that the index does not hold.
 pub const NO_FILE: u32 = u32::MAX;
-/// How much is looked at for one name before it is not known.
-const WORK: usize = 200_000;
+/// How many steps are done for one name before it is not known.
+const WORK: usize = 2_000_000;
 /// Bytes that cost as much to read as one line does at least.
 const LINE: usize = 40;
 
@@ -59,34 +59,54 @@ pub fn has_types(language: &Language) -> bool {
     tongue_of(language).is_some()
 }
 
-/// What is left to be done for a question.
-struct Work(Cell<usize>);
+/// What is left to be done for a question, in looks at something. Words count those at them by themselves, and what a
+/// [`Finder`](find::Finder) hands out of the index does. So nothing goes over either without taking of this.
+struct Work<'a> {
+    left: Cell<usize>,
+    words: Option<&'a Words>,
+    // The looks at words that are taken off.
+    seen: Cell<usize>,
+}
 
-impl Work {
-    fn new(amount: usize) -> Self {
-        Self(Cell::new(amount))
+/// Looks at words that take as long as one step, which is some 20 ns. What else is done counts as many as it takes.
+const LOOKS: usize = 8;
+
+impl<'a> Work<'a> {
+    fn new(steps: usize, words: Option<&'a Words>) -> Self {
+        let seen = Cell::new(words.map_or(0, Words::looks));
+        Self { left: Cell::new(steps * LOOKS), words, seen }
     }
 
     /// False when nothing is left.
-    fn spend(&self, amount: usize) -> bool {
-        self.0.set(self.0.get().saturating_sub(amount));
-        self.0.get() > 0
+    fn look(&self, amount: usize) -> bool {
+        let looks = self.words.map_or(0, Words::looks);
+        let more = looks.wrapping_sub(self.seen.replace(looks));
+        self.left.set(self.left.get().saturating_sub(amount.saturating_add(more)));
+        self.left.get() > 0
     }
 
+    /// The same for steps.
+    fn spend(&self, steps: usize) -> bool {
+        self.look(steps.saturating_mul(LOOKS))
+    }
+
+    /// How many steps are left; none only when nothing is.
     fn left(&self) -> usize {
-        self.0.get()
+        self.look(0);
+        self.left.get().div_ceil(LOOKS)
     }
 
     fn is_done(&self) -> bool {
-        self.0.get() == 0
+        !self.look(0)
     }
 
     fn give_up(&self) {
-        self.0.set(0);
+        self.left.set(0);
     }
 
-    fn renew(&self, amount: usize) {
-        self.0.set(amount);
+    fn renew(&self, steps: usize) {
+        self.look(0);
+        self.left.set(steps * LOOKS);
     }
 }
 
@@ -469,9 +489,9 @@ impl TypeIndex {
             let name = read::bare(code.w.slice(name));
             answer.others.retain(|other| other != name);
             if answer.knowledge == Knowledge::Unknown {
-                let record = code.finder.record(code.finder.own);
-                let asked = Called::new(code.finder.index, record.tongue(), name);
-                code.finder.index.named_in(record, &asked, NO_FILE, &mut answer.places);
+                let (index, record) = (code.finder.index(), code.finder.record(code.finder.own));
+                let asked = Called::new(index, record.tongue(), name);
+                index.named_in(&record, &asked, NO_FILE, &mut answer.places);
                 answer.drop_twice();
             }
             answer
@@ -481,7 +501,7 @@ impl TypeIndex {
     /// Asks with what `read` knows of a file in the place of what the index does.
     fn with<T>(&mut self, read: &CodeReader, file: u32, ask: impl FnOnce(&Code) -> T) -> T {
         self.lend(read, file);
-        let work = Work::new(WORK);
+        let work = Work::new(WORK, Some(&read.words));
         ask(&Code::new(self, read, &work))
     }
 
@@ -567,7 +587,7 @@ struct Called {
 
 impl Called {
     fn new(index: &TypeIndex, tongue: Tongue, text: &str) -> Self {
-        let others = find::called(tongue, text).into_iter().filter(|other| other != text);
+        let others = find::called(text).into_iter().filter(|other| other != text);
         let mut others: Vec<_> = others.map(|other| index.names.find(&other)).filter(|&other| other != 0).collect();
         others.sort_unstable();
         others.dedup();
@@ -596,14 +616,14 @@ impl Code<'_> {
                 Place::Type(ty) => {
                     let record = self.finder.record(ty.file);
                     others.push(self.finder.text(record.type_at(ty.at).name).to_owned());
-                    self.finder.index.place_of_type(record, ty.at, self.shown(ty.file))
+                    self.finder.index().place_of_type(&record, ty.at, self.shown(ty.file))
                 }
                 Place::Member(ty, member) => {
                     let record = self.finder.record(ty.file);
                     let own = record.member(member);
                     let name = self.finder.text(own.name);
-                    others.extend(find::all_names(record, name, Some(&own)));
-                    self.finder.index.place_of_member(record, member, self.shown(ty.file))
+                    others.extend(find::all_names(&record, name, Some(&own)));
+                    self.finder.index().place_of_member(&record, member, self.shown(ty.file))
                 }
             });
         }
@@ -616,7 +636,7 @@ impl Code<'_> {
     }
 
     fn shown(&self, file: u32) -> u32 {
-        if file == self.finder.own { NO_FILE } else { self.finder.index.files[file as usize].0 }
+        if file == self.finder.own { NO_FILE } else { self.finder.index().files[file as usize].0 }
     }
 }
 
@@ -648,21 +668,12 @@ pub struct TypeReader {
 impl TypeReader {
     /// `None` when the index does not read such files, or not one of this size.
     pub fn new(name: &str, language: &'static Language, text: &str) -> Option<Self> {
-        Self::reading(name, language, text, false)
-    }
-
-    /// For a file whose code is asked about.
-    pub fn for_code(name: &str, language: &'static Language, text: &str) -> Option<Self> {
-        Self::reading(name, language, text, true)
-    }
-
-    fn reading(name: &str, language: &'static Language, text: &str, deep: bool) -> Option<Self> {
         let tongue = tongue_of(language).filter(|_| text.len() < MAX_TYPED_FILE)?;
-        let (words, reader) = (Words::over(text), Reader::new(tongue, name, deep));
+        let (words, reader) = (Words::over(text), Reader::new(tongue, name));
         Some(Self { lexer: Lexer::new(language), state: State::default(), tokens: Vec::new(), at: 0, words, reader })
     }
 
-    /// Of one made with [`Self::for_code`] that has read all.
+    /// For questions about its code, when it has read all.
     pub fn into_code(self) -> CodeReader {
         let mut code =
             CodeReader { words: self.words, has_words: true, reader: self.reader, ..CodeReader::empty(Tongue::Java) };
@@ -702,7 +713,7 @@ impl CodeReader {
         Self {
             words: Words::default(),
             has_words: false,
-            reader: Reader::new(tongue, "", true),
+            reader: Reader::new(tongue, ""),
             brackets: Brackets::default(),
             number: LAST.fetch_add(1, Ordering::Relaxed),
             hash: 0,
@@ -717,7 +728,7 @@ impl CodeReader {
     /// `None` when the index does not read such files, or not one of this size.
     pub fn new(name: &str, highlighter: &Highlighter, text: &Text) -> Option<Self> {
         let tongue = tongue_of(highlighter.language()).filter(|_| text.len() < MAX_TYPED_FILE)?;
-        let (words, reader) = (Words::new(text), Reader::new(tongue, name, true));
+        let (words, reader) = (Words::new(text), Reader::new(tongue, name));
         Some(Self { words, reader, ..Self::empty(tongue) })
     }
 
@@ -733,9 +744,9 @@ impl CodeReader {
         self.reader.advance(&self.words, amount.saturating_mul(10))
     }
 
-    /// The whole of a file that is not open, read at once. [`TypeReader::for_code`] does so in steps.
+    /// The whole of a file that is not open, read at once. [`TypeReader`] does so in steps.
     pub fn of(name: &str, language: &'static Language, text: &str) -> Option<Self> {
-        let mut reader = TypeReader::for_code(name, language, text)?;
+        let mut reader = TypeReader::new(name, language, text)?;
         while !reader.advance(text, usize::MAX) {}
         Some(reader.into_code())
     }

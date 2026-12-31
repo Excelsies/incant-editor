@@ -2,6 +2,7 @@
 //! a function without a name be given to one of their functions, and names in it mean what is around it all the same.
 
 use super::record::Tongue;
+use std::cmp::Ordering;
 
 const OBJECT: &str = "clone equals finalize getClass hashCode notify notifyAll toString wait";
 
@@ -418,8 +419,19 @@ const FIELDS: &str = "\
     visibleRowCount volume vsb vsbPolicy wantsInput weightx weighty when white width writer written x x1 x2 \
     xpoints y y1 y2 yellow ypoints";
 
+/// Whether a word is in a list of them that is sorted.
 fn holds(list: &str, word: &str) -> bool {
-    list.split(' ').any(|own| own == word)
+    let mut left = list;
+    while !left.is_empty() {
+        let start = left[..left.len() / 2].rfind(' ').map_or(0, |at| at + 1);
+        let end = left[start..].find(' ').map_or(left.len(), |at| start + at);
+        match left[start..end].cmp(word) {
+            Ordering::Equal => return true,
+            Ordering::Less => left = left.get(end + 1..).unwrap_or(""),
+            Ordering::Greater => left = &left[..start.saturating_sub(1)],
+        }
+    }
+    false
 }
 
 fn last(path: &str) -> &str {
@@ -498,4 +510,34 @@ pub(super) fn may_have(path: &str, name: &str) -> bool {
 
 pub(super) fn is_plain(function: &str) -> bool {
     holds(PLAIN, function) || function.ends_with("Listener")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_word_of_a_list_is_found_and_no_other() {
+        let lists = [
+            OBJECT,
+            THROWABLE,
+            PLAIN,
+            FOR_ALL,
+            BY_KOTLIN,
+            BY_GROOVY,
+            INNER,
+            OF_LANGUAGE,
+            OF_KOTLIN,
+            OF_GROOVY,
+            OF_PACKAGES,
+            FIELDS,
+        ];
+        for list in lists.into_iter().chain(TYPES.iter().map(|of| of.1)) {
+            for word in list.split_ascii_whitespace() {
+                assert!(list.is_ascii() && holds(list, word), "{word}");
+                assert!(!holds(list, &format!("{word}~")) && !holds(list, &format!("~{word}")), "{word}");
+            }
+            assert!(!holds(list, "") && !holds(list, "!") && !holds(list, "~"));
+        }
+    }
 }

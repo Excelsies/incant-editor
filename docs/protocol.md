@@ -331,7 +331,8 @@ apart.
   the engine knows is not known, as its file may be missing.
 - **Not known.** All declarations by that name in the index, none of them sure: first those that the types lead to when
   the code does not prove them, as for all members in Groovy, then those of the document. Those that the language of the
-  document calls so count as well, as `size` of Kotlin for `getSize` in Java, and only those. A name that it does not
+  document calls so count as well, as `size` of Kotlin for `getSize` in Java, and only those: a declaration is there when
+  the name asked for is one by which its uses are looked for in that language, as below. A name that it does not
   have for what the types lead to is not known either: `B` in `import a.A as B`, or `getSize` for a field `size` of Java
   without Lombok. The first place then says how many to leave out, as places in many files have no order of their own.
 
@@ -359,12 +360,12 @@ looked for only where they can mean it: `size` for `getSize` of Java in files of
 in those of Kotlin when it overrides another one. For `size` of Groovy, and for a field of Java whose file uses Lombok,
 they are `getSize`, `setSize` and `isSize` in all three. What `follow` gives as known has the place that it was asked
 about among these. After the `u8` for more places it has a list with a verdict for each place, a `u8`: 1 when the place
-means this declaration, 2 when it means another one, 0 when that is not known. A verdict is what the engine reads from
-the code. It is no proof as a compiler gives one, though it is seldom wrong ([how
-often](architecture.md#how-often-a-verdict-is-right)). So this is for looking through uses, not for renaming by type: a
-host that offers to rename shows the list first, with the verdicts, and the person decides which places to change. One
-that wants a short list takes out the places with a 2, and says so. As by name, 10,000 places fill a reply, whatever
-their verdicts are, and the first place asks for those behind them.
+means this declaration, 2 when it means another one, 0 when that is not known, as it is for the name that an import
+gives (`B` in `import a.A as B`). A verdict is what the engine reads from the code. It is no proof as a compiler gives
+one, though it is seldom wrong ([how often](architecture.md#how-often-a-verdict-is-right)). So this is for looking
+through uses, not for renaming by type: a host that offers to rename shows the list first, with the verdicts, and the
+person decides which places to change. One that wants a short list takes out the places with a 2, and says so. As by
+name, 10,000 places fill a reply, whatever their verdicts are, and the first place asks for those behind them.
 
 Last comes a `u8` with what the places do not show. It is 0, or the sum of these, which are warnings to show with the
 list:
