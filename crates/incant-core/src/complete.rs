@@ -113,11 +113,12 @@ impl Line {
                 tokens_of(highlighter, number, &self.text, &mut self.tokens);
             }
         } else if is_new || local > self.part.end {
-            // No word is cut.
+            // A word in front that is cut is left out, and one behind is read to its end or until it is too long.
             let start = floor_char_boundary(&self.text, local.saturating_sub(MAX_LINE / 2));
-            let end = start_of(&self.text, local + MAX_LINE / 2).len();
-            let start = start + if start == 0 { 0 } else { self.text[start..].find(|c| !is_in_name(c)).unwrap_or(0) };
-            self.part = start..end.max(local);
+            let start = start + if start == 0 { 0 } else { self.text[start..local].find(ends_word).unwrap_or(0) };
+            let end = floor_char_boundary(&self.text, local + MAX_LINE / 2);
+            let rest = &self.text[end..floor_char_boundary(&self.text, end + MAX_NAME + MAX_CHAR)];
+            self.part = start..end + rest.find(ends_word).unwrap_or(rest.len());
             tokens_in(highlighter, number, &self.text, self.part.clone(), &mut self.tokens);
         }
     }
@@ -371,10 +372,16 @@ impl Search<'_> {
     }
 }
 
+/// Whether neither a word nor a name of any language goes on with a character.
+fn ends_word(c: char) -> bool {
+    !is_in_name(c) && c != '-'
+}
+
 /// The first `most` bytes of a line, without a name that may go on behind them.
 fn start_of(line: &str, most: usize) -> &str {
     let end = floor_char_boundary(line, most);
-    if line[end..].starts_with(is_in_name) { line[..end].trim_end_matches(is_in_name) } else { &line[..end] }
+    let goes_on = |c: char| !ends_word(c);
+    if line[end..].starts_with(goes_on) { line[..end].trim_end_matches(goes_on) } else { &line[..end] }
 }
 
 /// The part of a name before `at` and the names of the document that start with it.

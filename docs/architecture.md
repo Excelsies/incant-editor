@@ -355,7 +355,7 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
   long lines and short ones. Thirty lines of 1 MB in one block of code take 1.6 s and 550 MB.
 - Each reply reads a long line on from the place before its rows, 1 to 2 ms for a line of 1 MB. Where that is one word
   or operator, or strings and code hold each other deeper than is read, it takes up to 30 ms. A key among many marks of
-  dollar quotes in SQL takes 10 to 20 ms.
+  dollar quotes in SQL takes 10 to 20 ms where one or two of the quotes are open, and 70 to 160 ms with three to five.
 - An edit that touches most of a large laid out text counts it again in its own turn, about as long as a layout takes.
 - What goes by every cursor, hidden range or line is done in one go, and other documents wait for it: 100,000 cursors
   that move by rows, as many hidden ranges, or an edit that adds lines to millions of others.

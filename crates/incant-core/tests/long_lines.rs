@@ -326,6 +326,53 @@ fn a_text_does_not_end_with_a_long_word() {
     assert!(!(0..60_000).any(|i| ends(&format!("{}{i}", "b".repeat(2_000)))));
 }
 
+/// So a longer one opens none either: nothing would close it.
+#[test]
+fn a_long_word_opens_no_text() {
+    let marks = [
+        ("a.rb", "x = <<~", ""),
+        ("a.rb", "x = <<-'", "'"),
+        ("a.pl", "$x = <<", ""),
+        ("a.pl", "$x = <<\"", "\""),
+        ("a.php", "<?php $a = <<<", ""),
+        ("a.php", "<?php $a = <<<'", "'"),
+        ("a.tf", "a = <<", ""),
+        ("a.tf", "a = <<-", ""),
+        ("a.sh", "cat <<", ""),
+        ("Dockerfile", "RUN a <<", ""),
+    ];
+    for (file, open, close) in marks {
+        let lexer = Lexer::new(for_file(file));
+        let above = lexer.skim(&open[..open.find("<<").unwrap()], State::default());
+        for letter in ["a", "é", "日"] {
+            for length in (1_980..2_020).chain([5, 4_000, 20_000]) {
+                let word = letter.repeat(length / letter.len());
+                let below = lexer.skim(&format!("{open}{word}{close}"), State::default());
+                let is_open = below != above;
+                assert_eq!(
+                    is_open,
+                    word.len() < 1_990 || is_open && word.len() <= 2_000,
+                    "{file} {open} {}",
+                    word.len()
+                );
+                assert!(!is_open || lexer.skim(&word, below) == above, "{file} {open} {}", word.len());
+            }
+        }
+    }
+}
+
+/// Behind the word that ends a text in PHP, more blanks than are looked at may hide another word.
+#[test]
+fn a_text_goes_on_where_its_word_may() {
+    let lexer = Lexer::new(for_file("a.php"));
+    let text = lexer.skim("<?php $a = <<<A", State::default());
+    for blanks in [0, 1, 1_990, 2_000, 2_010, 5_000] {
+        let gap = " ".repeat(blanks);
+        assert_eq!(lexer.skim(&format!("A{gap};"), text) == text, blanks >= 2_000, "{blanks}");
+        assert!(blanks == 0 || lexer.skim(&format!("A{gap}b"), text) == text, "{blanks}");
+    }
+}
+
 /// Behind a string that began on a line above no value starts, also when that is read from there on.
 #[test]
 fn a_part_starts_behind_a_string() {
@@ -1055,14 +1102,30 @@ fn names_around_a_place_far_along_a_line_are_given() {
     let cut = line.len() - 50_000;
     assert!(line[cut..].starts_with("z_nearest;"), "{}", &line[cut..cut + 20]);
     assert_eq!(complete(&text, &colors, line.len()).names, []);
-    // Nor is one of which only the start is, further along the same line or another one.
-    for (start, most) in [("z;", 50_001), ("z\n", 100_002)] {
-        for behind in 0..12 {
-            let blanks = " ".repeat(most - start.len() - 10 + behind);
-            let (text, colors) = colored("a.js", &format!("{start}{blanks}zz_nearest;\n"));
-            let names = complete(&text, &colors, 1).names;
-            assert!(names.iter().all(|(name, _)| name == "zz_nearest"), "{start:?} {behind}: {names:?}");
-            assert!(behind > 0 || names.len() == 1, "{start:?}");
+    // One that goes on behind what is read is given as a whole on the same line, and not at all on another one.
+    let shapes = [
+        ("a.js", "z;", 1, 50_001, "zz_nearest"),
+        ("a.js", "/*z ", 3, 50_003, "zz_nearest"),
+        ("a.js", "// z ", 4, 50_004, "zzé日𝒳nearest"),
+        ("a.css", "z {}", 1, 50_001, "zz-nearest"),
+        ("a.js", "z\n", 1, 100_002, "zz_nearest"),
+        ("a.txt", "z\n", 1, 100_002, "zz_nearest"),
+        ("a.css", "z\n", 1, 100_002, "zz-nearest"),
+    ];
+    for (file, start, at, most, name) in shapes {
+        for behind in 0..=name.len() {
+            let blanks = " ".repeat(most - start.len() - name.len() + behind);
+            let (text, colors) = colored(file, &format!("{start}{blanks}{name};{}\n", " ".repeat(60_000)));
+            let names: Vec<_> = complete(&text, &colors, at).names.into_iter().map(|(name, _)| name).collect();
+            let is_seen = behind == 0 || !start.contains('\n');
+            assert_eq!(names, if is_seen { vec![name] } else { Vec::new() }, "{file} {start:?} {behind}");
         }
+    }
+    // Such a part starts and ends around the place, whatever it is in.
+    let line = format!("{}/*{}*/ x;\n", "x + 1; ".repeat(20_000), "z".repeat(220_000));
+    let (text, colors) = colored("a.js", &line);
+    for at in [1, 50_000, 110_000, 219_000].map(|at| line.find('z').unwrap() + at) {
+        let found = complete(&text, &colors, at);
+        assert_eq!((found.part.start == at - 1, found.names.len()), (line[..at].ends_with("*z"), 0));
     }
 }

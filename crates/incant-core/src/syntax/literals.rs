@@ -19,7 +19,7 @@ const RAW: u8 = PARENS - 6; // R's `r"---(`; value: dashes, with bits for the br
 const QUASI: u8 = PARENS - 7; // Haskell's `[name|...|]`
 pub(super) const POD: u8 = PARENS - 8; // documentation between `=word` and `=cut`, or `=begin` and `=end`
 pub(super) const END: u8 = PARENS - 9; // what follows `__END__`
-pub(super) const NAMED_FIRST: u8 = PARENS - 10; // the same as FIRST with `$name` inside, before a NAMED
+const NAMED_FIRST: u8 = PARENS - 10; // the same as FIRST with `$name` inside, before a NAMED
 pub(super) const LOWEST: u8 = NAMED_FIRST; // of those above
 // Lines up to one with a word on it. The tags from here on hold a part of the word's hash, whose rest is the value, and:
 const TEXT: u8 = 64;
@@ -773,7 +773,7 @@ fn text_word(line: &[u8], from: usize) -> Option<(&[u8], usize)> {
             Some((&line[from + 1..end], end + 1))
         }
         first => {
-            let end = from + line[from..].iter().take_while(|&&b| is_word(b)).count();
+            let end = from + ahead(line, from).run(is_word)?;
             (is_word(first) && !first.is_ascii_digit()).then(|| (&line[from..end], end))
         }
     }

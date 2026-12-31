@@ -2,7 +2,7 @@
 
 use super::batch::BATCH;
 use super::languages::{Dialect, Grammar, Interpolation, Language, fenced};
-use super::literals::{END, NAMED_FIRST, POD, after_character, is_text};
+use super::literals::{END, LOWEST, POD, after_character, is_text};
 use super::parts::{LOOK, Near, Parts, ahead, before, near, up_to};
 use super::spans::Spans;
 use super::{COLORED, Kind, Token, dollars, elements};
@@ -461,7 +461,7 @@ impl Lexer {
             COMMENT => self.in_comment(line, from, at, value, state, sink),
             RAW => in_raw(line, from, at, value, state, sink),
             tag if elements::is_element(tag) => self.in_element(line, at, tag, value, state, sink),
-            tag if is_text(tag) || (NAMED_FIRST..=PARENS).contains(&tag) => {
+            tag if is_text(tag) || (LOWEST..=PARENS).contains(&tag) => {
                 self.in_literal(line, from, at, tag, value, state, sink)
             }
             _ => self.in_quote(line, from, at, tag, value, state, sink),
@@ -1162,7 +1162,7 @@ pub(super) fn regex_end(line: &[u8], at: usize, sink: &mut Sink) -> Option<usize
 
 #[cfg(test)]
 mod tests {
-    use super::super::{languages, literals, spans};
+    use super::super::{languages, spans};
     use super::*;
 
     /// A frame with a number that means two things would be read as the wrong one.
@@ -1177,7 +1177,7 @@ mod tests {
                 dollars::is_code(tag),
                 tag == spans::SPAN,
                 tag == BATCH,
-                tag >= literals::LOWEST,
+                tag >= LOWEST,
             ];
             assert!(kinds.iter().filter(|&&is| is).count() <= 1, "{tag}: {kinds:?}");
         }
