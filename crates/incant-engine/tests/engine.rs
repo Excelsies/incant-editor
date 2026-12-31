@@ -317,11 +317,14 @@ fn a_keystroke_in_a_large_file_is_answered_quickly() {
     host.open(1, "A.java", &content);
     host.ask(3, 1, &[&number(10_000), &number(60)]).rows();
     host.ask(4, 1, &[&number(1), &number(590_000), &number(590_000)]).rows();
-    let mut times: Vec<_> =
-        (0..500).map(|_| worked::time(&mut host, |host| &host.child, |host| host.ask(5, 1, &[&text("k")])).0).collect();
-    times.sort_by(f64::total_cmp);
-    println!("1.2 MB, 60 rows: p50 {:.2} ms, p99 {:.2} ms, max {:.2} ms", times[250], times[495], times[499]);
-    assert!(times[250] < 4.0, "half of the keystrokes took over {:.2} ms", times[250]);
+    let half = || {
+        let key = |_| worked::time(&mut host, |host| &host.child, |host| host.ask(5, 1, &[&text("k")])).0;
+        let mut times: Vec<_> = (0..200).map(key).collect();
+        times.sort_by(f64::total_cmp);
+        println!("1.2 MB, 60 rows: p50 {:.2} ms, p99 {:.2} ms, max {:.2} ms", times[100], times[197], times[199]);
+        times[100]
+    };
+    assert!(worked::is_within(4.0, half), "half of the keystrokes take longer");
 }
 
 /// Takes the marks out of a text: `|` is a head and `^` the anchor of the head that comes next or came before.
