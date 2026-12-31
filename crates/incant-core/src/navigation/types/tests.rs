@@ -721,6 +721,69 @@ fn by_name_the_other_language_is_known_as_well() {
     assert_eq!(by_name(&files, "size", "Use.java"), [(0, 1), (0, 2), (0, 4), (1, 1), (2, 2)]);
 }
 
+/// By a name, a declaration is found where its uses are looked for by that name, and nowhere else.
+#[test]
+fn by_name_is_found_what_has_its_uses_by_that_name() {
+    #[rustfmt::skip]
+    let names = [
+        "size", "Size", "URL", "url", "uRL", "urlPath", "URLPath", "open", "isOpen", "isopen", "isURL", "x", "X", "xAxis",
+        "XAxis", "get", "set", "is", "issue", "settle", "getter", "état", "État", "getÉtat", "isÉtat", "getSize", "getsize",
+        "setSize", "isSize", "getURL", "getUrl", "setURLPath", "getX", "setXAxis", "isX", "getIsOpen", "setOpen",
+        "setIsOpen", "getOpen", "getGetSize",
+    ];
+    #[rustfmt::skip]
+    let shapes = [
+        ("A.java", "class A { NAME; }", ["int", "static int"]),
+        ("A.java", "@lombok.Data class A { NAME; }", ["int", "static int"]),
+        ("A.java", "class A { NAME() { return 1; } }", ["int", "private int"]),
+        ("A.java", "class A { NAME(int a) { } }", ["void", "static void"]),
+        ("A.kt", "open class A { NAME = 1 }", ["var", "private val"]),
+        ("A.kt", "open class A { NAME = 1 }", ["override val", "const val"]),
+        ("A.kt", "open class A { NAME() = 1 }", ["fun", "override fun"]),
+        ("A.kt", "NAME(a: Int) = 1", ["fun", "fun String."]),
+        ("A.kt", "NAME", ["class", "object"]),
+        ("A.groovy", "class A { NAME }", ["def", "private int"]),
+        ("A.groovy", "class A { NAME() { 1 } }", ["def", "static def"]),
+        ("A.groovy", "class A { NAME(a) { } }", ["def", "private def"]),
+    ];
+    let mut index = TypeIndex::new();
+    let mut declared = Vec::new();
+    for (file, shape, before) in shapes {
+        for before in before {
+            for name in names {
+                // A word of the language itself.
+                if (file, name) == ("A.kt", "is") {
+                    continue;
+                }
+                let blank = if before.ends_with('.') { "" } else { " " };
+                let text = shape.replace("NAME", &format!("{before}{blank}{name}"));
+                let number = declared.len() as u32;
+                assert!(index.give(number, file, for_file(file), &text));
+                declared.push((text.rfind(name).unwrap(), text));
+            }
+        }
+    }
+    let families: Vec<_> =
+        (0..).zip(&declared).map(|(file, own)| family_of(&mut index, file, own.0, usize::MAX)).collect();
+    let mut asked = std::collections::BTreeSet::new();
+    let languages = ["A.java", "A.kt", "A.groovy"].map(for_file);
+    let by_language = languages.map(|language| families.iter().map(|own| own.names(language)).collect::<Vec<_>>());
+    by_language.iter().flatten().flatten().for_each(|name| _ = asked.insert(read::bare(name).to_owned()));
+    assert!(asked.len() > 2 * names.len());
+    for (language, by_file) in languages.iter().zip(&by_language) {
+        for name in &asked {
+            let mut places = Vec::new();
+            index.named(name, language, NO_FILE, 0, usize::MAX, &mut places);
+            let found: Vec<_> = places.iter().map(|place| (place.file as usize, place.start)).collect();
+            let is_so = |at: &usize| by_file[*at].contains(name);
+            let wanted: Vec<_> = (0..declared.len()).filter(is_so).map(|at| (at, declared[at].0)).collect();
+            let what = found.iter().chain(&wanted).find(|own| found.contains(own) != wanted.contains(own));
+            assert_eq!(what.map(|own| &declared[own.0].1), None, "{name} in {}", language.name);
+            assert_eq!(found.len(), wanted.len(), "{name}");
+        }
+    }
+}
+
 fn family_of(index: &mut TypeIndex, file: u32, start: usize, amount: usize) -> Family {
     let mut reader = FamilyReader::new(index, file, start).expect("one that is known");
     while !reader.advance(index, amount) {}

@@ -176,13 +176,20 @@ fn read_by(method: &str) -> Option<String> {
     (capitals > 0).then(|| name.collect())
 }
 
-/// Other names that a declaration may have which files of a language call `name`.
-pub(super) fn called(tongue: Tongue, name: &str) -> Vec<String> {
-    let mut names = if tongue == Tongue::Kotlin { Vec::new() } else { properties_of(name) };
-    if tongue != Tongue::Java && !name.starts_with(char::is_uppercase) {
-        names.extend(parts_of(name).iter().flat_map(|part| [format!("get{part}"), format!("set{part}")]));
-        names.extend(name.strip_prefix("is").map(|rest| format!("set{rest}")));
-    }
+/// The names of the methods that may read or write what is called `name`: whatever has it among its
+/// [`properties_of`] or [`read_by`] is there.
+fn accessors_of(name: &str) -> Vec<String> {
+    let parts = parts_of(name).into_iter().chain([name.to_owned()]);
+    let mut names: Vec<_> = parts.flat_map(|part| ["get", "set", "is"].map(|start| format!("{start}{part}"))).collect();
+    names.extend(name.strip_prefix("is").map(|rest| format!("set{rest}")));
+    names
+}
+
+/// Other names that a declaration may have which files of some language call `name`: all that have it among
+/// [`all_names`]. Which of them do so in the language that asks tells [`names_in`].
+pub(super) fn called(name: &str) -> Vec<String> {
+    let mut names = properties_of(name);
+    names.extend(accessors_of(name));
     names
 }
 

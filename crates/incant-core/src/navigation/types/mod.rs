@@ -587,7 +587,7 @@ struct Called {
 
 impl Called {
     fn new(index: &TypeIndex, tongue: Tongue, text: &str) -> Self {
-        let others = find::called(tongue, text).into_iter().filter(|other| other != text);
+        let others = find::called(text).into_iter().filter(|other| other != text);
         let mut others: Vec<_> = others.map(|other| index.names.find(&other)).filter(|&other| other != 0).collect();
         others.sort_unstable();
         others.dedup();
