@@ -529,7 +529,10 @@ impl Round {
             self.own = own;
             self.edited[own].first = self.text();
         }
-        self.ask_of_all()?;
+        // Few rounds have files that know each other, so each of those asks of a few sets.
+        for _ in 0..4 {
+            self.ask_of_all()?;
+        }
         let steps = if first.len() > 4000 { 8 } else { 25 };
         for i in 0..steps {
             // Formatted before anything else, as edits soon leave a text that is refused.
@@ -539,6 +542,8 @@ impl Round {
             let is_presumed = self.document().settled_encoding().is_none();
             let operation =
                 if is_presumed && self.random.one_in(2) { *self.random.of(&[36, 54, 50]) } else { operation };
+            // Only the next part of an index that is on its way is taken.
+            let operation = if self.stored.is_waiting() && self.random.one_in(4) { 61 } else { operation };
             if format && self.random.one_in(2) {
                 self.step(46, sources)?;
             }

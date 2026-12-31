@@ -317,7 +317,7 @@ package p
 import x.Foo as F
 import x.top as t
 class Foo { fun /*=g*/size() = 1 }
-fun g(b: F, c: Foo) = b./*f*/size() + c./*g*/size() + /*t*/t()
+fun g(b: F, c: Foo) = b./*f*/size() + c./*g*/size() + /*t?*/t()
 ## kt user function first in scope
 # p/A.kt
 package p
@@ -1151,7 +1151,7 @@ import p.Mark as Sign
  @[/*m*/Mark /*-*/Deprecated("")] val c = 1
  @p./*m*/Mark val d = 1
  class D<Mark>(@get:/*m?*/Mark val a: Int)
- /*m*/@Sign val e = 1
+ /*m?*/@Sign val e = 1
  /*-*/@JvmField val g = 1 }
 ## groovy annotations
 # p/Mark.groovy
@@ -1684,3 +1684,81 @@ fun i(b: B) = /*t*/size() + /*v*/width + b./*s*/size()
 fun context(b: B) = b
 val c = context(B())
 fun j() = /*t*/size()
+## java getters of a field without Lombok
+# p/A.java
+package p; class A { int /*=f*/size; boolean /*=o*/open; B b; }
+# p/B.java
+package p; class B { int f(A a) { a./*f?*/setSize(1); a./*o?*/isOpen(); return a./*f?*/getSize() + a./*f*/size + a.getB()./*g?*/go(a) + a.b./*g*/go(a); } int /*=g*/go(A a) { return 1; } }
+# p/C.kt
+package p
+fun f(a: A) = a./*f?*/getSize() + a./*f*/size
+## java getters of a field that Lombok makes
+# p/A.java
+package p; import lombok.*; @Data class A { private int /*=f*/size; private boolean /*=o*/isOpen; private String /*=u*/uRL; static int /*=s*/LIM; }
+# p/B.java
+package p; class B { int f(A a) { a./*f*/setSize(1); a./*o*/setOpen(true); a./*o*/isOpen(); a./*u*/getURL(); a./*s?*/getLIM(); return a./*f*/getSize() + a./*f?*/size + a./*f?*/size(); } }
+# p/C.kt
+package p
+fun f(a: A) = a./*f*/getSize() + a./*f*/size
+# p/D.groovy
+package p
+def f(A a) { a./*f?*/getSize() + a./*f?*/size }
+## java getters of Lombok without an import
+# p/A.java
+package p; @lombok.Data class A { private int /*=f*/size; }
+# p/M.java
+package p; class M { private @lombok.Getter int /*=m*/size; private int /*=n*/area; }
+# p/N.java
+package p; @lombok.NonNull class N { private int /*=k*/size; }
+# p/L.java
+package p; @lombok.extern.slf4j.Slf4j class L { private int /*=l*/size; }
+# p/E.java
+package p; @lombok.experimental.Accessors class E { private int /*=e*/size; }
+# p/B.java
+package p; class B { int f(A a, M m, N n, L l, E e) { return a./*f*/getSize() + m./*m*/getSize() + n./*k?*/getSize() + l./*l?*/getSize() + e./*e*/getSize(); } }
+## java properties of Groovy
+# p/A.groovy
+package p
+class A { boolean /*=o*/open; boolean /*=i*/isShut; int /*=s*/size; String /*=u*/uRL; private int /*=q*/area }
+# p/B.java
+package p; class B { int f(A a) { a./*o*/isOpen(); a./*o*/getOpen(); a./*o*/setOpen(true); a./*i*/getIsShut(); a./*i*/isIsShut(); a./*u*/getURL(); a./*u?*/getuRL(); return a./*s*/getSize() + a./*q?*/getArea(); } }
+## java names that Kotlin gives for itself
+# p/A.kt
+package p
+object /*=o*/Desk { @JvmField val /*=s*/size = 1 }
+class A { @get:JvmName("isOn") val /*=n*/on = true; val /*=w*/isWide = true; val /*=u*/uRL = 1 }
+# p/B.java
+package p; class B { int f(A a) { a./*n?*/isOn(); a./*n*/getOn(); a./*w*/isWide(); a./*u*/getURL(); a./*u?*/getuRL(); Desk d = /*o*/Desk./*o?*/INSTANCE; return /*o*/Desk.INSTANCE./*s*/size; } }
+## java static names of a companion before those above
+# p/A.java
+package p; public class A extends lib.Far { public static final int /*=a*/LIM = 1; public static final int /*=m*/MOST = 2; public static int /*=f*/make(int a) { return 1; } public static int /*=n*/none() { return 1; } }
+# p/B.kt
+package p
+open class B : A() { val /*=v*/wide = 1
+ companion object { const val /*=b*/LIM = 3; @JvmStatic fun /*=g*/make(a: String) = 2 } }
+# p/C.java
+package p; public class C extends B { }
+# p/D.java
+package p; public class D extends C { public static final int /*=d*/LIM = 4; }
+# q/U.java
+package q; import static p.B./*b*/LIM; import static p.B./*m*/MOST; class U { int a = /*b*/LIM + /*m*/MOST + p.B./*b*/LIM + p.B./*m*/MOST + p.B./*v?*/wide; }
+# q/V.java
+package q; import static p.B.*; class V { int a = /*b*/LIM + /*m*/MOST; }
+# q/W.java
+package q; import static p.C./*b*/LIM; class W { int a = /*b*/LIM; }
+# q/X.java
+package q; import static p.D./*d*/LIM; class X { int a = /*d*/LIM; }
+# q/Y.java
+package q; import static p.B./*f|g*/make; class Y { int a(int b) { return /*f|g?*/make(b) + p.B./*f|g?*/make(b); } }
+# q/Z.java
+package q; import static p.K./*h|j|k*/make; class Z { int a(int b) { return /*h|k*/make(b) + p.K./*h|k*/make(b) + p.K./*t*/tell(b) + p.Color./*r*/RED; } }
+# p/K.kt
+package p
+open class K : J() { fun /*=w*/deep() = 1
+ companion object { @JvmStatic fun /*=k*/make(a: String) = 2; @JvmStatic fun /*=t*/tell(a: String) = 2 } }
+enum class Color { /*=r*/RED }
+# p/L.java
+package p; class L extends K { int /*=c*/size() { return 1; } int /*=x*/size(int a) { return 1; } }
+class T { java.util.function.Function<L, Integer> f = L::/*c|x*/size, g = L::/*w*/deep; }
+# p/J.java
+package p; public class J { public static int /*=h*/make(int a) { return 1; } public static int /*=j*/make(int a, int b) { return 1; } public static int tell(int a, int b) { return 1; } }

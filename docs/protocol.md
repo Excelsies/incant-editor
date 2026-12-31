@@ -330,8 +330,10 @@ apart.
   type that an import names in a package without files in the index is one of a library. One that is in no package that
   the engine knows is not known, as its file may be missing.
 - **Not known.** All declarations by that name in the index, none of them sure: first those that the types lead to when
-  the code does not prove them, as for all members in Groovy, then those of the document. The first place then says how
-  many to leave out, as places in many files have no order of their own.
+  the code does not prove them, as for all members in Groovy, then those of the document. Those that the language of the
+  document calls so count as well, as `size` of Kotlin for `getSize` in Java, and only those. A name that it does not
+  have for what the types lead to is not known either: `B` in `import a.A as B`, or `getSize` for a field `size` of Java
+  without Lombok. The first place then says how many to leave out, as places in many files have no order of their own.
 
 A place has the number of its file, or 4294967295 for the document itself, and no line of text, as the engine has none.
 Last in it comes its mark, by which a host asks for the uses of what is declared there. It is 0 for a place without any:
@@ -352,11 +354,13 @@ that the document has in the index. The name or position in the request does not
 
 The reply leaves nothing out: it has every place that the same request gives by the names that the language of the file
 has for the declaration. Its own name is always one, in every language, and in Kotlin also in backticks. The others are
-looked for only where they can mean it: `size` for `getSize` of Java in files of Kotlin and Groovy, `getSize` for `size`
-of Kotlin in those of Java and Groovy, and `size` for `getSize` of Kotlin in those of Groovy, and in those of Kotlin
-when it overrides another one. After the `u8` for more places it has a list with a verdict for each place, a `u8`: 1
-when the place means this declaration, 2 when it means another one, 0 when that is not known. A verdict is what the
-engine reads from the code. It is no proof as a compiler gives one, though it is seldom wrong ([how
+looked for only where they can mean it: `size` for `getSize` of Java in files of Kotlin and Groovy, `getSize` and
+`setSize` for `size` of Kotlin in those of Java and Groovy, and `size` for `getSize` of Kotlin in those of Groovy, and
+in those of Kotlin when it overrides another one. For `size` of Groovy, and for a field of Java whose file uses Lombok,
+they are `getSize`, `setSize` and `isSize` in all three. What `follow` gives as known has the place that it was asked
+about among these. After the `u8` for more places it has a list with a verdict for each place, a `u8`: 1 when the place
+means this declaration, 2 when it means another one, 0 when that is not known. A verdict is what the engine reads from
+the code. It is no proof as a compiler gives one, though it is seldom wrong ([how
 often](architecture.md#how-often-a-verdict-is-right)). So this is for looking through uses, not for renaming by type: a
 host that offers to rename shows the list first, with the verdicts, and the person decides which places to change. One
 that wants a short list takes out the places with a 2, and says so. As by name, 10,000 places fill a reply, whatever
@@ -367,7 +371,7 @@ list:
 
 | Value | What it says | What it warns of |
 |---|---|---|
-| 1 | The declaration overrides one that is in no file, such as `close` of `AutoCloseable`, or may do so, or a language calls it without its name: operators, `component1`, `iterator`, `invoke` and delegates of Kotlin, operators of Groovy, `value` of an annotation. Or it is a field in a file of Java that imports Lombok, which makes methods from it. | There may be uses that no place shows. |
+| 1 | The declaration overrides one that is in no file, such as `close` of `AutoCloseable`, or may do so, or a language calls it without its name: operators, `component1`, `iterator`, `invoke` and delegates of Kotlin, operators of Groovy, `value` of an annotation. Or it is a field in a file of Java that uses Lombok, which makes more from it than getters and setters. | There may be uses that no place shows. |
 | 2 | A type that has to do with the declaration or with a place in this file is in no file of the index. The file may be missing, refused or too large. | What hangs on it is not known until the host gives the file. |
 | 4 | It has no name of its own: a constructor, or a `companion object` without one, whose place is the word `object`. | Its places have the name of its type, or a word of the language. |
 
@@ -383,15 +387,19 @@ list:
 - Of `expect` and `actual` in Kotlin, and of types and functions that several files of a package declare alike, each has
   uses of its own where the file says which, and those of the others are not known.
 - In files of other languages no place is known.
-- A name that an import gives, as `B` in `import a.A as B`, is no place of `A`: a host looks for `B` there.
+- A name that an import gives, as `B` in `import a.A as B`, is no place of `A`: a host looks for `B` there. For `follow`
+  it is not known, with `A` as the first place.
 - A host leaves out a file only when it holds neither the name nor one of the other names that `follow` gives.
 
 A mark holds as long as its declaration does: when the file changes elsewhere, the same mark finds it in the new text.
-It goes by the name, what it is in, the parameters, and the type that an extension of Kotlin is for. The type of what it
-gives is no part of it: `int size()` that becomes `long size()` keeps its mark. When it is gone, was changed itself, or
-stands next to another one just like it in a text that changed, the request gets an error with reason 8, and the host
-asks for the declaration again. A mark of 0, and a file that is not in the index, get an error with reason 0. Marks are
-for the same engine only, like a stored index, and a host does not keep them between two starts of different ones.
+It goes by the name, what it is in, the parameters, and the name of the type that an extension of Kotlin is for. The
+type of what it gives is no part of it, and neither is what that name has in angle brackets or a `?` behind it:
+`int size()` that becomes `long size()` keeps its mark, and so does `List<Int>.size()` that becomes
+`List<String>?.size()`.
+When it is gone, one of these changed, or it stands next to another one just like it in a text that changed, the request
+gets an error with reason 8, and the host asks for the declaration again. A mark of 0, and a file that is not in the
+index, get an error with reason 0. Marks are for the same engine only, like a stored index, and a host does not keep
+them between two starts of different ones.
 
 **Between two starts.** A host may store the index, so that it gives only those files anew that changed since. With each
 file it gives a stamp, 8 bytes that mean nothing to the engine, such as the time and size of the file on the disk.

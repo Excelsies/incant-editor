@@ -173,6 +173,21 @@ pub(super) fn path_start(w: &Words, at: usize) -> usize {
     first
 }
 
+/// Whether a file of Java imports something of Lombok that makes methods from fields, or has its annotation with the full
+/// path. It goes by the words alone, as broken code is not read the same when it is read less deep.
+fn uses_lombok(w: &Words) -> bool {
+    w.text_so_far().match_indices("lombok").any(|(start, _)| {
+        let annotation = start.checked_sub(1).and_then(|start| w.position(start)).filter(|&at| w.is(at, "@lombok"));
+        let is_imported = |&at: &usize| w.is(at, "lombok") && at > 0 && w.is(at - 1, "import");
+        let Some(at) = annotation.or_else(|| w.position(start).filter(is_imported)) else { return false };
+        let name = |at: usize| if w.mark(at - 1) == b'.' { w.text(at) } else { "" };
+        match (name(at + 2), name(at + 4)) {
+            ("" | "Cleanup" | "Generated" | "NonNull" | "SneakyThrows" | "Synchronized" | "val" | "var", _) => false,
+            (package, inner) => inner.is_empty() || package == "experimental",
+        }
+    })
+}
+
 /// The word behind an annotation and what is in its brackets.
 pub(super) fn behind_annotation(w: &Words, at: usize) -> usize {
     let mut at = at + 1;
@@ -445,6 +460,9 @@ impl Reader {
 
     /// Reads about `amount` words more; true when none are left.
     pub(super) fn advance(&mut self, w: &Words, amount: usize) -> bool {
+        if self.at == 0 {
+            self.draft.has_made = self.tongue == Tongue::Java && uses_lombok(w);
+        }
         let stop = self.at.saturating_add(amount).min(w.len());
         while self.at < stop {
             let at = self.at;

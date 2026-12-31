@@ -469,11 +469,10 @@ impl TypeIndex {
             let name = read::bare(code.w.slice(name));
             answer.others.retain(|other| other != name);
             if answer.knowledge == Knowledge::Unknown {
-                let (record, id) = (code.finder.record(code.finder.own), code.finder.id(name));
-                if id != 0 {
-                    code.finder.index.named_in(record, id, NO_FILE, &mut answer.places);
-                    answer.drop_twice();
-                }
+                let record = code.finder.record(code.finder.own);
+                let asked = Called::new(code.finder.index, record.tongue(), name);
+                code.finder.index.named_in(record, &asked, NO_FILE, &mut answer.places);
+                answer.drop_twice();
             }
             answer
         })
@@ -486,9 +485,8 @@ impl TypeIndex {
         ask(&Code::new(self, read, &work))
     }
 
-    /// Adds the declarations of `name` in files that are not `own`, whatever type they are in, and in files of other
-    /// languages those that `language` calls so. Looks at about `amount` declarations from a place on, 0 at first, and
-    /// gives the one to go on with.
+    /// Adds the declarations in files that are not `own` that `language` calls `name`, whatever type they are in. Looks
+    /// at about `amount` declarations from a place on, 0 at first, and gives the one to go on with.
     pub fn named(
         &self,
         name: &str,
@@ -498,12 +496,8 @@ impl TypeIndex {
         amount: usize,
         places: &mut Vec<TypedPlace>,
     ) -> Option<u32> {
-        let name = read::bare(name);
-        let tongue = tongue_of(language)?;
-        let others: Vec<_> = find::called(tongue, name).iter().map(|name| self.names.find(name)).collect();
-        let others: Vec<_> = others.into_iter().filter(|&other| other != 0).collect();
-        let name = self.names.find(name);
-        if name == 0 && others.is_empty() {
+        let asked = Called::new(self, tongue_of(language)?, read::bare(name));
+        if asked.own == 0 && asked.others.is_empty() {
             return None;
         }
         let mut left = amount;
@@ -512,25 +506,32 @@ impl TypeIndex {
                 return Some(at);
             }
             left = left.saturating_sub(1 + record.member_count() / 8 + record.type_count());
-            if file == own {
-                continue;
-            }
-            if name != 0 {
-                self.named_in(record, name, file, places);
-            }
-            if record.tongue() != tongue {
-                others.iter().for_each(|&other| self.named_in(record, other, file, places));
+            if file != own {
+                self.named_in(record, &asked, file, places);
             }
         }
         None
     }
 
-    fn named_in(&self, record: &Record, name: Name, file: u32, places: &mut Vec<TypedPlace>) {
-        let types = record.types().enumerate().filter(|(_, t)| t.name == name && t.kind != TypeKind::File);
+    /// Adds the declarations of a file that go by a name.
+    fn named_in(&self, record: &Record, asked: &Called, file: u32, places: &mut Vec<TypedPlace>) {
+        let types = record.types().enumerate();
+        let types = types.filter(|(_, t)| asked.own != 0 && t.name == asked.own && t.kind != TypeKind::File);
         let mut own: Vec<_> = types.map(|(at, _)| self.place_of_type(record, at, file)).collect();
-        own.extend(record.all_named(name).map(|at| self.place_of_member(record, at, file)));
+        if asked.own != 0 {
+            own.extend(record.all_named(asked.own).map(|at| self.place_of_member(record, at, file)));
+        }
         by_key(&mut own, |place| place.start as u64);
         places.append(&mut own);
+        for &other in &asked.others {
+            let is_called_so = |&at: &usize| {
+                let member = record.member(at);
+                let names = find::all_names(record, self.names.text(other), Some(&member));
+                find::names_in(Some(asked.tongue), record.tongue(), Some(&member), names).contains(&asked.text)
+            };
+            places
+                .extend(record.all_named(other).filter(is_called_so).map(|at| self.place_of_member(record, at, file)));
+        }
     }
 
     fn place_of_type(&self, record: &Record, at: usize, file: u32) -> TypedPlace {
@@ -551,6 +552,26 @@ impl TypeIndex {
         let kind = symbol_of(&m, record.type_at(record.owner_of(at)).kind);
         let end = m.start + self.names.text(m.name).len() + 2 * usize::from(m.is_quoted);
         TypedPlace { file, start: m.start, end, line: m.line, kind }
+    }
+}
+
+/// A name as files of a language use it.
+struct Called {
+    tongue: Tongue,
+    text: String,
+    /// Its number, or 0 when nothing has it.
+    own: Name,
+    /// Those of other names that what is meant may have.
+    others: Vec<Name>,
+}
+
+impl Called {
+    fn new(index: &TypeIndex, tongue: Tongue, text: &str) -> Self {
+        let others = find::called(tongue, text).into_iter().filter(|other| other != text);
+        let mut others: Vec<_> = others.map(|other| index.names.find(&other)).filter(|&other| other != 0).collect();
+        others.sort_unstable();
+        others.dedup();
+        Self { tongue, text: text.to_owned(), own: index.names.find(text), others }
     }
 }
 
@@ -581,8 +602,7 @@ impl Code<'_> {
                     let record = self.finder.record(ty.file);
                     let own = record.member(member);
                     let name = self.finder.text(own.name);
-                    others.push(name.to_owned());
-                    others.extend(find::other_names(record.tongue(), name, &own));
+                    others.extend(find::all_names(record, name, Some(&own)));
                     self.finder.index.place_of_member(record, member, self.shown(ty.file))
                 }
             });

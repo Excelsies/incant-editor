@@ -2,10 +2,10 @@
 //! one through a type above or below may do so as well, and all that declare the method anew belong together.
 
 use super::code::{Code, Meaning, Place};
-use super::find::{Finder, Named, Ty, other_names};
+use super::find::{Finder, Named, Ty, all_names, names_in};
 use super::names::Name;
 use super::outside::{is_called_by, may_have};
-use super::record::{ANY_COUNT, Import, Member, MemberKind, Record, Tongue, TypeKind, is_same};
+use super::record::{ANY_COUNT, Member, MemberKind, Tongue, TypeKind, is_same};
 use super::{CodeReader, Map, TypeIndex, WORK, Work, last_name, tongue_of};
 use crate::sort::sort;
 use crate::syntax::Language;
@@ -70,15 +70,7 @@ impl Family {
     /// All that a file of a language may call the declaration, its own name first.
     pub fn names(&self, language: &Language) -> Vec<String> {
         let tongue = tongue_of(language);
-        let method = self.own.1.filter(|own| own.kind == MemberKind::Method);
-        let has_others = match (tongue, method) {
-            (None, _) | (Some(Tongue::Java), Some(_)) => false,
-            (Some(Tongue::Groovy), _) => true,
-            // It may be one that Java declares, which Kotlin reads as a property.
-            (_, Some(own)) => self.tongue != Tongue::Kotlin || own.is_override,
-            _ => tongue != Some(self.tongue),
-        };
-        let mut names = if has_others { self.names.clone() } else { vec![self.names[0].clone()] };
+        let mut names = names_in(tongue, self.tongue, self.own.1.as_ref(), self.names.clone());
         if tongue == Some(Tongue::Kotlin) {
             names.extend_from_within(..);
             let count = names.len() / 2;
@@ -163,18 +155,6 @@ fn is_virtual(member: &Member, tongue: Tongue, owner: TypeKind) -> bool {
         }
 }
 
-/// Whether a file may have methods that Lombok makes from its fields, by what it imports.
-fn has_unwritten(index: &TypeIndex, record: &Record) -> bool {
-    let is_it = |import: Import| match index.names.text(import.path) {
-        "lombok" => !matches!(
-            index.names.text(import.name),
-            "Cleanup" | "Generated" | "NonNull" | "SneakyThrows" | "Synchronized" | "val" | "var"
-        ),
-        path => path == "lombok.experimental",
-    };
-    record.tongue() == Tongue::Java && record.imports().any(is_it)
-}
-
 fn ty(file: u32, at: usize) -> Ty {
     Ty { file, at, is_shared: false }
 }
@@ -237,11 +217,10 @@ impl FamilyReader {
             let is_called = is_method && (is_common || is_value || [Tongue::Kotlin, Tongue::Groovy].iter().any(calls));
             if member.kind == MemberKind::Constructor {
                 family.notes = NO_NAME;
-            } else if is_called || (member.kind == MemberKind::Field && has_unwritten(index, record)) {
+            } else if is_called || (member.kind == MemberKind::Field && record.has_made()) {
                 family.notes = ALSO_ELSEWHERE;
             }
-            family.names = other_names(record.tongue(), &name, &member);
-            family.names.insert(0, name);
+            family.names = all_names(record, &name, Some(&member));
             left.push(ty(slot, owner));
         }
         let is_done = !matches!(family.what, What::Virtual(_));

@@ -8,8 +8,8 @@ use super::{Map, TypeIndex, Work, outside};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// How many names may lead to each other, as those of aliases do.
-const MAX_LINKS: usize = 20;
+/// How many names may lead to each other, as those of aliases do, and types that are found through what others inherit.
+const MAX_LINKS: usize = 40;
 /// With more types in a file, their names are looked up.
 const MANY: usize = 64;
 /// So many files may declare the same type. With more, nothing is said of it.
@@ -44,6 +44,7 @@ pub(super) enum Named {
 }
 
 /// A type and all it inherits from.
+#[derive(Default)]
 pub(super) struct Line {
     /// The type and its superclasses, the nearest first, and then its interfaces.
     pub(super) types: Vec<Ty>,
@@ -134,7 +135,7 @@ fn read_by(method: &str) -> Option<String> {
     (capitals > 0).then(|| name.collect())
 }
 
-/// What files of other languages may call what one of this language calls `name`.
+/// Other names that a declaration may have which files of a language call `name`.
 pub(super) fn called(tongue: Tongue, name: &str) -> Vec<String> {
     let mut names = if tongue == Tongue::Kotlin { Vec::new() } else { properties_of(name) };
     if tongue != Tongue::Java && !name.starts_with(char::is_uppercase) {
@@ -144,21 +145,52 @@ pub(super) fn called(tongue: Tongue, name: &str) -> Vec<String> {
     names
 }
 
-/// The other names that a member goes by in another language.
-pub(super) fn other_names(tongue: Tongue, name: &str, member: &Member) -> Vec<String> {
-    let mut names = Vec::new();
+/// All names that a declaration goes by in one language or another, its own first.
+pub(super) fn all_names(record: &Record, name: &str, member: Option<&Member>) -> Vec<String> {
+    let mut names = vec![name.to_owned()];
+    let Some(member) = member else { return names };
+    let is_kotlin = record.tongue() == Tongue::Kotlin;
+    let has_accessors = match record.tongue() {
+        Tongue::Java => record.has_made() && !member.is_static,
+        _ => !member.is_private,
+    };
     if member.kind == MemberKind::Method && member.receiver.is_none() {
         names.extend(read_by(name));
         names.extend(properties_of(name));
-    } else if member.kind == MemberKind::Field && tongue != Tongue::Java && !member.is_private {
+    } else if member.kind == MemberKind::Field && has_accessors {
         let part = capitalized(name);
-        match name.strip_prefix("is").filter(|rest| rest.starts_with(char::is_uppercase)) {
-            Some(rest) => names.push(format!("set{rest}")),
-            None => names.extend([format!("get{part}"), format!("set{part}")]),
+        let short = name.strip_prefix("is").filter(|rest| rest.starts_with(char::is_uppercase));
+        if short.is_none() || !is_kotlin {
+            names.extend([format!("get{part}"), format!("set{part}")]);
         }
+        // Whether it is a `boolean` does not matter, as no other one is called so.
+        names.extend((!is_kotlin).then(|| format!("is{part}")));
+        names.extend(short.map(|rest| format!("set{rest}")));
     }
     super::only_once(&mut names);
     names
+}
+
+/// Those of all names of a declaration of the language `tongue` by which files of the language `asks` call it. Nothing
+/// that goes by another one there is known to be it.
+pub(super) fn names_in(
+    asks: Option<Tongue>,
+    tongue: Tongue,
+    member: Option<&Member>,
+    mut all: Vec<String>,
+) -> Vec<String> {
+    let method = member.filter(|own| own.kind == MemberKind::Method);
+    let has_others = match (asks, method) {
+        (None, _) | (Some(Tongue::Java), Some(_)) => false,
+        (Some(Tongue::Groovy), _) => true,
+        // It may be one that Java declares, which Kotlin reads as a property.
+        (_, Some(own)) => tongue != Tongue::Kotlin || own.is_override,
+        _ => asks != Some(Tongue::Kotlin) || tongue != Tongue::Kotlin,
+    };
+    if !has_others {
+        all.truncate(1);
+    }
+    all
 }
 
 impl<'a> Finder<'a> {
@@ -332,10 +364,54 @@ impl<'a> Finder<'a> {
 
     /// The companions of Kotlin of a type and of the classes it inherits from.
     pub(super) fn companions(&self, ty: Ty) -> Vec<Ty> {
+        self.companions_above(ty).into_iter().map(|(_, companion)| companion).collect()
+    }
+
+    /// The same, each with the place that its type has in the line.
+    fn companions_above(&self, ty: Ty) -> Vec<(usize, Ty)> {
         let line = self.line(ty);
-        let is_seen = |above: &&Ty| above.key() == ty.key() || self.type_of(**above).kind != TypeKind::Interface;
-        let kotlin = line.types.iter().filter(|ty| self.record(ty.file).tongue() == Tongue::Kotlin).filter(is_seen);
-        kotlin.filter_map(|&ty| self.companion(ty)).collect()
+        let is_seen = |above: Ty| above.key() == ty.key() || self.type_of(above).kind != TypeKind::Interface;
+        let is_kotlin = |ty: Ty| self.record(ty.file).tongue() == Tongue::Kotlin;
+        let kotlin = line.types.iter().enumerate().filter(|&(_, &ty)| is_kotlin(ty) && is_seen(ty));
+        kotlin.filter_map(|(at, &ty)| Some((at, self.companion(ty)?))).collect()
+    }
+
+    /// The members that Java and Groovy have by the name of a type, without an object. Those in the companion of a class
+    /// of Kotlin count as its own, before those above it.
+    pub(super) fn static_members(&self, ty: Ty, name: &str, want: Want) -> Option<Hit> {
+        let member = |(ty, at): (Ty, usize)| self.record(ty.file).member(at);
+        let is_there = |own: &(Ty, usize)| {
+            let is_object =
+                |ty| matches!(self.type_of(ty).kind, TypeKind::Object | TypeKind::Companion | TypeKind::File);
+            self.record(own.0.file).tongue() != Tongue::Kotlin
+                || member(*own).kind == MemberKind::Constant
+                || is_object(own.0)
+        };
+        let above = self.members(ty, name, want, false).map(|mut hit| {
+            hit.members.retain(is_there);
+            hit
+        });
+        let above = above.filter(|hit| !hit.members.is_empty());
+        let line = self.line(ty);
+        let far = above.as_ref().map_or(line.types.len(), |hit| {
+            let places = hit.members.iter().map(|own| line.types.iter().position(|ty| ty.key() == own.0.key()));
+            places.flatten().min().unwrap_or(line.types.len())
+        });
+        let near = self.companions_above(ty).into_iter().filter(|&(at, _)| at <= far);
+        let own = near.map(|(_, own)| own).find_map(|own| self.members(own, name, want, false).filter(|hit| hit.fits));
+        let (mut own, mut above) = match (own, above) {
+            (Some(own), Some(above)) => (own, above),
+            (own, above) => return own.or(above),
+        };
+        let is_value = |&own: &(Ty, usize)| member(own).kind != MemberKind::Method;
+        let has_value = own.members.iter().any(is_value);
+        let takes = |own| !matches!(want, Want::Call(Some(count)) if !self.takes(own, count));
+        above.members.retain(|own| takes(*own) && !(has_value && is_value(own)));
+        if !above.members.is_empty() {
+            own.members.append(&mut above.members);
+            own.fits &= above.fits;
+        }
+        Some(own)
     }
 
     /// What stands behind an alias, or the same.
@@ -597,15 +673,22 @@ impl<'a> Finder<'a> {
         if let Some(known) = known {
             return Rc::clone(&self.lines.borrow().1[known as usize]);
         }
-        let mut line = Line {
-            types: Vec::new(),
-            classes: 0,
-            is_open: false,
-            outside: Vec::new(),
-            has_types: false,
-            is_mixed: false,
-            is_known: true,
+        // What asks for it before it is found, as `class A extends B.C` does when `B` inherits from `A`, ends here.
+        let own = {
+            let mut lines = self.lines.borrow_mut();
+            let own = lines.1.len();
+            lines.1.push(Rc::new(Line { types: vec![ty], classes: 1, is_known: false, ..Line::default() }));
+            lines.0.insert((ty.key(), 0), own as u32);
+            own
         };
+        if let Some(line) = self.linked(|| Rc::new(self.find_line(ty))) {
+            self.lines.borrow_mut().1[own] = line;
+        }
+        Rc::clone(&self.lines.borrow().1[own])
+    }
+
+    fn find_line(&self, ty: Ty) -> Line {
+        let mut line = Line { is_known: true, ..Line::default() };
         let mut seen = Map::from_iter([((ty.key(), 0), 0)]);
         let (mut class, mut interfaces, mut next) = (Some(ty), Vec::new(), 0);
         loop {
@@ -649,11 +732,6 @@ impl<'a> Finder<'a> {
         }
         line.is_mixed |= line.is_open;
         line.is_known &= !self.work.is_done();
-        let line = Rc::new(line);
-        let mut lines = self.lines.borrow_mut();
-        let own = lines.1.len() as u32;
-        lines.0.insert((ty.key(), 0), own);
-        lines.1.push(Rc::clone(&line));
         line
     }
 
@@ -863,7 +941,8 @@ impl<'a> Finder<'a> {
         is_equal && (is_class || !is_interface(near.0) || self.is_in_line(near.0, far.0))
     }
 
-    /// The field that a method such as `getSize` reads, when the method is only there once the code is compiled.
+    /// The field that a method such as `getSize` reads, when the method is only there once the code is compiled. It is
+    /// sure where Lombok makes such ones.
     pub(super) fn behind_accessor(&self, ty: Ty, name: &str) -> Option<Hit> {
         let line = self.line(ty);
         if !line.outside.is_empty() || !line.is_known {
@@ -871,7 +950,8 @@ impl<'a> Finder<'a> {
         }
         let is_kotlin = self.record(self.own).tongue() == Tongue::Kotlin;
         let mut names = properties_of(name);
-        if is_kotlin {
+        // Lombok makes `isOpen()` for `isOpen`.
+        if is_kotlin || name.starts_with("is") {
             names.push(name.to_owned());
         }
         let named = names.iter().map(|name| self.id(name)).filter(|&id| id != 0);
@@ -882,7 +962,7 @@ impl<'a> Finder<'a> {
                 self.work.spend(1) && member.kind == MemberKind::Field && !member.is_static
             };
             let found = record.named(ty.at, id).find(is_it).filter(|_| record.tongue() == Tongue::Java)?;
-            Some(Hit { members: vec![(ty, found)], fits: true })
+            Some(Hit { members: vec![(ty, found)], fits: record.has_made() })
         })
     }
 
