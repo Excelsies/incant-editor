@@ -219,7 +219,7 @@ impl Scan {
     /// Reads the code of the file; false when that takes longer.
     fn read(&mut self, lines: usize) -> bool {
         let language = for_content(&self.file, self.text.as_bytes());
-        let reader = || TypeReader::for_code(&self.file, language, &self.text);
+        let reader = || TypeReader::new(&self.file, language, &self.text);
         let Some(mut own) = self.reader.take().or_else(reader) else { return true };
         if own.advance(&self.text, lines) {
             self.code = Some(own.into_code());

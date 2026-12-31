@@ -175,7 +175,7 @@ pub(super) fn path_start(w: &Words, at: usize) -> usize {
 }
 
 /// Whether a file of Java imports something of Lombok that makes methods from fields, or has its annotation with the full
-/// path. It goes by the words alone, as broken code is not read the same when it is read less deep.
+/// path. It goes by the words alone, also in code that is broken.
 fn uses_lombok(w: &Words) -> bool {
     w.text_so_far().match_indices("lombok").any(|(start, _)| {
         let annotation = start.checked_sub(1).and_then(|start| w.position(start)).filter(|&at| w.is(at, "@lombok"));
@@ -418,8 +418,6 @@ struct Marks {
 
 pub(super) struct Reader {
     tongue: Tongue,
-    // Whether it reads the code in functions as well.
-    deep: bool,
     pub(super) draft: Draft,
     file: String,
     file_type: Option<usize>,
@@ -441,11 +439,10 @@ pub(super) struct Reader {
 
 impl Reader {
     /// `file` is the name of the file.
-    pub(super) fn new(tongue: Tongue, file: &str, deep: bool) -> Self {
+    pub(super) fn new(tongue: Tongue, file: &str) -> Self {
         let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
         Self {
             tongue,
-            deep,
             draft: Draft::new(tongue),
             file: name.split('.').next().unwrap_or("").to_owned(),
             file_type: None,
@@ -493,20 +490,18 @@ impl Reader {
         self.open.last().map_or((NONE, NONE), |open| (open.owner, open.end))
     }
 
-    /// Goes on inside of the bracket at `open` when code is read, else behind it.
+    /// Goes on inside of the bracket at `open`.
     fn enter(&mut self, w: &Words, open: usize) {
-        self.at = if self.deep { open + 1 } else { behind(w, open) };
-        if self.deep
-            && let Some(end) = w.partner(open).filter(|&end| end > open)
-        {
+        self.at = open + 1;
+        if let Some(end) = w.partner(open).filter(|&end| end > open) {
             self.open.push(Open { what: What::Code, owner: self.top().0, end, is_closed: true });
         }
     }
 
-    /// Reads the words up to `end` as code, or passes over them.
+    /// Reads the words up to `end` as code.
     fn enter_value(&mut self, from: usize, end: usize) {
-        self.at = if self.deep { from } else { end };
-        if self.deep && from < end {
+        self.at = from;
+        if from < end {
             self.open.push(Open { what: What::Code, owner: self.top().0, end, is_closed: false });
         }
     }
@@ -810,7 +805,7 @@ impl Reader {
         if word == "record" && !matches!(w.mark(name + 1), b'(' | b'<') {
             return self.typed_member(w, at, first, marks);
         }
-        if !has_name && !unnamed || (unnamed && !marks.is_companion && !self.deep) {
+        if !has_name && !unnamed {
             self.at = at + 1;
             return;
         }
@@ -859,14 +854,12 @@ impl Reader {
     }
 
     fn add_body(&mut self, body: Body) {
-        if self.deep {
-            let mut around = self.bodies.len().wrapping_sub(1);
-            while around != NONE && self.bodies[around].close <= body.open {
-                around = self.parents[around];
-            }
-            self.parents.push(around);
-            self.bodies.push(body);
+        let mut around = self.bodies.len().wrapping_sub(1);
+        while around != NONE && self.bodies[around].close <= body.open {
+            around = self.parents[around];
         }
+        self.parents.push(around);
+        self.bodies.push(body);
     }
 
     fn start_body(&mut self, open: usize, close: usize, owner: usize, head: usize, what: What) {
@@ -1031,7 +1024,7 @@ impl Reader {
     /// Passes over a word of Kotlin that declares nothing by itself.
     fn kotlin_code(&mut self, w: &Words, at: usize) {
         match w.text(at) {
-            "constructor" | "set" if self.deep && w.mark(at + 1) == b'(' => {
+            "constructor" | "set" if w.mark(at + 1) == b'(' => {
                 let close = behind(w, at + 1) - 1;
                 let mut i = close + 1;
                 if w.is(at, "constructor") && w.mark(i) == b':' {
@@ -1092,11 +1085,9 @@ impl Reader {
             b'=' => Some(next + 1),
             _ => None,
         };
-        if self.deep {
-            let receiver = receiver.map(|_| from);
-            // One without a body still has names for its parameters.
-            self.functions.push(Function { keyword, params, body: body.unwrap_or(NONE), receiver });
-        }
+        // One without a body still has names for its parameters.
+        let place = receiver.map(|_| from);
+        self.functions.push(Function { keyword, params, body: body.unwrap_or(NONE), receiver: place });
         if is_member && named.is_some() {
             let owner = self.top().0;
             let has_receiver = self.has_scoped(w, params, close);
@@ -1113,7 +1104,7 @@ impl Reader {
         self.known.truncate(known);
         self.generics[generics..].iter_mut().for_each(|generic| generic.to = end);
         // What a parameter is by itself may be code as well.
-        self.at = if self.deep { params } else { next };
+        self.at = params;
     }
 
     /// Whether `Foo.() -> Bar` stands between two words: the type of a lambda that knows the members of `Foo`. Functions
@@ -1167,7 +1158,7 @@ impl Reader {
         }
         name = (0..MAX_PATH).try_fold(name, |name, _| next_in_path(w, name).ok_or(name)).unwrap_or_else(|last| last);
         let receiver = if name > from { self.receiver(w, from) } else { None };
-        if self.deep && (receiver.is_some() || has_context(w, keyword)) {
+        if receiver.is_some() || has_context(w, keyword) {
             let receiver = receiver.map(|_| from);
             self.functions.push(Function { keyword, params: name + 1, body: name + 1, receiver });
         }
@@ -1394,9 +1385,7 @@ impl Reader {
             return;
         }
         self.at = behind(w, next);
-        if self.deep
-            && let Some(close) = w.partner(next).filter(|&close| close > next)
-        {
+        if let Some(close) = w.partner(next).filter(|&close| close > next) {
             self.unnamed(w, at, next, close, None);
         }
     }

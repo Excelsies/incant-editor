@@ -461,7 +461,7 @@ impl TypeIndex {
 
 impl Family {
     fn judge(&self, code: &Code, place: Range<usize>) -> Verdict {
-        // Broken code may be read in two ways, and only one of them shows it as declared there.
+        // The declaration itself.
         if (code.finder.own, place.start) == (self.slot, self.start) {
             return Verdict::Meant;
         }

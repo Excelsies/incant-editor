@@ -71,15 +71,15 @@ fn hard(random: &mut Random) -> (String, String) {
         let text = format!("class Foo {{ {before}{}foo{} foo {behind}", open.repeat(count), close.repeat(count));
         return (random.of::<&str>(&["Foo.java", "Foo.kt", "Foo.groovy"]).to_string(), text);
     }
-    let count = 5 + random.below(20);
+    let count = 5 + random.below(21);
     let mut text = "class Foo {\nfun foo() = 1\n".to_owned();
     for i in 0..count {
-        let path: String = (0..1 + random.below(3)).map(|_| format!(".A{}", i + 1 + random.below(2))).collect();
+        let path = format!(".A{}", i + 1).repeat(if random.one_in(8) { 1 } else { 2 });
         text.push_str(&format!("typealias A{i} = Foo{path}\n"));
     }
     text.push_str(&format!("typealias A{count} = Foo\n}}\nfun bar(foo: Foo.A0) = foo.foo()\n"));
     // From some number on, the types of a file are looked for in another way.
-    (0..random.below(100)).for_each(|i| text.push_str(&format!("class B{i}\n")));
+    (0..random.below(2) * 40 + random.below(40)).for_each(|i| text.push_str(&format!("class B{i}\n")));
     ("Foo.kt".to_owned(), text)
 }
 

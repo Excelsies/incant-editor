@@ -668,21 +668,12 @@ pub struct TypeReader {
 impl TypeReader {
     /// `None` when the index does not read such files, or not one of this size.
     pub fn new(name: &str, language: &'static Language, text: &str) -> Option<Self> {
-        Self::reading(name, language, text, false)
-    }
-
-    /// For a file whose code is asked about.
-    pub fn for_code(name: &str, language: &'static Language, text: &str) -> Option<Self> {
-        Self::reading(name, language, text, true)
-    }
-
-    fn reading(name: &str, language: &'static Language, text: &str, deep: bool) -> Option<Self> {
         let tongue = tongue_of(language).filter(|_| text.len() < MAX_TYPED_FILE)?;
-        let (words, reader) = (Words::over(text), Reader::new(tongue, name, deep));
+        let (words, reader) = (Words::over(text), Reader::new(tongue, name));
         Some(Self { lexer: Lexer::new(language), state: State::default(), tokens: Vec::new(), at: 0, words, reader })
     }
 
-    /// Of one made with [`Self::for_code`] that has read all.
+    /// For questions about its code, when it has read all.
     pub fn into_code(self) -> CodeReader {
         let mut code =
             CodeReader { words: self.words, has_words: true, reader: self.reader, ..CodeReader::empty(Tongue::Java) };
@@ -722,7 +713,7 @@ impl CodeReader {
         Self {
             words: Words::default(),
             has_words: false,
-            reader: Reader::new(tongue, "", true),
+            reader: Reader::new(tongue, ""),
             brackets: Brackets::default(),
             number: LAST.fetch_add(1, Ordering::Relaxed),
             hash: 0,
@@ -737,7 +728,7 @@ impl CodeReader {
     /// `None` when the index does not read such files, or not one of this size.
     pub fn new(name: &str, highlighter: &Highlighter, text: &Text) -> Option<Self> {
         let tongue = tongue_of(highlighter.language()).filter(|_| text.len() < MAX_TYPED_FILE)?;
-        let (words, reader) = (Words::new(text), Reader::new(tongue, name, true));
+        let (words, reader) = (Words::new(text), Reader::new(tongue, name));
         Some(Self { words, reader, ..Self::empty(tongue) })
     }
 
@@ -753,9 +744,9 @@ impl CodeReader {
         self.reader.advance(&self.words, amount.saturating_mul(10))
     }
 
-    /// The whole of a file that is not open, read at once. [`TypeReader::for_code`] does so in steps.
+    /// The whole of a file that is not open, read at once. [`TypeReader`] does so in steps.
     pub fn of(name: &str, language: &'static Language, text: &str) -> Option<Self> {
-        let mut reader = TypeReader::for_code(name, language, text)?;
+        let mut reader = TypeReader::new(name, language, text)?;
         while !reader.advance(text, usize::MAX) {}
         Some(reader.into_code())
     }

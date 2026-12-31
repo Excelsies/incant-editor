@@ -656,7 +656,7 @@ fn types_that_go_in_circles_end() {
     unknown(&[("A.java", &types.replace('»', "")), ("Use.java", user)]);
 }
 
-/// However deep a file is read, and also when its code is broken.
+/// Also when its code is broken.
 #[test]
 fn what_uses_lombok_goes_by_the_words_of_a_file() {
     let ways = [
@@ -1403,15 +1403,38 @@ fn a_type_above_that_is_one_of_two_leaves_uses_open() {
     judged(&[twice[0], twice[1], own, ("B.java", &local)], &[Possible, Other]);
 }
 
+/// Given or taken from what is typed, a text is known the same, also when its code is broken.
 #[test]
-fn a_declaration_in_broken_code_is_a_use_of_itself() {
-    let text = "enum B { c o o = class o, l foo = ";
-    let mut index = TypeIndex::new();
-    assert!(index.give(0, "B.java", for_file("B.java"), text));
-    let start = text.find("foo").expect("a name");
-    let family = family_of(&mut index, 0, start, 100);
-    let places = std::iter::once(start..start + 3);
-    assert_eq!(index.judge(&code("B.java", text), 0, &family, places, &mut 1).0, [Meant]);
+fn a_text_gives_the_same_index_whichever_way_it_came() {
+    let words: Vec<_> =
+        "class interface object enum record fun val constructor set companion Foo bar { { } } ( ) [ ] < > \
+                         ; , : . = -> new switch case return try \n \n \" ' \"\"\" ${ // /* */ @lombok.Data import"
+            .split(' ')
+            .collect();
+    let mut random = numbers(3);
+    let broken = [
+        ("A.kt", "object{interface Foo"),
+        ("A.java", "enum B { c o o = class o, l foo = "),
+        ("A.java", "class A { int size; Object a = new A() { class B { int b; } }; int b() { class C { } } }"),
+        ("A.kt", "class A { val a = object : B { val b = 1 }; fun b() { class C } }"),
+    ];
+    let mut texts: Vec<_> = broken.iter().map(|file| (file.0, file.1.to_owned())).collect();
+    for _ in 0..3_000 {
+        let name = ["A.java", "A.kt", "A.groovy"][random(3)];
+        let count = 2 + random(14);
+        texts.push((name, (0..count).map(|_| words[random(words.len())]).collect::<Vec<_>>().join(" ")));
+    }
+    for (name, text) in texts {
+        let (mut given, mut renewed) = (TypeIndex::new(), TypeIndex::new());
+        assert!(given.give(1, name, for_file(name), &text) && renewed.give(1, name, for_file(name), "class Old"));
+        let document = Text::new(&text);
+        let mut highlighter = Highlighter::new(for_file(name), &document);
+        highlighter.advance(&document, usize::MAX);
+        let mut code = CodeReader::new(name, &highlighter, &document).expect("a file");
+        while !code.advance(&document, &highlighter, usize::MAX) {}
+        assert!(renewed.renew(&code, 1), "{text:?}");
+        assert_eq!(told(&mut given), told(&mut renewed), "{name} {text:?}");
+    }
 }
 
 /// The reader of a file and what follows from its name.
