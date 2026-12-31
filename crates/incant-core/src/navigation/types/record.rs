@@ -268,6 +268,11 @@ impl Record {
         (0..self.type_count()).map(|at| self.type_at(at))
     }
 
+    /// Whether a type is right in the file.
+    pub(super) fn is_top(&self, t: &Type) -> bool {
+        t.outer == 0 && !t.is_local && (self.tongue() == Tongue::Kotlin || t.kind != TypeKind::File)
+    }
+
     /// The numbers of the members of a type, sorted by the numbers of their names.
     pub(super) fn members_of(&self, at: usize) -> Range<usize> {
         let end = if at + 1 < self.type_count() { self.type_at(at + 1).members } else { self.member_count() };

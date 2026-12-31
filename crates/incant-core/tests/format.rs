@@ -157,8 +157,10 @@ fn sample(random: &mut Random, language: &str) -> String {
         "JSON" => json(random, 0, &mut text),
         "XML" => {
             text.push_str(random.of(&["", "<?xml version=\"1.0\"?>", "<!DOCTYPE a>", "<!-- x -->\n"]));
-            xml(random, 0, &mut text);
-            text.push_str(blanks(random));
+            for _ in 0..=random.below(3) {
+                xml(random, 0, &mut text);
+                text.push_str(blanks(random));
+            }
         }
         _ => css(random, 0, language == "SCSS", &mut text),
     }

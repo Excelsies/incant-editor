@@ -9,6 +9,8 @@ use std::rc::Rc;
 
 /// How many names may lead to each other, as those of aliases do.
 const MAX_LINKS: usize = 20;
+/// With more types in a file, their names are looked up.
+const MANY: usize = 64;
 /// So many files may declare the same type. With more, nothing is said of it.
 const MAX_TWINS: usize = 100;
 
@@ -212,13 +214,13 @@ impl<'a> Finder<'a> {
     }
 
     fn top_in(&self, file: u32, name: Name) -> Option<Ty> {
-        let (mut types, kotlin) = (self.record(file).types(), self.record(file).tongue() == Tongue::Kotlin);
         self.work.spend(1);
-        let is_it = |t: Type| {
-            self.work.spend(1);
-            t.name == name && t.outer == 0 && !t.is_local && (kotlin || t.kind != TypeKind::File)
+        let at = if self.record(file).type_count() > MANY {
+            self.index.tops.type_in(self.record(file), file, name)
+        } else {
+            self.record(file).types().position(|t| self.work.spend(1) && t.name == name && self.record(file).is_top(&t))
         };
-        types.position(is_it).map(|at| Ty { file, at, is_shared: false })
+        at.map(|at| Ty { file, at, is_shared: false })
     }
 
     /// The type `name` of a package, in the file `near` when that declares it.

@@ -12,30 +12,65 @@ described in the [architecture](architecture.md#syntax).
   in Rust, `-Path` in PowerShell, `.card` in CSS and names in backticks. `follow` and `uses` find it on both sides of
   the mark, `complete` and `put name` count a mark that is typed as the start of the name, and a new name for it has to
   hold the mark. `occurrence` goes by words and leaves the mark out.
+- `@Name` in Java, Kotlin, Groovy, Swift, Dart, JavaScript, TypeScript and Python is the name without the mark, also as a
+  part of `@a.b.Name` and `@get:Name`, and so are names in `[Name]` of C#, `#[Name]` of PHP and `#[derive(Name)]` of
+  Rust. `NameAttribute` in C# is not found from `[Name]`.
 - Code in strings is read in five strings around each other, in four in the script of a page and in three in a code
   block of Markdown. Kinds that have more to remember, such as raw strings and texts up to a word, are read in two, and
   in one in a code block of Markdown. From where deeper code starts, every word of the line counts as a name, also in
   quotes and comments, so that `uses` and `scan` miss none of them. The rest of that code, and the lines after the first
   that it goes over, have the color of the string.
 - On one line, regular expressions in slashes are looked for until 32,000 bytes were searched in vain. Behind that, a
-  slash divides.
+  slash divides. Each byte of the line after the first 20,000 takes 4 off that number again.
+- What a mark is goes by the 2,000 bytes on each side of it. Longer names in backticks are none, and neither is a key
+  with more blanks than that before its colon.
 - Names declared by macros are not declared.
+- The accessors `get` and `set` of a property are no uses of a function with that name. Each line is read by itself, so
+  what looks like one counts as one: `get() { ... }` and `set(value) { ... }` at the start of a line in Kotlin,
+  `get { ... }` in Swift and PHP, and `get` at the end of a line in both. The other way round, `get()` and `set(value)` in
+  Kotlin count as uses when the `=` or the brace behind them is in the next line.
 - Markup, build files, Nix and formats for data have no outline.
 - Java, Kotlin and Groovy can also go [by type](protocol.md#going-by-type), with the limits
   [listed there](architecture.md#types).
 - A regular expression is colored when it ends within 2,000 bytes.
+
+## Batch
+
+- What a command is given is running text: only variables, strings, numbers and signs have a color in it. A program that
+  is started has the color of a label.
+- `set` and `for %%i in` declare names for the whole file, at each place where they stand. The further variables of
+  `for /f`, such as `%%j`, are not declared. `!name!` is a variable also without `enabledelayedexpansion`.
+- Names are the same in any case, also those of `for`, which are not in fact. `%%i` and `%i%` count as one name.
+- `toggle comment` puts `rem ` in front, as `::` is no comment between brackets, and takes only that away. Where a line
+  ends in `^`, the next one needs a `rem` of its own.
+- In `%name%` a name with a blank is not read. Brackets count as they do for the program that runs the file: in a block,
+  the `)` of `echo (a)` ends it. Blocks are counted up to 24 deep. A label that stands alone in the line behind `goto ^`
+  is not known to be one, and `call ^` before `:name` makes it a label of its own. So is a name that stands in the line
+  behind `if defined ^` not known to be one.
 
 ## C and C++
 
 - A `.h` file is C when it holds code and nothing in its first 64 KiB is C++ alone, such as a `namespace`, a class,
   `std::string` or `#include <vector>`, also behind `#ifdef __cplusplus`. A C++ header that shows none of this is read
   as C, also when it includes one from a folder, as in `#include <a/vector>`.
+- A pointer to a function, as in `int (*run)(int size);`, is declared as a parameter only. Elsewhere the names in its
+  brackets may be taken for variables.
+- In C++ a captured value, as in `[&, limit = 1]`, is not declared.
 - In C and C++, `a * b;` alone on a line reads as a pointer named `b`, as only the types could tell.
+
+## C#
+
+- `@string` is another name than `string`, and `complete` offers it behind an `@`. `@row` is the same as `row`.
+- `case Row { Size: 1 } row` does not declare `row`, and `this[int index]` does not declare `index`.
 
 ## CSS, SCSS and Less
 
 - A rule is declared by its whole selector, so `.a` finds `.a {` and `.a, .b {`, but not `.a:hover {`. Custom
   properties and variables declare nothing.
+
+## Dart
+
+- `extension type Id(int value)` declares `Id` as a function, with `value` as its parameter.
 
 ## Elixir
 
@@ -45,6 +80,20 @@ described in the [architecture](architecture.md#syntax).
   counts as a declaration too.
 - `<<n, rest::binary>> = x` declares nothing, unlike the same pattern in parameters and arms, and behind `<-`.
 
+## Go
+
+- In `var (a int; b = 2)` on one line nothing is declared, and in one over several lines only the first name of each.
+  Parameters of types, as in `func all[T any]()`, are not declared.
+
+## Groovy
+
+- A method named in quotes, as in `def "adds two"() {`, is found by the text between them where it is declared, not
+  where it is called by a string, and `complete` does not offer it when it has blanks. One with code in its name, as in
+  `"adds ${n}"`, is not declared.
+- In code, `row a` calls `row`, so a type before a name is known by its capital or as one of the language: `Row a`,
+  `int a`. `record` leads a declaration in front of a name with a capital. Outside of functions and classes, the first
+  `a = 1` of a script declares `a`; elsewhere it uses it.
+
 ## Haskell
 
 - Only the start of a line declares: signatures, equations and types. Operators, functions in backticks, constructors,
@@ -53,10 +102,15 @@ described in the [architecture](architecture.md#syntax).
 
 ## HTML
 
-- HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text.
+- HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text,
+  and so is the Java in a page of JSP.
 - In the code blocks of Markdown and the scripts of HTML, quotes get partners by the rules of the document around them.
   So a new line there is not indented further behind the `:` of Python.
 - A `.` alone completes no classes when the `<style>` starts on the same line.
+
+## Java
+
+- `var` is a keyword everywhere, so `int var = 1` declares nothing.
 
 ## JavaScript and TypeScript
 
@@ -68,7 +122,13 @@ described in the [architecture](architecture.md#syntax).
   Deeper ones are read as code: an apostrophe in their text opens a string. In a code block of Markdown, so are
   elements in the code of a template string inside an element, and in the script of a page those with one more element
   with code around them.
+- Of `type Row = { a: 1 } | { b: 2 }` only the first members are declared, and members named in quotes are not.
+- Members of a type with braces are not declared in `class A<T extends { b: 1 }>` and `function f(): { b: 1 } {`.
 - `//` toggles comments in the text of an element too, where it is no comment.
+- Methods that are called by a keyword are declared in classes and interfaces. `uses` finds `delete(id) {` and
+  `static catch(e) {`, but leaves out the place of the declaration where its line reads as a statement: `if(a) {`,
+  `for(a) {`, `while(a) {`, `switch(a) {`, `with(a) {` and `catch(a) {` without a word such as `static` in front, and any
+  of them without a type when the brace is not on its line, as in `delete(id);`. A signature `new (a): B` declares nothing.
 
 ## Kotlin
 
@@ -91,7 +151,7 @@ described in the [architecture](architecture.md#syntax).
 - The rendered view of Markdown differs from CommonMark and GitHub in these ways: math and emoji names stay text, and
   Markdown inside HTML blocks is not read. Of the named characters, those of HTML 4 and some punctuation are known.
 - In the rendered view, quotes and items are at most 32 deep, a paragraph over 4 MiB is plain text, and code has colors
-  in the first 20,000 bytes of a line, or 4,000 for a host that does not ask for more.
+  in the first 1 MiB of a line, or 4,000 bytes for a host that does not ask for more.
 - A heading underlined with `=` or `-` makes a section when neither its first line nor the one above that is indented,
   and has no color of its own. Below a line of text, one of dashes with a bar or a colon makes a table, however many
   columns it has. Where a link leads has to stand on the line of its name, or its next line may be taken for a heading.
@@ -110,6 +170,7 @@ described in the [architecture](architecture.md#syntax).
 - A property is found as `name`, where it is declared and behind `->` and `::`, and so are a method and a function of
   that name. One that is a parameter of the constructor too is found from `$name` there, but `uses` of the one leaves
   out the other.
+- What `set($value)` of a property takes and what `global` names is not declared.
 - In strings and texts, `$a->b` is read, and in braces a chain such as `{$a[$i]->b->c}` up to 200 bytes long. Words in
   the square brackets have the color of the string.
 
@@ -141,6 +202,7 @@ described in the [architecture](architecture.md#syntax).
 
 ## Rust
 
+- `union` declares nothing, and neither do lifetimes and labels. A constant in an `impl` is shown as a variable.
 - Names in strings, as in `"{name}"`, are read in the macros of the standard library that format, and in those of `log`,
   `tracing` and `anyhow`, there also in a string that is only an argument. In the strings of others they have the
   color of the string, and `uses` does not see them. `r#name` is found where it is written so, not as `name`.
@@ -151,10 +213,19 @@ described in the [architecture](architecture.md#syntax).
 
 ## SQL
 
-- Columns are not declared.
+- Columns and parameters are not declared. The variables of a `declare` section and of a `for ... in` are, in code
+  between dollar quotes.
+- What stands between `$$` or `$name$` behind `as` or `do` is read as SQL, whatever its language is, so an apostrophe in
+  a comment of Python opens a string there. It ends at the first mark like the one it starts with, as in PostgreSQL. The
+  name of the mark is known by 12 bits of its hash, so one in 4,000 others ends it early. In code of this kind, four such
+  bodies are read inside each other, and two in a code block of Markdown. Deeper ones are strings, as are those that
+  stand elsewhere.
+- After a line `delimiter $$`, as clients of MySQL read it, no `$` opens anything until another such line. In a file
+  that leaves this line out, a `$$` that stands apart opens a string. `$$` right behind a name never does.
 
 ## Swift
 
+- What closures, operators and `set(value)` take is not declared.
 - Code in strings between `#` marks, as in `#"\#(name)"#`, has the color of the string. Patterns in slashes are read as
   code.
 
@@ -173,6 +244,7 @@ described in the [architecture](architecture.md#syntax).
 ## Formatting
 
 - Formatting checks brackets, quotes and tags, not all of a language: an unknown property or a repeated attribute
-  passes. JSON5's own syntax and JSON Lines are refused, as are XML files with several outermost elements.
+  passes. JSON5's own syntax and JSON Lines are refused.
 - Formatting does not join lines, wrap long ones or line up values, and leaves HTML alone.
-- XML elements that hold only elements are laid out even if a document type declares their blanks to matter.
+- XML elements that hold only elements are laid out even if a document type declares their blanks to matter. Several
+  outermost elements each get lines of their own, but a declaration such as `<?xml` or `<!DOCTYPE` belongs before them.

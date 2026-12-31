@@ -497,6 +497,13 @@ fn a_header_keeps_its_language_while_it_is_edited() {
         }
         host.ask(2, 5, &[]);
     }
+    // So does what only the start of a file tells.
+    let (script, page) = ("#!/bin/sh\na() { :; }\n", "<?xml version='1.0'?><a>\na() { :; }\n</a>");
+    host.open(6, "run", script);
+    host.ask(36, 6, &text(page));
+    assert!(reads_as(&mut host, 6, "a.xml") && !reads_as(&mut host, 6, "a.sh"));
+    host.ask(8, 6, &[]);
+    assert!(reads_as(&mut host, 6, "a.sh") && !reads_as(&mut host, 6, "a.xml"));
     // Other names say all.
     host.open(4, "a.rs", "fn a() {}");
     host.ask(36, 4, &text("use a::{b as c, d};"));

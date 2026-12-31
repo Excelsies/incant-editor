@@ -1,8 +1,8 @@
 //! Names of the document that start like the one at the cursor, and putting one of them there.
 
 use crate::document::{Document, Kind as Step, LineEdit, is_word, outgrows};
-use crate::navigation::{is_name, tokens_of};
-use crate::syntax::{Grammar, Highlighter, Kind, Language, Token};
+use crate::navigation::{Role, is_name, is_reserved, name_in, tokens_in, tokens_of};
+use crate::syntax::{COLORED, Grammar, Highlighter, Kind, Language, Token};
 use crate::text::{MAX_CHAR, Text, ceil_char_boundary, floor_char_boundary};
 use crate::typing::is_in_words;
 use std::collections::HashMap;
@@ -12,14 +12,14 @@ use std::ops::Range;
 const MAX_NAMES: usize = 50;
 /// Bytes looked at before the position, and as many behind it.
 const REACH: usize = 1024 * 1024;
-/// Bytes of a line that are read, as for the colors of the lines below it.
+/// Bytes of a line that are read: around the position in its own line, and else from its start.
 const MAX_LINE: usize = 100_000;
 /// Steps of one search, about 10 ns each, so that nobody waits for it.
 const MAX_STEPS: usize = 600_000;
 /// Steps for a line, for a place where a name may be, and for each byte of a line whose tokens are read.
 const LINE: usize = 10;
 const PLACE: usize = 6;
-const COLORED: usize = 2;
+const READ: usize = 2;
 /// Bytes of a line that are searched, or of a part that is searched for, in one step.
 const SEARCHED: usize = 4;
 /// Bytes in front of a name that may be marks it has itself.
@@ -74,6 +74,22 @@ fn names_in(token: &str) -> impl Iterator<Item = Range<usize>> {
     })
 }
 
+/// Whether a name is a text in quotes that no code could hold, as in `def "adds two"()` of Groovy.
+fn is_sentence(line: &str, name: &Range<usize>) -> bool {
+    line[..name.start].ends_with(['"', '\'']) && line[name.clone()].contains(|c| !is_in_name(c) && c != '-')
+}
+
+/// Whether the token at `at` stands where something with a name of its own gives one to a part of itself: `null: 1`,
+/// `true() {` or `bool inf = 1;`.
+fn names_a_member(line: &str, tokens: &[Token], at: usize) -> bool {
+    let text = |at: usize| tokens.get(at).map_or("", |t| &line[t.start as usize..t.end as usize]);
+    let is_given = match (text(at + 1), text(at + 2)) {
+        (":" | "(", _) | ("?", ":") => true,
+        (next, after) => next == "=" && !matches!(after, "=" | ">"),
+    };
+    is_given && !matches!(at.checked_sub(1).map_or("", text), "?" | ":" | "=" | "(" | "case" | "return")
+}
+
 /// What may take the place of the part of a name before a position.
 pub struct Completion {
     pub part: Range<usize>,
@@ -88,20 +104,37 @@ struct Line {
     start: usize,
     text: String,
     tokens: Vec<Token>,
+    // The part that was read.
+    part: Range<usize>,
     is_text: bool,
     language: Option<&'static Language>,
 }
 
 impl Line {
+    /// Reads what is around `at`. Places in one line come in order.
     fn go_to(&mut self, text: &Text, highlighter: &Highlighter, at: usize) {
         let number = text.line_of(at);
-        if self.number != Some(number) {
+        let is_new = self.number != Some(number);
+        if is_new {
             (self.number, self.start) = (Some(number), text.line_start(number));
-            text.lines_from(number).next_start(&mut self.text, MAX_LINE);
-            self.text.truncate(floor_char_boundary(&self.text, MAX_LINE));
-            tokens_of(highlighter, number, &self.text, &mut self.tokens);
+            text.lines_from(number).next_start(&mut self.text, COLORED);
+            self.text.truncate(floor_char_boundary(&self.text, COLORED));
             self.is_text = highlighter.is_text(number, &self.text);
             self.language = Some(highlighter.language_of(number, &self.text));
+        }
+        let local = (at - self.start).min(self.text.len());
+        if self.text.len() <= MAX_LINE {
+            if is_new {
+                self.part = 0..self.text.len();
+                tokens_of(highlighter, number, &self.text, &mut self.tokens);
+            }
+        } else if is_new || local > self.part.end {
+            // No word is cut.
+            let start = floor_char_boundary(&self.text, local.saturating_sub(MAX_LINE / 2));
+            let end = floor_char_boundary(&self.text, local + MAX_LINE / 2);
+            let start = start + if start == 0 { 0 } else { self.text[start..].find(|c| !is_in_name(c)).unwrap_or(0) };
+            self.part = start..end.max(start);
+            tokens_in(highlighter, number, &self.text, self.part.clone(), &mut self.tokens);
         }
     }
 
@@ -120,7 +153,10 @@ impl Line {
         if local <= self.text.len() {
             let next = self.tokens.partition_point(|t| (t.end as usize) < local);
             // A keyword may be the start of a name.
-            let named = |t: &&Token| (t.start as usize) < local && (is_name(t.kind) || t.kind == Kind::Keyword);
+            let named = |t: &&Token| {
+                let is_named = is_name(t.kind) || t.kind == Kind::Keyword;
+                (t.start as usize) < local && is_named && !is_sentence(&self.text, &(t.start as usize..t.end as usize))
+            };
             if let Some(token) = self.tokens.get(next).filter(named) {
                 let start = ceil_char_boundary(&self.text, local.saturating_sub(reach)).max(token.start as usize);
                 let name = &self.text[start..local];
@@ -185,6 +221,8 @@ struct Found {
     // The characters that ended the name where it was seen, as those do so everywhere. A name may have marks in it, so
     // the letters alone do not tell where it ends.
     ends: String,
+    // It is a word such as `null`, which is only kept so that its places are not read again.
+    is_reserved: bool,
 }
 
 /// Looks for names from a position outward.
@@ -196,6 +234,8 @@ struct Search<'a> {
     before: String,
     // Whether words of comments, strings and running text count as well.
     words: bool,
+    // Whether what belongs to something is looked for, as behind a dot.
+    members: bool,
     found: HashMap<String, Found>,
     // Names as far away as this are not among the nearest.
     limit: usize,
@@ -210,6 +250,11 @@ impl Search<'_> {
 
     /// Takes the name at `range` of a line that starts at `start`.
     fn take(&mut self, line: &str, range: Range<usize>, start: usize, kind: Kind) {
+        self.take_word(line, range, start, kind, false);
+    }
+
+    /// The same of a word that may be no name.
+    fn take_word(&mut self, line: &str, range: Range<usize>, start: usize, kind: Kind, is_reserved: bool) {
         let name = &line[range.clone()];
         if name.len() > MAX_NAME || !name.starts_with(self.part.as_str()) {
             return;
@@ -225,11 +270,12 @@ impl Search<'_> {
             if !known.ends.contains(next) {
                 known.ends.push(next);
             }
-            if far < known.far {
+            if (is_reserved, far) < (known.is_reserved, known.far) {
                 (known.far, known.kind) = (far, kind);
             }
+            known.is_reserved &= is_reserved;
         } else {
-            self.found.insert(name.to_owned(), Found { far, kind, ends: next.to_string() });
+            self.found.insert(name.to_owned(), Found { far, kind, ends: next.to_string(), is_reserved });
         }
         // Not at every name, as a line may have many.
         if self.found.len() > 2 * MAX_NAMES {
@@ -245,8 +291,8 @@ impl Search<'_> {
 
     /// Keeps the nearest names only.
     fn forget_far_ones(&mut self) {
-        if self.found.len() >= MAX_NAMES {
-            let mut all: Vec<_> = self.found.values().map(|name| name.far).collect();
+        let mut all: Vec<_> = self.found.values().filter(|name| !name.is_reserved).map(|name| name.far).collect();
+        if all.len() >= MAX_NAMES {
             self.limit = *all.select_nth_unstable(MAX_NAMES - 1).1 + 1;
             self.found.retain(|_, name| name.far < self.limit);
         }
@@ -261,7 +307,9 @@ impl Search<'_> {
         let next = rest[end..].chars().next().unwrap_or('\n');
         let far = self.distance(start + at, start + at + end);
         far < self.limit
-            && self.found.get(&rest[..end]).is_none_or(|known| known.far > far || !known.ends.contains(next))
+            && self.found.get(&rest[..end]).is_none_or(|known| {
+                known.far > far || !known.ends.contains(next) || (known.is_reserved && (self.words || self.members))
+            })
     }
 
     /// Whether a line may hold a name to take. Finding that out costs less than reading tokens.
@@ -294,38 +342,63 @@ impl Search<'_> {
         }
         let mut tokens = std::mem::take(&mut self.tokens);
         tokens_of(self.highlighter, number, line, &mut tokens);
-        self.take_all(line, start, &tokens, self.highlighter.is_text(number, line));
+        let language = self.highlighter.language_of(number, line);
+        self.take_all(language, line, 0..line.len(), start, &tokens, self.highlighter.is_text(number, line));
         self.tokens = tokens;
     }
 
-    /// Takes the names among the tokens of a line.
-    fn take_all(&mut self, line: &str, start: usize, tokens: &[Token], is_text: bool) {
-        self.steps += COLORED * line.len();
-        let (mut end, mut next) = (0, 0);
+    /// Takes the names among the tokens of `part` of a line.
+    fn take_all(
+        &mut self,
+        language: &Language,
+        line: &str,
+        part: Range<usize>,
+        start: usize,
+        tokens: &[Token],
+        is_text: bool,
+    ) {
+        self.steps += READ * part.len();
+        let (mut end, mut next) = (part.start, 0);
         for (i, token) in tokens.iter().enumerate() {
             // In the text of a document a color may cover a sentence, or a part of a word.
             if is_text && token.kind == Kind::Annotation {
                 continue;
             }
-            let range = token.start as usize..token.end as usize;
+            let range = (token.start as usize).max(part.start)..(token.end as usize).min(part.end);
             if self.words {
                 self.take_words(line, end..range.start, start, Kind::Name, &tokens[next..i]);
             }
-            if is_name(token.kind) {
+            let name = name_in(language, line, token);
+            // `@string` in C#, where `@s` is typed: until it is a keyword, the mark is no part of it.
+            let is_marked = language.name == "C#" && self.before.ends_with('@');
+            let name =
+                name.map(|name| name.start + usize::from(is_marked && line[name.clone()].starts_with('@'))..name.end);
+            let is_sentence = name.as_ref().is_some_and(|name| is_sentence(line, name));
+            if let Some(range) = name.filter(|_| !is_sentence) {
                 for name in names_in(&line[range.clone()]) {
-                    self.take(line, range.start + name.start..range.start + name.end, start, token.kind);
+                    let name = range.start + name.start..range.start + name.end;
+                    let (may_be_own, is_member) = match token.kind {
+                        Kind::Type | Kind::Constant => (true, self.members && names_a_member(line, tokens, i)),
+                        // `row.null`
+                        Kind::Property | Kind::Function => (!self.members, false),
+                        _ => (false, false),
+                    };
+                    let role = if is_member { Role::Member } else { Role::Plain };
+                    let is_reserved = may_be_own && is_reserved(language, &line[name.clone()], role);
+                    self.take_word(line, name, start, token.kind, is_reserved);
                 }
                 // PHP declares a property as `$name`, and with it a variable where it is a parameter as well.
                 if self.part.starts_with('$') && line[..range.start].ends_with('$') {
                     self.take(line, range.start - 1..range.end, start, token.kind);
                 }
-            } else if self.words && matches!(token.kind, Kind::Comment | Kind::String) {
-                self.take_words(line, range.clone(), start, token.kind, &[]);
+            } else if self.words && (is_sentence || matches!(token.kind, Kind::Comment | Kind::String)) {
+                let kind = if is_sentence { Kind::String } else { token.kind };
+                self.take_words(line, range.clone(), start, kind, &[]);
             }
             (end, next) = (range.end, i + 1);
         }
         if self.words {
-            self.take_words(line, end..line.len(), start, Kind::Name, &tokens[next..]);
+            self.take_words(line, end..part.end, start, Kind::Name, &tokens[next..]);
         }
         self.forget_far_ones();
     }
@@ -360,11 +433,13 @@ pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion
     let mut line = Line::default();
     line.go_to(text, highlighter, at);
     let Some(from) = line.part(text, at) else { return Completion { part: at..at, names: Vec::new() } };
+    let before = text.slice(text.clamp(from.saturating_sub(MAX_LEAD)).max(line.start)..from);
     let mut search = Search {
         highlighter,
         at,
         part: text.slice(from..at),
-        before: text.slice(text.clamp(from.saturating_sub(MAX_LEAD)).max(line.start)..from),
+        members: [".", "->", "::"].iter().any(|mark| before.trim_ascii_end().ends_with(mark)),
+        before,
         words: is_in_words(text, highlighter, at),
         found: HashMap::new(),
         limit: usize::MAX,
@@ -372,7 +447,9 @@ pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion
         steps: 0,
     };
     let own = text.line_of(at);
-    search.take_all(&line.text, line.start, &line.tokens, line.is_text);
+    if let Some(language) = line.language {
+        search.take_all(language, &line.text, line.part.clone(), line.start, &line.tokens, line.is_text);
+    }
     let first = text.clamp(at.saturating_sub(REACH)).min(line.start);
     let before = text.slice(first..line.start);
     let mut left = before.as_str();
@@ -403,7 +480,8 @@ pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion
             below += 1;
         }
     }
-    let mut names: Vec<_> = search.found.into_iter().map(|(name, at)| (at.far, name, at.kind)).collect();
+    let names = search.found.into_iter().filter(|(_, at)| !at.is_reserved);
+    let mut names: Vec<_> = names.map(|(name, at)| (at.far, name, at.kind)).collect();
     names.sort_unstable_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
     names.truncate(MAX_NAMES);
     Completion { part: from..at, names: names.into_iter().map(|(_, name, kind)| (name, kind)).collect() }

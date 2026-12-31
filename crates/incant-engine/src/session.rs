@@ -11,8 +11,8 @@ use incant_core::brackets::{Partner, bracket_at};
 use incant_core::changes::{Change, ChangeKind, changed_words, changes};
 use incant_core::complete::complete;
 use incant_core::config::{LineBreak, MAX_FILES, Style, TooMuch};
-use incant_core::document::{Document, LineEdit, LinesError, OpenError, Selection, StateId, Unit};
-use incant_core::encoding::{Encoder, Encoding, UTF_8};
+use incant_core::document::{Document, LineEdit, LinesError, OpenError, SavePoint, Selection, Unit};
+use incant_core::encoding::{Encoder, Encoding, UTF_8, by_content};
 use incant_core::files::{Class, identify};
 use incant_core::folds::{FoldKind, folds};
 use incant_core::format::has_formatter;
@@ -23,7 +23,9 @@ use incant_core::navigation::{self, Outline, OutlineReader, Symbol, SymbolKind, 
 use incant_core::opening::{Opening, Reloading, text_of};
 use incant_core::replace::{ReplaceError, Search};
 use incant_core::search::Finding;
-use incant_core::syntax::{Highlighter, JUDGED, Kind, Language, for_content, for_file, is_header, languages};
+use incant_core::syntax::{
+    COLORED, Highlighter, JUDGED, Kind, LONG_LINE, Language, Token, for_content, for_file, languages, open_name,
+};
 use incant_core::text::{Text, floor_char_boundary};
 use laid_out::LaidOut;
 use std::borrow::Cow;
@@ -38,8 +40,15 @@ const OPERATIONS: [u8; 60] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32,
     33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
 ];
+/// Bytes of a row for a host that does not say which part of a line it wants, the most of any row, and after how many in
+/// one reply each row has no more than the first.
 const MAX_ROW: usize = 20_000;
+const MAX_PART: usize = 1024 * 1024;
+const MAX_TEXT: usize = 8 * 1024 * 1024;
 const MAX_ROWS: usize = 2_000;
+/// Bytes of long lines that are read for the colors of the rows in one reply, about 15 ms. Rows that need more are sent
+/// again, so that other documents do not wait for them.
+const FOR_ROWS: usize = 512 * 1024;
 /// Places in one reply.
 const MAX_PLACES: usize = 10_000;
 /// The largest file that opens in one request, and the largest that opens in parts.
@@ -60,6 +69,8 @@ const CLOSED: &str = "the document was closed";
 const REASONS: [&str; 4] = [BROKEN, CHANGED, REPLACED, CLOSED];
 /// The reason that comes with a place in the text.
 const LACKS: u8 = 5;
+/// That of a file that is to be opened in parts, as its text would not be written in its encoding.
+const NOT_UTF_8: u8 = 6;
 /// The reason for the bytes of an index that this engine did not write, or that are damaged.
 const NOT_OURS: u8 = 7;
 /// The reason for a declaration that cannot be found again, as its file changed.
@@ -90,16 +101,19 @@ struct Open {
     // Bytes that its text may have, which a host that opened it at once can also save at once.
     most: usize,
     highlighter: Highlighter,
-    is_header: bool,
+    // A name for a file whose content says what it is.
+    open_name: Option<&'static str>,
     // The text of a reload has another language than the one before, so that `undo` may bring that one back.
     changes_language: bool,
     first: usize,
     count: usize,
+    // The part of each line that rows hold, and whether the host asked for it.
+    columns: Columns,
     // The rows last sent held guessed colors.
     guessed: bool,
     // Most documents have no layout.
     laid_out: Option<Box<LaidOut>>,
-    saves: Vec<StateId>,
+    saves: Vec<SavePoint>,
     // The file as it is now, on its way.
     reload: Reload,
     // Requests that are answered once enough was read, the first one first.
@@ -107,6 +121,27 @@ struct Open {
     // Those that get no answer, and why.
     dropped: Vec<(usize, &'static str)>,
     broken: bool,
+}
+
+/// The part of a line that a row holds.
+#[derive(Clone, Copy)]
+struct Columns {
+    first: usize,
+    count: usize,
+    // Replies end with where the parts start and how long the lines are.
+    are_told: bool,
+}
+
+impl Columns {
+    const START: Self = Self { first: 0, count: MAX_ROW, are_told: false };
+
+    /// The last fields of a request for rows, which hosts may leave out.
+    fn read(fields: &mut Fields) -> Result<Self, String> {
+        if fields.is_empty() {
+            return Ok(Self::START);
+        }
+        Ok(Self { first: fields.number()?, count: fields.number()?.min(MAX_PART), are_told: true })
+    }
 }
 
 /// A request that needs the whole file read.
@@ -506,7 +541,8 @@ impl Session {
         match operation {
             2 => return Ok(Frame::new(request, 5)),
             3 => {
-                (open.first, open.count) = (fields.number()?, fields.number()?.min(MAX_ROWS));
+                let (first, count) = (fields.number()?, fields.number()?.min(MAX_ROWS));
+                (open.first, open.count, open.columns) = (first, count, Columns::read(fields)?);
                 open.view_laid_out();
             }
             4 => {
@@ -571,8 +607,8 @@ impl Session {
                 return Ok(frame);
             }
             14 => {
-                let state = *open.saves.get(fields.number()?).ok_or("no such save")?;
-                open.doc.saved(state);
+                let point = *open.saves.get(fields.number()?).ok_or("no such save")?;
+                open.doc.saved(point);
                 return Ok(Frame::new(request, 5));
             }
             15 => {
@@ -712,7 +748,7 @@ impl Session {
                 for _ in 0..fields.number()? {
                     parts.push((fields.number()?, fields.number()?));
                 }
-                return open.read(request, &parts);
+                return open.read(request, &parts, Columns::read(fields)?);
             }
             36 => {
                 let content = fields.bytes()?;
@@ -841,10 +877,11 @@ impl Session {
             name: name.to_owned(),
             most,
             highlighter,
-            is_header: is_header(name),
+            open_name: open_name(name),
             changes_language: false,
             first: 0,
             count: 0,
+            columns: Columns::START,
             guessed: false,
             laid_out: None,
             saves: Vec::new(),
@@ -881,8 +918,9 @@ impl Session {
                 return (open.dropped.drain(..).map(|(request, why)| error(request, why)).collect(), true);
             }
             let last = open.last_shown_line();
-            let known = open.highlighter.is_known(last);
-            return (known.then(|| open.rows(0, number)).into_iter().collect(), true);
+            let rows = open.highlighter.is_known(last).then(|| open.rows(0, number));
+            // Those of many long lines take several rounds, and are sent once.
+            return (rows.filter(|_| !open.guessed).into_iter().collect(), true);
         }
         let is_done = !self.types.is_busy() && self.documents.values().all(|open| open.jobs.is_empty());
         (if is_done { Vec::new() } else { self.go_on(false) }, !is_done)
@@ -900,10 +938,13 @@ impl Session {
             return self.go_on_with_types(at_once);
         };
         let types = &mut self.types;
+        // All that waited before are answered, also the one that the step took out.
+        let waiting: Vec<_> = open.jobs.iter().map(|job| job.request).collect();
         let done = catch_unwind(AssertUnwindSafe(|| open.step(types, due)));
         done.map(|reply| reply.into_iter().collect()).unwrap_or_else(|_| {
             open.fail();
-            let mut replies: Vec<_> = open.dropped.drain(..).map(|(request, why)| error(request, why)).collect();
+            open.dropped.clear();
+            let mut replies: Vec<_> = waiting.into_iter().map(|request| error(request, BROKEN)).collect();
             replies.extend(self.types.fail());
             replies
         })
@@ -947,14 +988,18 @@ fn lines(fields: &mut Fields) -> Result<Range<usize>, String> {
 }
 
 fn error(request: usize, message: &str) -> Frame {
-    let mut frame = Frame::new(request, 0);
-    frame.text(message);
-    let reason = REASONS.iter().position(|reason| *reason == message).map_or(0, |i| i as u8 + 1);
-    frame.byte(match message {
+    let reason = match message {
         OTHER_VERSION | DAMAGED => NOT_OURS,
         MOVED => LOST,
-        _ => reason,
-    });
+        _ => REASONS.iter().position(|reason| *reason == message).map_or(0, |i| i as u8 + 1),
+    };
+    error_with(request, message, reason)
+}
+
+fn error_with(request: usize, message: &str, reason: u8) -> Frame {
+    let mut frame = Frame::new(request, 0);
+    frame.text(message);
+    frame.byte(reason);
     frame
 }
 
@@ -993,10 +1038,9 @@ fn given_encoding(fields: &mut Fields) -> Result<Option<Encoding>, String> {
 fn lacks(request: usize, doc: &Document, encoding: Encoding, at: usize) -> Frame {
     let (line, start) = doc.text().line_at(at);
     let c = doc.text().slice(at..doc.text().clamp(at + 4)).chars().next().unwrap_or_default();
-    let mut frame = Frame::new(request, 0);
-    let code = u32::from(c);
-    frame.text(&format!("{} has no character U+{code:04X} (line {}, byte {})", encoding.name(), line + 1, at - start));
-    frame.byte(LACKS);
+    let (name, code, line) = (encoding.name(), u32::from(c), line + 1);
+    let message = format!("{name} has no character U+{code:04X} (line {line}, byte {})", at - start);
+    let mut frame = error_with(request, &message, LACKS);
     frame.number(at);
     frame
 }
@@ -1168,11 +1212,26 @@ fn room(doc: &Document, most: usize) -> usize {
 /// Changes places in a file that is not open, and gives all of it.
 fn rewrite(request: usize, fields: &mut Fields) -> Result<Frame, String> {
     let change = PlaceChange::read(fields)?;
-    let mut doc = read(fields.bytes()?)?;
+    let bytes = fields.bytes()?;
+    if bytes.len() > MAX_FILE {
+        return Err(TOO_LARGE_FILE.to_owned());
+    }
+    let mut doc = match Document::open(bytes) {
+        Err(error @ OpenError::NotUtf8(_)) => return Ok(error_with(request, &not_text(error), NOT_UTF_8)),
+        doc => doc.map_err(not_text)?,
+    };
     let file = if fields.is_empty() { "" } else { fields.text()? };
     let language = if file.is_empty() { for_file("") } else { language(file, doc.text()) };
     let mut colors = Highlighter::new(language, doc.text());
     change.make(&mut doc, &mut colors, MAX_FILE, 0)?;
+    // ASCII is the same in the encoding that the file names, but what is written now is not.
+    if bytes.is_ascii()
+        && let Some((encoding, _)) = by_content(bytes, true).filter(|(encoding, _)| encoding.is_older())
+        && !doc.text().chunks().all(str::is_ascii)
+    {
+        let message = format!("the file says that it is in {}: it has to be opened in parts", encoding.name());
+        return Ok(error_with(request, &message, NOT_UTF_8));
+    }
     content(request, 0, &doc, UTF_8)
 }
 
@@ -1276,9 +1335,10 @@ impl Open {
         self.drop_jobs(CHANGED);
     }
 
-    /// Whether a header is C or C++ may have changed with the whole of its text.
+    /// What only its content says of a file may have changed with the whole of its text.
     fn judge_again(&mut self) {
-        let now = if self.is_header { language("a.h", self.doc.text()) } else { return };
+        let Some(name) = self.open_name else { return };
+        let now = language(name, self.doc.text());
         if !std::ptr::eq(now, self.highlighter.language()) {
             self.highlighter = Highlighter::new(now, self.doc.text());
             self.changes_language = true;
@@ -1314,15 +1374,20 @@ impl Open {
         let line = text.line_of(caret);
         frame.number(line);
         frame.number(caret - text.line_start(line));
-        self.guessed = self.write_rows(&mut frame, self.first, self.count);
-        if !self.doc.marks().is_empty() {
+        let mut written = Written::new(FOR_ROWS);
+        self.write_rows(&mut frame, self.first, self.count, self.columns, &mut written);
+        self.guessed = written.guessed;
+        if self.columns.are_told || !self.doc.marks().is_empty() {
             write_marks(&mut frame, self.marks_in(self.first, self.count));
+        }
+        if self.columns.are_told {
+            written.write_columns(&mut frame);
         }
         frame
     }
 
     /// The rows of some parts of the text, with the marks in each.
-    fn read(&mut self, request: usize, parts: &[(usize, usize)]) -> Result<Frame, String> {
+    fn read(&mut self, request: usize, parts: &[(usize, usize)], columns: Columns) -> Result<Frame, String> {
         if parts.iter().fold(0usize, |all, part| all.saturating_add(part.1.max(1))) > MAX_ROWS {
             return Err("too many lines at once".to_owned());
         }
@@ -1334,15 +1399,19 @@ impl Open {
         let mut frame = Frame::new(request, 12);
         frame.number(count);
         frame.number(parts.len());
+        let mut written = Written::new(usize::MAX);
         for &(first, lines) in parts {
-            self.write_rows(&mut frame, first, lines);
+            self.write_rows(&mut frame, first, lines, columns, &mut written);
             write_marks(&mut frame, self.marks_in(first, lines));
+        }
+        if columns.are_told {
+            written.write_columns(&mut frame);
         }
         Ok(frame)
     }
 
-    /// Writes the first line and the rows from there, and gives whether colors in them are a guess.
-    fn write_rows(&self, frame: &mut Frame, first: usize, count: usize) -> bool {
+    /// Writes the first line and the rows from there.
+    fn write_rows(&mut self, frame: &mut Frame, first: usize, count: usize, columns: Columns, written: &mut Written) {
         let text = self.doc.text();
         let first = first.min(text.line_count() - 1);
         let last = first.saturating_add(count).min(text.line_count());
@@ -1350,28 +1419,46 @@ impl Open {
         frame.number(last - first);
         let (mut line, mut tokens) = (String::new(), Vec::new());
         let mut lines = text.lines_from(first);
-        let mut guessed = false;
         for at in first..last {
+            let most = if written.text < MAX_TEXT { columns.count } else { columns.count.min(MAX_ROW) };
+            let end = columns.first.saturating_add(most);
             let start = lines.offset();
-            lines.next_start(&mut line, MAX_ROW);
-            let cut = line.len() > MAX_ROW;
-            if cut {
-                line.truncate(floor_char_boundary(&line, MAX_ROW));
+            lines.next_start(&mut line, COLORED);
+            let length = if line.len() > COLORED { text.line_end(at) - start } else { line.len() };
+            line.truncate(floor_char_boundary(&line, COLORED));
+            let place = |at: usize| {
+                if at <= line.len() {
+                    floor_char_boundary(&line, at)
+                } else {
+                    text.clamp(start + at.min(length)) - start
+                }
+            };
+            // Nearly every row is one like that.
+            let is_whole = columns.first == 0 && line.len() <= most.min(LONG_LINE);
+            let row = if is_whole { 0..line.len() } else { place(columns.first)..place(end) };
+            let mut known = self.highlighter.is_known(at);
+            if !known {
+                self.highlighter.finish_line(text, at, &mut written.left);
+                known = self.highlighter.is_known(at);
             }
-            let known = self.highlighter.is_known(at);
-            guessed |= !known;
-            self.highlighter.tokens(at, &line, &mut tokens);
-            frame.number(start);
-            frame.text(&line);
-            frame.byte(u8::from(known) | u8::from(cut) << 1);
-            frame.number(tokens.len());
-            for t in &tokens {
-                frame.number(t.start as usize);
-                frame.number(t.end as usize);
-                frame.byte(token_number(t.kind));
+            if is_whole {
+                self.highlighter.tokens(at, &line, &mut tokens);
+            } else {
+                known = self.highlighter.read_in(at, &line, row.clone(), &mut written.left, &mut tokens);
             }
+            written.guessed |= !known;
+            written.text += row.len();
+            if columns.are_told {
+                written.columns.push((row.start, length));
+            }
+            frame.number(start + row.start);
+            match line.get(row.clone()) {
+                Some(held) => frame.text(held),
+                None => frame.text(&text.slice(start + row.start..start + row.end)),
+            }
+            frame.byte(u8::from(known) | u8::from(row.end < length) << 1);
+            write_tokens(frame, &tokens, &row);
         }
-        guessed
     }
 
     /// The marks that touch a row.
@@ -1517,11 +1604,14 @@ impl Open {
         Ok(frame)
     }
 
-    /// Reads a slice more when the colors at `at` are still a guess.
+    /// Reads a slice more when the colors at `at` are still a guess, or all of a long line.
     fn read_to(&mut self, at: usize) {
-        if !self.highlighter.is_known(self.doc.text().line_of(at)) {
-            self.highlighter.advance(self.doc.text(), SLICE);
+        let text = self.doc.text();
+        let line = text.line_of(at);
+        if !self.highlighter.is_known(line) {
+            self.highlighter.advance(text, SLICE);
         }
+        self.highlighter.finish_line(text, line, &mut COLORED.clone());
     }
 
     /// Reads up to the last selection where the comment to toggle depends on what is open there.
@@ -1581,6 +1671,39 @@ impl Open {
 
     fn write_places(&self, frame: &mut Frame, places: Vec<Place>, from: From) {
         write_places(frame, self.doc.text(), places, from);
+    }
+}
+
+/// What some rows needed, and what is told of them after the last one.
+struct Written {
+    // Bytes of long lines that may still be read for their colors.
+    left: usize,
+    text: usize,
+    guessed: bool,
+    // Where the text of each row starts in its line, and how long that is.
+    columns: Vec<(usize, usize)>,
+}
+
+impl Written {
+    fn new(left: usize) -> Self {
+        Self { left, text: 0, guessed: false, columns: Vec::new() }
+    }
+
+    fn write_columns(&self, frame: &mut Frame) {
+        frame.number(self.columns.len());
+        for &(first, length) in &self.columns {
+            frame.number(first);
+            frame.number(length);
+        }
+    }
+}
+
+/// Writes the tokens of a line that touch a row, cut to that.
+fn write_tokens(frame: &mut Frame, tokens: &[Token], row: &Range<usize>) {
+    frame.number(tokens.len());
+    let (first, end) = (row.start as u32, row.end as u32);
+    for token in tokens {
+        frame.token(token.start.max(first) - first, token.end.min(end) - first, token_number(token.kind));
     }
 }
 

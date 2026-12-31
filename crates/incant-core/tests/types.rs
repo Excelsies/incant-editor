@@ -181,6 +181,41 @@ fn questions_to_large_projects_do_not_take_long() {
 }
 
 #[test]
+fn a_file_with_very_many_types_does_not_take_long() {
+    let ready = |n: usize| {
+        let types: String = (1..n).map(|i| format!("class T{i} extends T{}{{}}\n", i - 1)).collect();
+        let mut index = TypeIndex::new();
+        give(&mut index, 0, "T0.java", &format!("class T0{{void a(){{}}}}\n{types}class Last extends T{}{{}}", n - 1));
+        index
+    };
+    clock::grows("types of one file", 10_000, ready, |index| {
+        ask_both(index, "class U{void u(Last t){t.a();}}", (0, 14));
+    });
+    let ready = |n: usize| {
+        let types: String = (1..n).map(|i| format!("open class T{i} : T{}(), Runnable\n", i - 1)).collect();
+        let mut index = TypeIndex::new();
+        give(&mut index, 0, "T0.kt", &format!("open class T0 {{ open fun run() {{}} }}\n{types}"));
+        index
+    };
+    clock::grows("types of a file that all inherit from a library", 10_000, ready, |index| {
+        let mut reader = FamilyReader::new(index, 0, 25).expect("a declaration");
+        while !reader.advance(index, 1000) {}
+        reader.finish();
+    });
+    // Each type stands in another file than the one above it.
+    let ready = |n: usize| {
+        let mut files = ["class T0{void a(){}}\n".to_owned(), "class Last extends T1{}\n".to_owned()];
+        (1..n).for_each(|i| files[i % 2].push_str(&format!("class T{i} extends T{}{{}}\n", i - 1)));
+        let mut index = TypeIndex::new();
+        (0..2).for_each(|at| give(&mut index, at, &format!("T{at}.java"), &files[at as usize]));
+        index
+    };
+    clock::grows("types of two files", 10_000, ready, |index| {
+        ask_both(index, "class U{void u(Last t){t.a();}}", (0, 14));
+    });
+}
+
+#[test]
 fn a_large_type_and_a_name_with_many_declarations_do_not_take_long() {
     let ready = |n: usize| {
         let members: String = (0..n).map(|i| format!("void m{i}(){{}} void a(int b){{}}\n")).collect();

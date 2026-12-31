@@ -2,13 +2,13 @@
 
 use super::inline::Inline;
 use super::{Align, CodeLine, Content, Span, Targets};
-use crate::syntax::{Grammar, Language, Lexer, State, fenced, for_fence, for_file, languages};
+use crate::syntax::{COLORED as COLORED_LINE, Grammar, Language, Lexer, State, fenced, for_fence, for_file, languages};
 use crate::text::floor_char_boundary;
 use std::ops::Range;
 
 /// Bytes of a line of code that are colored, by whether a host asks for more. Some lexers look ahead on a line, so a line
 /// has to end for them.
-const COLORED: [usize; 2] = [4_000, 20_000];
+const COLORED: [usize; 2] = [4_000, COLORED_LINE];
 
 /// Adds the columns and rows of a table.
 pub(super) fn read_table(source: &str, inline: &mut Inline, targets: &mut Targets, out: &mut Content) {

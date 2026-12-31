@@ -18,7 +18,8 @@ without searching for each.
 
 `Document` is an open file. Its text is UTF-8, whatever the file is in, and has no zero bytes. The encoding, a byte
 order mark and mixed line breaks are kept, so saving writes back every byte that was not edited; new lines get the break
-most lines use. How the file is written is part of an undo step where that step changes it.
+most lines use. How the file is written is part of an undo step where that step changes it. That includes whether the
+encoding is only presumed: nobody chose it, and the file never held more than ASCII. A reload then finds it anew.
 
 `opening.rs` takes a file in parts, so only the document is held and not the file beside it. It waits for 64 KiB before
 it decides on an encoding, so how the file is cut makes no difference. `write` gives a file in parts in the same way. A
@@ -80,11 +81,16 @@ from the mappings that come with Python; EUC-JP has the characters that Windows 
 several rows of bytes for a few characters; a file that holds one that would be written as another is refused, as saving
 it would change it.
 
+Text that is not UTF-8, or is ASCII alone, is in the older encoding that it names itself in its first 1,024 bytes, as
+long as it can be read in that. `named.rs` looks for the name in the first line of XML, in a `<meta>` of HTML, in the
+`@charset` of a style sheet and in a comment of the first two lines with `coding:`, as Python, Ruby and Emacs know it.
+As in browsers, ISO-8859-1 and ASCII are windows-1252 there.
+
 `guess.rs` finds the encoding of text that does not say it. Of those in which the bytes are text at all, it takes the
 one that reads best: letters that go together as those of one language, no capitals or signs inside of words, and in
-East Asian text the characters in daily use. It judges by 8 KiB of words that are not all ASCII. Texts of a few lines are
-mostly read in the right encoding. Single words, texts in capitals and the frames that DOS programs draw often are not,
-and the right one may then be missing among the six that a host is told of.
+East Asian text the characters in daily use. It judges by 8 KiB of words that are not all ASCII. Texts of a few lines
+are mostly read in the right encoding. Single words, texts in capitals and the frames that DOS programs draw often are
+not, and the right one may then be missing among the six that a host is told of.
 
 `files.rs` knows other kinds of files by the bytes they start with, and reads the size of a picture from its header.
 
@@ -93,23 +99,35 @@ and the right one may then be missing among the six that a host is told of.
 A `Language` is a table: comments, quotes, words and a few switches. One lexer reads all code. `documents.rs` reads
 markup, Markdown, YAML, style details and diffs with the same states, and hands the code inside them to the lexer of its
 language. `literals.rs` reads what a table cannot say: sigils in Elixir, patterns in Perl and Ruby, texts up to a word
-in shells, PHP and Ruby, apostrophes in Haskell and the like. `elements.rs` reads the tags and text of JSX. Where a mark
-may mean two things it opens nothing, as a string that never ends costs more than one that is missed. The state at a
-line's start says which comments, strings and code inside strings are open, at most six deep; most strings share a place
-with the code in them, and so do two elements with code around another one.
+in shells, PHP and Ruby, apostrophes in Haskell and the like. `dollars.rs` reads dollar quotes in SQL: a line in such
+code is first searched for the mark that ends it, and only what is in front of that is read as code. Each part of a long
+line searches for it again. `batch.rs` reads batch files command by command, as only its place says what a word is
+there. `elements.rs` reads the tags and text of JSX. Where a mark may mean two things it opens nothing, as a string that
+never ends costs more than one that is missed.
+The state at a line's start says which comments, strings and code inside strings are open, at most six deep; most
+strings share a place with the code in them, and so do two elements with code around another one.
 
 `Highlighter` keeps that state for every line. After an edit it reads on from the changed line and stops at the first
 line that starts as it did before. `advance` takes a number of lines, so a frontend spreads a large file over several
 frames; until a line is reached its tokens are a guess. The engine reads only as far as the rows a host shows.
+
+A line over 8 KiB is read in parts. `parts.rs` keeps all that the lexer goes by at a place about every 8 KiB of it, also
+within long strings and comments. The tokens of a row in the middle are read on from the place before it, and are those
+that reading from the start gives. What a mark is goes by no more than 2,000 bytes on each side of it. So the places in
+front of an edit still hold, and those behind it do once reading on comes to one of them with everything as it was. A
+key in a line of 1 MB takes 2 to 3 ms then, and most of that is for going through the text. One that opens a string or
+the like is followed by reading up to all of the line, 15 to 60 ms for 1 MB, as the language goes. The reply to a key
+waits for half of a mebibyte of that; rows that need more are sent again. A step of `advance` ends within such a line.
 
 Emphasis in Markdown may end on a later line, and is none when it does not. So `spans.rs` looks at the lines below, at
 most eight, before the state of the next line says that one goes on, and an edit makes that many lines above it be read
 again. The tokens of a line go by the start of the next one as well. Front matter and the rows of a table are a state
 too, in which nothing goes on.
 
-`scripts.rs` finds the language of a file whose name says nothing by the interpreter in its first 256 bytes, and
-`headers.rs` tells C from C++ in a `.h` file by its first 64 KiB, which takes up to 2 ms. Neither looks again while the
-text is edited. The lexers of the languages in a Markdown or HTML file are made when a line first needs them.
+`scripts.rs` finds the language of a file whose name says nothing by the interpreter in its first 256 bytes, or by the
+start of XML or HTML behind any blanks. `headers.rs` tells C from C++ in a `.h` file by its first 64 KiB, which takes up
+to 2 ms. Neither looks again while the text is edited. The lexers of the languages in a Markdown or HTML file are made
+when a line first needs them.
 
 ## Rows of a set width
 
@@ -178,17 +196,21 @@ in JavaScript, which have members as types do. Names in `namespace {` and `exter
 
 `definitions` looks outward through the scopes around a name; after a dot it gives every member of that name, or only
 those of the class around it after `this` or `self`. Imports count only when nothing else declares the name, and so do
-members in languages that reach them through a dot only. `uses` finds a name in code, not in comments and strings,
+members in languages that reach them through a dot only. In Kotlin a parameter of a class counts while an object is
+made, so not in methods and accessors. `uses` finds a name in code, not in comments and strings,
 except for code inside strings such as `"$name"`. A token in the text of Markdown may cover a sentence, so none there
-counts as a name.
+counts as a name. An annotation such as `@Name` keeps its color, and counts as the name behind the mark.
+Words that only look like names, such as `null` and, where types are keywords, `int`, are kept in one place
+(`navigation/reserved.rs`), with what a language takes all the same: a function `null` in PHP, `def nil?` in Ruby or a
+member `true` in JavaScript. In any other place the outline does not declare them. `complete` offers one only behind a
+dot, `->` or `::`, when it stands somewhere as a member may, as in `{ true: 1 }`; it goes by the marks around the word.
 
 `scan` finds the uses of a name in a file that is not open. Most files of a project do not hold the name, so the text is
 searched for it before anything else is done; for a name in ASCII and a file without zero bytes, even before it is known
 what encoding a file that is not UTF-8 is in. The rest is one pass: the tokens of each line say how the next one starts,
 are looked through for the name, and become the words that the declarations are read from. Those take several times the
-memory of the text, so after 1 MiB without a use they are not kept, and are read again if one comes after all. A
-project is searched by a second engine process, which reads one file at a
-time and never holds up typing.
+memory of the text, so after 1 MiB without a use they are not kept, and are read again if one comes after all. A project
+is searched by a second engine process, which reads one file at a time and never holds up typing.
 
 ### By type
 
@@ -237,14 +259,15 @@ until a question is answered, and a question sees what came before it.
 
 ## Memory
 
-An open file takes its own size plus about 1 MiB for the program and 13 bytes per line. Nothing that can be computed
-again on request is kept: an outline is read anew each time, and takes four to five times the file while it is read. A
-layout takes 1 byte more per line, and as much again while the next one is counted. A text in an older encoding is held
-as UTF-8, where most letters beyond ASCII take 2 or 3 bytes. Opening at once takes twice the file for a moment, as the
-request holds it too; opening and saving in parts takes a few MiB more than the document. A reload in parts takes the
-rest of the file from the first difference on, and the lines that differ about five times while they change, of which
-the text before stays as the undo step. The blocks of a screen of Markdown take about 100 KiB while they are read, and
-those of a whole document two to seven times the file, the reply included.
+An open file takes its own size plus about 1 MiB for the program and 13 bytes per line, and in lines over 8 KiB about 2%
+of their size once their colors were read. Nothing else that can be computed again on request is kept: an outline is
+read anew each time, and takes four to five times the file while it is read. A layout takes 1 byte more per line, and as
+much again while the next one is counted. A text in an older encoding is held as UTF-8, where most letters beyond ASCII
+take 2 or 3 bytes. Opening at once takes twice the file for a moment, as the request holds it too; opening and saving in
+parts takes a few MiB more than the document. A reload in parts takes the rest of the file from the first difference on,
+and the lines that differ about five times while they change, of which the text before stays as the undo step. The
+blocks of a screen of Markdown take about 100 KiB while they are read, and those of a whole document three to six times
+the file for prose and 10 to 30 times for code, short items and tables, the reply included.
 
 A reload or `replace all` with very many selections takes much more for a moment: up to about 160 MiB for a file of 7
 MiB with 100,000 of them when all of its lines change. A third to almost half of that is for keeping text from elsewhere
@@ -376,18 +399,36 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
 
 ### Size and time
 
-- What a line opens after its first 100,000 bytes, such as a comment, is not seen by the lines below it.
-- Names to complete with may be missing where a search is cut short: far away in a file with many long lines, and past
-  the first 100,000 bytes of a line. Names over 1,000 bytes are not offered.
+- Colors end 1 MiB into a line. What it opens after that, such as a comment, is not seen by the lines below it.
+- Names to complete with may be missing where a search is cut short: far away in a file with many long lines, past the
+  first 100,000 bytes of another line, and more than 50,000 bytes away in the same one. Names over 1,000 bytes are not
+  offered.
 - `tidy` on a large file that was just opened and `take` of many thousand lines in a document with many marks hold up
   other requests in proportion to their size.
 - Outline steps are short except on one very long line: its tokens are read at once, 15 to 30 ms for 1 MB.
+- `read` reads all colors up to its last row in one go, and `blocks` those of the code in it: 50 to 60 ms for 1 MB, in
+  long lines and short ones. Thirty lines of 1 MB in one block of code take 1.6 s and 550 MB.
+- Each reply reads a long line on from the place before its rows, 1 to 3 ms for a line of 1 MB. Where that is one word
+  or operator, or strings and code hold each other deeper than is read, it takes up to 30 ms.
 - An edit that touches most of a large laid out text counts it again in its own turn, about as long as a layout takes.
 - What goes by every cursor, hidden range or line is done in one go, and other documents wait for it: 100,000 cursors
   that move by rows, as many hidden ranges, or an edit that adds lines to millions of others.
 - A change anywhere in a Markdown document means going through its lines again from the start, and a long table or block
   of code is sent whole when any line of it is asked for.
-- A key gets no partner past the first 20,000 bytes of a line, and none at cursors after the first 32 KiB of lines read.
+- A key gets no partner past the first 1 MiB of a line, and none at cursors after the first 32 KiB of lines read, of
+  which a long line counts as 9 KiB and a bit more for each cursor. Behind a colon in Python and YAML, a new line is
+  indented when the line before it is no longer than what is left of that. Over 20,000 blanks in front of a line are not
+  taken over to the next one.
+
+### Encodings
+
+- A file of ASCII alone that names an older encoding is in that only when it is opened in parts. `open` takes it as
+  UTF-8, and what is typed in it is saved so.
+- Where bytes far into a file show that the encoding that it names is wrong, what was read is written back in that and
+  read again, with the same memory once more and while other documents wait: up to 0.5 s for 4 MiB. Behind more text, or
+  behind a pair of bytes that would be written as another one, the file is refused.
+- `set encoding` leaves the name that a file gives itself as it is. Characters of windows-1252 that ISO-8859-1 has not,
+  such as `€`, are written into a file that names ISO-8859-1 as well: browsers read them, strict readers of XML do not.
 
 ### Names and search
 
@@ -436,8 +477,8 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
 - A character is a letter with its marks, a flag or a joined emoji; Indic conjuncts count as several.
 - Whatever stands behind a zero width joiner belongs to the character before it, also a blank or a comma: the caret
   passes over both at once, and erasing backward takes them together.
-- Without a layout, up and down keep the column in characters, so a tab or a wide character counts as one, and rows are
-  cut at 20,000 bytes, so the rest of a longer line is not shown. With one, only the colors end there.
+- Without a layout, up and down keep the column in characters, so a tab or a wide character counts as one, and a row
+  holds a part of its line, the first 20,000 bytes for a host that asks for no other and never more than 1 MiB.
 - Rows end after blanks and beside wide characters, not after hyphens or slashes, and not by the rules of Thai or other
   languages without blanks. The rows of a list's item hang by its blanks only.
 - Behind the last character of a row that breaks inside a word or beside a wide character, the caret is shown at the

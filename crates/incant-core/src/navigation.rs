@@ -2,6 +2,7 @@
 //! different classes are all found. `types` goes by types, over the files of a project.
 
 mod reader;
+mod reserved;
 mod scan;
 mod types;
 mod words;
@@ -16,8 +17,9 @@ pub use types::{
 use crate::syntax::{Grammar, Highlighter, Kind, Language, Shape};
 use crate::text::Text;
 use reader::{Scope, ScopeKind};
+pub(crate) use reserved::{Role, is_reserved};
 use std::ops::Range;
-pub(crate) use words::tokens_of;
+pub(crate) use words::{name_in, tokens_in, tokens_of};
 
 /// Bytes of a line that show whether it is in a quote of Markdown.
 const MAX_HEAD: usize = 1000;
@@ -59,6 +61,9 @@ pub struct Outline {
     symbols: Vec<Symbol>,
     scopes: Vec<Scope>,
 }
+
+/// What a class without a name starts with in Kotlin.
+const OBJECT: &str = "object";
 
 fn hash(name: &str) -> u16 {
     let name = name.trim_start_matches('$').bytes();
@@ -137,7 +142,16 @@ impl Outline {
             let (start, end) = (scope(i).start as usize, scope(i).end as usize);
             start <= word.start && word.start < end.max(start + 1)
         };
-        let visible: Vec<_> = matching.iter().copied().filter(|&i| sees(i)).collect();
+        let mut visible: Vec<_> = matching.iter().copied().filter(|&i| sees(i)).collect();
+        // Kotlin: a parameter of a class is known before a property of the same name, but only while an object is made.
+        let of_class = |i: usize| {
+            let is_parameter = self.symbols[i].kind == SymbolKind::Parameter;
+            is_parameter && self.language.name == "Kotlin" && scope(i).kind == ScopeKind::Type
+        };
+        if let Some(class) = visible.iter().filter(|&&i| of_class(i)).map(|&i| self.symbols[i].scope).max() {
+            let is_known = self.makes_object(text, class, word.start);
+            visible.retain(|&i| if of_class(i) { is_known } else { !is_known || self.symbols[i].scope != class });
+        }
         let Some(nearest) = visible.iter().map(|&i| distance(i)).min() else { return Vec::new() };
         let near: Vec<_> = visible.into_iter().filter(|&i| distance(i) == nearest).collect();
         let variable = |i: usize| matches!(self.symbols[i].kind, SymbolKind::Variable | SymbolKind::Parameter);
@@ -147,6 +161,24 @@ impl Outline {
             return vec![*last.unwrap_or(&near[0])];
         }
         near
+    }
+
+    /// Whether `at` in the class of `scope` runs while an object of the class is made, and not in a method, an accessor or
+    /// a class inside. An object without a name that a property holds knows the same as the property.
+    fn makes_object(&self, text: &Text, scope: u32, at: usize) -> bool {
+        let is_around = |s: &Scope| s.parent == scope && s.start as usize <= at && at < s.end as usize;
+        // Scopes are in the order they start, and the class itself may be the first one.
+        let inside = self.scopes.iter().skip(scope as usize + 1).filter(|s| is_around(s));
+        let is_apart = |s: &Scope| match s.kind {
+            ScopeKind::Function => true,
+            ScopeKind::Type | ScopeKind::Enum => {
+                let start = s.start as usize;
+                let word = text.slice(start..text.clamp(start + OBJECT.len() + 1));
+                !word.strip_prefix(OBJECT).is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+            }
+            _ => false,
+        };
+        !inside.into_iter().any(is_apart)
     }
 
     /// Whether a declaration in Terraform is the one that the words before a name lead to: `var.a`, `local.a`,
@@ -170,6 +202,9 @@ impl Outline {
 
     fn is_member(&self, symbol: usize) -> bool {
         let s = &self.symbols[symbol];
+        if s.kind == SymbolKind::Parameter {
+            return false;
+        }
         let inside = self.has_members(s.scope as usize) || self.scopes[s.scope as usize].kind == ScopeKind::Module;
         s.kind == SymbolKind::Member || inside || matches!(s.kind, SymbolKind::Function | SymbolKind::Type)
     }
@@ -246,22 +281,30 @@ pub fn name_at(text: &Text, highlighter: &Highlighter, at: usize) -> Option<Rang
     let mut tokens = Vec::new();
     let content = text.line(line);
     tokens_of(highlighter, line, &content, &mut tokens);
-    let local = (at - start) as u32;
-    let is_php = highlighter.language_of(line, &content).name == "PHP";
-    let is_before_property = is_php && content.as_bytes().get(at - start) == Some(&b'$');
-    let mut names = tokens.iter().filter(|t| is_name(t.kind) && t.start <= local && local <= t.end);
-    // The dollar of a property in PHP is no part of its name, but belongs to it.
-    let marked = || tokens.iter().find(|t| is_name(t.kind) && t.start == local + 1).filter(|_| is_before_property);
-    names.next_back().or_else(marked).map(|t| start + t.start as usize..start + t.end as usize)
+    let local = at - start;
+    let language = highlighter.language_of(line, &content);
+    let mark = content.as_bytes().get(local);
+    let names = || tokens.iter().filter_map(|t| name_in(language, &content, t));
+    // The dollar of a property in PHP and the mark of an annotation are no part of the name, but belong to it.
+    let is_marked = mark == Some(&b'$') && language.name == "PHP" || mark == Some(&b'@') && has_annotations(language);
+    let marked = || names().find(|name| name.start == local + 1).filter(|_| is_marked);
+    let own = names().rfind(|name| name.start <= local && local <= name.end);
+    own.or_else(marked).map(|name| start + name.start..start + name.end)
 }
 
-/// Whether two words are the same name: PowerShell ignores case.
+/// Whether two words are the same name: Batch and PowerShell ignore case.
 fn is_same(language: &Language, one: &str, other: &str) -> bool {
     one == other || (names_ignore_case(language) && one.eq_ignore_ascii_case(other))
 }
 
+/// Whether `@Name` in a language stands for a name that is declared without the mark, be it called an annotation, an
+/// attribute or a decorator. In Elixir and style sheets the mark is a part of the name.
+fn has_annotations(language: &Language) -> bool {
+    language.annotations && language.grammar == Grammar::Code && !matches!(language.name, "Elixir" | "Zig")
+}
+
 pub fn names_ignore_case(language: &Language) -> bool {
-    language.name == "PowerShell"
+    matches!(language.name, "Batch" | "PowerShell")
 }
 
 /// The same of any line of a document. In Markdown code may be of every language.
@@ -304,12 +347,9 @@ pub fn uses(text: &Text, highlighter: &Highlighter, name: &str) -> Vec<Use> {
         // Most lines do not hold the name, and looking for it costs less than reading tokens.
         if holds(names_ignore_case(language), &line, name) {
             tokens_of(highlighter, number, &line, &mut tokens);
-            for t in &tokens {
-                let (from, to) = (t.start as usize, t.end as usize);
-                if is_name(t.kind) && is_same(language, &line[from..to], name) {
-                    found.push(Use { start: start + from, end: start + to, line: number });
-                }
-            }
+            let names = tokens.iter().filter_map(|t| name_in(language, &line, t));
+            let same = names.filter(|at| is_same(language, &line[at.clone()], name));
+            found.extend(same.map(|at| Use { start: start + at.start, end: start + at.end, line: number }));
         }
         start = lines.offset();
     }

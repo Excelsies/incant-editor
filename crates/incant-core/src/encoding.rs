@@ -2,10 +2,12 @@
 
 mod gb18030;
 mod guess;
+mod named;
 mod single;
 
-pub(crate) use guess::of_unicode;
+pub(crate) use guess::{by_bytes, of_unicode};
 pub use guess::{by_content, likely};
+pub(crate) use named::by_name;
 
 use crate::document::OpenError;
 use gb18030::RUNS;
@@ -298,6 +300,11 @@ impl Decoder {
     fn hold(&mut self, rest: &[u8]) {
         self.held[..rest.len()].copy_from_slice(rest);
         self.holds = rest.len();
+    }
+
+    /// The start of a character that was cut, which is no text yet.
+    pub(crate) fn held(&self) -> &[u8] {
+        &self.held[..self.holds]
     }
 
     /// Bytes it was given.

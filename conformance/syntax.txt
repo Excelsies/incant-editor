@@ -136,6 +136,249 @@ Keyword FROM
 Name t
 Comment -- c
 
+=== a.sql code stands between dollar quotes behind as
+create function total(id int) returns int AS $$
+begin
+  return 'a''b' || $1; -- it's
+end $$ language plpgsql; select 'x'
+---
+Keyword create
+Keyword function
+Function total
+Name id
+Type int
+Keyword returns
+Type int
+Keyword AS
+Keyword begin
+Keyword return
+String 'a''b'
+Number 1
+Comment -- it's
+Keyword end
+Keyword language
+Name plpgsql
+Keyword select
+String 'x'
+
+=== a.sql code stands behind do and its language
+do $body$ select 1 $body$; Do Language plpgsql $$ select 2 $$; do language 'plpgsql' $$ select 3 $$;
+---
+Keyword do
+Keyword select
+Number 1
+Keyword Do
+Keyword Language
+Name plpgsql
+Keyword select
+Number 2
+Keyword do
+Keyword language
+String 'plpgsql'
+Keyword select
+Number 3
+
+=== a.sql comments and lines may stand before the code
+create function a() as -- the body
+/* it's
+here */ -- and here
+
+$_$
+select 1
+$_$
+---
+Keyword create
+Keyword function
+Function a
+Keyword as
+Comment -- the body
+Comment /* it's
+Comment here */
+Comment -- and here
+Keyword select
+Number 1
+
+=== a.sql dollar quotes hold text elsewhere
+comment on table a is $$it's$$; select $x$ $$ $y$ it's
+select $x$, f($$as$$) as b, a.as $$select$$, a.do $$it's$$
+---
+Name comment
+Keyword on
+Keyword table
+Name a
+Keyword is
+String $$it's$$
+Keyword select
+String $x$ $$ $y$ it's
+String select $x$
+Function f
+String $$as$$
+Keyword as
+Name b
+Name a
+Property as
+String $$select$$
+Name a
+Property do
+String $$it's$$
+
+=== a.sql code comes at once behind as, or nowhere
+select 1 as b, $$select$$; select 2 as
+  -- c
+  d, $$ do $$
+---
+Keyword select
+Number 1
+Keyword as
+Name b
+String $$select$$
+Keyword select
+Number 2
+Keyword as
+Comment -- c
+Name d
+String $$ do $$
+
+=== a.sql the first mark ends the code, also in a quote and a comment
+do $$ select 'a$$; select 1; do $$ -- b $$; select 2; do $$ /* c
+d $$; select 3; do $a$ select $b$ e $a$; select 4
+---
+Keyword do
+Keyword select
+String 'a
+Keyword select
+Number 1
+Keyword do
+Comment -- b 
+Keyword select
+Number 2
+Keyword do
+Comment /* c
+Comment d 
+Keyword select
+Number 3
+Keyword do
+Keyword select
+String $b$ e 
+Keyword select
+Number 4
+
+=== a.sql quotes with other marks inside of code
+do $$ begin
+  execute $q$ select 'a
+  it's $q$ || $r$b$r$;
+  create function f() as $f$ select "c" $f$;
+end $$; select 1
+---
+Keyword do
+Keyword begin
+Keyword execute
+String $q$ select 'a
+String   it's $q$
+String $r$b$r$
+Keyword create
+Keyword function
+Function f
+Keyword as
+Keyword select
+String "c"
+Keyword end
+Keyword select
+Number 1
+
+=== a.sql a dollar may end one mark and start the next, or be all of a delimiter
+do $$ select $a$$; select 1
+delimiter $ -- it's
+delimiters
+select a$
+delimiter ;
+select $$b$$ /*
+delimiter $
+*/
+---
+Keyword do
+Keyword select
+Name a
+Keyword select
+Number 1
+Name delimiter
+Comment -- it's
+Name delimiters
+Keyword select
+Name a
+Name delimiter
+Keyword select
+String $$b$$
+Comment /*
+Comment delimiter $
+Comment */
+
+=== a.sql a dollar in a name or before a number opens nothing
+select a$b$c, v$x, $1, $2$3, ${d}, $e, f$$$ from t; -- it
+---
+Keyword select
+Name a$b$c
+Name v$x
+Number 1
+Number 2
+Number 3
+Name d
+Name e
+Name f
+Keyword from
+Name t
+Comment -- it
+
+=== a.sql a client's delimiter opens nothing
+DELIMITER $$
+create procedure p()
+begin select 'it'; end$$
+create procedure q() begin select 10$$
+
+  delimiter ;
+do $$ select 1 $$;
+---
+Name DELIMITER
+Keyword create
+Keyword procedure
+Function p
+Keyword begin
+Keyword select
+String 'it'
+Keyword end
+Keyword create
+Keyword procedure
+Function q
+Keyword begin
+Keyword select
+Number 10
+Name delimiter
+Keyword do
+Keyword select
+Number 1
+
+=== a.md dollar quotes in a code block
+```sql
+do $$
+select 'a' -- b
+$$; comment $x$
+it's $x$; select 1
+```
+a
+---
+Directive ```
+Annotation sql
+Keyword do
+Keyword select
+String 'a'
+Comment -- b
+Name comment
+String $x$
+String it's $x$
+Keyword select
+Number 1
+Directive ```
+
 === a.sh shell comments need a blank before them
 echo ${#a} b#c # d
 ---
@@ -2605,3 +2848,311 @@ Name a
 Number 10
 Number 5
 Name b-1
+
+=== a.bat a word is what its place in a command makes it
+@echo off & rem it's "a if
+IF NOT exist rem\a (echo if set 5 nul) else goto set
+remove rem.exe set
+dir if /b 5 >nul 2>&1 && cd.. || cd\a
+echo on it & echo on
+rem.exe "a" & c:\%d%\e.exe 5 & f.exe
+if g==h (set i) else set j=k
+---
+Keyword echo
+Constant off
+Comment rem it's "a if
+Keyword IF
+Keyword NOT
+Keyword exist
+Keyword echo
+Keyword else
+Keyword goto
+Function set
+Function remove
+Keyword dir
+Number 5
+Constant nul
+Number 2
+Number 1
+Keyword cd
+Keyword cd
+Keyword echo
+Keyword echo
+Constant on
+Keyword rem
+String "a"
+Name d
+Number 5
+Function f.exe
+Keyword if
+Keyword set
+Keyword else
+Keyword set
+Name j
+
+=== a.bat variables, percent signs and what is set
+echo %a% "%b:x=y% %1" !c! %~dp0 %* %%d%% 100%% %%~nxe %%f\g %~f1 %%~dps.txt
+echo 5% of 6% Hi! %a b% %h
+set "a=b" & set c = d%e% & set f
+set %1_x=y & set "g%h%i=j"
+set /p j="k" & set /p l=<m
+---
+Keyword echo
+Name a
+String "
+Name b
+Escape :x=y
+String  
+Constant %1
+String "
+Name c
+Constant %~dp0
+Constant %*
+Name d
+Escape %%
+Escape %%
+Name e
+Name f
+Constant %~f1
+Name s
+Keyword echo
+Keyword set
+String "
+Name a
+String b"
+Keyword set
+Name c
+Name e
+Keyword set
+Keyword set
+Constant %1
+Keyword set
+String "
+Name h
+String j"
+Keyword set
+Name j
+String "k"
+Keyword set
+Name l
+
+=== a.bat calculations and conditions
+set /a a+=1, b=(c-0x1F)*%d% %% e, "f=g<<2" & echo h
+set /a i = !j! + k) else 1
+if /i not "%a%"=="b c" if %d%==(e) if (%1)==() if defined f if ERRORLEVEL 1 echo g==h
+if h lss 5 (set i=j) else if defined %k% call :l m
+---
+Keyword set
+Name a
+Number 1
+Name b
+Name c
+Number 0x1F
+Name d
+Name e
+String "
+Name f
+Name g
+Number 2
+String "
+Keyword echo
+Keyword set
+Name i
+Name j
+Name k
+Number 1
+Keyword if
+Keyword not
+String "
+Name a
+String "
+String "b c"
+Keyword if
+Name d
+Keyword if
+Constant %1
+Keyword if
+Keyword defined
+Name f
+Keyword if
+Keyword ERRORLEVEL
+Number 1
+Keyword echo
+Keyword if
+Keyword lss
+Number 5
+Keyword set
+Name i
+Keyword else
+Keyword if
+Keyword defined
+Name k
+Keyword call
+Function l
+
+=== a.bat labels
+:: a
+  :b c : d
+:
+:%e%
+echo :f & goto :g
+goto:eof
+goto h%i%
+goto j-k.l
+call :m "n" %o% & call set p=q & call r.bat s
+---
+Comment :: a
+Function b
+Comment  c : d
+Comment :
+Comment :%e%
+Keyword echo
+Keyword goto
+Function g
+Keyword goto
+Constant :eof
+Keyword goto
+Name i
+Keyword goto
+Function j-k.l
+Keyword call
+Function m
+String "n"
+Name o
+Keyword call
+Keyword set
+Name p
+Keyword call
+Function r.bat
+
+=== a.bat blocks, lists and lines that go on
+for /f "tokens=*" %%a in ('b ^| c "d)"') do echo in do %%a) & e
+for %%f in (g
+ 5 do) do (
+ echo a^)b (c) d
+ echo e ^
+ set f) else (
+) set g=h
+echo i ) set j=k
+echo a^
+b ^& c ^" d
+if a==b ^
+( echo c )
+---
+Keyword for
+String "tokens=*"
+Name a
+Keyword in
+Escape ^|
+String "d)"
+Keyword do
+Keyword echo
+Name a
+Function e
+Keyword for
+Name f
+Keyword in
+Number 5
+Keyword do
+Keyword echo
+Escape ^)
+Function d
+Keyword echo
+Escape ^
+Keyword set
+Name g
+Keyword echo
+Keyword echo
+Escape ^
+Escape ^&
+Escape ^"
+Keyword if
+Escape ^
+Keyword echo
+
+=== a.md a fence of Batch, whose blocks end with it
+```cmd
+if a==b (
+ echo c ^
+```
+d
+```bat
+echo d
+---
+Directive ```
+Annotation cmd
+Keyword if
+Keyword echo
+Escape ^
+Directive ```
+Directive ```
+Annotation bat
+Keyword echo
+
+=== a.bat a caret at the end keeps the place in a command
+if "%1"=="x" ^
+goto a
+b && ^
+set c=2
+if ^
+not ^
+exist ^
+d ^
+goto e
+if /i %f% ^
+equ g if defined ^
+h set ^
+i=1 & set /a j=1,^
+k=2 & for %%l in (m) ^
+do ^
+echo n ^
+if & if /é==b set /日 o=1
+---
+Keyword if
+String "
+Constant %1
+String "
+String "x"
+Escape ^
+Keyword goto
+Function a
+Function b
+Escape ^
+Keyword set
+Name c
+Keyword if
+Escape ^
+Keyword not
+Escape ^
+Keyword exist
+Escape ^
+Escape ^
+Keyword goto
+Function e
+Keyword if
+Name f
+Escape ^
+Keyword equ
+Keyword if
+Keyword defined
+Escape ^
+Keyword set
+Escape ^
+Name i
+Keyword set
+Name j
+Number 1
+Escape ^
+Name k
+Number 2
+Keyword for
+Name l
+Keyword in
+Escape ^
+Keyword do
+Escape ^
+Keyword echo
+Escape ^
+Keyword if
+Keyword set
+Name /日 o

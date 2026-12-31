@@ -1,0 +1,384 @@
+//! Long lines are read in parts. At places in them everything is kept that the lexer goes by there, so that it can read
+//! on from the nearest one instead of the start of the line, and gives the same tokens.
+
+use super::documents::blanks;
+use super::lexer::{Lexer, Sink, State};
+use super::{COLORED, Kind, ORDINARY_LINE, Token};
+use std::ops::Range;
+
+/// About how far places lie apart, in bytes. A line that is no longer has none, and is read at once.
+pub const LONG_LINE: usize = 8 * 1024;
+
+/// Bytes looked at behind a token, or in front of one, to tell what it is. What needs more is not taken for what it
+/// would be.
+pub(super) const LOOK: usize = 2000;
+/// Bytes from an edit within which it may change how a line is read. One look may begin where another one ends.
+const TOUCHED: usize = 2 * LOOK + 100;
+
+/// Bytes that are searched in vain at most in the first [`FIRST`] of a line, and how many more for each of the others.
+/// Slashes behind them divide.
+const MAX_LOOKED: usize = 16 * LOOK;
+const FIRST: usize = 20_000;
+const LOOKED_FOR_EACH: usize = 4;
+
+/// A place where reading can go on: between two tokens, or in one that holds many marks.
+#[derive(Clone, Copy, PartialEq)]
+struct Place {
+    at: u32,
+    // Where the token starts that the place is in, and what it is.
+    token: Option<(u32, Kind)>,
+    // As it would be at the start of the line.
+    looked: u32,
+    is_deep: bool,
+    items: (u8, u32, bool),
+    state: State,
+    around: Option<State>,
+    after: State,
+    previous: Option<(Kind, u8)>,
+}
+
+/// What a [`Sink`] knows of the parts of a line.
+pub(super) struct Parts {
+    // Where a place is due next, or the part ends.
+    due: usize,
+    stop: usize,
+    // Places are kept.
+    keeps: bool,
+    paused: bool,
+    places: Vec<Place>,
+    /// The token that is read on, with what it is.
+    pub(super) token: Option<(usize, Kind)>,
+    /// The first character of the line that is no blank, once somebody asked.
+    pub(super) first: Option<usize>,
+    /// Where the line starts, or the code on it that is of another language than the document.
+    pub(super) start: usize,
+    /// The state of a document while code of another language in it is read.
+    pub(super) around: Option<State>,
+    /// How that code starts in the middle of a line.
+    pub(super) inner: Option<State>,
+    /// What a line of YAML goes by: the last item's indent, the brackets that are open, and whether a value may start.
+    pub(super) items: (usize, usize, bool),
+}
+
+impl Default for Parts {
+    fn default() -> Self {
+        Self {
+            due: usize::MAX,
+            stop: usize::MAX,
+            keeps: false,
+            paused: false,
+            places: Vec::new(),
+            token: None,
+            first: None,
+            start: 0,
+            around: None,
+            inner: None,
+            items: (0, 0, true),
+        }
+    }
+}
+
+impl Parts {
+    /// Whether reading stopped before the end of the line, so that nothing that ends with it has ended.
+    pub(super) fn is_paused(&self) -> bool {
+        self.paused
+    }
+}
+
+/// Up to where searches in vain cost nothing at `at`.
+fn rested(at: usize) -> usize {
+    LOOKED_FOR_EACH * at.max(FIRST)
+}
+
+impl Sink<'_> {
+    /// Whether there is more to read at `at`, which is between two tokens.
+    #[inline]
+    pub(super) fn goes_on(&mut self, line: &[u8], at: usize, state: &State) -> bool {
+        at < line.len() && (at < self.parts.due || self.keep(line, at, state))
+    }
+
+    /// Whether to go back to the loop that keeps places, from the token that starts at `from`, whose state is set.
+    /// It does not in what is nested too deep, where names are looked for in whole strings.
+    #[inline]
+    pub(super) fn leaves(&mut self, from: usize, at: usize, kind: Kind) -> bool {
+        let leaves = at >= self.parts.due && self.deep.is_none();
+        if leaves {
+            self.parts.token = (at > from).then_some((from, kind));
+        }
+        leaves
+    }
+
+    /// Where the token starts that is read on at `at`.
+    pub(super) fn token_start(&mut self, at: usize) -> usize {
+        self.parts.token.take().map_or(at, |token| token.0)
+    }
+
+    #[cold]
+    fn keep(&mut self, line: &[u8], at: usize, state: &State) -> bool {
+        self.parts.paused = at >= self.parts.stop;
+        if self.parts.keeps {
+            let (indent, depth, value) = self.parts.items;
+            self.parts.places.push(Place {
+                at: at as u32,
+                token: self.parts.token.map(|(from, kind)| (from as u32, kind)),
+                looked: self.looked.saturating_sub(rested(at)) as u32,
+                is_deep: self.deep.is_some(),
+                items: (indent.min(255) as u8, depth as u32, value),
+                state: *state,
+                around: self.parts.around,
+                after: self.after,
+                previous: self.previous,
+            });
+            self.parts.due = self.parts.stop.min(at + LONG_LINE);
+        }
+        if self.parts.paused
+            && let Some((from, kind)) = self.parts.token
+        {
+            self.add(line, from, at, kind);
+        }
+        !self.parts.paused
+    }
+
+    /// Whether more may be looked for at `at` in vain.
+    pub(super) fn may_look(&self, at: usize) -> bool {
+        self.looked < rested(at) + MAX_LOOKED
+    }
+
+    pub(super) fn looks_in_vain(&mut self, at: usize, bytes: usize) {
+        self.looked = self.looked.max(rested(at)) + bytes;
+    }
+}
+
+/// What is looked at of a line behind `at`.
+pub(super) fn ahead(line: &[u8], at: usize) -> &[u8] {
+    &line[at..line.len().min(at + LOOK)]
+}
+
+/// The same in front of it.
+pub(super) fn before(line: &[u8], at: usize) -> &[u8] {
+    &line[at.saturating_sub(LOOK)..at]
+}
+
+/// Where the blanks behind `at` end.
+pub(super) fn gap_end(line: &[u8], at: usize) -> usize {
+    at + blanks(ahead(line, at))
+}
+
+/// Where the next ones stand of what is looked for in front of many tokens.
+#[derive(Default)]
+pub(super) struct Near {
+    pub(super) semicolon: Next,
+    pub(super) brace: Next,
+    pub(super) end_tag: Next,
+    pub(super) quote: Next,
+}
+
+/// Up to where none was found. Every range that is searched starts behind the one before it, and whether one is at a
+/// place must not depend on the range.
+#[derive(Default)]
+pub(super) struct Next(usize);
+
+impl Next {
+    /// The first place in `range` where one is, or its end.
+    pub(super) fn find(&mut self, range: Range<usize>, is_there: impl Fn(usize) -> bool) -> usize {
+        self.0 = self.0.max(range.start);
+        while self.0 < range.end && !is_there(self.0) {
+            self.0 += 1;
+        }
+        self.0.min(range.end)
+    }
+}
+
+/// A long line as far as it was read.
+pub(super) struct Long {
+    pub(super) line: usize,
+    /// How it starts.
+    pub(super) start: State,
+    places: Vec<Place>,
+    /// How the next line starts, once all of this one was read.
+    pub(super) next: Option<State>,
+    // The same of what is behind the last edits. It holds if the line is read as before at the first of these places.
+    behind: Vec<Place>,
+    behind_next: Option<State>,
+    // Bytes of it that were given, and of the blanks it starts with.
+    length: usize,
+    blanks: usize,
+}
+
+impl Long {
+    pub(super) fn new(line: usize, start: State) -> Self {
+        let (places, behind) = (Vec::new(), Vec::new());
+        Self { line, start, places, next: None, behind, behind_next: None, length: 0, blanks: 0 }
+    }
+
+    /// The bytes that were read.
+    pub(super) fn known(&self) -> usize {
+        if self.next.is_some() { usize::MAX } else { self.places.last().map_or(0, |place| place.at as usize) }
+    }
+
+    /// Whether tokens can be had while the line is read on, as it is read without a gap.
+    pub(super) fn is_new(&self) -> bool {
+        self.behind.is_empty()
+    }
+
+    /// Reads on up to about `to`, or to the end of the line, but about `most` bytes at most. Gives how many it read. The
+    /// tokens go into `out`.
+    pub(super) fn read_to(
+        &mut self,
+        lexer: &Lexer,
+        body: &str,
+        to: usize,
+        most: usize,
+        mut out: Option<&mut Vec<Token>>,
+    ) -> usize {
+        debug_assert!(!body.contains('\n') && body.len() <= COLORED, "the text of one line");
+        if self.places.is_empty() {
+            self.blanks = blanks(body.as_bytes());
+        }
+        self.length = body.len();
+        let mut read = 0;
+        while self.known() < to.min(body.len()) && read < most {
+            let from = self.known();
+            self.behind.drain(..self.behind.partition_point(|place| place.at as usize <= from));
+            // Places do not lie closer to each other when little is read at once.
+            let stop = to.min(from.saturating_add(most - read)).min(body.len()).next_multiple_of(LONG_LINE);
+            let mut sink = Sink::new(out.as_deref_mut());
+            sink.parts.keeps = true;
+            sink.parts.stop = self.behind.first().map_or(stop, |place| stop.min(place.at as usize));
+            let state = read_from(lexer, body, self.start, self.places.last(), &mut sink);
+            let paused = sink.parts.paused;
+            self.places.append(&mut sink.parts.places);
+            if !paused {
+                self.next = Some(state);
+                self.behind = Vec::new();
+            }
+            read += self.known().min(body.len()) - from;
+            if paused && self.behind.first() == self.places.last() {
+                self.places.extend(self.behind.drain(..).skip(1));
+                self.next = self.behind_next.take();
+            }
+        }
+        if self.next.is_some() {
+            // Files may have many such lines.
+            self.places.shrink_to_fit();
+        }
+        read
+    }
+
+    /// Reads on for as long as `lines` of ordinary length take at least, or to the end. Gives how many it read.
+    pub(super) fn go_on(&mut self, lexer: &Lexer, body: &str, lines: usize) -> usize {
+        self.read_to(lexer, body, body.len(), lines.saturating_mul(ORDINARY_LINE), None).div_ceil(ORDINARY_LINE)
+    }
+
+    /// Follows an edit that took the bytes from `start` to `old_end` out of the line and put in those up to `new_end`.
+    /// What is far enough in front of it is read as before, and what is far behind it most often is.
+    pub(super) fn edited(&mut self, start: usize, old_end: usize, new_end: usize) {
+        if start >= COLORED {
+            return;
+        }
+        let new_length = (self.length + new_end).saturating_sub(old_end);
+        // Another end of what has colors, which may be a few bytes before the limit.
+        let is_cut = self.length.max(new_length) + 4 > COLORED;
+        let next = std::mem::take(&mut self.next);
+        if self.behind.is_empty() {
+            let first = self.places.partition_point(|place| (place.at as usize) < old_end + TOUCHED);
+            (self.behind, self.behind_next) = (self.places.split_off(first), next);
+        }
+        let (old_last, new_last) =
+            if is_cut { (self.length.saturating_sub(TOUCHED), COLORED - TOUCHED) } else { (usize::MAX, usize::MAX) };
+        let moved = |at: usize| at - old_end + new_end;
+        self.behind.retain_mut(|place| {
+            let at = place.at as usize;
+            let is_near = at < old_end + TOUCHED || at.min((at + new_end).saturating_sub(old_end)) < FIRST;
+            if is_near || at > old_last || moved(at) > new_last {
+                return false;
+            }
+            place.at = moved(at) as u32;
+            if let Some((from, _)) = &mut place.token
+                && *from as usize >= old_end
+            {
+                *from = moved(*from as usize) as u32;
+            }
+            true
+        });
+        if is_cut {
+            self.behind_next = None;
+        }
+        self.places.truncate(self.places.partition_point(|place| place.at as usize + TOUCHED <= start));
+        self.length = if is_cut { COLORED } else { new_length };
+        if start <= self.blanks {
+            // What the line starts with may say how all of it is read.
+            *self = Self::new(self.line, self.start);
+        }
+    }
+
+    /// Puts the tokens from the last place before `range` to its end in `out`.
+    pub(super) fn tokens(&self, lexer: &Lexer, body: &str, range: Range<usize>, out: &mut Vec<Token>) {
+        let next = self.places.partition_point(|place| place.at as usize <= range.start);
+        let mut sink = Sink::new(Some(out));
+        sink.parts.stop = range.end;
+        read_from(lexer, body, self.start, next.checked_sub(1).map(|at| &self.places[at]), &mut sink);
+    }
+}
+
+fn read_from(lexer: &Lexer, body: &str, start: State, place: Option<&Place>, sink: &mut Sink) -> State {
+    let from = place.map_or(0, |place| place.at as usize);
+    sink.parts.due = sink.parts.stop.min(if sink.parts.keeps { from + LONG_LINE } else { usize::MAX });
+    let Some(place) = place else { return lexer.read_document(body, start.as_read(), sink) };
+    let (indent, depth, value) = place.items;
+    sink.parts.items = (indent as usize, depth as usize, value);
+    sink.parts.token = place.token.map(|(from, kind)| (from as usize, kind));
+    sink.looked = place.looked as usize + rested(from);
+    sink.deep = place.is_deep.then_some(from);
+    sink.after = place.after;
+    sink.previous = place.previous;
+    lexer.resume(body, from, place.state, place.around, sink)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::syntax::for_file;
+
+    /// A row far along a line is read on from a place nearby, whatever it is in.
+    #[test]
+    fn places_lie_close_to_each_other() {
+        let shapes = [
+            ("a.js", "", "a = \"b\"; "),
+            ("a.js", "\"", "a b "),
+            ("a.js", "\"", "é"),
+            ("a.js", "\"", "\\n"),
+            ("a.js", "`", "${a} "),
+            ("a.js", "/*", "a b "),
+            ("a.html", "<a b='", "&amp; "),
+            ("a.html", "<script>", "a = 1; "),
+            ("a.php", "<?php \"", "$a "),
+            ("a.php", "<?php \"", "{$a->b} "),
+            ("a.cpp", "R\"(", "a ) "),
+            ("a.hs", "{-", "{- a -} "),
+            ("a.sh", "\"", "$a "),
+            ("a.rs", "r#\"", "a \" "),
+            ("a.nix", "''", "${a} "),
+            ("a.lua", "[[", "a ] "),
+            ("a.rb", "x = %q(", "(a) "),
+            ("a.pl", "q(", "(a) "),
+            ("a.ex", "~s(", "#{a} "),
+            ("a.sql", "do $a$ ", "a + "),
+            ("a.bat", "set /a a=", "1 + b*"),
+            ("a.bat", "echo ", "a \"b\" "),
+            ("a.xml", "<a b='", "&amp; "),
+            ("a.yaml", "", "- "),
+            ("a.yaml", "\"", "\\n "),
+        ];
+        for (file, start, piece) in shapes {
+            let line = format!("{start}{}", piece.repeat(80_000 / piece.len()));
+            let mut long = Long::new(0, State::default());
+            long.read_to(&Lexer::new(for_file(file)), &line, line.len(), usize::MAX, None);
+            let mut from = 0;
+            for at in long.places.iter().map(|place| place.at as usize).chain([line.len()]) {
+                assert!(at - from <= LONG_LINE + 20, "{file} {start}{piece}: {from} to {at}");
+                from = at;
+            }
+        }
+    }
+}

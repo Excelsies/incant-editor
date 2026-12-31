@@ -135,10 +135,9 @@ impl Scopes<'_> {
         self.brackets(at, NONE).next()
     }
 
-    /// The annotation in whose brackets a word stands.
-    pub(super) fn annotated(&self, at: usize) -> Option<usize> {
-        let open = self.bracket_around(at)?;
-        open.checked_sub(1).filter(|&before| self.w.kind(before) == Some(Kind::Annotation))
+    /// The word before the brackets in which a word stands.
+    pub(super) fn before_brackets(&self, at: usize) -> Option<usize> {
+        self.bracket_around(at)?.checked_sub(1)
     }
 
     /// What is declared at a word that only what comes behind it knows, or something before it.

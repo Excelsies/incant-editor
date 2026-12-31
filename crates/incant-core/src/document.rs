@@ -122,9 +122,9 @@ pub enum LinesError {
     TooLarge,
 }
 
-/// Names one state of the text, so a save that ends later can say what it wrote.
+/// Names one state of the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StateId(u64);
+pub(crate) struct StateId(u64);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -262,10 +262,20 @@ impl Step {
     }
 }
 
+/// What a save writes, so that one that ends later can say it.
+#[derive(Clone, Copy, Debug)]
+pub struct SavePoint {
+    state: StateId,
+    // The encoding when the text has more than ASCII, so that the file shows it.
+    shown: Option<Encoding>,
+}
+
 /// How a file writes its text.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Form {
     encoding: Encoding,
+    // Nobody chose the encoding, and the file never held more than ASCII, which does not show it.
+    is_presumed: bool,
     has_mark: bool,
     // What most lines end with.
     line_break: &'static str,
@@ -273,8 +283,13 @@ pub(crate) struct Form {
 
 impl Form {
     /// That of a text which has so many line breaks, `crlf` of them `\r\n`.
-    pub(crate) fn of(encoding: Encoding, has_mark: bool, crlf: usize, breaks: usize) -> Self {
-        Self { encoding, has_mark, line_break: if crlf * 2 > breaks { "\r\n" } else { "\n" } }
+    pub(crate) fn of(encoding: Encoding, is_presumed: bool, has_mark: bool, crlf: usize, breaks: usize) -> Self {
+        Self { encoding, is_presumed, has_mark, line_break: if crlf * 2 > breaks { "\r\n" } else { "\n" } }
+    }
+
+    /// Whether a text is the same bytes in both.
+    fn writes_like(self, other: Self) -> bool {
+        self == Self { is_presumed: self.is_presumed, ..other }
     }
 }
 
@@ -320,7 +335,7 @@ impl Document {
     pub fn open(bytes: &[u8]) -> Result<Self, OpenError> {
         let (body, has_mark) = as_text(bytes)?;
         let (text, crlf) = (Text::new(body), body.matches("\r\n").count());
-        let form = Form::of(UTF_8, has_mark, crlf, text.line_count() - 1);
+        let form = Form::of(UTF_8, false, has_mark, crlf, text.line_count() - 1);
         Ok(Self::of(text, form))
     }
 
@@ -392,13 +407,30 @@ impl Document {
         self.form.encoding
     }
 
+    /// The encoding that the file is read in again; none when it is found anew, as for a file that is opened.
+    pub fn settled_encoding(&self) -> Option<Encoding> {
+        (!self.form.is_presumed).then_some(self.form.encoding)
+    }
+
+    /// The encoding is no longer only presumed, wherever undo and redo bring it back.
+    fn settle_encoding(&mut self) {
+        if !self.form.is_presumed {
+            return;
+        }
+        self.form.is_presumed = false;
+        let forms = self.undo.iter_mut().chain(&mut self.redo).filter_map(|step| step.file.as_mut()).flatten();
+        forms.filter(|form| form.encoding == self.form.encoding).for_each(|form| form.is_presumed = false);
+    }
+
     /// Writes the file in another encoding from now on, with or without a byte order mark, as one undo step. The error is
     /// where the first character is that the encoding lacks.
     pub fn set_encoding(&mut self, encoding: Encoding, has_mark: bool, now_ms: u64) -> Result<(), usize> {
         self.check(&Encoder::new(encoding))?;
         let has_mark = has_mark && !encoding.mark().is_empty();
-        let form = Form { encoding, has_mark, ..self.form };
-        if form != self.form {
+        let form = Form { encoding, is_presumed: false, has_mark, ..self.form };
+        if form.writes_like(self.form) {
+            self.settle_encoding();
+        } else {
             self.change_form(form, now_ms);
         }
         Ok(())
@@ -520,13 +552,17 @@ impl Document {
     }
 
     /// The current state, to pass to [`Self::saved`] once it is written. Later edits start a new undo step.
-    pub fn save_point(&mut self) -> StateId {
+    pub fn save_point(&mut self) -> SavePoint {
         self.group_open = false;
-        self.state
+        let shows = self.form.is_presumed && !self.text.chunks().all(str::is_ascii);
+        SavePoint { state: self.state, shown: shows.then_some(self.form.encoding) }
     }
 
-    pub fn saved(&mut self, state: StateId) {
-        self.saved = state;
+    pub fn saved(&mut self, point: SavePoint) {
+        self.saved = point.state;
+        if point.shown == Some(self.form.encoding) {
+            self.settle_encoding();
+        }
     }
 
     pub(crate) fn state(&self) -> StateId {
@@ -612,10 +648,13 @@ impl Document {
             changes.finish();
             lines = self.change(changes, true, now_ms);
             self.note_form(form);
-        } else if self.form != form {
+        } else if !self.form.writes_like(form) {
             self.change_form(form, now_ms);
+        } else if !form.is_presumed {
+            self.settle_encoding();
         }
-        self.saved = self.save_point();
+        self.group_open = false;
+        self.saved = self.state;
         lines
     }
 

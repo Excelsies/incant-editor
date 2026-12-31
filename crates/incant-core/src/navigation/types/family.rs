@@ -141,6 +141,8 @@ pub struct FamilyReader {
     lost: Vec<Ty>,
     // The type that declares it.
     own: Option<Ty>,
+    // What it took to look for that type above others.
+    spent: usize,
 }
 
 /// Whether a type below may have a member of its own in the place of this one.
@@ -239,6 +241,7 @@ impl FamilyReader {
             below: Map::new(),
             links: Vec::new(),
             own: left.first().copied(),
+            spent: 0,
             lost: Vec::new(),
             up: left.clone(),
             down: left,
@@ -344,13 +347,17 @@ impl FamilyReader {
     }
 
     /// Whether a type that is not in the project may declare the member too, when `below` inherits from it.
-    fn is_elsewhere(&self, finder: &Finder, below: Ty, above: &str) -> bool {
+    fn is_elsewhere(&mut self, finder: &Finder, below: Ty, above: &str) -> bool {
         let What::Virtual(member) = &self.family.what else { return false };
+        if !may_have(above, self.family.name()) {
+            return false;
+        }
         // Kotlin says so where a member is declared.
-        let is_new = self.family.tongue == Tongue::Kotlin
-            && !member.is_override
-            && self.own.is_some_and(|own| finder.is_in_line(own, below));
-        !is_new && may_have(above, self.family.name())
+        let (is_new, left) = (self.family.tongue == Tongue::Kotlin && !member.is_override, finder.work.left());
+        let is_new = is_new && self.own.is_some_and(|own| finder.is_in_line(own, below));
+        // All lines of very many types together would take too long.
+        self.spent += left - finder.work.left();
+        !is_new || self.spent > WORK
     }
 
     fn look(&mut self, finder: &Finder) {
@@ -389,10 +396,11 @@ impl FamilyReader {
             }
         } else if let Some(own) = self.up.pop() {
             for (named, name) in finder.supers(own) {
+                let is_told = self.family.notes & ALSO_ELSEWHERE != 0;
                 let Named::Type(above) = named else {
                     self.family.is_open = true;
                     self.family.is_known &= named == Named::Outside;
-                    if named == Named::Outside && self.is_elsewhere(finder, own, finder.text(name)) {
+                    if named == Named::Outside && !is_told && self.is_elsewhere(finder, own, finder.text(name)) {
                         self.family.notes |= ALSO_ELSEWHERE;
                     }
                     continue;

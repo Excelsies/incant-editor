@@ -125,6 +125,8 @@ impl Host {
 impl Drop for Host {
     fn drop(&mut self) {
         self.input = None;
+        // Rows may still come, and the engine waits until somebody reads them.
+        std::io::copy(&mut self.output, &mut std::io::sink()).unwrap();
         assert!(self.child.wait().unwrap().success(), "the engine ends cleanly when its input closes");
     }
 }
@@ -491,6 +493,106 @@ fn a_reply_holds_a_limited_number_of_places_and_marks_rows_that_were_cut() {
     reply.byte();
     (0..7).for_each(|_| _ = reply.number());
     assert_eq!((reply.number(), reply.text().len(), reply.byte()), (0, 20_000, 3), "known and cut");
+}
+
+/// Behind the rows and the marks stands which part of each line a row holds, and how long the line is.
+#[test]
+fn rows_hold_the_part_of_a_line_that_a_host_asks_for() {
+    let mut host = Host::start();
+    // The first line has a string in it at the end of each part of ten bytes.
+    host.open(1, "a.js", &format!("{}/*\nlet é*/ b\n", "x + 1; 'é'".repeat(50_000)));
+    let part = |mut reply: Reply, skipped: usize| {
+        reply.1 += skipped;
+        let count = reply.number();
+        let mut row = || {
+            let (start, text, bits) = (reply.number(), reply.text(), reply.byte());
+            let tokens: Vec<_> = (0..reply.number()).map(|_| (reply.number(), reply.number(), reply.byte())).collect();
+            (start, text, bits, tokens)
+        };
+        let rows: Vec<_> = (0..count).map(|_| row()).collect();
+        assert_eq!(reply.number(), 0, "marks");
+        let told: Vec<_> = (0..reply.number()).map(|_| (reply.number(), reply.number())).collect();
+        assert_eq!(reply.1, reply.0.len(), "bytes are left over");
+        (rows, told)
+    };
+    // The kind, the state with one selection, the caret and the first line.
+    let head = 1 + 4 + 4 + 1 + 4 + 8 + 8 + 4;
+    for first in [0, 7, 20_000, 300_007, 549_982] {
+        let ask = |host: &mut Host, operation: u8, fields: &[u8]| {
+            host.ask(operation, 1, &[fields, &number(first), &number(8)])
+        };
+        let (rows, told) = part(ask(&mut host, 3, &[number(0), number(2)].concat()), head);
+        // Eleven bytes, as one letter has two.
+        let line = "x + 1; 'é'".repeat(3);
+        let from = first % 11;
+        assert_eq!((rows[0].0, rows[0].1.as_str(), rows[0].2), (first, &line[from..from + 8], 3), "{first}");
+        // The string starts before the row or ends behind it.
+        let strings: Vec<_> = rows[0].3.iter().filter(|t| t.2 == 1).map(|t| (t.0, t.1)).collect();
+        let whole = [(7, 11), (18, 22)].map(|(a, b)| (a.max(from), b.min(from + 8))).into_iter().filter(|r| r.0 < r.1);
+        assert_eq!(strings, whole.map(|r| (r.0 - from, r.1 - from)).collect::<Vec<_>>(), "{first}");
+        let below = "let é*/ b";
+        let start = first.min(below.len());
+        assert_eq!((rows[1].0, rows[1].2), (550_003 + start, if first == 0 { 3 } else { 1 }));
+        assert_eq!(told, [(first, 550_002), (start, below.len())]);
+        let read = ask(&mut host, 33, &[number(1), number(0), number(2)].concat());
+        // The kind, the number of lines and of parts, and the first line.
+        assert_eq!(part(read, 1 + 12), (rows, told));
+    }
+    // Replies to other requests hold the same part, until the host asks for no part.
+    let (rows, _) = part(host.ask(5, 1, &[&text("y")]), head);
+    assert_eq!(rows[0].0, 549_982);
+    assert_eq!(host.ask(3, 1, &[&number(0), &number(1)]).rows().rows[0].text.len(), 20_000);
+    // What is behind a row says what its last word is, also in a text without a language.
+    for (id, file) in [(3, "b.js"), (4, "b.txt")] {
+        host.open(id, file, "size(1)\n");
+        let (all, _) = part(host.ask(3, id, &[&number(0), &number(1), &number(0), &number(7)]), head);
+        let (cut, _) = part(host.ask(3, id, &[&number(0), &number(1), &number(1), &number(2)]), head);
+        assert_eq!((cut[0].1.as_str(), &cut[0].3), ("iz", &vec![(0, 2, all[0].3[0].2)]), "{file}");
+    }
+    // No row is longer than 1 MiB, and what many rows hold together is limited.
+    host.open(2, "a.txt", &("a".repeat(1_200_000) + "\n").repeat(12));
+    let all = [number(0), number(12), number(100), number(usize::MAX >> 32)].concat();
+    let (rows, told) = part(host.ask(3, 2, &[&all]), head);
+    let lengths: Vec<_> = rows.iter().map(|row| row.1.len()).collect();
+    assert_eq!(lengths, [[1 << 20; 8].as_slice(), &[20_000; 4]].concat());
+    assert_eq!(told, [(100, 1_200_000); 12]);
+    // Not all of them were read at first, and then they come once more.
+    assert!(rows.iter().any(|row| row.2 & 1 == 0));
+    let (request, reply) = host.receive();
+    assert_eq!(request, 0);
+    assert!(part(reply, head).0.iter().all(|row| row.2 & 1 == 1));
+}
+
+/// What takes long to read again does not hold up the reply to a key, nor other documents.
+#[test]
+fn a_key_in_a_long_line_reads_what_it_changes() {
+    let mut host = Host::start();
+    let known = |reply: Reply| reply.rows().rows.iter().map(|row| row.known).collect::<Vec<_>>();
+    host.open(1, "a.js", &("x + 1; ".repeat(140_000) + "\nlet b\n"));
+    let mut reply = host.ask(3, 1, &[&number(0), &number(2)]);
+    while known(reply) != [true, true] {
+        let (request, again) = host.receive();
+        assert_eq!(request, 0);
+        reply = again;
+    }
+    host.ask(4, 1, &[&number(1), &number(140_000), &number(140_000), &number(0)]);
+    assert_eq!(known(host.ask(5, 1, &[&text("y")])), [true, true]);
+    // A string from there on, which has no end.
+    assert_eq!(known(host.ask(5, 1, &[&text("`")])), [true, false]);
+    let (request, reply) = host.receive();
+    assert_eq!((request, known(reply)), (0, vec![true, true]));
+}
+
+/// Lines without a language are read so fast that the rows of a whole screen come once.
+#[test]
+fn long_lines_of_plain_text_are_sent_once() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", &("some words; ".repeat(9_000) + "\n").repeat(60));
+    let reply = host.ask(3, 1, &[&number(0), &number(60)]);
+    assert!(reply.rows().rows.iter().all(|row| row.known));
+    // Else the rows would come first.
+    host.send(3, 1, &[&number(0), &number(1)]);
+    assert_ne!(host.receive().0, 0);
 }
 
 #[test]

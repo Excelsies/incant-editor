@@ -29,7 +29,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 |---|---|---|
 | 1 open | file name, content as a string | opened |
 | 2 close | | done |
-| 3 view | first line, line count | rows |
+| 3 view | first line, line count, optionally first byte and byte count | rows |
 | 4 select | list of anchor and head, list of selections at the end of a row | rows |
 | 5 insert | text | rows |
 | 6 line break | | rows |
@@ -58,7 +58,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 30 hello | | hello |
 | 31 mark | layer, list of start, end and id | rows |
 | 32 marks | layer | marks |
-| 33 read | list of first line and line count | lines |
+| 33 read | list of first line and line count, optionally first byte and byte count | lines |
 | 34 compare | the older document, options `u8` (bit 0: ignore blanks) | changes |
 | 35 changed words | the older document, first line and line count in it, first line and line count in the newer one, options `u8` as in compare | words |
 | 36 reload | content as a string | rows |
@@ -91,13 +91,18 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 ### Opening, viewing and saving
 
 `open` takes a document number that is not in use, and chooses the language by the file's name or extension. When those
-say nothing, the first line does, if it names an interpreter, as `#!/usr/bin/env python3`. A `.h` file is C or C++ by
-what is in it. `scan` goes by the same rules. The language stays as chosen until the document is closed, but `reload`
-looks at a `.h` file again, and so do `undo` and `redo` once a reload changed the language: a host that wants another
-one, as after a rename, opens the text again. Only UTF-8 opens this way, and no text with a zero byte in it.
+say nothing, the first line does, if it names an interpreter, as `#!/usr/bin/env python3`, and so does a text that
+starts with `<?xml`, `<!doctype html` or `<html`, and in a `.config` file with `<configuration`. A `.h` file is C or C++
+by what is in it. `scan` and `rewrite` go by the same rules. The language stays as chosen until the document is closed,
+but `reload` looks again at a file whose name leaves it open, and so do `undo` and `redo` once a reload changed the
+language: a host that wants another one, as after a rename, opens the text again. Only UTF-8 opens this way, and no text
+with a zero byte in it.
 
-`view` sets the lines that every later reply of rows holds, at most 2,000; before the first one, replies hold none.
-After `save`, the host writes the content and sends `saved`; edits made meanwhile stay unsaved.
+`view` sets the lines that every later reply of rows holds, at most 2,000; before the first one, replies hold none. A
+row is the first 20,000 bytes of its line. A host that shows longer ones asks for the part of every line that is in
+view, or a bit more, by its first byte and how many, at most 1,048,576; replies then say how long the lines are. That
+holds until the next `view`. In a reply with 8 MiB of text, further rows have 20,000 bytes at most. After `save`, the
+host writes the content and sends `saved`; edits made meanwhile stay unsaved.
 
 `follow` answers with the declarations of the name at the position, or with its uses when it is a declaration itself or
 is declared elsewhere. Uses are places in code: a name in a comment or in the text of a string is none, and neither is
@@ -111,7 +116,9 @@ name. `outline` gives every declaration but parameters and imports.
 `identify` needs no document and tells what a file is before it is opened, so that a host knows how to show it: as text
 in the editor, or as a picture, a PDF or something else with means of its own, as the engine draws none of these. The
 first 64 KiB are enough for that. The encoding of a text shows in its first letters beyond ASCII, so a host that asks
-for it gives more; no more than 1 MiB is looked at. A drawing in SVG is a text with a media type of its own.
+for it gives more; no more than 1 MiB is looked at. As long as there are none, the first one listed is the one that the
+file names, or UTF-8. That is provisional when these are not all of the bytes, as a letter that comes later may show
+another one. A drawing in SVG is a text with a media type of its own.
 
 `open in parts` and `part` open a file of up to 1 GiB, one part after another, each at most 256 MiB; parts of 1 to 4 MiB
 let other requests in between. The file may be cut anywhere. The last part is the one that completes the length, and its
@@ -119,10 +126,23 @@ reply says what was opened. Until then the number is taken, and `close` gives it
 shorter. When a part is refused, so is the file, and its number is free again. An empty file has one empty part.
 
 With an encoding given, the file is read in it. Without one it is told by a byte order mark, by the zeros of UTF-16 and
-UTF-32, or, when the first 64 KiB from the first letter beyond ASCII on are not UTF-8, by how well they read. That is a
-guess, right for most texts of a sentence or more: a host shows the encoding, and to read the file in another one, such
-as those that `identify` lists, it closes the document and opens the file again. `encodings` lists all there are. Their
-names count in any case.
+UTF-32, or, when the first 64 KiB from the first letter beyond ASCII on are not UTF-8 or there is no such letter at all,
+by the name that the file gives itself, as in `<?xml version="1.0" encoding="ISO-8859-2"?>`, `<meta charset="koi8-r">`,
+`@charset "koi8-r";` or `# coding: koi8-r`. The name counts when it is within the first 1,024 bytes and is that of an
+older encoding in which those 64 KiB are text. Where bytes behind them are not, the file is read again as if it had no
+name, up to 4 MiB of text; one with more is refused. `iso-8859-1` and `us-ascii` are then `windows-1252`, as in
+browsers. Without a name that counts, it goes by how well the text reads. A file of ASCII alone that names UTF-8, UTF-16
+or nothing is UTF-8. In one that names another encoding, what is typed is saved in that, as other programs read it so;
+it is known only with the last part. `open` takes such a file as UTF-8. How a text reads is a guess, right for most
+texts of a sentence or more: a host shows the encoding, and to read the file in another one, such as those that
+`identify` lists, it closes the document and opens the file again. `encodings` lists all there are. Their names count in
+any case.
+
+`save` and `save in parts` write a document in its encoding, and `rescue` gives UTF-8 always. `reload` and `reload in
+parts` read the file in that encoding, too, once it is settled. It is when the host gave it, with `open in parts` or
+with `set encoding`, where it may be the one that is set already; when the bytes of the file showed it, by a byte order
+mark or by more than ASCII; and when `saved` says that more than ASCII was written in it. A text from `open` is settled
+as UTF-8. Any other encoding is only presumed, and a reload finds it anew as `open in parts` does.
 
 A person who sees wrong letters chooses another encoding. A host shows the one of the document, and offers those that
 `identify` lists for the file first and the others of `encodings` after them. With the choice it opens the file again,
@@ -133,16 +153,15 @@ cannot be, gets the same error from each. The others have no such field: `open` 
 opened in parts, also when its bytes are UTF-8, and is changed as a document and not with `rewrite`, whose places would
 be others.
 
-A document stays in its encoding: `save` and `save in parts` write it, `reload` and `reload in parts` read it, and
-`rescue` gives UTF-8 always. Another program may have written the file anew in UTF-8, which UTF-16 and most of the older
-encodings can read as other characters without an error. So before a host reloads a document that is not in UTF-8, it
-asks `identify`, and opens the file again when that says another one of UTF-8, UTF-16 and UTF-32. A file whose bytes
-would not all be written back as they were does not open. When the text has a character that the encoding lacks, a save
-gets an error with reason 5 and the place of the first one, and nothing is saved. `set encoding` then chooses another,
-for the text as it is; with an empty name it changes nothing and says what is set. This is an undo step, and so is a
-`reload` that changes the encoding, so a host that shows the encoding or the byte order mark asks again after `undo`,
-`redo` and `reload`. The byte order mark counts only in UTF-8, UTF-16 and UTF-32. A text near the limits may make a file
-in UTF-16 or UTF-32 that is too large to be opened again, so a host may refuse to save one over 1 GiB.
+Another program may have written the file anew in UTF-8, which UTF-16 and most of the older encodings can read as other
+characters without an error. So before a host reloads a document that is not in UTF-8, it asks `identify`, and opens the
+file again when that says another one of UTF-8, UTF-16 and UTF-32. A file whose bytes would not all be written back as
+they were does not open. When the text has a character that the encoding lacks, a save gets an error with reason 5 and
+the place of the first one, and nothing is saved. `set encoding` then chooses another, for the text as it is; with an
+empty name it changes nothing and says what is set. This is an undo step, and so is a `reload` that changes the
+encoding, so a host that shows the encoding or the byte order mark asks again after `undo`, `redo` and `reload`. The
+byte order mark counts only in UTF-8, UTF-16 and UTF-32. A text near the limits may make a file in UTF-16 or UTF-32 that
+is too large to be opened again, so a host may refuse to save one over 1 GiB.
 
 The parts of a save come one right after another, with the number of the request and at most about 1 MiB in each, and no
 other request is taken before the last one, for up to about 10 seconds at 1 GiB. The host writes them to a new file, and
@@ -156,11 +175,12 @@ be more or less than the text.
 
 `reload in parts` does what `reload` does with a file of up to 1 GiB, whose other parts follow as `part`. Until the last
 one is there the document stays as it is, and any request for it may come in between. One that changes it ends the
-reload, also when it is undone: the next part gets an error with reason 2, and the host begins again. A part that is
-refused ends it too, and so does `end reload`, which is no error when there is none. Another `reload in parts` takes the
-place of one that is not complete. The last part is answered once the file is compared and the text changed, and every
-other request waits for that: 5 to 20 seconds for 250 MiB with 2 million lines that all changed, and longer with a
-selection than without. A document that was reloaded in parts may grow like one that was opened in parts.
+reload, also when it is undone, and so does one that settles its encoding, as `saved` or `set encoding` may: the next
+part gets an error with reason 2, and the host begins again. A part that is refused ends it too, and so does `end
+reload`, which is no error when there is none. Another `reload in parts` takes the place of one that is not complete.
+The last part is answered once the file is compared and the text changed, and every other request waits for that: 5 to
+20 seconds for 250 MiB with 2 million lines that all changed, and longer with a selection than without. A document that
+was reloaded in parts may grow like one that was opened in parts.
 
 What the file has in common with the text up to the first difference is not held, so a log that grew takes a few times
 as much as it grew by. From there on the rest of the file is held beside the document until it is compared. When more
@@ -246,9 +266,9 @@ none of an empty name. With an encoding given, a file that cannot be in it alway
 project, a host starts a second engine, so that typing does not wait, and sends it the files, a few at a time. The host
 ends that engine to cancel. It may leave out a file that does not hold the bytes of the name when that file is UTF-8, or
 when the name is ASCII and the file has no zero byte. In others, such as one in UTF-16, the name has other bytes, and so
-it has in a file that a person chose an encoding for: a host sends all of those. In a file of PowerShell, or a code
-block of it in Markdown, ASCII letters count in any case: `scan` for `Get-Size` finds `get-size` too. A host that cannot
-tell the language compares so in every file, and sends a few more.
+it has in a file that a person chose an encoding for: a host sends all of those. In a file of Batch and PowerShell, or a
+code block of them in Markdown, ASCII letters count in any case: `scan` for `Get-Size` finds `get-size` too. A host that
+cannot tell the language compares so in every file, and sends a few more.
 
 ### Going by type
 
@@ -374,18 +394,20 @@ where none is called so. One new text may ask for nine different groups.
 
 `change places` puts the new text in place of the old one at every start given, as for renaming. The starts may come in
 any order, such as from `uses` and `scan`. Unless each of them holds the old text, byte for byte, and no two places
-share text, the request gets an error and nothing changes. In PowerShell, whose names ignore case, also in a code block
-of Markdown, ASCII letters may have another one than in the old text. An empty old text is refused. It is one undo step,
-and the selections and marks stay on their text, as a mark around the old text is around the new one. A cursor inside of
-it goes as with `replace`. `rewrite` does the same to a file that is not open and answers with all of it, with save
-number 0; its document number means nothing, and without a file name case matters in every file. Every byte beside the
-places stays, and starts count from behind a byte order mark, as those of `scan` do. New line breaks are those most
-lines of the file have. It takes UTF-8 only; a file in another encoding is opened in parts, changed with `change places`
-and saved.
+share text, the request gets an error and nothing changes. In Batch and PowerShell, whose names ignore case, also in a
+code block of Markdown, ASCII letters may have another one than in the old text. An empty old text is refused. It is one
+undo step, and the selections and marks stay on their text, as a mark around the old text is around the new one. A
+cursor inside of it goes as with `replace`. `rewrite` does the same to a file that is not open and answers with all of
+it, with save number 0; its document number means nothing, and without a file name case matters in every file. Every
+byte beside the places stays, and starts count from behind a byte order mark, as those of `scan` do. New line breaks are
+those most lines of the file have. It takes UTF-8 only: a file that is not gets an error with reason 6, and so does one
+of ASCII alone that names an older encoding when the new text is not ASCII. The host opens that one in parts, changes it
+with `change places` and saves it.
 
 A mark that belongs to a name, as in `#size` of JavaScript, `@limit` of Elixir, `r#type` of Rust or in backticks, is in
 the places of `follow`, `uses` and `scan`, so it is part of the old text, and a host puts it in the new one. In PHP,
-`$size` holds its dollar unless it is a property: `$this->size`, `A::$size` and its declaration all give `size`.
+`$size` holds its dollar unless it is a property: `$this->size`, `A::$size` and its declaration all give `size`. The
+mark of an annotation such as `@Name` is not part of the name, but `follow` and `uses` take a position in front of it.
 
 `complete` answers with the part of a name before the position and with the names of the document that start with it,
 nearest first and 50 at most, each with what it is at its nearest place. The name at the position itself does not count,
@@ -394,9 +416,11 @@ name of more than 1,000 bytes none do. A name is made of letters, marks, digits 
 has in one, such as `$` or `-`; a dash or a quotation mark ends it. Words of comments, strings and running text, in
 Markdown also those of headings, links and emphasis, are given only when the position is in one. Case matters. The
 search looks at most 1 MiB each way and ends sooner when about 10 ms are up, so far names may be missing. Keywords are
-not names; an application that offers them has a list of its own. `put name` takes the chosen one: at every cursor it
-replaces the part of a name before it, if `complete` would give one, and what is selected, as one undo step. What stands
-behind a cursor stays.
+not names, and neither are words such as `null` and Java's `int`, which the language keeps for itself. Behind a dot,
+`->` or `::` such a word is given when a member may be called by it and stands in the document, as `true` in
+`{ true: 1 }`. An application that offers the others has a list of its own. `put name` takes the chosen one: at every
+cursor it replaces the part of a name before it, if `complete` would give one, and what is selected, as one undo step.
+What stands behind a cursor stays.
 
 `bracket` is meant for every move of the caret: it finds the bracket at the position, else the one just before it, and
 its partner, looking no further than about 32 KiB of colored lines. `folds` reads the whole text, so a host asks some
@@ -466,7 +490,7 @@ edit, it goes there, as long as one of them is on each side only once. They are 
 100,000.
 
 `read` gives rows without changing the view, for anything a host shows beside an editor, and reads colors as far as it
-needs. It gives at most 2,000 lines, with every part counted as one at least.
+needs. It gives at most 2,000 lines, with every part counted as one at least, and the same part of each as `view` does.
 
 `compare` tells how the text of an older document became that of this one. Both are open documents, so both have colors,
 and either may be edited. Lines are compared with their breaks. `changed words` gives the ranges that differ in the
@@ -581,7 +605,7 @@ guess are sent again once they are known, and a layout that takes long to count 
 
 | Kind | Fields |
 |---|---|
-| 0 error | message, reason `u8` (0: refused, 1: the engine failed on this document, 2: the text changed, 3: a later request took its place, 4: the document was closed, 5: the encoding lacks a character, 7: the stored index does not fit, 8: the file of the declaration changed, `follow` has to be asked again); with reason 5, its position |
+| 0 error | message, reason `u8` (0: refused, 1: the engine failed on this document, 2: the text changed, 3: a later request took its place, 4: the document was closed, 5: the encoding lacks a character, 6: the file to `rewrite` has to be opened in parts, 7: the stored index does not fit, 8: the file of the declaration changed, `follow` has to be asked again); with reason 5, its position |
 | 1 opened | language name, line break `u8` (0 LF, 1 CRLF) |
 | 2 rows | document, line count, modified `u8`, list of anchor and head, caret line, caret column, first line, list of rows |
 | 3 places | what `u8` (0 declarations, 1 uses, 2 outline, 3 matches), name, list of places |
@@ -602,7 +626,7 @@ guess are sent again once they are known, and a layout that takes long to count 
 | 18 opened in parts | language name, line break `u8` as in opened, encoding, byte order mark `u8` |
 | 19 part of a file | save number, whether more follow `u8`, the part |
 | 20 encoding | its name, byte order mark `u8`, modified `u8` |
-| 21 identity | what `u8` (0 text, 1 picture, 2 PDF, 3 sound, 4 video, 5 archive, 6 font, 7 office document, 8 anything else), media type, width and height of a picture in pixels (0 not known), list of the encodings a text is likely to be in, the likeliest first |
+| 21 identity | what `u8` (0 text, 1 picture, 2 PDF, 3 sound, 4 video, 5 archive, 6 font, 7 office document, 8 anything else), media type, width and height of a picture in pixels (0 not known), list of the encodings a text is likely to be in, the one it names itself or else the likeliest first |
 | 22 encodings | list of names |
 | 23 places by type | name, what `u8` (0 not known, 1 known, 2 declared outside of the files), list of: file number, start, end, line, kind `u8`, sure `u8`; whether there are more `u8`, list of other names |
 | 24 files of the index | list of file number and stamp of 8 bytes |
@@ -620,7 +644,7 @@ A fold is its first line, its last line and a kind `u8` (0 block, 1 comment, 2 i
 hides the lines after the first through the last. A closing bracket or tag stays in view below. Folds ascend, no two
 start on one line, and one that starts inside another ends in it.
 
-A row is its position, its text, a `u8` (bit 0: colors are known, bit 1: the text was cut at 20,000 bytes), and a list
+A row is its position, its text, a `u8` (bit 0: colors are known, bit 1: the line goes on behind the text), and a list
 of tokens: start, end, kind `u8`, in bytes from the row's start. What no token covers is plain text. A place is start,
 end, line, depth, kind `u8`, and the line's text up to 400 bytes. The depth of a declaration counts the types,
 functions, objects and modules around it; that of a use or a match is 0.
@@ -628,8 +652,13 @@ functions, objects and modules around it; that of a use or a match is 0.
 A laid out row is its line, its position, its indent in cells, its text, a `u8` (bit 0: colors are known, bit 1: the
 line goes on in the next row, bit 2: the row goes on from the one before), a list of tokens as in a row, and a list of
 characters, each its bytes `u8` and its cells `u8`. That list is empty when every character is one byte and one cell. A
-token that goes over a row's end is cut there. Only the first 20,000 bytes of a line have tokens. The list of marks
-holds those that touch one of the rows, and is there without any as well.
+token that goes over a row's end is cut there. Only the first 1 MiB of a line has tokens. The list of marks holds those
+that touch one of the rows, and is there without any as well.
+
+When `view` or `read` asked for a part of every line, a row's position is that of its text, which starts and ends at the
+edge of a code point, and tokens are cut to it. The list of marks is there without any as well, and the reply ends with
+a list that has two numbers for each row, in the order of all rows: the byte of the line where its text starts, and how
+many the line has. An engine that does not know these fields gives rows from the first byte on, without that list.
 
 After the rows of a document that has marks comes the list of the marks that touch them. A mark is its layer, start, end
 and id, and a `u8` that is 1 when text inside it changed since `mark`.

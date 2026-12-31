@@ -1138,7 +1138,8 @@ impl<'a> Rows<'a> {
         if self.layout.parts(self.place.line).is_empty() {
             return Cow::from(&self.body[..floor_char_boundary(&self.body, most)]);
         }
-        Cow::from(self.text.slice(self.start..self.text.clamp(self.start + most)))
+        let end = self.text.line_end(self.place.line).min(self.start + most);
+        Cow::from(self.text.slice(self.start..self.text.clamp(end)))
     }
 
     /// Where the row's last character starts in its text.

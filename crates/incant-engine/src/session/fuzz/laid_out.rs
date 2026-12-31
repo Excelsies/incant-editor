@@ -25,7 +25,7 @@ struct Colored {
 /// Any number of a request.
 const REQUEST: usize = 7;
 /// No token.
-const PLAIN: u8 = 255;
+pub(super) const PLAIN: u8 = 255;
 
 fn body(frame: Frame) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -33,7 +33,7 @@ fn body(frame: Frame) -> Vec<u8> {
     bytes.split_off(9)
 }
 
-fn read_colors(fields: &mut Fields, text: &str) -> Result<Vec<u8>, String> {
+pub(super) fn read_colors(fields: &mut Fields, text: &str) -> Result<Vec<u8>, String> {
     let mut kinds = vec![PLAIN; text.len()];
     for _ in 0..fields.number()? {
         let (start, end) = (fields.number()?, fields.number()?);
@@ -47,7 +47,7 @@ fn read_colors(fields: &mut Fields, text: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Layer, start, end and id of each mark.
-fn read_marks(fields: &mut Fields) -> Result<Vec<[usize; 4]>, String> {
+pub(super) fn read_marks(fields: &mut Fields) -> Result<Vec<[usize; 4]>, String> {
     let mark = |fields: &mut Fields| {
         let mark = [fields.number()?, fields.number()?, fields.number()?, fields.number()?];
         fields.byte().map(|_| mark)
@@ -194,7 +194,8 @@ impl Round {
         if lines > MAX_ROWS {
             return Ok(());
         }
-        let read = body(open.read(REQUEST, &[(0, lines)])?);
+        let whole_lines = Columns { count: MAX_PART, ..Columns::START };
+        let read = body(open.read(REQUEST, &[(0, lines)], whole_lines)?);
         let mut fields = Fields(&read);
         (0..4).try_for_each(|_| fields.number().map(drop))?;
         let mut whole = Vec::new();

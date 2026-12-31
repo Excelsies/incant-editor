@@ -97,6 +97,14 @@ impl Frame {
         self.0.extend_from_slice(&(value as u32).to_le_bytes());
     }
 
+    /// Two numbers and a byte.
+    pub fn token(&mut self, start: u32, end: u32, kind: u8) {
+        let mut token = [kind; 9];
+        token[..4].copy_from_slice(&start.to_le_bytes());
+        token[4..8].copy_from_slice(&end.to_le_bytes());
+        self.0.extend_from_slice(&token);
+    }
+
     pub fn text(&mut self, value: &str) {
         self.bytes(value.as_bytes());
     }

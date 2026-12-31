@@ -1,6 +1,6 @@
 //! What a file is by its first bytes, so that a host knows how to show it before it opens it.
 
-use crate::encoding::{Encoding, by_content, likely};
+use crate::encoding::{Encoding, UTF_8, by_content, likely};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
@@ -109,7 +109,11 @@ pub fn identify(start: &[u8], is_whole: bool) -> Identity {
         let (class, media) = if is_pdf { PDF } else { (Binary, "application/octet-stream") };
         return Identity { class, media, size: (0, 0), encodings: Vec::new() };
     };
-    let encodings = if encoding.is_older() { likely(start, is_whole) } else { vec![encoding] };
+    let encodings = match () {
+        () if !encoding.is_older() => vec![encoding],
+        () if start.is_ascii() => vec![encoding, UTF_8],
+        () => likely(start, is_whole),
+    };
     let media = if is_svg(start, encoding) { "image/svg+xml" } else { "text/plain" };
     Identity { class: Text, media, size: (0, 0), encodings }
 }

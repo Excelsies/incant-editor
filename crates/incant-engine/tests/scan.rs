@@ -63,6 +63,15 @@ fn a_script_is_read_in_the_language_of_its_first_line() {
     assert_eq!(places(&scan("total", &[("bin/run", script)])[0]), [(1, 2)]);
 }
 
+#[test]
+fn markup_is_searched_as_what_it_starts_with() {
+    let of = |name: &str, content: &str| scan("total", &[(name, content.as_bytes())]).remove(0);
+    let page = "<html><script>let total = 1 // total\n</script>";
+    assert_eq!([places(&of("a.old", page)), places(&of("a", &page[6..]))], [vec![(0, 255)], vec![(0, 255); 2]]);
+    let xml = "<?xml version='1.0'?><total a='total'/><!-- total -->";
+    assert_eq!(places(&of("a.old", xml)), places(&of("a.xml", xml)));
+}
+
 /// A byte order mark is not a part of the line, of which only so much is looked at.
 #[test]
 fn a_mark_does_not_change_the_language() {
@@ -123,6 +132,10 @@ fn older_texts_are_searched_as_they_open() {
     // A name that is not ASCII has other bytes in each encoding.
     let names = b"gr\xF6\xDFe = 1 # Stra\xDFe und Gr\xF6\xDFe f\xFCr alle\n";
     assert_eq!(places(&scan("größe", &[("a.py", names)])[0]), [(0, 3)]);
+    // Those of the encoding that a file names are its own, whatever they look like.
+    let names = b"# coding: koi8-r\ngr\xF6\xDFe = 1 # Stra\xDFe und Gr\xF6\xDFe f\xFCr alle\n";
+    let found = scan("größe", &[("a.py", names)]).remove(0);
+    assert_eq!((places(&found), places(&scan("grЖъe", &[("a.py", names)])[0])), (vec![], vec![(1, 3)]));
 }
 
 /// The start and kind of each place in a reply, and what follows them.
@@ -237,6 +250,10 @@ fn names_in_any_case_are_found_in_what_is_no_utf_8_too() {
     let replies = scan("GET-SIZE", &[("a.ps1", script), ("a.psm1", b"get-size"), ("a.sh", script)]);
     let found: Vec<_> = replies.iter().map(|reply| places(reply)).collect();
     assert_eq!(found, [vec![(0, 2), (1, 255)], vec![(0, 255)], vec![]]);
+    let batch = b":Size \xE9\r\ncall :SIZE & goto size";
+    let replies = scan("size", &[("a.bat", batch), ("a.CMD", b":SIZE")]);
+    let found: Vec<_> = replies.iter().map(|reply| places(reply)).collect();
+    assert_eq!(found, [vec![(0, 2), (1, 255), (1, 255)], vec![(0, 2)]]);
     // What a file holds may say its language, or that of a part of it.
     let run = [b"#!/usr/bin/pwsh\n", &script[..]].concat();
     let page = [b"```ps1\n", &script[..], b"\n```\nget-size\n```sh\nget-size\n```"].concat();

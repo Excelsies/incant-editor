@@ -30,6 +30,13 @@ pub(crate) fn blanks(line: &str) -> usize {
     line.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count()
 }
 
+/// Whether a line starts with the mark of a comment. One of letters, such as `rem`, is a word and counts in any case.
+fn starts_with(line: &str, mark: &str) -> bool {
+    let is_word = mark.ends_with(|c: char| c.is_ascii_alphabetic());
+    line.get(..mark.len()).is_some_and(|start| start.eq_ignore_ascii_case(mark))
+        && !(is_word && line[mark.len()..].starts_with(|c| !matches!(c, ' ' | '\t')))
+}
+
 /// How many lines the runs before each one hold, and all of them at the end.
 fn lines_before(runs: &[(usize, usize)]) -> Vec<usize> {
     let mut sums = vec![0];
@@ -216,7 +223,7 @@ impl Document {
                 let width = blanks(&text);
                 if width < text.len() {
                     indent = indent.min(width);
-                    all &= text[width..].starts_with(mark);
+                    all &= starts_with(&text[width..], mark);
                 }
             }
         }

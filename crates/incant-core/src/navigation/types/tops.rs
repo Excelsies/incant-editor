@@ -1,8 +1,10 @@
 //! Finds the files that declare a name outside of types, in a package.
 
+use super::Map;
 use super::names::Name;
 use super::record::{Record, Tongue, TypeKind};
 use crate::sort::sort;
+use std::cell::RefCell;
 
 /// Stands in the place of a package for functions whose lambda may know the members of something else, wherever they are.
 pub(super) const SCOPED: Name = Name::MAX;
@@ -17,7 +19,11 @@ pub(super) struct Tops {
     changed: Vec<u32>,
     fresh: Vec<(u64, u32)>,
     is_unsettled: bool,
+    /// The types of files with very many of them by name and slot, and with [`READ`] the slots of these files.
+    large: RefCell<Map>,
 }
+
+const READ: u64 = u64::MAX;
 
 fn key(package: Name, name: Name) -> u64 {
     u64::from(package) << 32 | u64::from(name)
@@ -33,7 +39,7 @@ fn add(all: &mut Vec<(u64, u32)>, record: &Record, slot: u32) {
     for (at, t) in record.types().enumerate() {
         let is_file = t.kind == TypeKind::File;
         let kotlin = record.tongue() == Tongue::Kotlin;
-        if t.outer == 0 && !t.is_local && (!is_file || kotlin) {
+        if record.is_top(&t) {
             all.push((key(package, t.name), slot));
         }
         if kotlin {
@@ -52,6 +58,7 @@ fn add(all: &mut Vec<(u64, u32)>, record: &Record, slot: u32) {
 impl Tops {
     pub(super) fn bytes_used(&self) -> usize {
         (self.sorted.capacity() + self.fresh.capacity()) * size_of::<(u64, u32)>()
+            + self.large.borrow().capacity() * size_of::<((u64, u32), u32)>()
     }
 
     #[cfg(test)]
@@ -63,6 +70,7 @@ impl Tops {
     pub(super) fn change(&mut self, slot: u32) {
         self.changed.push(slot);
         self.is_unsettled = true;
+        self.large.take();
     }
 
     /// Reads what files declare that changed.
@@ -95,6 +103,17 @@ impl Tops {
         let top = (key(package, name), slot);
         self.fresh.binary_search(&top).is_ok()
             || (self.sorted.binary_search(&top).is_ok() && self.changed.binary_search(&slot).is_err())
+    }
+
+    /// The first type of a name right in a file. All of them are noted for the next question.
+    pub(super) fn type_in(&self, record: &Record, slot: u32, name: Name) -> Option<usize> {
+        let mut large = self.large.borrow_mut();
+        if large.insert((READ, slot), 0).is_none() {
+            for (at, t) in record.types().enumerate().filter(|(_, t)| record.is_top(t)) {
+                large.entry((u64::from(t.name), slot)).or_insert(at as u32);
+            }
+        }
+        large.get(&(u64::from(name), slot)).map(|&at| at as usize)
     }
 
     /// Whether files declare something in a package.

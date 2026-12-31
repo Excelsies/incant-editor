@@ -750,6 +750,10 @@ impl<'a> Code<'a> {
             let count = if is_called { self.count(brackets, lambdas) } else { None };
             links.push(Link { word: i, is_called, open: brackets, count, indexes, is_reference: false });
             if let Some(new) = self.new_before(i) {
+                if new > 1 && w.mark(new - 2) == b'.' {
+                    // `outer.new Inner(1)`
+                    return (unknown, links);
+                }
                 return (Head::New(new, brackets.unwrap_or(i)), links);
             }
             // What stands before the name.
@@ -1540,7 +1544,7 @@ impl<'a> Code<'a> {
         let found = match self.w.position(name.start) {
             Some(word) => self.meaning(word),
             None => {
-                let behind = self.w.from(name.start);
+                let behind = self.w.at(name.start);
                 let annotation = behind
                     .checked_sub(1)
                     .filter(|&word| self.w.kind(word) == Some(Kind::Annotation) && self.w.end(word) >= name.end);
@@ -1633,7 +1637,13 @@ impl<'a> Code<'a> {
                 // `a.@size`
                 return Meaning::Unknown;
             }
-            return self.type_meaning(at, w.text(at).trim_start_matches('@'));
+            // `this@Foo` names the type, `return@size` a function.
+            let is_type = !self.is_behind_word(at) || matches!(w.text(before), "this" | "super");
+            return match self.annotation(at) {
+                found @ Meaning::Known(..) if is_type => found,
+                Meaning::Outside if !self.is_behind_word(at) => Meaning::Outside,
+                _ => Meaning::Unknown,
+            };
         }
         if self.is_label(at) {
             return Meaning::Unknown;
@@ -1651,10 +1661,10 @@ impl<'a> Code<'a> {
         if w.mark(next) == b'='
             && !w.is_pair(next, "==")
             && is_in_list
-            && let Some(open) = self.scopes.annotated(at)
+            && let Some(path) = self.scopes.before_brackets(at).and_then(|name| self.annotation_path(name))
         {
             // `@Size(least = 1)`
-            let Named::Type(ty) = self.named(at, w.text(open).trim_start_matches('@')) else { return Meaning::Unknown };
+            let Named::Type(ty) = self.named(at, &path) else { return Meaning::Unknown };
             let hit = self.finder.members(ty, w.text(at), Want::Call(None), false);
             return hit.map_or(Meaning::Unknown, |hit| self.hit(&hit).0);
         }
@@ -1667,6 +1677,13 @@ impl<'a> Code<'a> {
             return Meaning::Unknown;
         }
         let mut first = path_start(w, at);
+        if first > 1 && w.is(first - 1, "new") && w.mark(first - 2) == b'.' {
+            // `outer.new Inner(1)`
+            return Meaning::Unknown;
+        }
+        if self.annotation_path(at).is_some() {
+            return self.annotation(at);
+        }
         let mut path = self.path(first, at);
         while self.tongue != Tongue::Kotlin && first > 1 && w.mark(first - 1) == b'.' && w.mark(first - 2) == b'>' {
             // `Outer<A>.Inner a`
@@ -1706,6 +1723,40 @@ impl<'a> Code<'a> {
             last = behind(w, last + 1) - 1;
         }
         self.chained(last).0
+    }
+
+    /// What the name of an annotation means that ends at a word. No type parameter is one.
+    fn annotation(&self, at: usize) -> Meaning {
+        let path = self.annotation_path(at).unwrap_or_default();
+        match self.type_meaning(at, &path) {
+            Meaning::Known(places, _) if !places.iter().all(|place| matches!(place, Place::Type(_))) => {
+                Meaning::Unknown
+            }
+            found => found,
+        }
+    }
+
+    /// The name of an annotation up to a word that is a part of it: `@Foo`, `@Foo.Bar`, `@field:Foo`.
+    fn annotation_path(&self, at: usize) -> Option<String> {
+        let w = self.w;
+        let is_mark = |at: usize| w.kind(at) == Some(Kind::Annotation);
+        if is_mark(at) {
+            return Some(w.text(at).trim_start_matches('@').to_owned());
+        }
+        let first = path_start(w, at);
+        let mark = first.checked_sub(2).filter(|&mark| is_mark(mark))?;
+        let path = self.path(first, at);
+        match w.mark(first - 1) {
+            b'.' if !self.is_behind_word(mark) => Some(format!("{}.{path}", w.text(mark).trim_start_matches('@'))),
+            b':' if self.tongue == Tongue::Kotlin && w.touch(mark) => Some(path),
+            _ => None,
+        }
+    }
+
+    /// Whether what looks like an annotation is none, as in `this@Foo.size` and in `a.@size.b` of Groovy.
+    fn is_behind_word(&self, mark: usize) -> bool {
+        let is_sign = |at| matches!(self.w.mark(at), b'(' | b',' | b'[' | b'{' | b'}' | b';' | b')' | b'<');
+        mark > 0 && self.w.touch(mark - 1) && !is_sign(mark - 1)
     }
 
     /// Whether one of the type whose name is at a word is made there.

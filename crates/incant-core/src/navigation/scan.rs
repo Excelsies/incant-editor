@@ -1,7 +1,7 @@
 //! Finds a name in the text of a file that is not open, in one pass over it.
 
-use super::words::{Words, follow};
-use super::{Symbol, SymbolKind, is_name, is_same, last_of, may_ignore_case, names_ignore_case, reader::OutlineReader};
+use super::words::{Words, follow, name_in};
+use super::{Symbol, SymbolKind, is_same, last_of, may_ignore_case, names_ignore_case, reader::OutlineReader};
 use crate::syntax::{Language, Lexer, Shape, State, Token};
 use std::ops::Range;
 
@@ -44,13 +44,11 @@ pub fn scan(text: &str, language: &'static Language, name: &str, from: usize, mo
             state = lexer.follow(line, state, None);
         }
         if holds {
-            let is_use = |t: &&Token| {
-                let (at, end) = (t.start as usize, t.end as usize);
-                start + at >= from && is_name(t.kind) && is_same(own, &line[at..end], name)
-            };
-            found.extend(tokens.iter().filter(is_use).take(most - found.len()).map(|t| Found {
-                start: start + t.start as usize,
-                end: start + t.end as usize,
+            let names = tokens.iter().filter_map(|t: &Token| name_in(own, line, t));
+            let uses = names.filter(|at| start + at.start >= from && is_same(own, &line[at.clone()], name));
+            found.extend(uses.take(most - found.len()).map(|at| Found {
+                start: start + at.start,
+                end: start + at.end,
                 line: number,
                 around: start..start + line.len(),
                 declares: None,

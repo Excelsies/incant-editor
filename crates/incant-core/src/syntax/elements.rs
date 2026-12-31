@@ -6,7 +6,7 @@ use super::documents::entity;
 use super::lexer::{Class, JOINED_QUOTES, Lexer, Sink, State};
 
 // Frame tags, above every index of a quote and below those of `literals.rs`; value: how many elements are open.
-const TEXT: u8 = JOINED_QUOTES; // between two tags
+const TEXT: u8 = 11; // between two tags
 const TAG: u8 = TEXT + 1; // in `<a b="c"`, which is not one of those that are open yet
 const END: u8 = TEXT + 2; // in `</a`
 const DOUBLE: u8 = TEXT + 3; // in the string of an attribute
@@ -16,6 +16,7 @@ const LAST: u8 = PAIR - 1;
 // Two frames of code in one, below the frame on top; the four low bits and the value hold six bits of each.
 const PAIR: u8 = 48;
 pub(super) const LAST_PAIR: u8 = 63;
+const _: () = assert!(JOINED_QUOTES <= TEXT);
 /// Braces inside each other that are counted.
 const MAX_BRACES: u8 = (LAST - CODE - 1) / 2;
 /// Frames that an element leaves for the code in it: a string, the code in that and a string there.
@@ -76,7 +77,7 @@ fn starts_name(line: &[u8], at: usize) -> bool {
 impl Lexer {
     /// Whether the `<` at `at`, where a value may start, opens an element. It may also stand before the parameters of
     /// a type, as in `<T,>(a: T) => a` and `<T>(a: T) => void`, or compare at the start of a line.
-    pub(super) fn starts_element(&self, line: &[u8], at: usize, state: &State, sink: &Sink) -> bool {
+    pub(super) fn starts_element(&self, line: &[u8], at: usize, state: &State, sink: &mut Sink) -> bool {
         // `i--<n`, `1<<n` and `class<T> {}`
         if [&b"--"[..], b"++", b"<", b"class"].iter().any(|before| line[..at].ends_with(before))
             || !state.has_room_for_element(sink.outer + 1 + LEFT)
@@ -95,7 +96,10 @@ impl Lexer {
         let next = end + near[end..].iter().take_while(|b| b.is_ascii_whitespace()).count();
         match near.get(next) {
             None | Some(b'{' | b'/') => true,
-            Some(b'>') if near.get(next + 1) == Some(&b'(') => near[next..].windows(2).any(|w| w == b"</"),
+            Some(b'>') if near.get(next + 1) == Some(&b'(') => {
+                let last = near.len() - 1;
+                sink.near.end_tag.find(next..last, |at| near[at..].starts_with(b"</")) < last
+            }
             Some(b'>') => true,
             Some(_) => {
                 let word = &near[next..self.name_end(near, next)];

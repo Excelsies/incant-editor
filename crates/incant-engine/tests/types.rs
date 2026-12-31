@@ -719,6 +719,23 @@ fn an_old_place_is_refused_for_every_file() {
     assert_eq!(starts(&engine.scan("U.java", text.as_bytes(), place, 2)), [(at(text, "area"), 1)]);
 }
 
+/// Only the places that a reply has count, not those of the next one.
+#[test]
+fn a_place_that_was_not_told_yet_leaves_a_file_uncertain() {
+    let many = format!("class B {{ {} }}", "int size; ".repeat(10_000));
+    let old = "class A { int size; int area; }";
+    let new = "class A { int area; int size; }";
+    let text = "class U { int f(Object o) { return o.b().size; } }";
+    let mut engine = Engine::with(&[("B.java", &many), ("A.java", old)]);
+    let place = (1, at(old, "size"));
+    assert_eq!(refused(&engine.scan("A.java", new.as_bytes(), place, 1)).1, 8);
+    engine.open(1, "U.java", text);
+    assert_eq!(followed(&engine.follow(text, "size", 0)).more, 1);
+    assert_eq!(refused(&engine.scan("A.java", new.as_bytes(), place, 1)).1, 8);
+    assert_eq!(first(&engine.follow(text, "size", 10_000)), (1, at(new, "size")));
+    assert_eq!(starts(&engine.scan("A.java", new.as_bytes(), place, 1)), [(place.1, 1)]);
+}
+
 /// What a rename has to know of a declaration beside its uses: 1 for one that something outside may declare or call
 /// too, 2 for one that misses a file, 4 for one without a name of its own.
 #[test]
@@ -784,14 +801,24 @@ fn a_reply_tells_when_a_missing_file_may_change_it() {
         assert_eq!(notes(&reply), 0, "{text}");
         assert_eq!(uses(&reply).0.is_empty(), text.contains("Big"), "{text}");
     }
+    // What is sure all the same does not.
+    let foo_below = ("p/Foo.java", "package p; public class Foo extends Big { public int size; }");
+    let text = "package p; class U { int f(Foo a) { return a.size; } }";
+    let mut engine = Engine::with(&[foo_below]);
+    let reply = engine.scan("U.java", text.as_bytes(), (0, at(foo_below.1, "size")), DOCUMENT);
+    assert_eq!((uses(&reply).0, notes(&reply)), (vec![(0, 255, 1)], 0));
     // One that inherits from a type that is not there may be above or below any other.
     let below = ("p/V.java", "package p; class V extends Big { public int size() { return 1; } }");
     let mut engine = Engine::with(&[foo, below]);
     let reply = engine.scan(below.0, below.1.as_bytes(), size, 1);
     assert_eq!((uses(&reply).0, notes(&reply)), (vec![(0, 2, 0)], 2));
-    let below = ("p/V.java", "package q; class V extends p.Big { public int size() { return 1; } }");
-    let mut engine = Engine::with(&[foo, below]);
-    assert_eq!(uses(&engine.scan(below.0, below.1.as_bytes(), size, 1)).0, [(0, 2, 0)]);
+    for below in [
+        "package q; class V extends p.Big { public int size() { return 1; } }",
+        "package q; import p.Big; class V extends Big { public int size() { return 1; } }",
+    ] {
+        let mut engine = Engine::with(&[foo, ("q/V.java", below)]);
+        assert_eq!(uses(&engine.scan("q/V.java", below.as_bytes(), size, 1)).0, [(0, 2, 0)], "{below}");
+    }
     // A file that is refused counts as one that is not there.
     let mut engine = Engine::with(&[foo]);
     assert_eq!(engine.give(1, "p/Big.java", &[big.as_bytes(), &vec![b' '; 2 << 20]].concat())[4], 0);

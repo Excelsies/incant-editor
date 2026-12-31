@@ -1,11 +1,12 @@
 //! Documents laid out in rows of a set width: what `lay out` and `look` do, and the replies that follow.
 
-use super::{MAX_ROW, MAX_ROWS, Open, SLICE, token_number, write_marks, write_state};
+use super::{FOR_ROWS, MAX_ROWS, Open, SLICE, write_marks, write_state, write_tokens};
 use crate::wire::{Fields, Frame};
 use incant_core::document::LineEdit;
 use incant_core::layout::{Layout, Purpose};
 use incant_core::marks::Mark;
 use incant_core::motion::Motion;
+use incant_core::syntax::COLORED;
 use incant_core::text::Text;
 use incant_core::wrap::Wrap;
 
@@ -17,6 +18,8 @@ pub(super) const MAX_HIDDEN: usize = 100_000;
 const FIRST_COUNT: usize = if cfg!(test) { 60 } else { 600_000 };
 const LINES_IN_A_STEP: usize = 32;
 const COUNT_SLICE: usize = if cfg!(test) { 30 } else { 300_000 };
+/// Bytes of a long line whose tokens are read at once, those of some rows.
+const COLORED_ROWS: usize = 8 * 1024;
 
 /// The layouts of a document: the one replies show, and the one that is counted to take its place.
 #[derive(Default)]
@@ -220,7 +223,9 @@ impl Open {
         if !shows.is_empty() && rows.has_place_above() {
             ends.push(rows.position());
         }
-        let (mut colored, mut tokens) = (None, Vec::new());
+        // The line whose text is at hand, and how far the tokens go that were read of it.
+        let (mut body, mut colored, mut tokens) = (String::new(), None, Vec::new());
+        let mut left = FOR_ROWS;
         let mut places = Vec::with_capacity(shows.len());
         self.guessed = false;
         for row in shows.clone() {
@@ -228,31 +233,34 @@ impl Open {
                 rows.go_on();
             }
             let (line, column) = (rows.line(), rows.column());
-            let known = self.highlighter.is_known(line);
-            self.guessed |= !known;
-            if colored != Some(line) {
-                self.highlighter.tokens(line, &rows.line_up_to(MAX_ROW), &mut tokens);
-                colored = Some(line);
+            let row = rows.text();
+            let end = column + row.len();
+            if colored.is_none_or(|(number, to, _)| number != line || to < end) {
+                if colored.is_none_or(|(number, _, _)| number != line) {
+                    if !self.highlighter.is_known(line) {
+                        self.highlighter.finish_line(text, line, &mut left);
+                    }
+                    body.clear();
+                    body.push_str(&rows.line_up_to(COLORED));
+                }
+                let to = if body.len() <= COLORED_ROWS { usize::MAX } else { end.max(column + COLORED_ROWS) };
+                let known = self.highlighter.read_in(line, &body, column..to, &mut left, &mut tokens);
+                colored = Some((line, to, known));
             }
-            let body = rows.text();
-            let end = column + body.len();
+            let known = colored.is_some_and(|(_, _, known)| known);
+            self.guessed |= !known;
             if rows.has_place_at_end() {
-                ends.push(rows.position() + body.len());
+                ends.push(rows.position() + row.len());
             }
             // The end of a row that goes on is a place in the next one.
-            places.push((rows.position(), rows.position() + body.len() - usize::from(rows.goes_on())));
+            places.push((rows.position(), rows.position() + row.len() - usize::from(rows.goes_on())));
             [line, rows.position(), rows.indent()].into_iter().for_each(|n| frame.number(n));
-            frame.text(body);
+            frame.text(row);
             frame.byte(u8::from(known) | u8::from(rows.goes_on()) << 1 | u8::from(column > 0) << 2);
             let first = tokens.partition_point(|t| t.end as usize <= column);
             let count = tokens[first..].partition_point(|t| (t.start as usize) < end);
-            frame.number(count);
-            for token in &tokens[first..first + count] {
-                frame.number((token.start as usize).max(column) - column);
-                frame.number((token.end as usize).min(end) - column);
-                frame.byte(token_number(token.kind));
-            }
-            let characters = || wrap.characters(body, rows.indent()).map(|(range, _, cells)| (range.len(), cells));
+            write_tokens(&mut frame, &tokens[first..first + count], &(column..end));
+            let characters = || wrap.characters(row, rows.indent()).map(|(range, _, cells)| (range.len(), cells));
             if characters().all(|character| character == (1, 1)) {
                 frame.number(0);
             } else {

@@ -60,6 +60,10 @@ fn likely(files: &[(&str, &str)]) {
     for (at, answer) in answers.iter().enumerate() {
         let found: Vec<_> = answer.places[..answer.likely].iter().map(|place| (place.file, place.start)).collect();
         assert_eq!((answer.knowledge, found), (Knowledge::Unknown, wanted.clone()), "number {at}");
+        let mut places = answer.places.clone();
+        places.sort_unstable();
+        places.dedup();
+        assert_eq!(places.len(), answer.places.len(), "number {at}");
     }
 }
 
@@ -457,6 +461,20 @@ fn extensions_go_by_what_they_extend() {
 }
 
 #[test]
+fn labels_of_kotlin_name_types_and_functions() {
+    let out = |rest: &str| {
+        format!("class Out {{ fun size() = 1\n inner class In {{ fun size() = 2\n fun f(a: Out) {{ {rest} }} }} }}")
+    };
+    let of_type = |text: String| text.replace("class Out", "class »Out");
+    known(&[("A.kt", &of_type(out("this@«Out.size() + super@«Out.hashCode()")))]);
+    known(&[("A.kt", &out("this@Out.«size()").replacen("size", "»size", 1))]);
+    let each = "fun each(a: () -> Int) = a()\n";
+    for label in ["return@«each 1", "this@«each", "break@«each", "a.run { return@«Out }"] {
+        unknown(&[("A.kt", &format!("{each}{}", out(label)))]);
+    }
+}
+
+#[test]
 fn names_in_lambdas_may_mean_their_receiver() {
     let a = ("A.kt", "class A { val »size = 1 }\nclass Other { val size = 2 }\n");
     known(&[a, ("Use.kt", "fun use(a: A) { val size = 3\n a.apply { this.«size } }\n")]);
@@ -533,6 +551,9 @@ fn kotlin_finds_what_functions_and_heads_declare() {
 
 #[test]
 fn groovy_reads_properties_and_calls_without_brackets() {
+    // A text goes on with members of what it names.
+    unknown(&[("A.groovy", "class A { int size\n def f(A a) { def size = 1\n \"$a.«size\" } }")]);
+    known(&[("A.groovy", "class A { int size\n def f(A a) { def »size = 1\n \"$«size\" } }")]);
     likely(&[
         ("A.java", "class A { public int »getSize() { return 1; } public void setSize(int a) { } }"),
         (
@@ -963,6 +984,8 @@ fn forms() -> Vec<(&'static str, Vec<Form<'static>>)> {
             let is_mark = |mark: &str| {
                 !mark.is_empty() && mark.bytes().all(|b| b.is_ascii_alphanumeric() || b"|?=-~^".contains(&b))
             };
+            // The mark of an annotation is no part of its name.
+            let rest = rest.strip_prefix('@').unwrap_or(rest);
             if is_mark(mark) && rest.starts_with(|c: char| c.is_alphabetic()) {
                 let own = mark.trim_start_matches('=');
                 marks.push((text.len() - rest.len(), own != mark, own));
@@ -1262,26 +1285,23 @@ fn a_function_that_was_not_looked_for_everywhere_is_not_known() {
 /// The types above one that has very many of them are not looked at to the end, and all that asks for them again knows so.
 #[test]
 fn a_type_above_that_was_not_looked_for_is_not_known() {
-    let groups: Vec<_> =
-        (0..100).map(|group| (0..300).map(|at| format!("I{group}_{at}")).collect::<Vec<_>>()).collect();
-    let mut all: String = groups.iter().flatten().map(|name| format!("interface {name} {{ }}\n")).collect();
-    let mut names = Vec::new();
-    for (at, group) in groups.iter().enumerate() {
-        let last = if at == 99 { ", Last" } else { "" };
-        all.push_str(&format!("interface G{at} extends {}{last} {{ }}\n", group.join(", ")));
-        names.push(format!("G{at}"));
-    }
-    let start = all.len() + "interface Last { int ".len();
-    all.push_str("interface Last { int size(); }");
-    let user =
-        format!("class X implements Runnable, {} {{ int f(X x) {{ return x.size() + x.size(); }} }}", names.join(", "));
+    let mut all = "class T0 { int size() { return 1; } }\n".to_owned();
+    let start = all.find("size").expect("one");
+    (1..60_000).for_each(|at| all.push_str(&format!("class T{at} extends T{} {{ }}\n", at - 1)));
     let mut index = TypeIndex::new();
     put(&mut index, 0, &all);
-    put(&mut index, 1, &user);
     let family = family_of(&mut index, 0, start, 50_000);
-    let uses = user.match_indices("size").map(|(at, name)| at..at + name.len());
-    let (verdicts, _) = index.judge(&code("A.java", &user), 1, &family, uses, &mut 1_000_000_000);
-    assert_eq!(verdicts, [Possible, Possible]);
+    // The last step may be taken at any point on the way to the next type.
+    for more in 0..12 {
+        let more: String = (0..more).map(|at| format!(", java.util.List{at}")).collect();
+        let user = format!(
+            "class X extends T59999 implements Runnable{more} {{ int f(X x) {{ return x.size() + x.size(); }} }}"
+        );
+        put(&mut index, 1, &user);
+        let uses = user.match_indices("size").map(|(at, name)| at..at + name.len());
+        let (verdicts, _) = index.judge(&code("A.java", &user), 1, &family, uses, &mut 1_000_000_000);
+        assert_eq!(verdicts, [Possible, Possible], "{more}");
+    }
 }
 
 /// What inherits from a type is not looked for to the end either, and then any other type may have to do with it.

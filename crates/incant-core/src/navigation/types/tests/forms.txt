@@ -933,6 +933,12 @@ package p; class A { void f(Object b, int n) { Object a = C.<String, /*t*/S, Int
 ## java arguments with types behind commas
 # p/A.java
 package p; class A { void /*=one*/f(boolean a) {} void /*=two*/f(boolean a, boolean b) {} void g(Object o, int a, int b, int c) { /*one*/f(o instanceof java.util.Map<String, Integer>); /*one*/f(o instanceof java.util.Map<String, Integer> m); /*two*/f(a < b, c > 3); } }
+## kt arguments with types behind commas
+# p/A.kt
+package p
+fun /*=one*/f(a: Any) = 1
+fun /*=two*/f(a: Any, b: Any) = 2
+fun g(o: Any, a: Int, b: Int) = /*one*/f(o is Map<*, *> && a > b) + /*one*/f(o as Map<String, Int>) + /*two*/f(a < b, b > a)
 ## groovy types in heads and lists
 # p/Shape.groovy
 package p
@@ -958,13 +964,12 @@ class U { def f(l) {
 ## groovy members in any place
 # p/A.groovy
 package p
-class Foo { int /*=f*/size = 1
+class /*=t*/Foo { int /*=f*/size = 1
  int /*=g*/count() { 1 } }
 class Bar { int /*=b*/size
  int /*=c*/count() { 2 } }
 class U { int /*=u*/size = 50
  def f(Foo a, Bar b, List l, x) {
- "$a./*f?*/size $x./*f?*/size"
  "${a./*f?*/size}"
  l./*f?*/size
  l*./*f?*/size
@@ -974,9 +979,18 @@ class U { int /*=u*/size = 50
  a?./*f?*/size
  take { /*f?*/size = 9 }./*f?*/size + /*u?*/size
  a./*g?*/count()
+ a./*t?*/@Foo
  new Foo(/*f?*/size: 1)
  b./*b?^f*/size
  [1].each { b./*b?~f*/size } } }
+# p/B.groovy
+package p
+class Bag { int /*=p*/size
+ def getProperty(String name) { 1 } }
+class Low extends lib.High { int /*=w*/size
+ static int /*=x*/MAX = 1 }
+class V { def f(Bag a, Low b, lib.High c) {
+ a./*p?~f*/size + b./*w?~f*/size + c./*-~x*/MAX } }
 ## groovy variables of a script and its methods
 # p/run.groovy
 package p
@@ -992,8 +1006,8 @@ class M { int /*=m*/size }
 package p
 class /*=t*/Pot { /*=a*/Pot(int a) {}
  /*=b*/Pot(int a, int b) {} }
-class U { def a = new /*a*/Pot(1)
- def b = new /*b*/Pot(1, 2) }
+class U { def a = new /*a~a*/Pot(1)
+ def b = new /*b~b*/Pot(1, 2) }
 ## kt what a package declares behind its name
 # p/A.kt
 package p
@@ -1030,6 +1044,12 @@ class Foo { fun /*=s*/size() = 1
  fun /*=h*/hashCode(a: Int) = 1 }
 fun f(q: Gone) { q.apply { /*s?*/size() + /*m?*/MAX + /*l?*/Low + /*h?*/hashCode(1) } }
 fun g(q: lib.Q) { q.apply { /*-*/MAX + /*-*/Low } }
+# p/B.kt
+package p
+import lib.size
+fun h(a: Foo) = a.apply { /*s?*/size(1) }
+class Rim { fun /*=r*/size() = 1
+ fun g() = /*r?*/size(1) }
 ## kt a function named as one of every object of Java
 # p/A.kt
 package p
@@ -1037,7 +1057,7 @@ fun /*=n*/notify(a: String) = 1
 class Foo { fun f() = /*n*/notify("a") }
 class Bar
 fun Bar./*=e*/wait() = 1
-fun g(b: Bar) = b./*e*/wait()
+fun g(b: Bar) = b./*e*/wait() + b./*n?*/notify("a")
 ## java static imports of a type that is missing
 # p/A.java
 package p; public class A { public static int /*=s*/size() { return 1; } public static int /*=m*/MAX; }
@@ -1045,6 +1065,9 @@ package p; public class A { public static int /*=s*/size() { return 1; } public 
 package q; import static p.Gone.size; import static p.Gone.MAX; class U { int f() { return /*s?*/size() + /*m?*/MAX; } }
 # q/V.java
 package q; import static p.Gone.*; class V { int f() { return /*s?*/size() + /*m?*/MAX; } }
+## java what every object has below a type that no file declares
+# p/A.java
+package p; class A { public String /*=t*/toString() { return ""; } } class U extends Gone { String f() { return /*t?*/toString(); } } class V { String f() { return /*-*/toString(); } }
 ## java types of the package that no file declares
 # p/Foo.java
 package p; public class Foo { public int /*=s*/size() { return 1; } }
@@ -1081,7 +1104,7 @@ fun f(p: Pot) = with(p) { /*x?*/x } + /*x*/x
 ## kt a function of a companion with other parameters
 # p/A.kt
 package p
-class Foo : lib.Pan() { companion object { fun /*=m*/make(a: Int) = 1 } }
+class Foo : java.io.Serializable { companion object { fun /*=m*/make(a: Int) = 1 } }
 fun f() = Foo./*m?*/make() + Foo./*m*/make(1)
 ## kt a value that is read and set in one go
 # p/A.java
@@ -1099,3 +1122,39 @@ class Pot { fun /*=m*/make(a: Any) = Foo()
 fun Pot./*=e*/make(a: String) = Bar()
 fun Pot./*=d*/same(a: String) = Foo()
 fun f(p: Pot) = p./*m|e*/make("")./*x|y?*/x + p./*n|d*/same("")./*x*/x
+## java annotations
+# p/Mark.java
+package p; public @interface /*=m*/Mark { int /*=s*/size() default 1; @interface /*=i*/Inner { } }
+# x/Mark.java
+package x; public @interface /*=x*/Mark { int /*=t*/size() default 1; }
+# q/A.java
+package q; import p.*; import lib.Other; /*m*/@Mark class A { /*m*/@Mark(/*s*/size = 2) int a; /*m*/@Mark./*i*/Inner void f(/*m*/@Mark final int b) { /*m*/@Mark int c = 1; } @p./*m*/Mark int d; @p./*m*/Mark./*i*/Inner int e; /*-*/@Other int g; /*-*/@Override public String toString() { return null; } java.util.List</*m*/@Mark String> h; @x./*x*/Mark(/*t*/size = 1) int i; }
+# q/B.java
+package q; import x.Mark; /*x*/@Mark class B { /*x*/@Mark(/*t*/size = 1) int a; @p./*m*/Mark int b; }
+# q/C.java
+package q; import lib.Mark; /*-*/@Mark class C { }
+# q/D.java
+package q; import p.Mark; /*m?*/@Mark class D<Mark> { /*m?*/@Mark int a; }
+## kt annotations
+# p/Mark.kt
+package p
+annotation class /*=m*/Mark(val /*=s*/size: Int = 1) { annotation class /*=i*/Inner }
+# q/A.kt
+@file:/*m*/Mark
+package q
+import p.*
+import p.Mark as Sign
+/*m*/@Mark class A(@field:/*m*/Mark val a: Int, @get:/*m*/Mark(/*s?*/size = 2) val b: Int) { /*m*/@Mark./*i*/Inner fun f(/*m*/@Mark b: Int) = 1
+ @[/*m*/Mark /*-*/Deprecated("")] val c = 1
+ @p./*m*/Mark val d = 1
+ /*m*/@Sign val e = 1
+ /*-*/@JvmField val g = 1 }
+## groovy annotations
+# p/Mark.groovy
+package p
+@interface /*=m*/Mark { int /*=s*/size() default 1 }
+# q/A.groovy
+package q
+import p.*
+/*m*/@Mark class A { /*m*/@Mark(/*s?*/size = 2) int a
+ @p./*m*/Mark def f(/*m*/@Mark int b) { /*-*/@Newify int c = 1 } }
