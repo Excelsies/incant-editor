@@ -494,7 +494,9 @@ impl Draft {
             written,
             place(m.start, kind | bits(&marks) << 2),
             place(m.line, u32::from(m.params) | bits(&[m.is_public, m.is_quoted, m.has_receiver]) << 4),
-            m.signature & SIGNATURE | u32::from(m.is_override) * FIRST_MARK | u32::from(m.is_protected) * SECOND_MARK,
+            m.signature & SIGNATURE
+                | (u32::from(m.is_override) * FIRST_MARK)
+                | (u32::from(m.is_protected) * SECOND_MARK),
         ];
         self.members.push((owner as u32, words));
     }
