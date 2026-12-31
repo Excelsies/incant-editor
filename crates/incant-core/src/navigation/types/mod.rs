@@ -590,9 +590,6 @@ impl Code<'_> {
         // Those of the document come first.
         by_key(&mut places, |place| u64::from(place.file.wrapping_add(1)) << 32 | place.start as u64);
         places.dedup();
-        if knowledge != Knowledge::Known {
-            others.clear();
-        }
         only_once(&mut others);
         let likely = if knowledge == Knowledge::Unknown { places.len() } else { 0 };
         TypedAnswer { knowledge, places, likely, others }

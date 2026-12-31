@@ -272,9 +272,11 @@ taken for what came, not for what is said to come.
 
 For the uses of a declaration, `family.rs` collects the types above its own, and all below those of them that declare
 the same member, once, and then tells for each place with the name what it means: the declaration itself, another one,
-or that it is not known, as for one that may stand in for it when the code runs. No place is left out for its verdict:
-the reader knows the forms it was given, and one it misreads must show as a wrong word in a full list, not as a place
-that is not there. The tests hold the places by type to those by name.
+or that it is not known, as for one that may stand in for it when the code runs. The places are those of each name that
+a language has for the declaration, and whatever leads to it from a file, but for a name that an import gives, is a
+place by one of these. No place is left out for its verdict: the reader knows the forms it was given, and one it
+misreads must show as a wrong word in a full list, not as a place that is not there. The tests hold the places by type
+to those by name.
 
 Questions and changes of the index have turns, by which they are worked on one after another. So the index is the same
 until a question is answered, and a question sees what came before it.
@@ -498,7 +500,7 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
   methods of Groovy called `trait`, and what is declared with an annotation between its type and `[]`, as in
   `char[] @Nullable [] a`. `follow` does not lead to them, and their uses get an error.
 - Of several methods with one name, those with as many parameters as the call has arguments are given, whatever types
-  these have. When more than one is left, the name is surely one of them.
+  these have. When more than one is left, all of them are places of a name that is known.
 - Not known are parameters of lambdas without a type, `it`, what a type parameter stands for, the receivers of `apply`,
   `with` and `run`, what a check with `is` or `!= null` tells, the names of arguments in `f(size = 1)`, and values
   without a type in Groovy, unless they are assigned something plain where they are declared and nothing later. What a
@@ -507,6 +509,7 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
   The reply about them warns when the file imports Lombok, not when its annotations stand there with their full path.
 - What a form means that the reader has no rule for is not known, but one that looks like another form can be misread,
   and a verdict be wrong then. So uses by type are a list to look through, and nothing is renamed by them alone.
+- In Kotlin, nothing that a function or a class with `context(Foo)` before it does not declare itself is known.
 - `expect` and `actual` of Kotlin are not joined to one declaration.
 - The uses of a type have none of those by a name that an import gives it.
 - Types declared in a function are known in their own file only.

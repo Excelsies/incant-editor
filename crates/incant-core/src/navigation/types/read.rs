@@ -3,6 +3,7 @@
 use super::record::{
     ANY_COUNT, Draft, DraftType, Import, Member, MemberKind, SIGNATURE, Spelled, Tongue, TypeKind, Written,
 };
+use super::scope::has_context;
 use crate::navigation::words::Words;
 use crate::syntax::Kind;
 use std::borrow::Cow;
@@ -1132,8 +1133,9 @@ impl Reader {
         }
         name = (0..MAX_PATH).try_fold(name, |name, _| next_in_path(w, name).ok_or(name)).unwrap_or_else(|last| last);
         let receiver = if name > from { self.receiver(w, from) } else { None };
-        if self.deep && receiver.is_some() {
-            self.functions.push(Function { keyword, params: name + 1, body: name + 1, receiver: Some(from) });
+        if self.deep && (receiver.is_some() || has_context(w, keyword)) {
+            let receiver = receiver.map(|_| from);
+            self.functions.push(Function { keyword, params: name + 1, body: name + 1, receiver });
         }
         let mut written = Written::default();
         self.at = name + 1;

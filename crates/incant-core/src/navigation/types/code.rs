@@ -8,7 +8,7 @@ use super::read::{
     path_start, type_at,
 };
 use super::record::{Import, MemberKind, Tongue, TypeKind, Written, is_same};
-use super::scope::{Implicit, Local, NONE, Scopes, Source};
+use super::scope::{Implicit, Local, NONE, Scopes, Source, has_context};
 use super::tops::SCOPED;
 use super::{CodeReader, Map, TypeIndex, Work, last_name};
 use crate::navigation::SymbolKind;
@@ -622,7 +622,11 @@ impl<'a> Code<'a> {
             && let Named::Type(holder) = finder.holder(import, finder.own)
         {
             let text = finder.text(import.name);
-            found.extend(finder.members(holder, text, Want::Any, false).into_iter().flat_map(|hit| hit.members));
+            let mut hit = finder.members(holder, text, Want::Any, false);
+            if hit.is_none() && self.tongue != Tongue::Kotlin {
+                hit = self.in_companion(holder, text, Want::Any);
+            }
+            found.extend(hit.into_iter().flat_map(|hit| hit.members));
             let record = finder.record(holder.file);
             let extends = |&member: &usize| record.member(member).receiver.is_some();
             found.extend(record.named(holder.at, import.name).filter(extends).map(|member| (holder, member)));
@@ -1086,6 +1090,7 @@ impl<'a> Code<'a> {
                 return Some(self.of(self.named(at, path), self.finder.own, path, 0));
             }
             Implicit::Lambda(open) => open,
+            Implicit::Context => return Some(Value::Unknown),
         };
         let known = self.receivers.borrow().0.get(&(open as u64, 0)).copied();
         if let Some(known) = known {
@@ -1181,7 +1186,7 @@ impl<'a> Code<'a> {
         let mut implicit = Vec::new();
         self.scopes.find("", at, &mut implicit);
         if self.tongue == Tongue::Kotlin && !is_above {
-            for implicit in implicit {
+            for implicit in implicit.into_iter().filter(|implicit| *implicit != Implicit::Context) {
                 if let Some(value) = self.receiver(implicit) {
                     return if let Value::Type(ty) = value { Value::Of(ty) } else { value };
                 }
@@ -1339,7 +1344,9 @@ impl<'a> Code<'a> {
             }
             is_apart |= kotlin && self.is_apart(body);
             is_open |= line.is_open;
-            is_hidden |= !line.is_known;
+            let has_context = kotlin && has_context(self.w, self.scopes.bodies[body].head);
+            is_unsure |= has_context;
+            is_hidden |= !line.is_known || has_context;
             // A class may inherit the name from one that is not here.
             is_unsure |= finder.may_inherit(&line, name, want);
             let is_common =
@@ -1484,6 +1491,7 @@ impl<'a> Code<'a> {
             let is_type = !is_call && matches!(self.named(at, name), Named::Type(_));
             for by_name in [true, false] {
                 let (mut hits, mut is_foreign, mut is_missing) = (Vec::new(), false, false);
+                let mut holders = Vec::new();
                 let asked = if by_name { id } else { 0 };
                 let is_it = |i: &Import| i.is_static && (id != 0 || !by_name);
                 for import in finder.imports_as(finder.own, asked).filter(is_it) {
@@ -1503,7 +1511,7 @@ impl<'a> Code<'a> {
                     match finder.members(holder, name, want, false) {
                         Some(hit) if hit.fits => self.collect(&mut hits, hit.members),
                         Some(_) if line.is_open || !line.is_known => return unknown,
-                        _ => {}
+                        _ => holders.push((holder, name)),
                     }
                 }
                 if is_missing {
@@ -1515,6 +1523,14 @@ impl<'a> Code<'a> {
                     let is_known = (!is_foreign || !is_call || (!by_name && count == Some(0)))
                         && !(is_type && self.may_be_type(at));
                     return if is_known { far(self.hit(&Hit { members: hits, fits: true }), by_name) } else { unknown };
+                }
+                // The companion of a class of Kotlin may have it.
+                if let Some(hit) = holders.iter().find_map(|&(ty, name)| self.in_companion(ty, name, want)) {
+                    let is_known = !is_foreign && !(is_type && self.may_be_type(at));
+                    return if is_known { far(self.hit(&hit), by_name) } else { unknown };
+                }
+                if !is_type && holders.iter().any(|&(ty, _)| by_name || !finder.line(ty).is_known) {
+                    return unknown;
                 }
                 if by_name && is_foreign {
                     return if is_type { unknown } else { far((Meaning::Outside, Value::Unknown), true) };
@@ -2086,7 +2102,8 @@ impl<'a> Code<'a> {
         }
         let path = self.path(first, at);
         let finder = &self.finder;
-        let ty = finder.full(&path, finder.own);
+        let is_import = w.is(keyword, "import");
+        let ty = if is_import { finder.written(&path, finder.own) } else { finder.full(&path, finder.own) };
         if w.mark(at + 1) == b'.' {
             return Some(match ty {
                 Some(Named::Type(ty)) => self.typed_found(ty).0,

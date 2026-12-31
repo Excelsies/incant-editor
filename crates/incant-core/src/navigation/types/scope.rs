@@ -48,12 +48,14 @@ pub(super) struct Local {
 }
 
 /// What may have members that are known without a dot in Kotlin and Groovy.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Implicit {
     /// The lambda that opens at a word.
     Lambda(usize),
     /// A function that extends the type at a word.
     Extension(usize),
+    /// `context(Foo)` before a function.
+    Context,
 }
 
 pub(super) struct Scopes<'a> {
@@ -108,6 +110,26 @@ impl Brackets {
 }
 
 pub(super) const NONE: usize = usize::MAX;
+
+/// Whether `context(Foo)` or `context(foo: Foo)` stands before a declaration of Kotlin, among its modifiers.
+pub(super) fn has_context(w: &Words, declaration: usize) -> bool {
+    let mut at = declaration;
+    for _ in 0..MAX_PARAMS {
+        let Some(last) = at.checked_sub(1) else { break };
+        let open = w.partner(last).filter(|&open| w.mark(last) == b')' && open < last);
+        at = open.map_or(last, |open| open.saturating_sub(1));
+        let kind = w.kind(at);
+        // `val a = context(b)` calls a function.
+        let is_called = !w.is_first(at) && matches!(w.mark(at.wrapping_sub(1)), b'=' | b'.');
+        if open.is_some() && w.is(at, "context") && !is_called {
+            return true;
+        }
+        if kind != Some(Kind::Annotation) && (open.is_some() || kind != Some(Kind::Keyword)) {
+            break;
+        }
+    }
+    false
+}
 
 impl Scopes<'_> {
     /// The innermost body of a type around a word, by its place in the list; [`NONE`] outside of all.
@@ -205,6 +227,14 @@ impl Scopes<'_> {
             return self.constructed(name, body);
         }
         None
+    }
+
+    /// Notes whose members a function knows without a dot.
+    fn pass(&self, function: &Function, implicit: &mut Vec<Implicit>) {
+        implicit.extend(function.receiver.map(Implicit::Extension));
+        if has_context(self.w, function.keyword) {
+            implicit.push(Implicit::Context);
+        }
     }
 
     /// The function with a word such as `fun` at `keyword`.
@@ -327,7 +357,7 @@ impl Scopes<'_> {
                             if let Some(found) = self.parameter(name, function) {
                                 return Some(found);
                             }
-                            implicit.extend(function.receiver.map(Implicit::Extension));
+                            self.pass(function, implicit);
                         }
                         let own = function.params - 1;
                         if !is_member && own > i && bare(w.text(own)) == name {
@@ -563,7 +593,9 @@ impl Scopes<'_> {
                 *in_function = true;
                 *at = function.keyword;
                 let found = self.parameter(name, function);
-                implicit.extend(function.receiver.filter(|_| found.is_none()).map(Implicit::Extension));
+                if found.is_none() {
+                    self.pass(function, implicit);
+                }
                 return found;
             }
             // `class Size(a: Foo, b: Bar = a.b())`
@@ -580,7 +612,7 @@ impl Scopes<'_> {
             if let Some(found) = self.parameter(name, function) {
                 return Some(found);
             }
-            implicit.extend(function.receiver.map(Implicit::Extension));
+            self.pass(function, implicit);
             return None;
         }
         let before = open.checked_sub(1)?;

@@ -1575,3 +1575,112 @@ class U { int /*=w*/width
     /*a*/a./*s?*/size
   }
 }
+## kt methods of Kotlin that are read as properties
+# p/P.java
+package p; public interface P { String /*=p*/getName(); boolean isOpen(); void setOpen(boolean open); int getURL(); }
+# p/K.kt
+package p
+class K : P {
+  override fun /*=k*/getName() = ""
+  override fun /*=i*/isOpen() = true
+  override fun /*=o*/setOpen(open: Boolean) {}
+  override fun /*=u*/getURL() = 1
+  fun /*=s*/getSize() = 1
+}
+fun f(k: K, p: P) {
+  k./*k*/name + p./*p*/name + k./*i*/isOpen + k./*u*/url + k./*k*/getName() + k./*s*/getSize()
+  k./*o*/isOpen = false
+  k./*-*/size
+}
+# p/U.groovy
+package p
+class U { def f(K k) { k./*k?*/name + k./*s?*/size + k./*i?*/open + k./*u?*/URL + k./*s?*/getSize() } }
+# p/J.java
+package p; class J { String f(K k) { return k./*k*/getName() + k./*s*/getSize(); } }
+## kt types of files without a package
+# E.kt
+enum class /*=e*/E { /*=r*/RED, BLUE }
+object /*=p*/O { fun /*=s*/size() = 1
+  val /*=w*/width = 2 }
+class /*=c*/C { class /*=n*/N
+  companion object { const val /*=l*/LIM = 1 } }
+# U.kt
+import /*e*/E./*r*/RED
+import O./*s*/size
+import O./*w*/width
+import /*c*/C./*n*/N
+import C.Companion./*l*/LIM
+enum class F { /*=x*/RED; fun /*=t*/size() = 2 }
+val a = listOf(/*r*/RED, /*s*/size(), /*w*/width, /*n*/N(), /*l*/LIM, F./*x*/RED, F.RED./*t*/size())
+# p/V.kt
+package p
+import /*e*/E./*r*/RED
+import E.*
+import O./*s*/size
+val a = listOf(/*r*/RED, /*s*/size())
+val b = /*-*/width
+# O/W.kt
+package /*-*/O
+val a = 1
+## java static imports of what a companion has
+# p/C.kt
+package p
+open class C { companion object { const val /*=l*/LIM = 1
+    @JvmField val /*=m*/MOST = 2
+    @JvmStatic fun /*=s*/size() = 3 }
+  class /*=i*/Inner { companion object { const val /*=k*/DEEP = 1 } } }
+object O { const val /*=o*/LIM = 1 }
+# p/D.java
+package p; public class D extends C { public static final int /*=d*/LIM = 4, /*=e*/MOST = 5; static int /*=t*/size() { return 6; } }
+# q/U.java
+package q; import static p.C./*l*/LIM; import static p.C./*m*/MOST; import static p.C./*s*/size; import static p.C./*i*/Inner;
+class U { int a = /*l*/LIM + /*m*/MOST + /*s*/size() + /*i*/Inner./*k*/DEEP; }
+# q/V.java
+package q; import static p.C.*;
+class V { int a = /*l*/LIM + /*m*/MOST + /*s*/size() + /*-*/width; }
+# q/W.java
+package q; import static p.O./*o*/LIM; import static p.D./*e*/MOST;
+class W { int a = /*o*/LIM + /*e*/MOST; }
+# q/X.java
+package q; import static lib.Sizes.*; import static p.C.*;
+class X { int a = /*l?*/LIM; int b = /*?*/size(); }
+# q/Y.groovy
+package q
+import static p.C./*l?*/LIM
+class Y { def a = /*l?*/LIM }
+# r/LIM.java
+package r; class LIM { static int one; }
+# r/Z.java
+package r; import static p.C.*; class Z { int a = /*l*/LIM; int b = /*l?*/LIM.one; }
+## java static imports of what is not found in the type
+# p/A.java
+package p; class A extends lib.Base { static int /*=w*/width; } class B extends Missing { static int /*=l*/LIM; } class C { }
+# p/U.java
+package p; import static p.C.LIM; import static p.A.*;
+class U { int a = /*?*/LIM; int b = /*w*/width; }
+# p/V.java
+package p; import static p.C.*; class V { int a = /*-*/LIM; }
+# p/W.java
+package p; import static p.B.*; class W { int a = /*?*/MOST; int b = /*l*/LIM; }
+## kt functions with a context
+# p/B.kt
+package p
+class B { fun /*=s*/size() = 1; val /*=w*/width = 1 }
+fun /*=t*/size() = 2
+val /*=v*/width = 2
+context(B) fun f() = /*?*/size()
+context(B) @Deprecated("") private inline fun Int.g() { listOf(1).forEach { /*?*/size() + /*?*/width } }
+context(B) @Deprecated("") private inline fun k() = /*?*/size()
+context(b: B) fun h(): Int { return b./*?*/size() + /*?*/width }
+context(B)
+val depth get() = /*?*/size()
+context(B) class C { fun f() = /*?*/size() }
+context(B)
+class E { fun f() = /*?*/size()
+  val a = /*?*/width }
+class D { fun /*=d*/size() = 3
+  context(B) fun f() = this./*d*/size() }
+fun i(b: B) = /*t*/size() + /*v*/width + b./*s*/size()
+fun context(b: B) = b
+val c = context(B())
+fun j() = /*t*/size()

@@ -147,7 +147,7 @@ pub(super) fn called(tongue: Tongue, name: &str) -> Vec<String> {
 /// The other names that a member goes by in another language.
 pub(super) fn other_names(tongue: Tongue, name: &str, member: &Member) -> Vec<String> {
     let mut names = Vec::new();
-    if member.kind == MemberKind::Method && tongue != Tongue::Kotlin {
+    if member.kind == MemberKind::Method && member.receiver.is_none() {
         names.extend(read_by(name));
         names.extend(properties_of(name));
     } else if member.kind == MemberKind::Field && tongue != Tongue::Java && !member.is_private {
@@ -420,6 +420,15 @@ impl<'a> Finder<'a> {
         None
     }
 
+    /// The type that an import names, which may be one of a file without a package.
+    pub(super) fn written(&self, path: &str, near: u32) -> Option<Named> {
+        self.full(path, near).or_else(|| {
+            let (head, rest) = path.split_once('.').map_or((path, None), |(head, rest)| (head, Some(rest)));
+            let first = Named::Type(self.top(0, self.id(head), near)?);
+            Some(rest.map_or(first, |rest| self.inside(first, rest)))
+        })
+    }
+
     /// What an import leads to, when it is a type.
     fn imported(&self, import: &Import, near: u32) -> Named {
         if let Some(ty) = self.top(import.path, import.name, near) {
@@ -433,7 +442,7 @@ impl<'a> Finder<'a> {
 
     /// The type that an import takes something from.
     pub(super) fn holder(&self, import: &Import, near: u32) -> Named {
-        self.full(self.text(import.path), near).map_or(Named::Outside, |found| self.real(found))
+        self.written(self.text(import.path), near).map_or(Named::Outside, |found| self.real(found))
     }
 
     /// What a name without a dot means where a type is due.
@@ -718,8 +727,10 @@ impl<'a> Finder<'a> {
             if has_none || (name.starts_with(char::is_uppercase) && !is_short) {
                 return Vec::new();
             }
-            let (reads, writes) =
-                (|m: &Member| is_method(m) && m.params == 0, |m: &Member| is_method(m) && m.params == 1);
+            // Kotlin does not read its own methods so, but for those that Java declares.
+            let is_read =
+                |m: &Member| is_method(m) && (m.is_override || asks != Tongue::Kotlin || answers != Tongue::Kotlin);
+            let (reads, writes) = (|m: &Member| is_read(m) && m.params == 0, |m: &Member| is_read(m) && m.params == 1);
             let (parts, mut found) = (parts_of(name), Vec::new());
             if want != Want::Value {
                 let own = name.strip_prefix("is").map(str::to_owned);

@@ -2,7 +2,7 @@
 
 use super::*;
 pub(super) use crate::session::typed::FAILED;
-use incant_core::navigation::{NO_FILE, TypeIndex, has_types};
+use incant_core::navigation::{NO_FILE, TypeIndex, has_types, name_at};
 use incant_core::syntax::for_content;
 
 /// Pieces of code with types and members that have few names.
@@ -16,7 +16,8 @@ const CODE: &[&str] = &[
     "foo.foo", "bar.getFoo()", "foo().bar", "this.foo", "super.foo()", "new Foo()", "Foo()", "Foo.bar", "(Foo) bar", "foo as Bar",
     "bar.apply {\n", "foo { bar -> ", "if (foo is Bar) ", "for (Foo foo : bar) ", "catch (Foo foo) ", "bar -> ", "return foo",
     "package foo\n", "package foo;\n", "import foo.Foo;\n", "import foo.*\n", "import static foo.Foo.foo;\n", "@Foo(foo = bar) ",
-    "`foo`", "@interface Foo ", "é", "\"foo\"", "/*", "*/", "// foo\n",
+    "override fun getFoo() = ", "context(Foo) ", "import Foo.foo\n", "import static Foo.foo;\n", "const val foo = 1\n", "`foo`",
+    "@interface Foo ", "é", "\"foo\"", "/*", "*/", "// foo\n",
 ];
 
 /// A file with types.
@@ -220,6 +221,10 @@ impl Round {
         if fields.byte()? != 0 || (what == 1) == places.is_empty() && what != 0 {
             return Err(format!("{what} and {count} places"));
         }
+        let others = (0..fields.number()?).map(|_| fields.text().map(str::to_owned));
+        let others = others.collect::<Result<Vec<_>, _>>()?;
+        let open = &self.session.documents[&document];
+        let asked = name_at(open.doc.text(), &open.highlighter, at.min(current.len())).map(|name| name.start);
         for place in places {
             let text = match self.given.get(&place.file) {
                 _ if place.file == NO_FILE => &current,
@@ -232,7 +237,13 @@ impl Round {
             }
             let file = if place.file == NO_FILE { own as u32 } else { place.file };
             if place.mark != 0 {
-                self.check_uses(file, &place)?;
+                // A host looks for it by the names that it is told.
+                let declared = text[place.start..place.end].trim_matches('`');
+                let is_named = declared == name.trim_matches('`') || others.iter().any(|other| other == declared);
+                if what == 1 && !is_named && !matches!(declared, "object" | "constructor") {
+                    return Err(format!("{name} leads to {declared}, which is none of its names {others:?}"));
+                }
+                self.check_uses(file, &place, (own, asked.filter(|_| what == 1 && name != "object")))?;
                 self.older = Some((file, place.mark, name.clone()));
             } else if place.file != NO_FILE {
                 return Err(format!("{name} at {} of file {file} has no mark", place.start));
@@ -241,34 +252,38 @@ impl Round {
         Ok(())
     }
 
-    /// The uses of a declaration in its own file have the declaration, and are all by the names that are found.
-    fn check_uses(&mut self, file: u32, place: &Declared) -> Result<(), String> {
+    /// The uses of a declaration in its own file have the declaration, and are all by the names that are found. Those
+    /// in the document have the place there that led to it, when it was asked about as the file `own`.
+    fn check_uses(&mut self, file: u32, place: &Declared, (own, asked): (usize, Option<usize>)) -> Result<(), String> {
         let (document, (path, content), start) = (EDITED[self.own], self.given[&file].clone(), place.start);
         let declared = [number(file as usize), number(place.mark), number(file as usize)].concat();
         let fields = [&text("")[..], &text(&path), &text(&content), &number(0), &text(""), &declared].concat();
         let reply = self.ask(20, document, &fields)?;
-        let (found, sure) = Self::read_uses(&reply)?;
+        let (found, verdicts) = Self::read_uses(&reply)?;
         let name = &content[start..place.end];
         self.check_all(&path, &content, name, &found)?;
         // What has no name of its own is found nowhere.
         let is_named = name.chars().any(char::is_alphanumeric) && name != "object";
-        if is_named && !found.iter().zip(&sure).any(|(&at, &sure)| at == start && sure) {
+        if is_named && !found.iter().zip(&verdicts).any(|(&at, &verdict)| at == start && verdict == 1) {
             return Err(format!("the declaration at {start} of file {file} is no use of itself: {found:?}"));
         }
         // Those from one on are the rest of them.
         if let Some(&second) = found.get(1) {
             let fields = [&text("")[..], &text(&path), &text(&content), &number(second), &text(""), &declared].concat();
             let reply = self.ask(20, document, &fields)?;
-            if Self::read_uses(&reply)? != (found[1..].to_vec(), sure[1..].to_vec()) {
+            if Self::read_uses(&reply)? != (found[1..].to_vec(), verdicts[1..].to_vec()) {
                 return Err(format!("other uses from {second} on"));
             }
         }
         // The document's own ones, which may be of another language.
-        let fields =
-            [&number(0)[..], &number(0), &number(file as usize), &number(place.mark), &number(NO_FILE as usize)]
-                .concat();
+        let fields = [&number(0)[..], &number(0), &number(file as usize), &number(place.mark), &number(own)].concat();
         let reply = self.ask(11, document, &fields)?;
-        let (found, _) = Self::read_uses(&reply)?;
+        let (found, verdicts) = Self::read_uses(&reply)?;
+        if let Some(asked) = asked
+            && !found.iter().zip(&verdicts).any(|(&at, &verdict)| at == asked && verdict != 2)
+        {
+            return Err(format!("{asked} leads to {start} of file {file}, whose uses are {found:?} with {verdicts:?}"));
+        }
         let current = self.text();
         if found.iter().any(|&at| !current.is_char_boundary(at)) {
             Err("a use inside a character".to_owned())
@@ -307,8 +322,8 @@ impl Round {
         Ok(())
     }
 
-    /// Where the uses start, and which of them mean the declaration.
-    fn read_uses(reply: &Reply) -> Result<(Vec<usize>, Vec<bool>), String> {
+    /// Where the uses start, and their verdicts.
+    fn read_uses(reply: &Reply) -> Result<(Vec<usize>, Vec<u8>), String> {
         let mut fields = Fields(&reply.fields);
         if reply.kind != 3 || fields.byte()? != 1 {
             return Err(format!("uses get {} {}", reply.kind, reply.fields.escape_ascii()));
@@ -328,8 +343,7 @@ impl Round {
         if verdicts.iter().any(|&verdict| verdict > 2) {
             return Err(format!("the verdicts {verdicts:?}"));
         }
-        let sure = verdicts.into_iter().map(|verdict| verdict == 1).collect();
         let notes = fields.byte()?;
-        if fields.is_empty() && notes < 8 { Ok((found, sure)) } else { Err(format!("{notes} follows the uses")) }
+        if fields.is_empty() && notes < 8 { Ok((found, verdicts)) } else { Err(format!("{notes} follows the uses")) }
     }
 }
