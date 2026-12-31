@@ -22,6 +22,42 @@ struct Colored {
     kinds: Vec<u8>,
 }
 
+/// A reply with rows: what is before them and behind them, and of each its position, its text, whether its colors are
+/// known, whether the line goes on, and its colors.
+struct Rows<'r> {
+    before: &'r [u8],
+    behind: &'r [u8],
+    rows: Vec<(usize, &'r str, bool, bool, Vec<u8>)>,
+}
+
+impl<'r> Rows<'r> {
+    fn read(reply: &'r [u8]) -> Result<Self, String> {
+        let mut fields = Fields(reply);
+        (0..2).try_for_each(|_| fields.number().map(drop))?;
+        fields.byte()?;
+        for _ in 0..fields.number()? {
+            (0..2).try_for_each(|_| fields.number().map(drop))?;
+        }
+        (0..3).try_for_each(|_| fields.number().map(drop))?;
+        let before = &reply[..reply.len() - fields.0.len()];
+        let mut rows = Vec::new();
+        for _ in 0..fields.number()? {
+            let (position, text, bits) = (fields.number()?, fields.text()?, fields.byte()?);
+            rows.push((position, text, bits & 1 != 0, bits & 2 != 0, read_colors(&mut fields, text)?));
+        }
+        Ok(Self { before, behind: fields.0, rows })
+    }
+
+    /// Whether another one says the same, but for the colors of rows where one of them is a guess.
+    fn is_like(&self, other: &Self) -> bool {
+        let rows = self.rows.iter().zip(&other.rows);
+        (self.before, self.behind, self.rows.len()) == (other.before, other.behind, other.rows.len())
+            && rows.into_iter().all(|(one, other)| {
+                (one.0, one.1, one.3) == (other.0, other.1, other.3) && (!(one.2 && other.2) || one.4 == other.4)
+            })
+    }
+}
+
 /// Any number of a request.
 const REQUEST: usize = 7;
 /// No token.
@@ -373,7 +409,7 @@ impl Round {
 #[test]
 fn nothing_is_left_of_a_layout_that_ended() {
     let sources = Sources::read();
-    let mut compared = 0;
+    let (mut compared, mut in_layout) = (0, 0);
     for seed in 0..300 {
         let mut rounds = [Round::new(seed, &sources), Round::new(seed, &sources)];
         let fields = [text(&rounds[0].name), text(&rounds[0].edited[0].first)].concat();
@@ -408,14 +444,18 @@ fn nothing_is_left_of_a_layout_that_ended() {
             }
             let [one, other] = [laid_out, plain].map(|round| round.ask(operation, EDITED[0], &fields).unwrap());
             // Until then, rows may be sent with a guess where the other engine knows their colors.
-            if one.kind != 17 && (ends || one.kind != 2) {
+            if !ends && one.kind == 2 {
+                let [one, other] = [&one, &other].map(|reply| Rows::read(&reply.fields).unwrap());
+                assert!(one.is_like(&other), "seed {seed}: {operation} {fields:?}");
+                in_layout += 1;
+            } else if one.kind != 17 {
                 assert!(one.kind == other.kind && one.fields == other.fields, "seed {seed}: {operation} {fields:?}");
                 compared += usize::from(ends);
             }
             assert!(!ends || one.kind != 17);
         }
     }
-    assert!(compared > 3000, "{compared} answers were compared");
+    assert!(compared > 3000 && in_layout > 400, "{compared} and {in_layout} answers were compared");
 }
 
 /// Getting ready takes time for each line, also when next to none is left to count.
