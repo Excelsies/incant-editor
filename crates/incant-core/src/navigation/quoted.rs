@@ -76,13 +76,15 @@ pub(super) struct Before {
     is_due: bool,
     /// The last word says that something is made or changed, whose kind comes next.
     makes: bool,
+    /// The last word is `set`, so that a name stands in front of `=`.
+    sets: bool,
 }
 
 impl Before {
     /// Reads the tokens of a line, and makes a string of each name in double quotes that may be one if `settles` says so.
     pub(super) fn read(&mut self, line: &str, tokens: &mut [Token], settles: bool) {
-        for at in 0..tokens.len() {
-            let (kind, range) = (tokens[at].kind, tokens[at].start as usize..tokens[at].end as usize);
+        for token in tokens {
+            let (kind, range) = (token.kind, token.start as usize..token.end as usize);
             let word = &line[range.clone()];
             match word {
                 // The marks of a name.
@@ -105,9 +107,11 @@ impl Before {
                 _ if is_name(kind) => {
                     let is_quoted = is_quoted(line, &range);
                     let is_owner = line[range.end..].starts_with("\".");
-                    if settles && is_quoted && !(self.is_due || is_owner || kind == Kind::Function) {
-                        tokens[at].kind = Kind::String;
+                    let is_set = self.sets && line[range.end..].strip_prefix('"').is_some_and(follows_equals);
+                    if settles && is_quoted && !(self.is_due || is_owner || is_set || kind == Kind::Function) {
+                        token.kind = Kind::String;
                     }
+                    self.sets = false;
                     // `create type "size"`
                     self.is_due = self.makes && !is_quoted;
                     self.makes = false;
@@ -130,10 +134,15 @@ impl Before {
                         _ => (List::Other, false),
                     };
                     self.makes = matches!(word.as_str(), "alter" | "create" | "drop");
+                    self.sets = word == "set";
                 }
             }
         }
     }
+}
+
+fn follows_equals(rest: &str) -> bool {
+    rest.trim_start().starts_with('=')
 }
 
 fn is_quoted(line: &str, range: &Range<usize>) -> bool {

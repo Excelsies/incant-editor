@@ -229,6 +229,8 @@ fn a_name_in_double_quotes_of_sql_is_one_where_it_cannot_be_a_string() {
         "insert into s.\"{total}\" (\"{total}\") select 1; create type \"{total}\" as (b int); drop view \"{total}\"",
         "alter table \"{total}\" add column \"{total}\" int; create or replace function \"{total}\"() returns int",
         "select b, \"{total}\"(1), {total}",
+        "update a set \"{total}\" = replace(\"‹total›\", 'b', {total}), b = \"‹total›\"; alter table a character set \"‹total›\"",
+        "set b \"‹total›\" = {total}",
         // A list goes on over lines, but not for ever.
         "insert into {total} (\n  b,\n  \"{total}\", -- (\n  \"{total}\"\n) values (\n  \"‹total›\",\n  \"‹total›\"\n)",
         &near,
