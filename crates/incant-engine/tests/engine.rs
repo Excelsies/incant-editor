@@ -598,6 +598,8 @@ fn a_document_the_engine_failed_on_is_never_saved_but_can_be_rescued() {
     assert_eq!(host.ask(255, 1, &[]).error(), broken);
     assert_eq!(host.ask(5, 1, &[&text("x")]).error(), broken);
     assert_eq!(host.ask(13, 1, &[]).error(), broken);
+    assert_eq!(host.ask(25, 1, &[&number(0)]).error(), broken);
+    assert_eq!(host.ask(25, 1, &[&number(0), &[1]]).error(), broken);
     // A request for another document that names this one says so, with the reason of any refusal.
     for (operation, fields) in [(34, &[0][..]), (35, &[0; 17]), (43, &[0; 16])] {
         for (document, other, reason) in [(1, 2, 1), (2, 1, 0)] {

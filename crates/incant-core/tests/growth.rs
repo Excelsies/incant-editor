@@ -205,7 +205,7 @@ fn marks_of(language: &'static Language) -> Vec<String> {
 /// What a mark means is not looked up again from each one of a row, whatever language it is.
 #[test]
 fn reading_rows_of_any_marks() {
-    const N: usize = 4_000;
+    const N: usize = 2_000;
     let read = |language: &'static Language, text: &str| {
         let doc = open(text);
         let mut highlighter = Highlighter::new(language, doc.text());
@@ -217,8 +217,8 @@ fn reading_rows_of_any_marks() {
     let check = |language: &'static Language, piece: &str| {
         let ready = |n: usize| piece.repeat(n / piece.len());
         // Timing all of them well would take long, and most take next to no time.
-        if time(ready(N), |text| read(language, text)) > Duration::from_millis(4) {
-            grows(&format!("{piece:?} in {}", language.name), 10 * N, ready, |text| read(language, text));
+        if time(ready(N), |text| read(language, text)) > Duration::from_millis(2) {
+            grows(&format!("{piece:?} in {}", language.name), 20 * N, ready, |text| read(language, text));
         }
     };
     let next = AtomicUsize::new(0);

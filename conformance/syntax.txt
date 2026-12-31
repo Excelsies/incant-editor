@@ -624,6 +624,29 @@ String c
 String 'd'
 String 1}
 
+=== a.yaml a bracket that ends a list on a line of its own is no text
+a:
+  - [
+    b,
+  ]
+  - 1
+c:
+  - {
+    'd': "e",
+  }
+  - 3
+---
+Property a
+String b,
+String ]
+Number 1
+Property c
+String 'd'
+String "e"
+String ,
+String }
+Number 3
+
 === a.yaml a text without a key goes on up to the end of the document
 one
 two 'three
@@ -3319,6 +3342,17 @@ String @"p""q"
 String @"""r"""
 Name s
 
+=== a.cs with more than four dollars, four braces open code
+a = $$$$"""{{{b}}} {{{{c}}}}""" + $$$$$$"""{b} {{{b}}} {{{{c}}}}""";
+---
+Name a
+String $$$$"""{{{b}}} {{{
+Name c
+String }}}"""
+String $$$$$$"""{b} {{{b}}} {{{
+Name c
+String }}}"""
+
 === a.cs as many braces as a string has dollars open code
 a = $"{b}{{c}}{{{d}}}" + $"""{e.F("g")} "h" """ + $$"""{i}{{j}}{{{k}}}""" + $$$""""{{l}}""" {{{m}}}"""";
 n = $@"o\{p}""q" + @$"r
@@ -3524,6 +3558,19 @@ String /p
 Escape \/
 String  q/
 Name r
+
+=== a.groovy two backslashes before a slash end a string, unless another slash follows
+a = /b\\/ + c
+d = /e\\/f/ + g
+---
+Name a
+String /b\\/
+Name c
+Name d
+String /e\
+Escape \/
+String f/
+Name g
 
 === a.groovy strings between dollars and slashes
 a = $/b "c" / $$ $/ $/$ $d.e ${f}

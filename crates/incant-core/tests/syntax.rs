@@ -231,6 +231,29 @@ fn keywords_are_names_where_that_is_sure() {
     assert!(count > 200, "only {count} lines were found");
 }
 
+/// Beyond them, the words around a keyword may be missing.
+#[test]
+fn a_keyword_in_a_line_over_8_kib_is_one_wherever_it_stands() {
+    for (bytes, kind) in [(8 * 1024, Kind::Name), (8 * 1024 + 1, Kind::Keyword)] {
+        let line = format!("type = {}", "a".repeat(bytes - 7));
+        let text = Text::new(&line);
+        let mut highlighter = Highlighter::new(for_file("a.ts"), &text);
+        highlighter.advance(&text, usize::MAX);
+        let mut tokens = Vec::new();
+        highlighter.colors(0, &line, &mut tokens);
+        assert_eq!(tokens[0].kind, kind, "a line of {bytes} bytes");
+    }
+}
+
+#[test]
+fn a_name_in_double_quotes_of_sql_has_128_bytes_at_most() {
+    for (bytes, is_name) in [(128, true), (129, false)] {
+        let name = "a".repeat(bytes);
+        let tokens = read("a.sql", &format!("select \"{name}\""));
+        assert_eq!(tokens.contains(&format!("Name {name}")), is_name, "{bytes} bytes");
+    }
+}
+
 /// What a line starts in is a number, and that of a text up to a word depends on the word.
 #[test]
 fn every_word_ends_a_text_in_a_script() {
