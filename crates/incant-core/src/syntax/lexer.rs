@@ -345,11 +345,11 @@ impl Lexer {
         language.dialect.opens().iter().for_each(|&b| opens[b as usize] = true);
         let lists =
             [(language.keywords, Kind::Keyword), (language.types, Kind::Type), (language.constants, Kind::Constant)];
-        let count = lists.iter().map(|(list, _)| list.split_whitespace().count()).sum();
+        let count = lists.iter().map(|(list, _)| list.split_ascii_whitespace().count()).sum();
         let mut words = Vec::with_capacity(count);
         let mut slots = vec![0u16; (count * 2).next_power_of_two()];
         for (list, kind) in lists {
-            for text in list.split_whitespace() {
+            for text in list.split_ascii_whitespace() {
                 let mut at = slot_of(text.as_bytes()) & (slots.len() - 1);
                 while slots[at] != 0 {
                     at = (at + 1) & (slots.len() - 1);
