@@ -1762,3 +1762,39 @@ package p; class L extends K { int /*=c*/size() { return 1; } int /*=x*/size(int
 class T { java.util.function.Function<L, Integer> f = L::/*c|x*/size, g = L::/*w*/deep; }
 # p/J.java
 package p; public class J { public static int /*=h*/make(int a) { return 1; } public static int /*=j*/make(int a, int b) { return 1; } public static int tell(int a, int b) { return 1; } }
+## java static imports leave out what only Kotlin sees in a companion
+# p/B.kt
+package p
+open class B : A() { companion object {
+  fun /*=n*/size() = 1; val /*=v*/LIM = 1; @JvmStatic val /*=w*/wide = 1; lateinit var /*=l*/late: String
+  @JvmField
+  val /*=f*/deep = 1; @kotlin.jvm.JvmStatic fun /*=s*/make() = 1; fun /*=o*/only() = 1; @get:JvmStatic val /*=g*/got = 1 } }
+object /*=k*/K { fun /*=q*/size() = 1; const val /*=c*/MOST = 1 }
+# p/A.java
+package p; public class A { public static final int /*=a*/LIM = 2, /*=e*/deep = 2; public static int /*=m*/make() { return 1; } }
+# p/D.java
+package p; public class D { public static int /*=d*/size() { return 1; } public static final int /*=x*/MOST = 2; }
+# q/U.java
+package q; import static p.B.*; import static p.D.*;
+class U { int a = /*d*/size() + /*a*/LIM + /*f*/deep + /*s*/make() + /*w*/getWide() + /*l*/late.length() + /*g*/getGot(); }
+# q/V.java
+package q; import static p.K.*; import static p.D.*;
+class V { int a = /*d*/size() + p./*k*/K.INSTANCE./*q*/size(); }
+# q/W.java
+package q; import p.B; class W { int a = B./*s*/make() + B.Companion./*n*/size() + B./*a*/LIM + B./*f*/deep; }
+# p/J.java
+package p; class J extends B { int a = /*a*/LIM + /*f*/deep + /*s*/make() + /*l*/late.length(); int b = this./*a*/LIM; }
+# p/S.groovy
+package p
+import static p.B.*
+class S { def a = /*w?*/wide }
+## java bare names of a companion below its class
+# p/A.java
+package p; public class A { public static final int /*=a*/LIM = 1, /*=e*/MOST = 1; public static int /*=f*/make(int a) { return 1; } }
+# p/B.kt
+package p
+open class B : A() { companion object { const val /*=b*/LIM = 3; @JvmStatic fun /*=g*/make(a: String, b: Int) = 2 } }
+# p/C.java
+package p; class C extends B { int a = /*b*/LIM + /*e*/MOST + /*f*/make(1) + /*g*/make("", 1); }
+# p/D.java
+package p; class D extends B { static final int /*=d*/LIM = 4; int a = /*d*/LIM; class E extends B { int b = /*b*/LIM; } }

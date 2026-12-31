@@ -465,11 +465,13 @@ impl<'a> Code<'a> {
         }
         let is_object = matches!(kind, TypeKind::Object | TypeKind::Companion | TypeKind::File);
         // Those of an object of the type are only named by `::`, or by `.&` in Groovy.
-        let is_static = match self.tongue {
-            Tongue::Java => want != Want::Call(None),
-            Tongue::Kotlin => false,
-            Tongue::Groovy => !matches!(want, Want::Any | Want::Call(None)),
-        };
+        // A companion is one itself.
+        let is_static = kind != TypeKind::Companion
+            && match self.tongue {
+                Tongue::Java => want != Want::Call(None),
+                Tongue::Kotlin => false,
+                Tongue::Groovy => !matches!(want, Want::Any | Want::Call(None)),
+            };
         let companions: Vec<Ty> = if tongue == Tongue::Kotlin && !is_object && !is_static {
             finder.companion(ty).into_iter().collect()
         } else {
@@ -1325,6 +1327,9 @@ impl<'a> Code<'a> {
             let ty = self.own(self.scopes.bodies[body].owner);
             let line = finder.line(ty);
             let mut hit = finder.members(ty, name, want, false);
+            if !kotlin {
+                hit = finder.with_companions(ty, name, want, hit);
+            }
             let is_seen = !is_apart || self.is_object(ty);
             if !is_seen {
                 hit = hit.filter(|hit| hit.members.iter().all(|&own| self.is_static(own)));

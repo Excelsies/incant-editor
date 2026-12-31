@@ -1083,7 +1083,17 @@ pub(super) fn told(index: &mut TypeIndex) -> Vec<String> {
             for m in r.members_of(at) {
                 let m = r.member(m);
                 let (name, written, receiver) = (text(m.name), text(m.written.name), m.receiver.map(text));
-                let marks = (m.kind, m.start, m.line, m.params, m.signature, m.is_protected, m.is_public);
+                let marks = (
+                    m.kind,
+                    m.start,
+                    m.line,
+                    m.params,
+                    m.signature,
+                    m.is_protected,
+                    m.is_public,
+                    m.is_static,
+                    m.is_field,
+                );
                 all.push(format!("{name} {marks:?} {written} {receiver:?}"));
             }
         }

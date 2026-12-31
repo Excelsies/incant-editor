@@ -406,6 +406,7 @@ pub(super) struct Generic {
 #[derive(Clone, Copy, Default)]
 struct Marks {
     is_static: bool,
+    is_field: bool,
     is_private: bool,
     is_public: bool,
     is_protected: bool,
@@ -597,6 +598,7 @@ impl Reader {
             line: self.line_of(w, start),
             is_quoted: text.starts_with('`'),
             is_static: marks.is_static,
+            is_field: marks.is_field,
             is_private: marks.is_private,
             has_receiver: marks.has_receiver,
             is_public: marks.is_public || kind == MemberKind::Constant || self.is_open(owner, marks),
@@ -693,7 +695,14 @@ impl Reader {
                 if owner == NONE && w.is(at, "@file") {
                     self.name_of_file(w, at);
                 }
-                at = behind_annotation(w, at);
+                let next = behind_annotation(w, at);
+                if self.tongue == Tongue::Kotlin {
+                    // `@JvmStatic`, `@get:JvmStatic`, `@kotlin.jvm.JvmStatic`
+                    let has = |name: &str| (at..next).any(|at| w.text(at).trim_start_matches('@') == name);
+                    marks.is_static |= has("JvmStatic");
+                    marks.is_field |= has("JvmField");
+                }
+                at = next;
                 continue;
             }
             match w.text(at) {
@@ -704,11 +713,11 @@ impl Reader {
                 "enum" if self.tongue == Tongue::Kotlin => marks.is_enum = true,
                 "companion" => marks.is_companion = true,
                 "override" if self.tongue == Tongue::Kotlin => marks.is_override = true,
+                "const" | "lateinit" if self.tongue == Tongue::Kotlin => marks.is_field = true,
                 "final" | "abstract" | "synchronized" | "native" | "transient" | "volatile" | "default"
                 | "strictfp" | "sealed" => {}
-                "open" | "internal" | "data" | "inner" | "lateinit" | "const" | "suspend" | "inline" | "operator"
-                | "tailrec" | "infix" | "value" | "annotation" | "vararg" | "noinline" | "crossinline" | "actual"
-                | "expect" | "external"
+                "open" | "internal" | "data" | "inner" | "suspend" | "inline" | "operator" | "tailrec" | "infix"
+                | "value" | "annotation" | "vararg" | "noinline" | "crossinline" | "actual" | "expect" | "external"
                     if self.tongue == Tongue::Kotlin => {}
                 _ => break,
             }

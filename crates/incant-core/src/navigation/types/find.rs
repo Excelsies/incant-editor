@@ -438,22 +438,36 @@ impl<'a> Finder<'a> {
         kotlin.filter_map(|(at, &ty)| Some((at, self.companion(ty)?))).collect()
     }
 
-    /// The members that Java and Groovy have by the name of a type, without an object. Those in the companion of a class
-    /// of Kotlin count as its own, before those above it.
+    /// The members that Java and Groovy have by the name of a type, without an object.
     pub(super) fn static_members(&self, ty: Ty, name: &str, want: Want) -> Option<Hit> {
-        let member = |(ty, at): (Ty, usize)| self.record(ty.file).member(at);
-        let is_there = |own: &(Ty, usize)| {
-            let is_object =
-                |ty| matches!(self.type_of(ty).kind, TypeKind::Object | TypeKind::Companion | TypeKind::File);
-            self.record(own.0.file).tongue() != Tongue::Kotlin
-                || member(*own).kind == MemberKind::Constant
-                || is_object(own.0)
-        };
-        let above = self.members(ty, name, want, false).map(|mut hit| {
-            hit.members.retain(is_there);
-            hit
+        let above = self.members(ty, name, want, false).and_then(|hit| self.without_object(hit, want));
+        self.with_companions(ty, name, want, above)
+    }
+
+    /// Those of some members that belong to no object for Java and Groovy. In Kotlin these are the functions outside of
+    /// types, and what an object or a companion says to be so.
+    fn without_object(&self, mut hit: Hit, want: Want) -> Option<Hit> {
+        let is_groovy = self.record(self.own).tongue() == Tongue::Groovy;
+        hit.members.retain(|&(ty, at)| {
+            let (record, kind) = (self.record(ty.file), self.type_of(ty).kind);
+            let member = record.member(at);
+            let is_static = member.is_static || kind == TypeKind::File;
+            let is_object = matches!(kind, TypeKind::Object | TypeKind::Companion | TypeKind::File);
+            let is_there = match want {
+                Want::Call(_) => is_static,
+                // Groovy reads what is called in Java.
+                Want::Value | Want::Assign => member.is_field || (is_static && is_groovy),
+                Want::Any => is_static || member.is_field,
+            };
+            record.tongue() != Tongue::Kotlin || member.kind == MemberKind::Constant || (is_object && is_there)
         });
-        let above = above.filter(|hit| !hit.members.is_empty());
+        Some(hit).filter(|hit| !hit.members.is_empty())
+    }
+
+    /// The members of a type and those above it that Java and Groovy find, where the companions of classes of Kotlin
+    /// count as well: what is in one is a member of its class, before those above that.
+    pub(super) fn with_companions(&self, ty: Ty, name: &str, want: Want, above: Option<Hit>) -> Option<Hit> {
+        let member = |(ty, at): (Ty, usize)| self.record(ty.file).member(at);
         let line = self.line(ty);
         let far = above.as_ref().map_or(line.types.len(), |hit| {
             let place = |own: Ty| line.types.iter().position(|ty| self.work.look(1) && ty.key() == own.key());
@@ -461,7 +475,8 @@ impl<'a> Finder<'a> {
             places.flatten().min().unwrap_or(line.types.len())
         });
         let near = self.companions_above(ty).into_iter().filter(|&(at, _)| at <= far);
-        let own = near.map(|(_, own)| own).find_map(|own| self.members(own, name, want, false).filter(|hit| hit.fits));
+        let there = |own| self.members(own, name, want, false).and_then(|hit| self.without_object(hit, want));
+        let own = near.map(|(_, own)| own).find_map(|own| there(own).filter(|hit| hit.fits));
         let (mut own, mut above) = match (own, above) {
             (Some(own), Some(above)) => (own, above),
             (own, above) => return own.or(above),
@@ -469,7 +484,15 @@ impl<'a> Finder<'a> {
         let is_value = |&own: &(Ty, usize)| member(own).kind != MemberKind::Method;
         let has_value = own.members.iter().any(is_value);
         let takes = |own| !matches!(want, Want::Call(Some(count)) if !self.takes(own, count));
-        above.members.retain(|own| takes(*own) && !(has_value && is_value(own)));
+        let of = |own: (Ty, usize)| (self.record(own.0.file).tongue(), member(own));
+        let is_hidden = |far: (Tongue, Member)| {
+            own.members
+                .iter()
+                .take_while(|_| self.work.spend(1))
+                .map(|&near| of(near))
+                .any(|near| is_same((near.0, &near.1), (far.0, &far.1)) == Some(true))
+        };
+        above.members.retain(|&own| takes(own) && !(has_value && is_value(&own)) && !is_hidden(of(own)));
         if !above.members.is_empty() {
             own.members.append(&mut above.members);
             own.fits &= above.fits;
