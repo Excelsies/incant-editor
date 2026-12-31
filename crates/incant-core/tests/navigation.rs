@@ -186,7 +186,8 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
     let kotlin = "fun get(i: Int) = 1\nval x: Int get() = 1\n get() = get(1)\n get(): Int { return get(2) }\n";
     let accessors = "class A {\n var a = 1\n  set(v) { }\n var b = 1\n  private set\n var c = 1\n  @B set(v: Int) = f(v)\n  internal inline get() = 1 }";
     let java = "@interface Old {}\n@Old class A { @b.Old @Oldest int old; } // @Old\n";
-    let cases: [(&str, &str, &str, &[usize]); 80] = [
+    let cases: [(&str, &str, &str, &[usize]); 81] = [
+        ("a.html", "<script>\nlet a = 1\n</script><type>x</type>", "type", &[29, 37]),
         ("a.groovy", "class A { def \"b c\"() { 'b c'; b c } }", "b c", &[15]),
         ("a.java", java, "Old", &[11, 19, 36]),
         ("a.java", java, "@Old", &[]),

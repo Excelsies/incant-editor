@@ -954,3 +954,18 @@ impl<'a> Neighbors<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_is_right_behind_a_dollar_in_a_string_is_no_word() {
+        for kind in [Kind::Name, Kind::Comment, Kind::String, Kind::Escape, Kind::Number] {
+            let token = |start, kind| Token { start, end: start + 1, kind };
+            let mut words = Words::over("$a b");
+            words.take_line("$a b", &[token(0, Kind::Punctuation), token(1, kind), token(3, Kind::Name)]);
+            assert_eq!(words.list.iter().map(|word| word.start).collect::<Vec<_>>(), [3], "{kind:?}");
+        }
+    }
+}
