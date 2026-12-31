@@ -336,7 +336,7 @@ pub(crate) fn tokens_in(
         highlighter.tokens_in(number, line, part, tokens);
         true
     };
-    let code = behind_quotes(highlighter.language(), line, tokens);
+    let code = behind_quotes(highlighter.quotes(number), line, tokens);
     soften_all(highlighter.language_of(number, line).name, has_soft, highlighter.is_text(number, line), line, code);
 }
 
@@ -411,7 +411,7 @@ pub(crate) fn names_of_part(
 pub(super) fn follow(lexer: &Lexer, line: &str, state: State, tokens: &mut Vec<Token>) -> State {
     let (next, has_soft) = lexer.follow(line, state, Some(tokens));
     let has_soft = has_soft || lexer.language().grammar != Grammar::Code;
-    let code = behind_quotes(lexer.language(), line, tokens);
+    let code = behind_quotes(lexer.quotes(state), line, tokens);
     let language = lexer.language_of(line, state);
     soften_all(language.name, has_soft, lexer.is_text(line, state), line, code);
     markup::hide_attributes(lexer.language(), language, line, tokens);
@@ -462,13 +462,12 @@ pub(crate) fn show_names(language: &str, line: &str, tokens: &mut [Token]) {
     }
 }
 
-/// The tokens of a line behind the marks of quotes in Markdown, where a line of code starts.
-pub(crate) fn behind_quotes<'a>(document: &Language, line: &str, tokens: &'a mut [Token]) -> &'a mut [Token] {
-    if document.grammar != Grammar::Markdown {
-        return tokens;
-    }
-    let is_mark = |t: &&Token| line.as_bytes()[t.start as usize..t.end as usize] == *b">";
-    let marks = tokens.iter().take_while(is_mark).count();
+/// The tokens of a line behind the marks of up to `quotes` quotes in Markdown, where a line of code starts. When the
+/// first ones are missing, none of them is such a mark.
+pub(crate) fn behind_quotes<'a>(quotes: usize, line: &str, tokens: &'a mut [Token]) -> &'a mut [Token] {
+    let mut end = 0;
+    let is_mark = |t: &&Token| line[std::mem::replace(&mut end, t.end as usize)..end].trim_ascii_start() == ">";
+    let marks = tokens.iter().take(quotes).take_while(is_mark).count();
     &mut tokens[marks..]
 }
 

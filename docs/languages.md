@@ -12,8 +12,8 @@ described in the [architecture](architecture.md#syntax).
   in Rust, `-Path` in PowerShell, `.card` in CSS and names in backticks. `follow` and `uses` find it on both sides of
   the mark, `complete` and `put name` count a mark that is typed as the start of the name, and a new name for it has to
   hold the mark. `occurrence` goes by words and leaves the mark out.
-- `@Name` in Java, Kotlin, Groovy, Swift, Dart, JavaScript, TypeScript and Python is the name without the mark, also as a
-  part of `@a.b.Name` and `@get:Name`, and so are names in `[Name]` of C#, `#[Name]` of PHP and `#[derive(Name)]` of
+- `@Name` in Java, Kotlin, Groovy, Swift, Dart, JavaScript, TypeScript and Python is the name without the mark, also as
+  a part of `@a.b.Name` and `@get:Name`, and so are names in `[Name]` of C#, `#[Name]` of PHP and `#[derive(Name)]` of
   Rust. `NameAttribute` in C# is not found from `[Name]`.
 - Code in strings is read in five strings around each other, in four in the script of a page and in three in a code
   block of Markdown. Kinds that have more to remember, such as texts up to a word in Terraform and strings of C# with
@@ -107,7 +107,7 @@ described in the [architecture](architecture.md#syntax).
   methods, parameters and what stands behind `where` or `let` are not declared.
 - `[name|` opens a quotation unless a `]` without a bar follows on its line. Template Haskell's quotes are marks.
 
-## HTML
+## HTML and XML
 
 - HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text,
   and so is the Java in a page of JSP.
@@ -118,13 +118,6 @@ described in the [architecture](architecture.md#syntax).
 - In the code blocks of Markdown and the scripts of HTML, quotes get partners by the rules of the document around them.
   So a new line there is not indented further behind the `:` of Python.
 - A `.` alone completes no classes when the `<style>` starts on the same line.
-
-## Java
-
-- `var` is a keyword everywhere, so `int var = 1` declares nothing.
-
-## HTML and XML
-
 - An element is listed by its `id` or else its `name`, or `xml:id`; in XML also by `Id`, `ID`, `x:Name`, `x:Key`,
   `fx:id`, `wsu:Id`, `rdf:ID`, `android:id` and `android:name`, a template of XSLT without a name by what it matches,
   and the parts of a schema by `name` even when they have an `id`. `meta` and `param` in HTML are not, nor is `name` of
@@ -158,8 +151,8 @@ thing.
   types and bindings, each kind and namespace apart, by the namespaces that the prefixes stand for. The types of
   the schema language are no names, whatever their prefix, and neither is what has a prefix that nothing declares.
 - XSLT: named templates, modes and sets of attributes. Spring: beans, by `id`, `name` and `alias`, with `ref`, `parent`,
-  `factory-bean`, `depends-on` and all that ends in `-ref`. Ant: targets, and what has an `id`, with `refid` and all that
-  ends in `pathref`. A file is one of Ant or Spring by its outermost element.
+  `factory-bean`, `depends-on` and all that ends in `-ref`. Ant: targets, and what has an `id`, with `refid` and all
+  that ends in `pathref`. A file is one of Ant or Spring by its outermost element.
 - Android: `@id/total` and all other resources, each kind apart, where the prefix `android` stands for its namespace.
   Those of Android itself and of other packages are no names.
 
@@ -206,8 +199,9 @@ type of a schema, operations, parts and services in WSDL, parts of Maven, `x:Nam
 - `//` toggles comments in the text of an element too, where it is no comment.
 - Methods that are called by a keyword are declared in classes and interfaces. `uses` finds `delete(id) {` and
   `static catch(e) {`, but leaves out the place of the declaration where its line reads as a statement: `if(a) {`,
-  `for(a) {`, `while(a) {`, `switch(a) {`, `with(a) {` and `catch(a) {` without a word such as `static` in front, and any
-  of them without a type when the brace is not on its line, as in `delete(id);`. A signature `new (a): B` declares nothing.
+  `for(a) {`, `while(a) {`, `switch(a) {`, `with(a) {` and `catch(a) {` without a word such as `static` in front, and
+  any of them without a type when the brace is not on its line, as in `delete(id);`. A signature `new (a): B` declares
+  nothing.
 
 ## Kotlin
 
@@ -227,6 +221,8 @@ type of a schema, operations, parts and services in WSDL, parts of Maven, `x:Nam
 - In front matter and in the rows of a table they end with the line. A table lasts up to a blank line, and a rule of
   columns that no table stands above counts as one. Front matter has the colors of text; when a file starts with `---`
   and a line of text, and no `---` or `...` ends that, all of it is read as front matter.
+- Of the lines of a code block in one or two quotes, only as many `>` are marks of quotes, so `> >a` in one quote
+  compares. In more quotes than two, every `>` at the start of a line is a mark.
 - Words of running text are no names, whatever color they have: `follow` and `uses` find those of code blocks only. For
   `complete`, `_` around a word with a color is no part of it, unless the part to complete starts with one.
 - The rendered view of Markdown differs from CommonMark and GitHub in these ways: math and emoji names stay text, and
@@ -238,6 +234,11 @@ type of a schema, operations, parts and services in WSDL, parts of Maven, `x:Nam
   columns it has. Where a link leads has to stand on the line of its name, or its next line may be taken for a heading.
   An indented `<pre>` or script ends with a blank line. A line that starts with `#` makes a section also between HTML
   tags. Folds do not follow brackets.
+
+## Mermaid, PlantUML and Gherkin
+
+- Only the first word of a line is a keyword, for the rest may be running text, and a comment starts at the start of a
+  line. So `B` in `A -> B` and `class` in `abstract class A` are names.
 
 ## Perl
 
@@ -260,11 +261,6 @@ type of a schema, operations, parts and services in WSDL, parts of Maven, `x:Nam
 - Names are the same in any case. What stands behind a dot ends before a dash, so `$a.Count-1` calculates. A bare
   argument such as `a.b-c` is split there too.
 
-## Mermaid, PlantUML and Gherkin
-
-- Only the first word of a line is a keyword, for the rest may be running text, and a comment starts at the start of a
-  line. So `B` in `A -> B` and `class` in `abstract class A` are names.
-
 ## Properties
 
 - The property files of Java are read by its rules: `#` and `!` open a comment only at the start of a line, and quotes
@@ -286,19 +282,19 @@ type of a schema, operations, parts and services in WSDL, parts of Maven, `x:Nam
   due. A pattern in slashes that goes over several lines is read as code behind a name. `%|it's|` and `%!it's!` without
   a letter are not read as strings, so the quotes in them open one.
 
-## Shells
-
-- Backticks in a string hold code when the second one stands on the same line.
-- A `<<` opens a text in a calculation that goes over several lines or started more than 200 bytes before it.
-- `read` declares the names behind its options, also behind `IFS=,`. `set` in Fish declares a name that is written out,
-  not one that a variable holds.
-
 ## Rust
 
 - `union` declares nothing, and neither do lifetimes and labels. A constant in an `impl` is shown as a variable.
 - Names in strings, as in `"{name}"`, are read in the macros of the standard library that format, and in those of `log`,
   `tracing` and `anyhow`, there also in a string that is only an argument. In the strings of others they have the
   color of the string, and `uses` does not see them. `r#name` is found where it is written so, not as `name`.
+
+## Shells
+
+- Backticks in a string hold code when the second one stands on the same line.
+- A `<<` opens a text in a calculation that goes over several lines or started more than 200 bytes before it.
+- `read` declares the names behind its options, also behind `IFS=,`. `set` in Fish declares a name that is written out,
+  not one that a variable holds.
 
 ## Sigil
 
@@ -324,9 +320,9 @@ type of a schema, operations, parts and services in WSDL, parts of Maven, `x:Nam
   between dollar quotes.
 - What stands between `$$` or `$name$` behind `as` or `do` is read as SQL, whatever its language is, so an apostrophe in
   a comment of Python opens a string there. It ends at the first mark like the one it starts with, as in PostgreSQL. The
-  name of the mark is known by 12 bits of its hash, so one in 4,000 others ends it early. In code of this kind, four such
-  bodies are read inside each other, and two in a code block of Markdown. Deeper ones are strings, as are those that
-  stand elsewhere.
+  name of the mark is known by 12 bits of its hash, so one in 4,000 others ends it early. In code of this kind, four
+  such bodies are read inside each other, and two in a code block of Markdown. Deeper ones are strings, as are those
+  that stand elsewhere.
 - After a line `delimiter $$`, as clients of MySQL read it, no `$` opens anything until another such line. In a file
   that leaves this line out, a `$$` that stands apart opens a string. `$$` right behind a name never does.
 

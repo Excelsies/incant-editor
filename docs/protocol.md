@@ -324,8 +324,8 @@ apart.
 
 - **Known.** The declarations in the type of what stands before the dot, or in the nearest type above that has them. Of
   several methods with the same name, those that take as many arguments as the call has. What makes an object, as in
-  `new Shelf(1)`, leads to the constructors that take the arguments, or to the type when none is written. The name is
-  surely one of these places.
+  `new Shelf(1)`, leads to the constructors that take the arguments, or to the type when none is written. As a verdict
+  below, this is what the engine reads from the code, seldom wrong but no proof.
 - **Outside.** What is declared in no file of the index, but in the Java runtime or a library. There are no places. A
   type that an import names in a package without files in the index is one of a library. One that is in no package that
   the engine knows is not known, as its file may be missing.
@@ -335,11 +335,12 @@ apart.
 
 A place has the number of its file, or 4294967295 for the document itself, and no line of text, as the engine has none.
 Last in it comes its mark, by which a host asks for the uses of what is declared there. It is 0 for a place without any:
-a variable, a parameter, what a type in a function declares, and all in a document that is not in the index. A
-constructor has a mark of its own; for all uses of its type, the host asks `follow` at the name of the type.
-The reply gives the other names that the declaration goes by as well: Kotlin calls `getSize` of Java `size`, and an
-import may give a type a name of its own. When the index is empty or does not read the document's language, `follow`
-goes by name, with the reply `places` (kind 3), also when the last field is there.
+a variable, a parameter, a type parameter, what is declared in a function, in an anonymous class, in `object : Foo` or
+in the body of a constant of an enum, and all in a document that is not in the index. A constructor has a mark of its
+own; for all uses of its type, the host asks `follow` at the name of the type. The reply gives the other names that the
+declaration goes by as well: Kotlin calls `getSize` of Java `size`, and an import may give a type a name of its own.
+When it is not known, they are those of what the types lead to. When the index is empty or does not read the document's
+language, `follow` goes by name, with the reply `places` (kind 3), also when the last field is there.
 
 A last field is only found when those before it are there: a host that has nothing to say in one of them sends 0 for a
 number and an empty string for a name, as for the first place and the encoding.
@@ -349,14 +350,17 @@ mark, then the number of the file that is looked through, or 4294967295 when the
 declaration in the document itself, where `follow` gives 4294967295 as the file of its place, the first is the number
 that the document has in the index. The name or position in the request does not count then.
 
-The reply leaves nothing out: it has every place that the same request gives by the name and by the other names of the
-declaration, and those where one of them stands in backticks. After the `u8` for more places it has a list with a
-verdict for each place, a `u8`: 1 when the place means this declaration, 2 when it means another one, 0 when that is not
-known. A verdict is what the engine reads from the code. It is no proof as a compiler gives one, though it is seldom
-wrong ([how often](architecture.md#how-often-a-verdict-is-right)). So this is for looking through uses, not for renaming
-by type: a host that offers to rename shows the list first, with the verdicts, and the person decides which places to
-change. One that wants a short list takes out the places with a 2, and says so. As by name, 10,000 places fill a reply,
-whatever their verdicts are, and the first place asks for those behind them.
+The reply leaves nothing out: it has every place that the same request gives by the names that the language of the file
+has for the declaration. Its own name is always one, in every language, and in Kotlin also in backticks. The others are
+looked for only where they can mean it: `size` for `getSize` of Java in files of Kotlin and Groovy, `getSize` for `size`
+of Kotlin in those of Java and Groovy, and `size` for `getSize` of Kotlin in those of Groovy, and in those of Kotlin
+when it overrides another one. After the `u8` for more places it has a list with a verdict for each place, a `u8`: 1
+when the place means this declaration, 2 when it means another one, 0 when that is not known. A verdict is what the
+engine reads from the code. It is no proof as a compiler gives one, though it is seldom wrong ([how
+often](architecture.md#how-often-a-verdict-is-right)). So this is for looking through uses, not for renaming by type: a
+host that offers to rename shows the list first, with the verdicts, and the person decides which places to change. One
+that wants a short list takes out the places with a 2, and says so. As by name, 10,000 places fill a reply, whatever
+their verdicts are, and the first place asks for those behind them.
 
 Last comes a `u8` with what the places do not show. It is 0, or the sum of these, which are warnings to show with the
 list:
@@ -365,7 +369,7 @@ list:
 |---|---|---|
 | 1 | The declaration overrides one that is in no file, such as `close` of `AutoCloseable`, or may do so, or a language calls it without its name: operators, `component1`, `iterator`, `invoke` and delegates of Kotlin, operators of Groovy, `value` of an annotation. Or it is a field in a file of Java that imports Lombok, which makes methods from it. | There may be uses that no place shows. |
 | 2 | A type that has to do with the declaration or with a place in this file is in no file of the index. The file may be missing, refused or too large. | What hangs on it is not known until the host gives the file. |
-| 4 | It has no name of its own: a constructor, or a `companion object` without one, whose place is the word `object`. | There is nothing to rename. |
+| 4 | It has no name of its own: a constructor, or a `companion object` without one, whose place is the word `object`. | Its places have the name of its type, or a word of the language. |
 
 - The constructors of a type and what they make are uses of the type. The uses of a constructor are only what calls it;
   the name of the type elsewhere means another declaration.
@@ -380,15 +384,14 @@ list:
   uses of its own where the file says which, and those of the others are not known.
 - In files of other languages no place is known.
 - A name that an import gives, as `B` in `import a.A as B`, is no place of `A`: a host looks for `B` there.
-- `getSize` of Java and `size` of Kotlin are the same property when one of the files is Java's and the other one
-  Kotlin's; in Groovy they always are. A host leaves out a file only when it holds neither the name nor one of the other
-  names that `follow` gives.
+- A host leaves out a file only when it holds neither the name nor one of the other names that `follow` gives.
 
 A mark holds as long as its declaration does: when the file changes elsewhere, the same mark finds it in the new text.
-It goes by the name, what it is in, and the parameters. When it is gone, was changed itself, or stands next to another
-one just like it in a text that changed, the request gets an error with reason 8, and the host asks for the declaration
-again. A mark of 0, and a file that is not in the index, get an error with reason 0. Marks are for the same engine
-only, like a stored index, and a host does not keep them between two starts of different ones.
+It goes by the name, what it is in, the parameters, and the type that an extension of Kotlin is for. The type of what it
+gives is no part of it: `int size()` that becomes `long size()` keeps its mark. When it is gone, was changed itself, or
+stands next to another one just like it in a text that changed, the request gets an error with reason 8, and the host
+asks for the declaration again. A mark of 0, and a file that is not in the index, get an error with reason 0. Marks are
+for the same engine only, like a stored index, and a host does not keep them between two starts of different ones.
 
 **Between two starts.** A host may store the index, so that it gives only those files anew that changed since. With each
 file it gives a stamp, 8 bytes that mean nothing to the engine, such as the time and size of the file on the disk.
@@ -675,7 +678,7 @@ guess are sent again once they are known, and a layout that takes long to count 
 | 20 encoding | its name, byte order mark `u8`, modified `u8` |
 | 21 identity | what `u8` (0 text, 1 picture, 2 PDF, 3 sound, 4 video, 5 archive, 6 font, 7 office document, 8 anything else), media type, width and height of a picture in pixels (0 not known), list of the encodings a text is likely to be in, the one it names itself or else the likeliest first |
 | 22 encodings | list of names |
-| 23 places by type | name, what `u8` (0 not known, 1 known, 2 declared outside of the files), list of: file number, start, end, line, kind `u8`, sure `u8`, mark; whether there are more `u8`, list of other names |
+| 23 places by type | name, what `u8` (0 not known, 1 known, 2 declared outside of the files), list of: file number, start, end, line, kind `u8`, `u8` (1 when what is 1, else 0), mark; whether there are more `u8`, list of other names |
 | 24 files of the index | list of file number and stamp of 8 bytes |
 
 When the engine failed on the other document that a request names, the message says so and the reason is 0, as 1 always

@@ -263,6 +263,11 @@ impl Highlighter {
         self.lexer.language_of(text, self.start(line))
     }
 
+    /// How many `>` in front of `line` are marks of the quotes around its code, at most.
+    pub(crate) fn quotes(&self, line: usize) -> usize {
+        self.lexer.quotes(self.start(line))
+    }
+
     /// The language `line` starts in, which may be that of code inside a document, and what that leaves open there.
     /// Nothing when the engine does not know the language or how to write a line of it here.
     pub(crate) fn code_at(&self, line: usize) -> Option<(&'static Language, State)> {
@@ -300,7 +305,7 @@ impl Highlighter {
         }
         let is_code = self.language().grammar == Grammar::Code;
         let language = if is_code { self.language() } else { self.language_of(line, text) };
-        show_names(language.name, text, behind_quotes(self.language(), text, out));
+        show_names(language.name, text, behind_quotes(self.quotes(line), text, out));
     }
 
     /// Puts the colors of `line` that touch `range` in `out`, where the first and the last one may go on beyond it.

@@ -133,6 +133,7 @@ project of 20,600 files with 112 MiB of code, in Java, Kotlin and Groovy:
 | Storing it for the next start, in 15 MB | 0.05 s |
 | Reading it back instead of building it | 0.15 s, and as long to look at all files for changes |
 | Where a name is declared | less than 1 ms for half of the files, 10 ms for 99 of 100, reading the file included |
+| All uses by type of a name in 5,500 files, at 15,000 places, with one engine | 2.5 s of processor time and by the clock, where 1.5 s find them by name |
 | Names of the project's own for which that is known | 97 of 100 in Java, 91 of 100 in Kotlin |
 
 The last row was compared with what the compilers make of every name, in samples of 80,000 names in Java and 120,000 in

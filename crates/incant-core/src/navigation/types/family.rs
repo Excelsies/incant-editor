@@ -70,8 +70,14 @@ impl Family {
     /// All that a file of a language may call the declaration, its own name first.
     pub fn names(&self, language: &Language) -> Vec<String> {
         let tongue = tongue_of(language);
-        // Java calls the methods of Java by their names, and Kotlin its properties.
-        let has_others = tongue.is_some_and(|t| t != self.tongue || t == Tongue::Groovy);
+        let method = self.own.1.filter(|own| own.kind == MemberKind::Method);
+        let has_others = match (tongue, method) {
+            (None, _) | (Some(Tongue::Java), Some(_)) => false,
+            (Some(Tongue::Groovy), _) => true,
+            // It may be one that Java declares, which Kotlin reads as a property.
+            (_, Some(own)) => self.tongue != Tongue::Kotlin || own.is_override,
+            _ => tongue != Some(self.tongue),
+        };
         let mut names = if has_others { self.names.clone() } else { vec![self.names[0].clone()] };
         if tongue == Some(Tongue::Kotlin) {
             names.extend_from_within(..);
@@ -466,6 +472,10 @@ impl TypeIndex {
 
 impl Family {
     fn judge(&self, code: &Code, place: Range<usize>) -> Verdict {
+        // Broken code may be read in two ways, and only one of them shows it as declared there.
+        if (code.finder.own, place.start) == (self.slot, self.start) {
+            return Verdict::Meant;
+        }
         match code.meaning_of(place.clone()) {
             Meaning::Known(places, true) => {
                 let own = places.iter().filter(|&place| self.is_it(code, place)).count();

@@ -146,6 +146,9 @@ a.proto
 + |syntax| = 1;
 + int32 |syntax| = 2;
 a.py
+|match| x:
+|case| x
+|type| x = 1
 |match| (a,
 |match| (a):
 |case| {
@@ -210,7 +213,7 @@ a.sh
 + echo $|in|
 "#;
 
-/// Only what proves that a keyword is a name where it stands makes it one.
+/// Only what proves that a keyword is a name where it stands makes it one, also in a code block, quoted or not.
 #[test]
 fn keywords_are_names_where_that_is_sure() {
     let (mut file, mut count, mut wrong) = ("", 0, Vec::new());
@@ -223,23 +226,29 @@ fn keywords_are_names_where_that_is_sure() {
         let name = before.strip_prefix("+ ");
         let before = name.unwrap_or(before);
         let line = [before, word, after].concat();
-        for (file, whole) in [(file, line.clone()), ("a.md", format!("```{}\n{line}\n```", &file[2..]))] {
+        let word = &file[2..];
+        for (file, whole, mark) in [
+            (file, line.clone(), ""),
+            ("a.md", format!("```{word}\n{line}\n```"), ""),
+            ("a.md", format!("> ```{word}\n> {line}\n> ```"), "> "),
+        ] {
             let text = Text::new(&whole);
             let mut highlighter = Highlighter::new(for_file(file), &text);
             assert!(highlighter.advance(&text, usize::MAX));
             let number = usize::from(file == "a.md");
+            let (line, start) = (format!("{mark}{line}"), mark.len() + before.len());
             let mut tokens = Vec::new();
             highlighter.colors(number, &line, &mut tokens);
-            let kind = tokens.iter().find(|token| token.start as usize == before.len()).map(|token| token.kind);
+            let kind = tokens.iter().find(|token| token.start as usize == start).map(|token| token.kind);
             let is_name = matches!(kind, Some(Kind::Name | Kind::Function));
             if if name.is_some() { !is_name } else { kind != Some(Kind::Keyword) } {
-                wrong.push(format!("{file} {source}: {kind:?}"));
+                wrong.push(format!("{file} {mark}{source}: {kind:?}"));
             }
             count += 1;
         }
     }
     assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
-    assert!(count > 200, "only {count} lines were found");
+    assert!(count > 300, "only {count} lines were found");
 }
 
 /// Beyond them, the words around a keyword may be missing.

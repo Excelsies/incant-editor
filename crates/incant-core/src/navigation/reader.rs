@@ -845,6 +845,8 @@ impl OutlineReader {
                     && ["drop", "alter", "on", "execute"]
                         .iter()
                         .any(|word| self.words.text(at.wrapping_sub(1)).eq_ignore_ascii_case(word)) => {}
+            // `select 1 union "a"`
+            "union" if self.language.shape == Shape::Create => {}
             // `for update` and `for each row` declare nothing.
             "for" if self.language.shape == Shape::Create => {
                 let mut end = at + 1;

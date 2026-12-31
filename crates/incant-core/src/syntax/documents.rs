@@ -11,7 +11,7 @@ use crate::text::find_byte;
 // Frame tags, below those of the code lexer.
 const TAG: u8 = 252; // inside `<...>`; value: what follows it
 const EMBED: u8 = 251; // code of another language; value: an index into the lexer's inner ones
-const FENCE: u8 = 250; // a Markdown code block; value: length of its mark, with bits for `~` and a quote
+const FENCE: u8 = 250; // a Markdown code block; value: length of its mark, with bits for `~` and the quotes around it
 const BLOCK: u8 = 249; // YAML text; value: the indent its lines go beyond
 // Behind a line of YAML that ends in a text without quotes, which may go on; value: the least indent of its lines. The
 // tag stands with those of quotes, of which no language has so many.
@@ -41,8 +41,9 @@ const MAX_MARKS: usize = 32;
 const MAX_BRACKETS: usize = 32;
 
 const TILDE: u8 = 0x80;
-const QUOTED: u8 = 0x40;
-const LENGTH: u8 = 0x3F;
+const QUOTE: u8 = 0x20;
+const QUOTES: u8 = 3 * QUOTE; // that many or more
+const LENGTH: u8 = 0x1F;
 
 pub(super) fn blanks(line: &[u8]) -> usize {
     line.iter().take_while(|b| is_blank_byte(**b)).count()
@@ -136,7 +137,7 @@ impl Lexer {
         let depth = match (state.depth() > 0).then(|| state.frame(0)) {
             Some((EMBED, _)) => 1,
             // Each line starts with the quote's mark, so nothing can be put before it.
-            Some((FENCE, mark)) if mark & QUOTED != 0 => return None,
+            Some((FENCE, mark)) if mark & QUOTES != 0 => return None,
             Some((FENCE, _)) => 2,
             _ => return Some((self.language, state)),
         };
@@ -160,7 +161,16 @@ impl Lexer {
             return self.language.grammar == Grammar::Markdown;
         };
         // A code block in a quote ends with it, and its lines start with the quote's mark.
-        mark & QUOTED != 0 && !line.trim_ascii_start().starts_with('>')
+        mark & QUOTES != 0 && !line.trim_ascii_start().starts_with('>')
+    }
+
+    /// How many `>` in front of a line that starts as `state` are marks of the quotes around its code, at most.
+    pub(crate) fn quotes(&self, state: State) -> usize {
+        match (state.depth() > 0).then(|| state.frame(0)) {
+            Some((FENCE, mark)) if mark & QUOTES == QUOTES => usize::MAX,
+            Some((FENCE, mark)) => ((mark & QUOTES) / QUOTE) as usize,
+            _ => 0,
+        }
     }
 
     /// Whether the code that a line starts in, inside a document, ends on that line.
@@ -268,10 +278,11 @@ impl Lexer {
         let mut at = blanks(line);
         if !self.is_text(text, state) {
             let mark = state.frame(0).1;
-            let quoted = mark & QUOTED != 0;
+            let mut quotes = self.quotes(state);
             let sign = if mark & TILDE != 0 { b'~' } else { b'`' };
             let mut code = 0;
-            while quoted && line.get(at) == Some(&b'>') {
+            while quotes > 0 && line.get(at) == Some(&b'>') {
+                quotes -= 1;
                 sink.add(line, at, at + 1, Kind::Punctuation);
                 code = at + 1;
                 at = code + blanks(&line[code..]);
@@ -307,7 +318,7 @@ impl Lexer {
             state = State::default();
         } else if state.top().is_none() {
             // Quotes and list marks may stand before anything else.
-            let mut quote = 0;
+            let mut quotes = 0;
             let mut marks = 0;
             while marks < MAX_MARKS
                 && let Some(end) = list_mark(line, at)
@@ -315,7 +326,7 @@ impl Lexer {
                 marks += 1;
                 sink.add(line, at, end, Kind::Punctuation);
                 if line[at] == b'>' {
-                    quote = QUOTED;
+                    quotes = QUOTES.min(quotes + QUOTE);
                     sink.spans.quotes += 1;
                 }
                 at = end + blanks(&line[end..]);
@@ -329,7 +340,7 @@ impl Lexer {
                 let info = at + next.0 + blanks(&line[at + next.0..]);
                 sink.add(line, info, info + line[info..].trim_ascii_end().len(), Kind::Annotation);
                 let word = text[info..].trim_start_matches('{').split([' ', ',', '}', '\r']).next().unwrap_or("");
-                state.push(FENCE, next.1 | quote);
+                state.push(FENCE, next.1 | quotes);
                 state.push(EMBED, for_fence(word).map_or(NO_CODE, |i| i as u8));
                 return state;
             }

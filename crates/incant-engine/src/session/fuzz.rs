@@ -529,6 +529,7 @@ impl Round {
             self.own = own;
             self.edited[own].first = self.text();
         }
+        self.ask_of_all()?;
         let steps = if first.len() > 4000 { 8 } else { 25 };
         for i in 0..steps {
             // Formatted before anything else, as edits soon leave a text that is refused.
