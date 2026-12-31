@@ -259,9 +259,9 @@ impl Scopes<'_> {
         let (mut has_arrow, mut is_left) = (tongue == Tongue::Java || !is_start, tongue != Tongue::Java && is_start);
         let mut passed = Passed::default();
         // Whether `at` is in what reads or writes a property.
-        let is_due = |at: usize| matches!(w.mark(behind(w, at + 1)), b'{' | b':' | b'=');
         let accesses = |at: usize| {
             let follows = |at: usize| is_word(w, at) || matches!(w.mark(at), b'?' | b'>' | b';');
+            let is_due = |at: usize| matches!(w.mark(behind(w, at + 1)), b'{' | b':' | b'=');
             is_member
                 && matches!(w.text(at), "get" | "set")
                 && w.mark(at + 1) == b'('
@@ -275,7 +275,6 @@ impl Scopes<'_> {
                 // `set(value) = put(value)`
                 if !is_accessor
                     && w.is(i, "set")
-                    && is_due(i)
                     && at >= behind(w, i + 1)
                     && let Some(found) = self.parameters(name, i + 1)
                 {
