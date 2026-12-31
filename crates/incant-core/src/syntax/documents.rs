@@ -675,8 +675,14 @@ fn raw_text(line: &[u8], mut at: usize, element: usize, state: &mut State, sink:
 fn plain_end(line: &[u8], at: usize, inside: bool) -> usize {
     // Where the last character ends that is no blank.
     let (mut end, mut last) = (at, at);
-    while end < line.len() && end - last < LOOK {
-        let stops = match line[end] {
+    while end - last < LOOK
+        && let Some(&byte) = line.get(end)
+    {
+        let stops = match byte {
+            b' ' | b'\t' | b'\r' | b'\n' | 0x0C => {
+                end += 1;
+                continue;
+            }
             b':' => is_blank(line, end + 1) && end > at,
             b'#' => end > at && is_blank(line, end - 1),
             b',' | b'[' | b']' | b'{' | b'}' => inside && end > at,
@@ -686,7 +692,7 @@ fn plain_end(line: &[u8], at: usize, inside: bool) -> usize {
             break;
         }
         end += 1;
-        last = if line[end - 1].is_ascii_whitespace() { last } else { end };
+        last = end;
     }
     last.max(at + 1)
 }
