@@ -90,8 +90,7 @@ impl Words {
             self.start = self.all.len();
             lines.next_into(&mut self.line);
             highlighter.tokens(self.next_line, &self.line, &mut self.tokens);
-            let language = highlighter.language_of(self.next_line, &self.line);
-            markup::show_names(highlighter.language(), language, &self.line, &mut self.tokens);
+            markup::show_names(highlighter.language(), &self.line, &mut self.tokens);
             self.all.push_str(&self.line);
             self.all.push_str(match lines.offset() - self.all.len() {
                 0 => "",
@@ -295,10 +294,10 @@ pub(crate) fn tokens_of(highlighter: &Highlighter, number: usize, line: &str, to
     soften_all(highlighter.language_of(number, line).name, highlighter.is_text(number, line), line, code);
 }
 
-/// The same with the names that the attributes of elements hold, but not those of the attributes.
+/// The same without the attributes of elements.
 pub(crate) fn names_of(highlighter: &Highlighter, number: usize, line: &str, tokens: &mut Vec<Token>) {
     tokens_of(highlighter, number, line, tokens);
-    markup::show_names(highlighter.language(), highlighter.language_of(number, line), line, tokens);
+    markup::hide_attributes(highlighter.language(), highlighter.language_of(number, line), line, tokens);
 }
 
 /// The same of a line that is read by itself. Gives how the next one starts.
@@ -306,7 +305,7 @@ pub(super) fn follow(lexer: &Lexer, line: &str, state: State, tokens: &mut Vec<T
     let next = lexer.follow(line, state, Some(tokens));
     let code = behind_quotes(lexer.language(), line, tokens);
     soften_all(lexer.language_of(line, state).name, lexer.is_text(line, state), line, code);
-    markup::show_names(lexer.language(), lexer.language_of(line, state), line, tokens);
+    markup::hide_attributes(lexer.language(), lexer.language_of(line, state), line, tokens);
     next
 }
 

@@ -108,13 +108,13 @@ impl Line {
 
     /// Where the part of a name before `at`, a place in this line, starts: `at` itself when there is none, and nothing
     /// in a number, where no name can be, and behind too long a name.
-    fn part(&self, text: &Text, highlighter: &Highlighter, at: usize) -> Option<usize> {
-        let start = self.name_before(text, highlighter, at).filter(|start| at - start <= MAX_NAME)?;
+    fn part(&self, text: &Text, at: usize) -> Option<usize> {
+        let start = self.name_before(text, at).filter(|start| at - start <= MAX_NAME)?;
         Some(self.with_mark(start - self.start, at - self.start) + self.start)
     }
 
     /// The same, where a name that is too long starts anywhere that shows it.
-    fn name_before(&self, text: &Text, highlighter: &Highlighter, at: usize) -> Option<usize> {
+    fn name_before(&self, text: &Text, at: usize) -> Option<usize> {
         let local = at - self.start;
         // One character more than a name has.
         let reach = MAX_NAME + MAX_CHAR;
@@ -125,10 +125,7 @@ impl Line {
             if let Some(token) = self.tokens.get(next).filter(named) {
                 let start = ceil_char_boundary(&self.text, local.saturating_sub(reach)).max(token.start as usize);
                 let name = &self.text[start..local];
-                // An element may be called `First name`, but who types in it may mean the word.
-                let in_markup = highlighter.language().grammar == Grammar::Markup;
-                let ends = |c: char| ends_name(c) || in_markup && c.is_whitespace();
-                let from = name.char_indices().rfind(|&(_, c)| ends(c)).map_or(0, |(at, c)| at + c.len_utf8());
+                let from = name.char_indices().rfind(|&(_, c)| ends_name(c)).map_or(0, |(at, c)| at + c.len_utf8());
                 let is_number = from > 0 && name[from..].starts_with(char::is_numeric);
                 return (!is_number).then_some(self.start + start + from);
             }
@@ -322,11 +319,6 @@ impl Search<'_> {
                 for name in names_in(&line[range.clone()]) {
                     self.take(line, range.start + name.start..range.start + name.end, start, token.kind);
                 }
-                // `id="first name"` is one name, and words of a string.
-                let in_markup = self.highlighter.language().grammar == Grammar::Markup;
-                if in_markup && self.words && line[range.clone()].contains(char::is_whitespace) {
-                    self.take_words(line, range.clone(), start, Kind::String, &[]);
-                }
                 // PHP declares a property as `$name`, and with it a variable where it is a parameter as well.
                 if self.part.starts_with('$') && line[..range.start].ends_with('$') {
                     self.take(line, range.start - 1..range.end, start, token.kind);
@@ -371,7 +363,7 @@ pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion
     let at = text.clamp(at);
     let mut line = Line::default();
     line.go_to(text, highlighter, at);
-    let Some(from) = line.part(text, highlighter, at) else { return Completion { part: at..at, names: Vec::new() } };
+    let Some(from) = line.part(text, at) else { return Completion { part: at..at, names: Vec::new() } };
     let words = is_in_words(text, highlighter, at);
     let own = text.line_of(at);
     let before = &line.text[..floor_char_boundary(&line.text, from - line.start)];
@@ -444,7 +436,7 @@ impl Document {
         let mut ranges: Vec<Range<usize>> = Vec::with_capacity(self.selections().len());
         for range in self.selections().iter().map(|s| s.range()) {
             line.go_to(self.text(), highlighter, range.start);
-            let start = line.part(self.text(), highlighter, range.start).unwrap_or(range.start);
+            let start = line.part(self.text(), range.start).unwrap_or(range.start);
             // Two cursors may be in one name.
             let done = ranges.last().map_or(0, |last| last.end);
             let next = || self.text().slice(range.end..self.text().clamp(range.end + MAX_CHAR));

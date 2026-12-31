@@ -78,27 +78,48 @@ described in the [architecture](architecture.md#syntax).
   `id` that they have, and so are `artifactId` and the `id` of a profile and an execution in Maven. Of a text over
   several lines, only the first one is the name.
 - The name is what stands in the file: `a&amp;b` is not `a&b`. It has to stand on one line with its attribute. Blanks
-  around it are left out.
-- These attributes refer to an element, by the whole value: `for`, `ref`, `refid`, `idref`, `href="#name"`,
-  `xlink:href`, `usemap`, `data-target`, `data-bs-target`, the `aria-` attributes that take one or more ids, and `url(#name)` in any
-  attribute; in HTML also `form`, `list`, `headers`, `itemref`, `popovertarget` and `commandfor`; in XML also `type`,
-  `base`, `itemType`, `memberTypes`, `refer`, `substitutionGroup`, `element`, `message` and `binding` in schemas and
-  descriptions of services, `depends`, `default` and `target` of Ant, `bean`, `parent` and `depends-on` of Spring, and
-  `@id/name` as in Android. In schemas the prefix is no part of the name, and what is in `xs:` or `xsd:` is no name.
-  Those that refer in some elements only, such as `type`, count in every one whose name stands on a line above.
-- `${name}`, expressions of XPath, `page.html#name` and names that are the text of an element refer to nothing. `follow`
-  gives all elements of the name, wherever they stand.
-- Attributes themselves are no names, so that a new name for the `id` `content` leaves `<meta content="a">` as it is.
-  `follow` and `uses` say that there is no name on one, and the uses of a name in a script or style sheet leave out the
-  attributes that it means: `size="3"` for a property `size` of a component, `<meta content="a">` for `[content]` and
-  `.content`. Who renames such a property looks for the attribute with `find`. `complete` offers attributes in a tag,
-  and names of elements in values and in the code of a page. The words in `<!DOCTYPE ...>` and `<?...?>`, such as the
-  class in `<?import a.b.Card?>`, are no names either.
-- What a script or style sheet on the page calls by the same word as an `id` counts as a use of it, whatever it means
-  there: `a.content`, `[content]` and the property in `content: none`. A list for renaming has to be checked for these.
-- Scripts and style sheets in HTML declare nothing: `follow` gives the uses of a name there, also of one that an element
-  has. `.card` and `#card` in a style sheet are other names than `card` in a `class` or an `id`.
+  around it are left out. The name of a heading goes from its first text to its last and holds the tags between them,
+  as in `Total</b> of <i>all`.
+- Attributes and their values are no names to `follow`, `uses`, `scan` and `complete`, so `const total` in the script of
+  a page has nothing to do with `id="total"` or `size="3"`. Who renames a property that is an attribute somewhere looks
+  for that with `find`. `complete` offers attributes in a tag, and words in a value as in any string.
+- Scripts and style sheets in HTML declare nothing: `follow` gives the uses of a name there.
 - An element of HTML that needs no end tag, such as `<li>` and `<p>`, ends where the next one starts.
+
+### Names in values
+
+`references` finds these names and what refers to them. Two values are one name only when both name the same kind of
+thing.
+
+- HTML: an element by `id` or `<a name>`, with `for`, `headers`, `list`, `form`, `itemref`, `popovertarget`,
+  `commandfor`, `contextmenu`, the `aria-` attributes that take ids, `href="#total"`, `xlink:href`, `data-target`,
+  `data-parent` and these with `data-bs-`, `url(#total)` in `style`, `fill` and the like, `#total` in the rules of a
+  `<style>`, and `getElementById("total")` in a `<script>` and in attributes such as `onclick`. Apart from these: fields
+  by `name`, a map with `usemap`, and a frame with `target` and `formtarget`.
+- Any XML: an element by `id`, `xml:id`, `Id`, `ID` or `wsu:Id`, with `idref`, `idrefs`, `refid`, `linkend`,
+  `linkends`, `URI="#total"`, and `href`, `aria-` and `url()` as in HTML. When several elements of the file have the
+  same `id`, it is no name, as nothing says what each of them is; Ant and Spring are known.
+- Schemas (XSD) and services (WSDL 1.1): types, elements, attributes, groups, attribute groups, keys, messages, port
+  types and bindings, each kind and namespace apart, by the namespaces that the prefixes stand for. The types of
+  the schema language are no names, whatever their prefix, and neither is what has a prefix that nothing declares.
+- XSLT: named templates, modes and sets of attributes. Spring: beans, by `id`, `name` and `alias`, with `ref`, `parent`,
+  `factory-bean`, `depends-on` and all that ends in `-ref`. Ant: targets, and what has an `id`, with `refid` and all that
+  ends in `pathref`. A file is one of Ant or Spring by its outermost element.
+- Android: `@id/total` and all other resources, each kind apart, where the prefix `android` stands for its namespace.
+  Those of Android itself and of other packages are no names.
+
+Other uses in the file are not found, and stay as they are when a host renames:
+
+- in scripts and style sheets: `$("#total")`, `querySelector("#total")`, `[id=total]`, `window.total`, a name that is put
+  together or has an escape in it; in XML all of a script or a style sheet, as in SVG
+- `page.html#total`, `#a%20b` for the `id` `a b`, a name that is the text of an element, one in an expression of XPath,
+  in `begin="total.click"`, or in what a template or a tag library makes, as in `id="${total}"` and
+  `<f:input id="total">`
+
+What others use only in such ways is in the outline, but is no name to `references`: properties of Ant, variables,
+parameters and keys of XSLT, elements inside of a type of a schema, operations, parts and services in WSDL, parts of
+Maven, `x:Name`, `x:Key` and `fx:id`, `property` and `column` of Hibernate, and the resources that Android has in files
+with `<resources>`.
 
 ## JavaScript and TypeScript
 

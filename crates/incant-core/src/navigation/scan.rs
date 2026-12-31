@@ -26,7 +26,8 @@ const PATIENCE: usize = 1024 * 1024;
 pub fn scan(text: &str, language: &'static Language, name: &str, from: usize, most: usize) -> Vec<Found> {
     let mut found: Vec<Found> = Vec::new();
     let Some(last) = last_of(may_ignore_case(language), text, name).filter(|_| !name.is_empty()) else { return found };
-    let has_outline = language.shape != Shape::None;
+    // Scripts and style sheets in markup declare nothing.
+    let has_outline = !matches!(language.shape, Shape::None | Shape::Elements);
     let lexer = Lexer::new(language);
     let (mut words, mut tokens) = (has_outline.then(|| Words::over(text)), Vec::new());
     let (mut state, mut start) = (State::default(), 0);

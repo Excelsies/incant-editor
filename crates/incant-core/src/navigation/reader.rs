@@ -3,6 +3,8 @@
 mod markup;
 mod unnamed;
 
+pub(super) use markup::{TEXT, is_code, kind_of};
+
 use super::words::Words;
 use super::{Outline, Symbol, SymbolKind, hash, is_name};
 use crate::syntax::{Highlighter, Kind, Language, Shape};
@@ -223,6 +225,9 @@ impl OutlineReader {
             self.at += 1;
         }
         let done = stop == self.words.len();
+        if done && self.language.shape == Shape::Elements {
+            self.end_markup();
+        }
         if done && !self.sorted {
             self.symbols.sort_by_key(|s| s.start);
             self.symbols.dedup_by_key(|s| s.start);

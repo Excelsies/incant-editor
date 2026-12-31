@@ -1,8 +1,8 @@
 //! Declarations of XML and HTML: elements that have a name, and headings by their text. Elements inside of a listed one
 //! are a step deeper. The code in scripts and style sheets declares nothing here.
 
-use super::super::markup::{Holds, held_by, local};
-use super::{OutlineReader, ScopeKind, SymbolKind};
+use super::super::markup::{local, named_by};
+use super::{OutlineReader, SymbolKind};
 use crate::syntax::Kind;
 use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
@@ -25,7 +25,7 @@ struct Element {
 struct Title {
     element: usize,
     depth: u32,
-    /// Where the text that comes next starts.
+    /// Where the text that comes next starts; [`usize::MAX`] in a tag.
     from: usize,
     found: Option<Range<usize>>,
 }
@@ -41,6 +41,8 @@ pub(super) struct Elements {
     // The innermost open one of each name.
     last: HashMap<u64, u32>,
     title: Option<Title>,
+    // The element that is read and holds no others.
+    text: Option<&'static str>,
     hasher: RandomState,
 }
 
@@ -90,6 +92,10 @@ const EMPTY: &[&str] = &[
     "track", "wbr",
 ];
 
+/// Elements of HTML in which marks of elements are text, or code.
+pub(in crate::navigation) const TEXT: &[&str] =
+    &["script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes"];
+
 /// Elements of HTML that end a paragraph.
 #[rustfmt::skip]
 const BLOCKS: &[&str] = &[
@@ -98,8 +104,13 @@ const BLOCKS: &[&str] = &[
     "ol", "p", "pre", "search", "section", "table", "ul",
 ];
 
+const HEADINGS: &[&str] = &["h1", "h2", "h3", "h4", "h5", "h6"];
+
+/// Those that keep a paragraph around them open.
+const KEEPS: &[&str] = &["td", "th", "button", "caption", "object", "template", "marquee", "applet"];
+
 /// The elements of HTML that need no end tag before `name` starts, and those around `name` that keep the ones outside
-/// of them open.
+/// of them open. Paragraphs are left out.
 fn ends(name: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
     Some(match name {
         "li" => (&["li"], &["ul", "ol", "menu", "dir"]),
@@ -110,13 +121,12 @@ fn ends(name: &str) -> Option<(&'static [&'static str], &'static [&'static str])
         "option" => (&["option"], &["select", "datalist", "optgroup"]),
         "optgroup" => (&["optgroup", "option"], &["select"]),
         "rt" | "rp" => (&["rt", "rp"], &["ruby"]),
-        _ if BLOCKS.contains(&name) => (&["p"], &["td", "th", "button", "caption", "object"]),
         _ => return None,
     })
 }
 
 /// What an element is, by its name without a prefix.
-fn kind_of(element: &str) -> SymbolKind {
+pub(in crate::navigation) fn kind_of(element: &str) -> SymbolKind {
     match element {
         "complexType" | "simpleType" | "portType" | "class" | "interface" | "enum" => SymbolKind::Type,
         "target" | "macrodef" | "template" | "function" | "operation" | "method" => SymbolKind::Function,
@@ -149,6 +159,11 @@ fn bare(text: &str) -> Range<usize> {
     }
 }
 
+/// Whether an element that holds no others holds code, whose colors show where it ends.
+pub(in crate::navigation) fn is_code(element: &str) -> bool {
+    matches!(element, "script" | "style")
+}
+
 impl OutlineReader {
     fn is_html(&self) -> bool {
         self.language.embeds
@@ -167,9 +182,16 @@ impl OutlineReader {
             _ => return,
         }
         if self.words.text(at).starts_with('<') && self.words.kind(at + 1) == Some(Kind::Keyword) {
-            let start = self.words.start(at);
-            if !self.end_code(start) {
-                self.read_title(start);
+            match self.elements.text {
+                // A tag shows that code is over, also where it had no end.
+                Some(name) if self.words.is(at, "</") && self.element(at + 1) == name || is_code(name) => {
+                    self.elements.text = None;
+                }
+                Some(_) => return,
+                None => self.read_title(self.words.start(at)),
+            }
+            if let Some(title) = &mut self.elements.title {
+                title.from = usize::MAX;
             }
             self.elements.tag = None;
             match self.words.text(at) {
@@ -182,7 +204,7 @@ impl OutlineReader {
                 }
                 _ => {}
             }
-        } else if self.mark(at) == b'>' {
+        } else if self.mark(at) == b'>' && self.elements.text.is_none() {
             let end = self.words.end(at);
             if let Some(title) = &mut self.elements.title {
                 title.from = end;
@@ -198,7 +220,7 @@ impl OutlineReader {
     fn value(&mut self, at: usize) {
         let (Some(tag), true) = (self.elements.tag, at > 1) else { return };
         let (element, attribute) = (self.element(tag), self.element(at - 2));
-        if let Some(Holds::Own(fit)) = held_by(self.is_html(), local(&element), &attribute)
+        if let Some(fit) = named_by(self.is_html(), local(&element), &attribute)
             && self.elements.own.is_none_or(|own| own.1 < fit)
         {
             self.elements.own = Some((at, fit));
@@ -208,11 +230,16 @@ impl OutlineReader {
     /// Declares the element whose tag ends at `end`.
     fn start_element(&mut self, tag: usize, end: usize, is_empty: bool) {
         let (name, is_html) = (self.element(tag), self.is_html());
-        if let Some((ended, around)) = ends(&name).filter(|_| is_html) {
-            while let Some(open) = self.elements.last_of(ended)
-                && self.elements.last_of(around).is_none_or(|around| around < open)
-            {
-                self.close(open);
+        if is_html {
+            if let Some((ended, around)) = ends(&name) {
+                self.close_all(ended, around);
+            }
+            if BLOCKS.contains(&&*name) || matches!(&*name, "li" | "dt" | "dd") {
+                self.close_all(&["p"], KEEPS);
+            }
+            let innermost = self.elements.open.len().wrapping_sub(1) as u32;
+            if HEADINGS.contains(&&*name) && self.elements.last_of(HEADINGS) == Some(innermost) {
+                self.close(innermost);
             }
         }
         let mut depth = self.elements.open.last().map_or(0, |element| element.depth);
@@ -231,7 +258,7 @@ impl OutlineReader {
         }
         let parent = |parent: &str| self.elements.open.last().is_some_and(|e| e.name == self.elements.hash(parent));
         let has_title = match &*name {
-            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => is_html,
+            _ if HEADINGS.contains(&&*name) => is_html,
             // Maven calls things by an element in them.
             "artifactId" => !is_html,
             "id" => !is_html && (parent("profile") || parent("execution")),
@@ -242,16 +269,28 @@ impl OutlineReader {
             let element = self.elements.open.len();
             self.elements.title = Some(Title { element, depth, from: end, found: None });
         }
-        if is_html && matches!(&*name, "script" | "style") {
-            self.new_scope(end, ScopeKind::Block);
+        // A drawing has titles as well, but these may hold others.
+        if is_html && (name != "title" || self.elements.last_of(&["svg"]).is_none()) {
+            self.elements.text = TEXT.iter().copied().find(|text| *text == name);
         }
         self.elements.push(&name, depth);
     }
 
-    /// Ends the script or style sheet before a tag, if there is one.
-    fn end_code(&mut self, at: usize) -> bool {
-        let code = self.scopes[1..].last_mut().filter(|code| code.end == u32::MAX);
-        code.map(|code| code.end = at as u32).is_some()
+    /// Ends the open elements with one of these names, up to one of those `around`.
+    fn close_all(&mut self, ended: &[&str], around: &[&str]) {
+        while let Some(open) = self.elements.last_of(ended)
+            && self.elements.last_of(around).is_none_or(|around| around < open)
+        {
+            self.close(open);
+        }
+    }
+
+    /// Declares a heading that has no end at the end of the text.
+    pub(super) fn end_markup(&mut self) {
+        if self.elements.text.is_none() {
+            self.read_title(self.words.text_len());
+        }
+        self.end_title();
     }
 
     fn close(&mut self, open: u32) {
@@ -263,7 +302,7 @@ impl OutlineReader {
 
     /// Takes the text up to the tag at `to` into the title that is read.
     fn read_title(&mut self, to: usize) {
-        let Some(title) = &mut self.elements.title else { return };
+        let Some(title) = self.elements.title.as_mut().filter(|title| title.from <= to) else { return };
         let text = bare(self.words.slice(title.from..to));
         if !text.is_empty() {
             let (start, end) = (title.from + text.start, title.from + text.end);

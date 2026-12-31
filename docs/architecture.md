@@ -180,9 +180,14 @@ at once. A language's `Shape` says whether the type or a keyword comes before a 
 Terraform. `reader/unnamed.rs` declares what no word leads to: rules of style sheets, blocks of Terraform and equations
 of Haskell, which are known in the whole file.
 
-In XML and HTML, `markup.rs` has the table of attributes that hold names, and makes names of their values on any line
-that is read. `reader/markup.rs` declares the elements that have one. Which elements are open is kept on a list, with
-the innermost of each name, so that an end tag finds its start at once however many elements have none.
+In XML and HTML, `markup.rs` has the attributes that name an element, which only the outline reads as names; to all else
+in a value there is none. `reader/markup.rs` declares the elements that have one. Which elements are open is kept on a
+list, with the innermost of each name, so that an end tag finds its start at once however many elements have none.
+
+`ReferenceReader` in `values.rs` finds the names in values, apart from the declarations. Its tables say for each element
+and attribute what kind of thing a value names, and in which namespace. Two places are the same name only when all of
+that is equal, so what no table has is no name rather than one too many. It reads the whole file in slices, with the
+elements that are open and the prefixes they declare, and takes 16 bytes for each name.
 
 Functions, types and modules are scopes, and so are lambdas, up to where their expression ends, and objects written out
 in JavaScript, which have members as types do. Names in `namespace {` and `extern "C" {` belong to what is around them.

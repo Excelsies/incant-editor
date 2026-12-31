@@ -172,6 +172,43 @@ fn follow_goes_to_the_declaration_and_from_there_to_the_uses() {
 }
 
 #[test]
+fn references_are_the_places_of_a_name_in_values() {
+    let mut host = Host::start();
+    host.open(1, "a.html", "<i id=\"né\">\n<a href=#né>né</a>\n<a href='#né'>");
+    let mut places = |fields: &[&[u8]]| {
+        let mut reply = host.ask(62, 1, fields);
+        assert_eq!(reply.byte(), 3);
+        let (what, name) = (reply.byte(), reply.text());
+        let found: Vec<_> = (0..reply.number())
+            .map(|_| ((reply.number(), reply.number(), reply.number(), reply.number()), reply.byte(), reply.text()))
+            .collect();
+        (what, name, found, reply.0[reply.1..].to_vec())
+    };
+    let own = ((7, 10, 0, 0), 3, "<i id=\"né\">".to_owned());
+    let first = ((22, 25, 1, 0), 255, "<a href=#né>né</a>".to_owned());
+    let second = ((44, 47, 2, 0), 255, "<a href='#né'>".to_owned());
+    assert_eq!(places(&[&number(23), &[0]]), (0, "né".into(), vec![own.clone()], vec![]));
+    assert_eq!(places(&[&number(7), &[1]]), (1, "né".into(), vec![own, first, second.clone()], vec![]));
+    assert_eq!(places(&[&number(46), &[1], &number(23)]), (1, "né".into(), vec![second], vec![0]));
+    assert_eq!(places(&[&number(46), &[0], &number(8)]), (0, "né".into(), vec![], vec![0]));
+    let mut error = |document: usize, at: usize| host.ask(62, document, &[&number(at), &[1]]).error();
+    assert_eq!(error(1, 0), "there is no name here");
+    assert_eq!(error(1, 60), "no such position");
+    // One that takes several slices, and has more places than a reply holds.
+    host.open(2, "a.xml", &format!("<a id='n'>\n{}</a>", "<b idref='n'/>\n".repeat(12_000)));
+    let mut places = |from: usize| {
+        let mut reply = host.ask(62, 2, &[&number(7), &[1], &number(from)]);
+        reply.0.drain(..4 + 1 + 1 + 4 + 1);
+        reply.1 = 0;
+        (reply.number(), reply.number(), reply.0.last() == Some(&1))
+    };
+    assert_eq!(
+        [places(0), places(8), places(30_007)],
+        [(10_000, 7, true), (10_000, 21, true), (10_000, 30_021, false)]
+    );
+}
+
+#[test]
 fn a_script_without_an_extension_gets_the_language_of_its_first_line() {
     let mut host = Host::start();
     let mut language = |document: usize, name: &str, content: &str| {

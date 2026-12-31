@@ -381,6 +381,26 @@ fn elements_are_listed_by_what_names_them() {
             "Variable e\n",
         ),
         ("a.html", "<meta name='a'><param name='b'><meta id='c'>", ""),
+        (
+            "a.xsl",
+            "<x:call-template name='a'><x:with-param name='b'/></x:call-template><include name='c'/><exclude name='d'/>",
+            "",
+        ),
+        // What stands in these is text.
+        (
+            "a.html",
+            "<title><b id=a></title><TEXTAREA id=b><b id=c>&lt;<!-- --></b></textarea><b id=d></b><iframe><b id=e></iframe>",
+            "Variable b\nVariable d\n",
+        ),
+        ("a.html", "<svg id=a><title><b id=b></title></svg><title/><b id=c>", "Variable a\n Variable b\nVariable c\n"),
+        ("a.xml", "<title><b id='a'/></title>", "Variable a\n"),
+        // Resources of Android have their kind in front of their name.
+        (
+            "a.xml",
+            "<a id='@+id/b'/><a id='@c.d:e_1/b'/><a id='@/b'/><a id='@f-g/b'/>",
+            "Variable b\nVariable b\nVariable @/b\nVariable @f-g/b\n",
+        ),
+        ("a.html", "<a id='@+id/b'></a>", "Variable @+id/b\n"),
         ("a.vue", "<a :id='b' v-bind:id='c' @name='d' [id]='e' data-id='f'/>", ""),
         // Kinds.
         (
@@ -414,6 +434,13 @@ fn elements_without_an_end_tag_do_not_go_deeper() {
         ("</div></p><p id=a></div></b><b id=b></p><p id=c>", "a, b,c"),
         ("<div id=a><i id=b><i><div></div></div><p id=c></i><p id=d>", "a, b,c,d"),
         ("<x-a id=a><x-a id=b></x-a></x-a><x-a id=c /><x-b id=d>", "a, b,c,d"),
+        ("<h1 id=a><h2 id=b></h2><p id=c><h1 id=d><b id=e><h2 id=f>", "a,b,c,d, e,  f"),
+        ("<p id=a><li id=b></li><p id=c><dt id=d></dt><p id=e><dd id=f>", "a,b,c,d,e,f"),
+        ("<p id=a><button id=b><p id=c></button><i id=d></p><p id=e>", "a, b,  c, d,e"),
+        ("<wbr id=a><p id=b>", "a,b"),
+        ("<table id=a><colgroup id=b><tr id=c><td id=d></table>", "a, b, c,  d"),
+        ("<ruby id=a><rt id=b><rp id=c><rt id=d></ruby><rp id=e><i id=f>", "a, b, c, d,e, f"),
+        ("<b id=a / ><i id=c>", "a, c"),
     ];
     for (source, expected) in cases {
         let (doc, highlighter) = open("a.html", source);
@@ -447,11 +474,17 @@ fn headings_are_listed_by_their_text() {
             "Module B\nModule D -->\n",
         ),
         ("a.xml", "<h1>a</h1><key>b</key><id>c</id>", ""),
+        ("a.html", "<h2><a href='#x'>T</a> u</h2><h2><a>V</a></h2>", "Module T</a> u\nModule V\n"),
+        // One that has no end yet.
+        ("a.html", "<h1>A</h1><h2>B <i>c", "Module A\nModule B <i>c\n"),
+        ("a.html", "<h1>A <b\n", "Module A\n"),
+        ("a.html", "<h1>A</h1 <b>c", "Module A\n"),
+        ("a.html", "<h1><script>a", ""),
         (
             "pom.xml",
             "<project><artifactId>app</artifactId><dependency>\n<artifactId>\n lib </artifactId></dependency><profile>\
-             <id>ci</id></profile><repository><id>r</id></repository></project>",
-            "Module app\nModule lib\nModule ci\n",
+             <id>ci</id></profile><execution><id>x</id></execution><repository><id>r</id></repository></project>",
+            "Module app\nModule lib\nModule ci\nModule x\n",
         ),
     ];
     for (file, source, expected) in cases {
@@ -459,64 +492,35 @@ fn headings_are_listed_by_their_text() {
     }
 }
 
+/// What a value holds, and what an attribute is called, is no name of the code on the page.
 #[test]
-fn names_in_attributes_are_used_as_a_whole() {
-    let html = "<p id=\"a\" title=\"a\">a</p><a href=\"#a\" class='a'><i aria-labelledby=\"b a,a-b a\" for=a data-a='a'>\n\
-                <a href='#a b' name=' a '><a name='ab";
-    let xml = "<a a='a' id='a' ref='t:a' type='a' b=\"@id/a\"/>\n<a\ntype='a' c='@{a/a}' d='url(\"#a\") url(#a' ref='xs:a a'/>";
-    for (file, source, name, expected) in [
-        ("a.html", html, "a", &[7, 35, 70, 76, 83, 119][..]),
-        ("a.html", html, "a b", &[107]),
-        ("a.html", html, "a-b", &[72]),
-        ("a.html", html, "title", &[]),
-        ("a.html", "<script>name = 'a'\nid = 'a'\n</script><p id='a'>", "a", &[44]),
-        ("a.xml", xml, "a", &[13, 23, 42, 56, 79, 101]),
-        ("a.xml", xml, "ref", &[]),
-    ] {
-        let found = found_when_open(file, source, name);
-        let starts: Vec<_> = found.iter().map(|found| found.start).collect();
-        assert_eq!(starts, expected, "{name} in {file}: {source}");
-        assert_eq!(scan(source, for_file(file), name, 0, usize::MAX), found);
-        let (doc, highlighter) = open(file, source);
-        for at in starts {
-            assert_eq!(name_at(doc.text(), &highlighter, at), Some(at..at + name.len()), "{at} in {source}");
-        }
+fn a_new_name_in_the_code_of_a_page_leaves_its_elements_alone() {
+    let source = |name: &str| {
+        format!(
+            "<!DOCTYPE content><meta content='content' name=content>\n<p id='content'\ncontent='1'></p content>\n\
+             <a href='#content' content></a><style>[{name}] {{ {name}: 0 }}</style>\n\
+             <script>a.{name} = {name};\nb.{name}; '<i content=1>';</script><i content for=content>"
+        )
+    };
+    let html = source("content");
+    let (doc, highlighter) = open("a.html", &html);
+    let found = scan(&html, for_file("a.html"), "content", 0, usize::MAX);
+    assert_eq!(found, found_when_open("a.html", &html, "content"));
+    let mut text = html.clone();
+    found.iter().rev().for_each(|place| text.replace_range(place.start..place.end, "new"));
+    assert_eq!(text, source("new"));
+    for at in 0..html.len() {
+        let name = name_at(doc.text(), &highlighter, at).filter(|name| &html[name.clone()] == "content");
+        assert!(name.is_none_or(|name| found.iter().any(|place| place.start == name.start)), "{at}");
     }
-}
-
-/// An attribute is no name, so that renaming an element leaves it as it is. What the code of a page says is one.
-#[test]
-fn a_new_name_for_an_element_leaves_attributes_alone() {
-    let html = "<!DOCTYPE content><meta content='content' name=content>\n<p id='content'\ncontent='1'></p content>\n\
-                <a href='#content' content></a><style>[content] { top: 0 }</style>\n\
-                <script>a.content = content;\nb.content; '<i content=1>';</script><i content for=content>";
     let xml = "<?a content='1'?><a content='content' id='content'\ncontent='1'/><b ref='content'/>";
-    let cases = [
-        (
-            "a.html",
-            html,
-            "<!DOCTYPE content><meta content='content' name=new>\n<p id='new'\ncontent='1'></p content>\n\
-             <a href='#new' content></a><style>[new] { top: 0 }</style>\n\
-             <script>a.new = new;\nb.new; '<i content=1>';</script><i content for=new>",
-        ),
-        ("a.xml", xml, "<?a content='1'?><a content='content' id='new'\ncontent='1'/><b ref='new'/>"),
-    ];
-    for (file, source, expected) in cases {
-        let (doc, highlighter) = open(file, source);
-        let found = uses(doc.text(), &highlighter, "content");
-        let mut text = source.to_owned();
-        found.iter().rev().for_each(|place| text.replace_range(place.start..place.end, "new"));
-        assert_eq!(text, expected, "{file}");
-        let named = (0..source.len())
-            .filter_map(|at| name_at(doc.text(), &highlighter, at))
-            .filter(|name| &source[name.clone()] == "content");
-        assert!(named.clone().all(|name| found.iter().any(|place| place.start == name.start)), "{file}");
-        assert_eq!(scan(source, for_file(file), "content", 0, usize::MAX), found_when_open(file, source, "content"));
-    }
+    assert_eq!(scan(xml, for_file("a.xml"), "content", 0, usize::MAX), []);
+    let (doc, highlighter) = open("a.xml", xml);
+    assert!((0..xml.len()).all(|at| name_at(doc.text(), &highlighter, at).is_none()));
 }
 
-/// Whatever stands in markup, a file that is not open has the uses of one that is, small steps give the outline of large
-/// ones, and what a name refers to has that name.
+/// Whatever stands in markup, a file that is not open has the uses of one that is, and small steps give the outline of
+/// large ones.
 #[test]
 fn random_markup_is_read_in_one_way() {
     #[rustfmt::skip]
@@ -533,7 +537,7 @@ fn random_markup_is_read_in_one_way() {
         random ^= random << 17;
         (random % limit as u64) as usize
     };
-    let (mut declared, mut followed) = (0, 0);
+    let (mut declared, mut used) = (0, 0);
     for round in 0..3000 {
         let mut source = String::new();
         for _ in 0..below(40) {
@@ -551,22 +555,18 @@ fn random_markup_is_read_in_one_way() {
         while !reader.advance(doc.text(), &highlighter, 1) {}
         assert_eq!(reader.finish().symbols(), whole.symbols(), "{file}: {source:?}");
         assert!(whole.symbols().is_sorted_by_key(|s| s.start), "{file}: {source:?}");
+        declared += whole.symbols().len();
         for name in ["a", "b", "a b", "id"] {
             let found = scan(&source, for_file(file), name, 0, usize::MAX);
             assert_eq!(found, found_when_open(file, &source, name), "{name:?} in {file}: {source:?}");
-            declared += found.iter().filter(|f| f.declares.is_some()).count();
+            used += found.len();
             for place in found {
                 let word = place.start..place.end;
-                assert_eq!(name_at(doc.text(), &highlighter, place.start), Some(word.clone()), "{file}: {source:?}");
-                for i in whole.definitions(doc.text(), &word) {
-                    let to = &whole.symbols()[i];
-                    assert_eq!(&source[to.start..to.end], name, "{file}: {source:?}");
-                    followed += usize::from(to.start != place.start);
-                }
+                assert_eq!(name_at(doc.text(), &highlighter, place.start), Some(word), "{file}: {source:?}");
             }
         }
     }
-    assert!(declared > 2_000 && followed > 2_000, "{declared} declared, {followed} followed");
+    assert!(declared > 5_000 && used > 100, "{declared} declared, {used} used");
 }
 
 /// Twice the input may take about twice the time; a walk to the end for each declaration takes four times.

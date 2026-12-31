@@ -4,10 +4,12 @@
 pub(crate) mod markup;
 mod reader;
 mod scan;
+mod values;
 mod words;
 
 pub use reader::OutlineReader;
 pub use scan::{Found, scan};
+pub use values::{Reference, ReferenceReader};
 
 use crate::syntax::{Grammar, Highlighter, Kind, Language, Shape};
 use crate::text::Text;
@@ -83,8 +85,9 @@ impl Outline {
     /// The declarations the name at `word` may refer to, as indexes into [`Self::symbols`]: the nearest one around it,
     /// or every member of that name after a dot. Empty when this file does not declare it.
     pub fn definitions(&self, text: &Text, word: &Range<usize>) -> Vec<usize> {
+        // Scripts and style sheets in markup declare nothing.
         if self.language.shape == Shape::Elements {
-            return self.elements(text, word);
+            return Vec::new();
         }
         let name = text.slice(word.clone());
         let (owner_start, owner) = owner_before(text, word.start, self.language).unzip();

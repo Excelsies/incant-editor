@@ -1,0 +1,155 @@
+Names in the values of attributes and what else in the file means the same. ⟦1⟧ is a place of the name 1, ⟦+1⟧ is one
+that declares it, and at ⟦-⟧ there is no name.
+
+=== a.html ids of a page
+<!DOCTYPE html>
+<style>
+#⟦1⟧main, a:not(#⟦1⟧main) { color: #add; background: url(#⟦7⟧edge) } .⟦-⟧main { top: 0 }
+#⟦8⟧add
+{ mask: url(#⟦8⟧add) } a:not(#⟦8⟧add) { fill: url( "#⟦7⟧edge" ); border-color: x
+  #add; }
+#⟦1⟧main { #⟦2⟧size { } }
+</style>
+<main id="⟦+1⟧main" class="⟦-⟧main" title="⟦-⟧main">
+  <a href="#⟦2⟧size">⟦-⟧main</a> <a href='#⟦1⟧main'>size</a> <a href="⟦-⟧a.html#⟦-⟧main">main</a> <a href=#⟦3⟧last>
+  <label for="⟦2⟧size" id=⟦+4⟧label>size</label>
+  <INPUT ID="⟦+2⟧size" name="⟦+9⟧size" LIST="⟦5⟧sizes" aria-labelledby="⟦4⟧label ⟦1⟧main	⟦10⟧other"
+    aria-describedby="⟦4⟧label
+    ⟦1⟧main">
+  <datalist id="⟦+5⟧sizes"></datalist> <!-- <p id="⟦-⟧other"> -->
+  <h2>⟦-⟧total</h2> <output for="⟦11⟧total ⟦2⟧size" form="⟦12⟧order"></output>
+  <input type="text" size="3" value='⟦-⟧size' ⟦-⟧main>
+  <a name="⟦+3⟧last"></a> <p id="⟦+13⟧Size" title="size">
+  <img usemap="#⟦6⟧areas"> <map name="⟦+6⟧areas" id="⟦+14⟧areas">
+  <svg><path id="⟦+7⟧edge"/><use xlink:href="#⟦7⟧edge" fill="url(#⟦7⟧edge)" style="mask: url( &quot;#⟦7⟧edge&quot; )"/></svg>
+  <p id="⟦+8⟧add"><form id="⟦+12⟧order" name="⟦-⟧order"></form>
+  <button data-target="#⟦1⟧main .a, #⟦2⟧size" onclick="getElementById('⟦1⟧main').x(document.getElementById ( '⟦2⟧size' ), '⟦-⟧main')">
+</main>
+<script>
+let main = document.getElementById("⟦1⟧main"); // getElementById("⟦-⟧main")
+$("#⟦-⟧main"); querySelector("#⟦-⟧main"); main.size = getElementById("⟦-⟧main" + size);
+document.getElementById(
+  '⟦2⟧size' /* a */
+).⟦-⟧main = getElementById("⟦-⟧size", 1) || getElementById("⟦-⟧si\x7ae") || '⟦-⟧size';
+</script><p id="⟦+15⟧end"><a href="#⟦15⟧end">
+
+=== a.html fields, frames and what has no names
+<meta name="⟦-⟧total"><param name="⟦-⟧total"><slot name="⟦-⟧total"></slot>
+<input name="⟦+1⟧total" id=⟦+2⟧total type=radio><SELECT NAME="⟦+1⟧total"></SELECT><button name=⟦+1⟧total></button>
+<iframe name="⟦+3⟧total"></iframe><a target="⟦3⟧total">⟦-⟧total</a><a target="⟦-⟧_top"><button formtarget="⟦3⟧total">
+<a href="#⟦2⟧total" target="⟦4⟧sub"></a><div ⟦-⟧total="total" data-for="⟦-⟧total" for="⟦-⟧total" ref="⟦-⟧total">
+<a :id="⟦-⟧total" @name="⟦-⟧total" [id]="⟦-⟧total" id="⟦-⟧a{{total}}" id="⟦-⟧<%= total %>" x:id="⟦-⟧total">
+<c:set id="⟦-⟧total" name="⟦-⟧total"/><textarea id="⟦+5⟧text"><b id="⟦-⟧total"></textarea><title><b id="⟦-⟧total"></title>
+<b id="⟦+6⟧a b"></b><a href="#⟦6⟧a b"></a><p id="⟦+7⟧a&amp;b"><a href="#⟦7⟧a&amp;b"></a><a href="#"></a>
+<td headers="⟦2⟧total ⟦8⟧row"><i id="⟦+9⟧ gap"><a href="#⟦10⟧gap"><i id "⟦-⟧total"><i id = "⟦+2⟧total">
+
+=== a.html where code and text end, and what only looks like a use
+<svg><title/><p id="⟦+1⟧a"></svg><TEXTAREA></p><p id="⟦-⟧a"></TextArea><p id="⟦+2⟧b"><title></textarea><p id="⟦-⟧a"></title>
+<i onclick="getElementById('⟦1⟧a')"><i onclick="getElementById('⟦-⟧\x61')"><i onclick="getElementById('⟦-⟧a' + b); getElementById(⟦-⟧a)">
+<script>getElementById("⟦-⟧a" /* b */ + c); getElementById("⟦1⟧a" /* b */ ); getElementById("⟦-⟧\x61"); getElementById(`⟦1⟧a`)
+getElementById(`⟦-⟧a${b}`); getElementById(`${b}⟦-⟧a`); getElementById("⟦5⟧a$b"); getElementById('⟦-⟧a'
+</script><p id="⟦+3⟧c"><script>getElementById("⟦-⟧a"</script><p id="⟦+4⟧a$">
+<style>a { mask: url("#⟦-⟧\61") url('⟦-⟧a') url('#⟦1⟧a') b("#⟦-⟧a") url("#⟦-⟧a\
+b") }</style><p id="⟦+5⟧a$b">
+<p data-target="#⟦-⟧a\:b, #⟦1⟧a:b" style="mask: url(#⟦-⟧a\62), url(#⟦-⟧a b), url( #⟦1⟧a )">
+
+=== a.svg references in a drawing
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns:xlink="http://www.w3.org/1999/xlink">
+  <defs>
+    <linearGradient id="⟦+1⟧red"/><linearGradient id='⟦+2⟧blue' xlink:href="#⟦1⟧red"/>
+    <clipPath
+       id="⟦+3⟧cut"><path d="M 0,0" id="⟦+4⟧path"/></clipPath>
+  </defs>
+  <g style="fill:url(#⟦1⟧red);stroke: url('#⟦2⟧blue')" clip-path="url(#⟦3⟧cut)" title="⟦-⟧red" color="#⟦-⟧red"/>
+</svg>
+
+=== a.xsd parts of a schema
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:t="urn:t" xmlns:u="urn:u" targetNamespace="urn:t">
+  <xs:element name="⟦+1⟧order" type="t:⟦2⟧order" id="⟦+9⟧order"/>
+  <xs:complexType name="⟦+2⟧order">
+    <xs:sequence>
+      <xs:element ref="t:⟦3⟧item"/>
+      <xs:element name="⟦-⟧order" type="xs:⟦-⟧decimal"/>
+      <xs:element name="⟦-⟧total" type="u:⟦10⟧order"/>
+      <xs:group ref="t:⟦11⟧order"/><xs:element ref="v:⟦-⟧order"/>
+    </xs:sequence>
+    <xs:attributeGroup ref="t:⟦5⟧common"/><xs:attribute ref="t:⟦12⟧order"/>
+  </xs:complexType>
+  <xs:element name="⟦+3⟧item" substitutionGroup="t:⟦1⟧order">
+    <xs:key name="⟦+13⟧order"><xs:selector xpath="⟦-⟧order"/></xs:key><xs:keyref name="⟦-⟧a" refer="t:⟦13⟧order"/>
+  </xs:element>
+  <xs:attributeGroup name="⟦+5⟧common"><xs:attribute name="⟦-⟧code" type="t:⟦7⟧code"/></xs:attributeGroup>
+  <xs:simpleType name="⟦+7⟧code"><xs:restriction base="xs:string"/></xs:simpleType>
+  <xs:simpleType name="⟦+8⟧codes"><xs:union memberTypes="t:⟦7⟧code xs:date
+    t:⟦2⟧order"/></xs:simpleType>
+  <xs:group name="⟦+11⟧order"/><xs:attribute name="⟦+12⟧order"/><xs:notation name="⟦-⟧order"/><xs:simpleType ref="t:⟦-⟧order"/>
+  <other name="⟦-⟧order" type="⟦-⟧t:order"/>
+</xs:schema>
+
+=== a.xsd a schema with other prefixes
+<schema xmlns="http://www.w3.org/2001/XMLSchema" xmlns:xs="urn:t" targetNamespace="urn:t">
+  <element name="⟦+1⟧string" type="⟦-⟧string"/><element name="a" type="xs:⟦2⟧string"/>
+  <simpleType name="⟦+2⟧string"/><element name="b" type="p:⟦3⟧string" xmlns:p="urn:p"/><element name="b" type="p:⟦-⟧string"/>
+</schema>
+
+=== a.wsdl a service
+<definitions xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:s="http://schemas.xmlsoap.org/wsdl/soap/" xmlns:t="urn:t"
+    targetNamespace="urn:t" name="⟦-⟧Find">
+  <types>
+    <xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:t"><xsd:element name="⟦+1⟧Find"/></xsd:schema>
+    <xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:u"><xsd:element name="⟦+7⟧Find"/></xsd:schema>
+  </types>
+  <message name="⟦+2⟧Find"><part name="⟦-⟧Find" element="t:⟦1⟧Find"/><part name="b" type="t:⟦8⟧Find"/></message>
+  <portType name="⟦+4⟧Find"><operation name="⟦-⟧Find"><input message="t:⟦2⟧Find"/></operation></portType>
+  <binding name="⟦+6⟧Find" type="t:⟦4⟧Find"><s:header message="t:⟦2⟧Find"/></binding>
+  <service name="⟦-⟧Find"><port name="⟦-⟧Find" binding="t:⟦6⟧Find"/></service>
+</definitions>
+
+=== build.xml targets and paths
+<project name="⟦-⟧build" default="⟦2⟧build">
+  <property name="⟦-⟧build" value="out"/>
+  <path id="⟦+4⟧build"><fileset dir="lib"><include name="⟦-⟧build"/></fileset></path>
+  <target name="⟦+5⟧clean all"/>
+  <target name="⟦+2⟧build" depends="⟦5⟧clean all, ⟦6⟧init" if="⟦-⟧build"><javac classpathref="⟦4⟧build"><classpath refid="⟦4⟧build"/></javac></target>
+  <target name="⟦+6⟧init"><antcall target="⟦2⟧build"/><ant antfile="b.xml" target="⟦-⟧build"/><ant target="⟦2⟧build"/>
+    <antcall><target name="⟦2⟧build"/><param name="⟦-⟧build" value="a"/></antcall><echo target="⟦-⟧build">${⟦-⟧build}</echo></target>
+  <extension-point name="⟦+7⟧more"/><target name="${⟦-⟧build}" extensionOf="⟦7⟧more"/><macrodef name="⟦-⟧build"/>
+</project>
+
+=== a.xml beans
+<beans xmlns="http://www.springframework.org/schema/beans" xmlns:p="http://www.springframework.org/schema/p" xmlns:a="urn:a">
+  <bean id="⟦+1⟧order" class="x.order" name="⟦+2⟧orders, ⟦+3⟧list"><property name="⟦-⟧order" ref="⟦1⟧order" value="⟦-⟧order"/></bean>
+  <bean parent="⟦1⟧order" factory-bean="⟦2⟧orders" depends-on="⟦1⟧order ⟦3⟧list" p:order-ref="⟦1⟧order" p:order="⟦-⟧order">
+    <constructor-arg name="⟦-⟧order"><ref bean="⟦1⟧order"/></constructor-arg><list><idref bean="⟦1⟧order"/></list>
+  </bean>
+  <alias name="⟦1⟧order" alias="⟦+4⟧old"/><a:advice id="⟦+5⟧tx" order-ref="⟦4⟧old"/><a:bean name="⟦-⟧order" ref="⟦5⟧tx"/>
+  <bean id="⟦+1⟧order" scope="⟦-⟧order"/><ref parent="⟦-⟧order"/>
+</beans>
+
+=== a.xsl templates
+<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:template match="⟦-⟧line" mode="⟦3⟧line"><xsl:call-template name="⟦2⟧line"><xsl:with-param name="⟦-⟧line"/></xsl:call-template></xsl:template>
+  <xsl:template name="⟦+2⟧line"><xsl:param name="⟦-⟧line"/><xsl:value-of select="$⟦-⟧line"/>
+    <xsl:apply-templates select="⟦-⟧line" mode="⟦3⟧line"/><a id="⟦-⟧{$line}" xsl:use-attribute-sets="⟦4⟧line"/></xsl:template>
+  <xsl:attribute-set name="⟦+4⟧line"/><xsl:apply-templates mode="⟦-⟧#default"/><xsl:key name="⟦-⟧line"/>
+</xsl:stylesheet>
+
+=== layout.xml resources of Android
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/⟦+1⟧title">
+  <Button android:id="@+id/⟦+2⟧send" android:layout_below="@id/⟦1⟧title" android:text="@string/⟦3⟧title" style="@style/⟦4⟧Big"/>
+  <Text android:id="@android:id/⟦-⟧title" android:hint="@string/⟦3⟧title" android:src="@drawable/⟦5⟧title" android:layout_above="@+id/⟦2⟧send"
+    android:name="⟦-⟧title" android:text="⟦-⟧title" a="@{⟦-⟧title}" b="@com.x:id/⟦-⟧title" c="@null" d="?attr/⟦-⟧title" app:constraint_referenced_ids="⟦1⟧title,⟦2⟧send"/>
+</LinearLayout>
+
+=== values.xml resources that texts use as well
+<resources xmlns:android="http://schemas.android.com/apk/res/android">
+  <color name="⟦-⟧main">@color/⟦-⟧main</color><style name="⟦-⟧main" parent="@style/⟦-⟧main"/><item id="⟦-⟧main"/>
+</resources>
+
+=== a.xml ids where nothing says what they are
+<list xmlns:wsu="urn:wsu">
+  <a id=" ⟦+1⟧one " name="⟦-⟧one"/><b idref="⟦1⟧one" ref="⟦-⟧one" refid='⟦1⟧one'/><c idrefs="⟦1⟧one ⟦2⟧two" type="⟦-⟧one"/>
+  <a id="⟦-⟧three"/><b id="⟦-⟧three"/><c idref="⟦-⟧three"/><d wsu:Id="⟦+4⟧body"/><e URI="#⟦4⟧body" x="@id/⟦-⟧one"/>
+  <property name="⟦-⟧one" column="⟦-⟧one"/><a:b a:id="⟦-⟧one" x:Name="⟦-⟧one" x:Key="⟦-⟧one"/>
+</list>
