@@ -1,7 +1,8 @@
 //! Names in double quotes, which SQL knows. MySQL has strings there, so they count only in a file that shows that it has
 //! names.
 
-use super::{behind_quotes, is_name, names_ignore_case, scan::without_break};
+use super::scan::{lines_with_breaks, without_break};
+use super::{behind_quotes, is_name, names_ignore_case};
 use crate::document::is_word;
 use crate::syntax::{Kind, Language, Lexer, State, Token};
 use std::ops::Range;
@@ -77,7 +78,7 @@ pub(crate) fn are_names(text: &str, lexer: &Lexer) -> bool {
     let may_be_mysql = text.contains('`') || text.contains("\\'");
     let (mut state, mut tokens) = (State::default(), Vec::new());
     let (mut statement, mut found) = (Statement::default(), false);
-    for line in text.split_inclusive('\n').map(without_break) {
+    for line in lines_with_breaks(text).map(without_break) {
         let is_sql = is_sql(lexer.language_of(line, state));
         state = lexer.follow(line, state, is_sql.then_some(&mut tokens)).0;
         if !is_sql {
