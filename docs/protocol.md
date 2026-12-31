@@ -283,14 +283,15 @@ cannot be read gets an error, others stay, and nothing is known of it any more: 
 text, one of 2 MiB or more. The index holds names and where things are declared, but no text and no paths, so a host
 keeps the list of its numbers and paths. A host gives files a few at a time, and before others those that the open
 documents are in. What is asked while files are missing is answered from those that are there: a place that may have to
-do with a type in a missing file is not known. A host renames once it gave all files.
+do with a type in a missing file is not known.
 
 The index is in the engine that was given the files. An open document needs not be in it. A host that has one engine for
 typing and one for searching gives the files to the second, opens the text there to ask about it, and closes it again.
 
 A question brings the text of its own file along: a document as it is typed, or the content in `scan`. When the index
 knows that file by another text, it takes in the new one first, without a stamp. A host need not give a file before it
-asks about it, only the others that changed. In a text of 2 MiB or more `follow` goes by name, and no use is sure.
+asks about it, only the others that changed. In a text of 2 MiB or more `follow` goes by name, and no use is told
+apart.
 
 **A declaration.** `follow` goes by type when its last field is there, the number that the document has in the index or
 4294967295 when it has none. The reply is `places by type`, of a kind of its own:
@@ -307,6 +308,9 @@ asks about it, only the others that changed. In a text of 2 MiB or more `follow`
   many to leave out, as places in many files have no order of their own.
 
 A place has the number of its file, or 4294967295 for the document itself, and no line of text, as the engine has none.
+Last in it comes its mark, by which a host asks for the uses of what is declared there. It is 0 for a place without any:
+a variable, a parameter, what a type in a function declares, and all in a document that is not in the index. A
+constructor has a mark of its own; for all uses of its type, the host asks `follow` at the name of the type.
 The reply gives the other names that the declaration goes by as well: Kotlin calls `getSize` of Java `size`, and an
 import may give a type a name of its own. When the index is empty or does not read the document's language, `follow`
 goes by name, with the reply `places` (kind 3), also when the last field is there.
@@ -315,40 +319,50 @@ A last field is only found when those before it are there: a host that has nothi
 number and an empty string for a name, as for the first place and the encoding.
 
 **Its uses.** `uses` and `scan` go by type when a declaration comes last: the number of its file in the index and its
-start there, as `follow` gives them, then the number of the file that is looked through, or 4294967295. For a
-declaration in the document itself, that is the document's own number; it has to be in the index. The name or position
-in the request does not count then. The reply leaves out only the places that surely mean another declaration, and those
-in comments and strings. After the `u8` for more places it has a list with a `u8` for each place: 1 when it surely means
-this one, 0 when it may. Last comes a `u8` with what the places do not show. It is 0, or the sum of these:
+mark, then the number of the file that is looked through, or 4294967295 when the index does not have that. For a
+declaration in the document itself, the first is the document's own number. The name or position in the request does not
+count then.
 
-| Value | What it says | What it means for a rename |
+The reply leaves nothing out: it has every place that the same request gives by the name, and by the other names of the
+declaration. After the `u8` for more places it has a list with a verdict for each place, a `u8`: 1 when the place means
+this declaration, 2 when it means another one, 0 when that is not known. A verdict is what the engine reads from the
+code. It is no proof as a compiler gives one, though it is seldom wrong; the [README](../README.md#light-on-resources)
+says how often. So this is for looking through uses, not for renaming by type: a host that offers to rename shows the
+list first, with the verdicts, and the person decides which places to change. One that wants a short list takes out the
+places with a 2, and says so. As by name, 10,000 places fill a reply, whatever their verdicts are, and the first place
+asks for those behind them.
+
+Last comes a `u8` with what the places do not show. It is 0, or the sum of these, which are warnings to show with the
+list:
+
+| Value | What it says | What it warns of |
 |---|---|---|
-| 1 | The declaration overrides one that is in no file, such as `close` of `AutoCloseable`, or may do so, or a language calls it without its name: operators, `component1`, `iterator`, `invoke` and delegates of Kotlin, operators of Groovy, `value` of an annotation. | It may break the code although every place is right. The host asks before it renames. |
-| 2 | A type that has to do with the declaration or with a place in this file is in no file of the index. The file may be missing, refused or too large. | Places that hang on it are not sure. The host gives the file, or shows the places. |
-| 4 | It has no name of its own: a constructor, or a `companion object` without one, whose place is the word `object`. | There is nothing to rename. For a constructor, the host asks for the uses of the type around it, which `outline` has. |
+| 1 | The declaration overrides one that is in no file, such as `close` of `AutoCloseable`, or may do so, or a language calls it without its name: operators, `component1`, `iterator`, `invoke` and delegates of Kotlin, operators of Groovy, `value` of an annotation. Or it is a field in a file of Java that imports Lombok, which makes methods from it. | There may be uses that no place shows. |
+| 2 | A type that has to do with the declaration or with a place in this file is in no file of the index. The file may be missing, refused or too large. | What hangs on it is not known until the host gives the file. |
+| 4 | It has no name of its own: a constructor, or a `companion object` without one, whose place is the word `object`. | There is nothing to rename. |
 
-- The constructors of a type and what they make are uses of the type, and sure when they are. The uses of a constructor
-  are only what calls it, without the name of the type elsewhere.
-- A call through a type above or below the one that declares a method is not sure when that type has the method as well,
-  as the object decides which of them runs. The same method in the types above, below and beside it, below one that has
-  it too, stays as well and is not sure: whoever renames one of them has to rename them all, from whichever the uses are
-  asked for.
-- What stands before the dot is often not known. Such a place stays and is not sure.
+- The constructors of a type and what they make are uses of the type. The uses of a constructor are only what calls it;
+  the name of the type elsewhere means another declaration.
+- A call through a type above or below the one that declares a method is not known when that type has the method as
+  well, as the object decides which of them runs. Neither is the same method in the types above, below and beside it,
+  below one that has it too: they belong together, from whichever the uses are asked for.
+- What stands before the dot is often not known. Then the use is not known either.
 - Groovy finds members while the code runs: a closure may ask another object, a list reads the member of each entry, and
-  a class may answer to any name. So a member in a file of Groovy is never sure but where it is declared. It is left out
-  only when what stands before the dot, or the class around, surely has another member by that name of its own, and no
-  closure is around it. Types and variables may be sure.
-- In files of other languages every place by that name stays and is not sure.
+  a class may answer to any name. So a member in a file of Groovy always has a 0, but where it is declared. Types and
+  variables are told apart there as elsewhere.
+- Of `expect` and `actual` in Kotlin, and of types and functions that several files of a package declare alike, each has
+  uses of its own where the file says which, and those of the others are not known.
+- In files of other languages no place is known.
 - A name that an import gives, as `B` in `import a.A as B`, is no place of `A`: a host looks for `B` there.
 - `getSize` of Java and `size` of Kotlin are the same property when one of the files is Java's and the other one
   Kotlin's; in Groovy they always are. A host leaves out a file only when it holds neither the name nor one of the other
   names that `follow` gives.
 
-A declaration that the index does not know gets an error. A variable, a parameter and what a type in a function declares
-always get it, as their uses are in their own file only: the host asks for the uses there by name. When the file of the
-declaration changed since `follow` told its place, the engine finds it again by its name and what it is in. When that is
-not certain, the error has reason 8. Every request with a place in that file gets it then, until a reply to `follow` has
-a place there. A host that renames shows which places are not sure, with the [limits](architecture.md#types) in mind.
+A mark holds as long as its declaration does: when the file changes elsewhere, the same mark finds it in the new text.
+It goes by the name, what it is in, and the parameters. When it is gone, was changed itself, or stands next to another
+one just like it in a text that changed, the request gets an error with reason 8, and the host asks for the declaration
+again. A mark of 0, and a file that is not in the index, get an error with reason 0. Marks are for the same engine
+only, like a stored index, and a host does not keep them between two starts of different ones.
 
 **Between two starts.** A host may store the index, so that it gives only those files anew that changed since. With each
 file it gives a stamp, 8 bytes that mean nothing to the engine, such as the time and size of the file on the disk.
@@ -628,7 +642,7 @@ guess are sent again once they are known, and a layout that takes long to count 
 | 20 encoding | its name, byte order mark `u8`, modified `u8` |
 | 21 identity | what `u8` (0 text, 1 picture, 2 PDF, 3 sound, 4 video, 5 archive, 6 font, 7 office document, 8 anything else), media type, width and height of a picture in pixels (0 not known), list of the encodings a text is likely to be in, the one it names itself or else the likeliest first |
 | 22 encodings | list of names |
-| 23 places by type | name, what `u8` (0 not known, 1 known, 2 declared outside of the files), list of: file number, start, end, line, kind `u8`, sure `u8`; whether there are more `u8`, list of other names |
+| 23 places by type | name, what `u8` (0 not known, 1 known, 2 declared outside of the files), list of: file number, start, end, line, kind `u8`, sure `u8`, mark; whether there are more `u8`, list of other names |
 | 24 files of the index | list of file number and stamp of 8 bytes |
 
 When the engine failed on the other document that a request names, the message says so and the reason is 0, as 1 always

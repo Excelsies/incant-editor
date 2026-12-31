@@ -454,6 +454,17 @@ pub(super) fn is_of_packages(name: &str) -> bool {
     holds(OF_PACKAGES, name)
 }
 
+/// The packages whose types a language knows without an import.
+pub(super) fn packages(tongue: Tongue) -> &'static [&'static str] {
+    match tongue {
+        Tongue::Java => &["java.lang"],
+        Tongue::Kotlin => {
+            &["kotlin", "kotlin.annotation", "kotlin.collections", "kotlin.io", "kotlin.text", "java.lang"]
+        }
+        Tongue::Groovy => &["java.lang", "java.util", "java.io", "java.net", "groovy.lang", "groovy.util"],
+    }
+}
+
 /// Whether a language calls functions of this name without it: `a + b`, `for (a in b)`, `val (a, b) = c`.
 pub(super) fn is_called_by(tongue: Tongue, name: &str) -> bool {
     match tongue {

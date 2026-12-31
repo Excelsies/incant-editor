@@ -51,9 +51,10 @@ The changes of a session with a note between the lines, and a merge request side
 
 - **Colors** for 46 languages and file formats, from C, C++, Rust, Go, Java and TypeScript to Markdown, YAML and SQL.
 - **Finding code:** where a name is declared, all its uses in a file or a project, and an outline of a file.
-- **Going by type** in Java, Kotlin and Groovy: `shelf.size()` leads to the `size` of a `Shelf`, and its uses leave out
-  those that surely mean another one and tell which are sure. In Groovy, which finds members while the code runs, those
-  are never sure. An application asks for it and gives the engine the files of the project.
+- **Going by type** in Java, Kotlin and Groovy: `shelf.size()` leads to the `size` of a `Shelf`. A list of its uses has
+  every place with the name and says of each whether it means this one, another one, or is not known, as members in
+  Groovy never are. It is there to look through, not to rename by, as the engine is no compiler. An application asks for
+  it and gives the engine the files of the project.
 - **Editing** with several cursors, also one after another at the places that hold the same text: undo and redo,
   partners for brackets and quotes, indentation, moving, copying and commenting lines, and folding.
 - **Completion** with the names of the document, nearest first.
@@ -133,9 +134,22 @@ project of 20,600 files with 112 MiB of code, in Java, Kotlin and Groovy:
 | Names of the project's own for which that is known | 97 of 100 in Java, 91 of 100 in Kotlin |
 
 The last row was compared with what the compilers make of every name, in samples of 80,000 names in Java and 120,000 in
-Kotlin. No declaration that was said to be sure was another one than the compiler takes. In six libraries of Java it is
-known for 83 to 99 of 100 names, the fewest where most code is in lambdas. Where the type is not known, the engine says
-so and gives all declarations by that name.
+Kotlin. In seven libraries of Java it is known for 83 to 99 of 100 names, the fewest where most code is in lambdas. Where
+the type is not known, the engine says so and gives all declarations by that name.
+
+What the engine says of the uses of a declaration was compared with the compilers as well, in seven libraries of Java,
+five of Kotlin and the parts of Groovy that are written in it. No place that a compiler takes for a use was missing from
+the lists of Java and Groovy. These are the places of which it was right:
+
+| | Means this one | Means another one | Not known |
+|---|---|---|---|
+| Java | 99.9 of 100 (62,000 places) | 100 of 100 (529,000) | 29 of 100 (13) |
+| Kotlin | 99.9 of 100 (27,000 places) | 100 of 100 (98,000) | 32 of 100 (37) |
+| Types in Groovy | 100 of 100 (4,200 places) | 99.9 of 100 (930) | 3 of 100 (75) |
+
+The last column has their share of all places and, in brackets, how many of 100 of them do mean the declaration or the
+same method in a type above or below. All this holds for that code: a form that the engine misreads may be common in
+yours. Members in Groovy are never known.
 
 ## How it fits into an application
 

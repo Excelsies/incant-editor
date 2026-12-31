@@ -112,8 +112,10 @@ pub(super) const NONE: usize = usize::MAX;
 impl Scopes<'_> {
     /// The innermost body of a type around a word, by its place in the list; [`NONE`] outside of all.
     pub(super) fn body_around(&self, at: usize) -> usize {
+        // A text may be the last there is in a body.
+        let end = if at == self.behind_text.get() { at.saturating_sub(1) } else { at };
         let mut body = self.bodies.partition_point(|b| b.open < at).wrapping_sub(1);
-        while body != NONE && self.bodies[body].close <= at && self.work.spend(1) {
+        while body != NONE && self.bodies[body].close <= end && self.work.spend(1) {
             body = self.parents[body];
         }
         body
@@ -155,7 +157,11 @@ impl Scopes<'_> {
         let mut i = at + 1;
         for _ in 0..MAX_PARAMS {
             match w.mark(i) {
-                b';' | b'{' | b'}' | 0 if !is_word(w, i) && !is_annotation(w, i) && !w.is(i, "in") => break,
+                b';' | b'{' | b'}' | 0
+                    if !is_word(w, i) && !is_annotation(w, i) && !matches!(w.text(i), "in" | "this" | "super") =>
+                {
+                    break;
+                }
                 b'-' if w.is_pair(i, "->") => return sees(i + 2).or(found),
                 b')' if w.is_pair(i + 1, "->") => return sees(i + 3).or(found),
                 b')' => match sees(i + 1) {
@@ -253,12 +259,28 @@ impl Scopes<'_> {
         let (mut has_arrow, mut is_left) = (tongue == Tongue::Java || !is_start, tongue != Tongue::Java && is_start);
         let mut passed = Passed::default();
         // Whether `at` is in what reads or writes a property.
-        let accesses = |at: usize| matches!(w.text(at), "get" | "set") && w.mark(at + 1) == b'(' && w.is_first(at);
+        let accesses = |at: usize| {
+            let follows = |at: usize| is_word(w, at) || matches!(w.mark(at), b'?' | b'>' | b';');
+            let is_due = |next: usize| matches!(w.mark(next), b'{' | b':') || w.mark(next) == b'=';
+            matches!(w.text(at), "get" | "set")
+                && w.mark(at + 1) == b'('
+                && (w.is_first(at) || (at > 0 && follows(at - 1) && is_due(behind(w, at + 1))))
+        };
         let mut is_accessor = accesses(at);
         let mut i = at;
         while i > floor && self.work.spend(1) {
             i -= 1;
-            is_accessor |= accesses(i);
+            if accesses(i) {
+                // `set(value) = put(value)`
+                if !is_accessor
+                    && w.is(i, "set")
+                    && at >= behind(w, i + 1)
+                    && let Some(found) = self.parameters(name, i + 1)
+                {
+                    return Some(found);
+                }
+                is_accessor = true;
+            }
             match w.mark(i) {
                 b')' | b']' | b'}' => {
                     let start = w.partner(i).filter(|&start| start < i).unwrap_or(i);
@@ -398,7 +420,8 @@ impl Scopes<'_> {
         let (w, before) = (self.w, start.wrapping_sub(1));
         let before = if w.is(before, "final") { before.wrapping_sub(1) } else { before };
         matches!(w.text(before), "instanceof" | "case")
-            || (matches!(w.mark(before), b'(' | b',')
+            || (self.tongue == Tongue::Java
+                && matches!(w.mark(before), b'(' | b',')
                 && self.bracket_around(start).is_some_and(|open| open > 0 && is_word(w, open - 1)))
     }
 
@@ -614,6 +637,20 @@ impl Scopes<'_> {
             return open > 0 && matches!(w.text(open - 1), "def" | "void");
         }
         let Some(before) = open.checked_sub(2) else { return false };
+        if self.tongue == Tongue::Groovy && (w.is_first(open - 1) || matches!(w.mark(before), b'{' | b'}' | b';')) {
+            // `Size(int a) {` in the class of that name, or a method whose type stands in the line before.
+            let body = self.body_around(open);
+            if body == NONE || self.bracket_around(open) != Some(self.bodies[body].open) {
+                return false;
+            }
+            let Body { head, open: end, .. } = self.bodies[body];
+            let is_it = |&at: &usize| self.work.spend(1) && w.is(at, w.text(open - 1)) && is_word(w, at);
+            let is_built =
+                (head..end).find(|&at| !self.work.spend(1) || matches!(w.text(at), "class" | "enum")).map(|at| at + 1);
+            if is_built.filter(is_it).is_some() {
+                return true;
+            }
+        }
         is_word(w, open - 1)
             && (matches!(w.mark(before), b'>' | b']')
                 || is_word(w, before)
@@ -727,6 +764,7 @@ impl Scopes<'_> {
                 // What it inherits from is built behind the colon.
                 b':' => return None,
                 b'(' => i = behind(self.w, i),
+                b'<' => i = behind_angles(self.w, i).unwrap_or(i + 1),
                 _ if is_annotation(self.w, i) => i = behind_annotation(self.w, i),
                 _ => i += 1,
             }
@@ -757,7 +795,9 @@ impl Scopes<'_> {
         }
         let before = at.checked_sub(1).filter(|&before| before >= floor && !w.follows_literal(at))?;
         if w.mark(before) == b',' {
-            let ends = matches!(w.mark(next), b'=' | b',' | b';' | b'[' | b':' | b')' | b'}' | 0) || w.is_first(next);
+            let ends = matches!(w.mark(next), b'=' | b',' | b';' | b'[' | b':' | b')' | b'}')
+                || w.is_first(next)
+                || w.is(next, "in");
             return if is_list && ends { self.listed(before, floor) } else { None };
         }
         let start = self.type_before(at, floor).filter(|_| !(groovy && w.is_first(at)))?;
@@ -778,11 +818,12 @@ impl Scopes<'_> {
             "|" => return (floor > 1 && w.is(floor - 2, "catch")).then_some(Source::Unknown),
             _ => {}
         }
-        let is_last = groovy && (w.is_first(next) || matches!(w.mark(next), b'}' | 0));
+        let is_last = groovy && (w.is_first(next) || w.mark(next) == b'}');
         let ends = match w.mark(next) {
             b'=' => !w.is_pair(next, "=="),
             b':' => !w.is_pair(next, "::"),
-            b'[' => w.mark(next + 1) == b']',
+            // `int a[]`, but `final Foo[] a`
+            b'[' => w.mark(next + 1) == b']' && !(is_word(w, next + 2) && !w.is_first(next + 2)),
             b';' | b',' | b')' => true,
             _ => is_last || next == w.len() || w.is(next, "in"),
         };
@@ -870,6 +911,13 @@ impl Scopes<'_> {
         }
         let start = behind_marks(w, start);
         let t = type_at(w, start, self.tongue).filter(|t| t.next < comma)?;
+        // In Groovy, `print foo, bar` calls.
+        let last = t.next - 1;
+        let is_type =
+            matches!(w.kind(last), Some(Kind::Type | Kind::Constant | Kind::Keyword)) && !w.text(last).contains('_');
+        if self.tongue == Tongue::Groovy && !is_type && !matches!(w.mark(last), b'>' | b']') {
+            return None;
+        }
         let is_list = is_word(w, t.next)
             && !w.follows_literal(t.next)
             && matches!(w.mark(t.next + 1), b'=' | b',' | b'[')

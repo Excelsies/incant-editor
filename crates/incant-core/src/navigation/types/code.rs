@@ -374,6 +374,10 @@ impl<'a> Code<'a> {
                 }
             }
             Value::Type(ty) => self.in_type(*ty, name, want, at),
+            // Kotlin knows `Any`, which has no `wait()`.
+            Value::Outside(own, _) if self.tongue == Tongue::Kotlin && own == "Object" && has_every_object(name) => {
+                (Meaning::Outside, Value::Unknown)
+            }
             Value::Outside(..) | Value::List(_) => match self.extension(value, name, want, at) {
                 Some(found) => found,
                 None if matches!(value, Value::List(_)) && name == "clone" => (Meaning::Outside, value.clone()),
@@ -560,7 +564,8 @@ impl<'a> Code<'a> {
             (Named::Outside, _) if last == "Any" => Some(true),
             (Named::Type(above), Value::Of(own)) => {
                 let is_in = finder.is_in_line(*own, above);
-                if is_in || finder.line(*own).is_known { Some(is_in) } else { None }
+                let is_part = || finder.line(*own).types.iter().any(|&own| finder.is_twin(own, above));
+                if is_in || (finder.line(*own).is_known && !is_part()) { Some(is_in) } else { None }
             }
             (Named::Outside, Value::Of(own)) => {
                 let line = finder.line(*own);
@@ -698,6 +703,9 @@ impl<'a> Code<'a> {
                             }
                             b']' => return (unknown, links),
                             b'}' => {
+                                // `forEach here@{ }`
+                                let is_behind_label = name > 1 && self.is_label(name - 1) && !w.is_first(open);
+                                let name = if is_behind_label { name - 2 } else { name };
                                 let is_lambda = self.tongue != Tongue::Java
                                     && brackets.is_none()
                                     && (is_word(w, name) || matches!(w.mark(name), b')' | b'}' | b'>'));
@@ -1277,8 +1285,10 @@ impl<'a> Code<'a> {
                     let is_first = found.is_empty() && value.is_none() && !is_unsure;
                     return if is_first { self.local(local) } else { UNKNOWN };
                 }
-                // A value that may be a function.
+                // A value that may be a function. One further away is meant when it does not take the arguments.
                 value = value.or(Some(local));
+                implicit.clear();
+                self.scopes.find("", from, &mut implicit);
             }
             for receiver in implicit.into_iter().filter_map(|implicit| self.receiver(implicit)) {
                 match receiver {
@@ -1680,21 +1690,26 @@ impl<'a> Code<'a> {
         // The chain goes up to here, with the brackets behind it.
         let mut last = at;
         let mut open = next;
+        // `forEach here@{ }`
+        let lambda = |at: usize| if !w.is_first(at) && self.is_label(at) { at + 2 } else { at };
         if w.mark(open) == b'<' && !w.follows_literal(open) {
-            let is_called = |&end: &usize| w.mark(end) == b'(' || (w.mark(end) == b'{' && self.tongue != Tongue::Java);
+            let is_called =
+                |&end: &usize| w.mark(end) == b'(' || (w.mark(lambda(end)) == b'{' && self.tongue != Tongue::Java);
             open = behind_angles(w, open).filter(is_called).unwrap_or(open);
         }
         let is_near = !w.is_first(open) || self.tongue == Tongue::Java;
         if w.mark(open) == b'(' && is_near && w.partner(open).is_some() {
-            last = behind(w, open) - 1;
+            open = behind(w, open);
+            last = open - 1;
         }
+        let open = lambda(open);
         if self.tongue != Tongue::Java
-            && w.mark(last + 1) == b'{'
-            && !w.is_first(last + 1)
-            && w.partner(last + 1).is_some()
+            && w.mark(open) == b'{'
+            && !w.is_first(open)
+            && w.partner(open).is_some()
             && !self.is_head(first)
         {
-            last = behind(w, last + 1) - 1;
+            last = behind(w, open) - 1;
         }
         self.chained(last).0
     }
@@ -1749,7 +1764,7 @@ impl<'a> Code<'a> {
     fn is_label(&self, at: usize) -> bool {
         let (w, next) = (self.w, at + 1);
         if self.tongue == Tongue::Kotlin {
-            return w.kind(next) == Some(Kind::Annotation) && w.touch(at) && w.is(next, "@");
+            return w.touch(at) && w.is(next, "@");
         }
         let before = if at == 0 { "" } else { w.text(at - 1) };
         matches!(before, "break" | "continue")
@@ -1939,8 +1954,10 @@ impl<'a> Code<'a> {
         let mut at = colon.checked_sub(1)?;
         if w.mark(at) == b')' {
             at = w.partner(at).filter(|&open| open < at)?.checked_sub(1)?;
-            while matches!(w.text(at), "constructor" | "private" | "internal" | "protected" | "public")
-                || w.kind(at) == Some(Kind::Annotation)
+            while matches!(
+                w.text(at),
+                "constructor" | "private" | "internal" | "protected" | "public" | "actual" | "expect"
+            ) || w.kind(at) == Some(Kind::Annotation)
             {
                 at = at.checked_sub(1)?;
             }

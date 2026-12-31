@@ -268,6 +268,29 @@ impl<'a> Finder<'a> {
         if twins.is_empty() { vec![ty] } else { twins }
     }
 
+    /// The same type in all files that declare it, and in Kotlin all that may be parts of it.
+    pub(super) fn parts(&self, ty: Ty) -> Vec<Ty> {
+        self.twins(Ty { is_shared: ty.is_shared || self.record(ty.file).tongue() == Tongue::Kotlin, ..ty })
+    }
+
+    /// Whether two files of Kotlin declare a type of the same name, which may be parts of one: `expect` and `actual`.
+    pub(super) fn is_twin(&self, one: Ty, other: Ty) -> bool {
+        let (own, record) = (self.record(one.file), self.record(other.file));
+        let are_apart = one.file != other.file && own.package() == record.package();
+        if !are_apart || own.tongue() != Tongue::Kotlin || record.tongue() != Tongue::Kotlin {
+            return false;
+        }
+        let (mut one, mut other) = (one.at + 1, other.at + 1);
+        while one != 0 && other != 0 && self.work.spend(1) {
+            let (a, b) = (own.type_at(one - 1), record.type_at(other - 1));
+            if a.name != b.name || a.is_local || b.is_local {
+                return false;
+            }
+            (one, other) = (a.outer, b.outer);
+        }
+        one == other
+    }
+
     /// The types right in another one.
     fn children(&self, ty: Ty) -> impl Iterator<Item = (Ty, Type)> {
         let record = self.record(ty.file);
@@ -495,6 +518,12 @@ impl<'a> Finder<'a> {
                 Named::Unknown => is_unsure = true,
                 Named::Outside | Named::Missing => {}
             }
+        }
+        if found == Named::Outside {
+            // The language imports these itself, and the project may be the one that has them.
+            let mut packages = outside::packages(record.tongue()).iter().map(|package| self.id(package));
+            let own = packages.find_map(|package| self.top(package, name, file).filter(|_| package != 0));
+            found = own.map_or(found, Named::Type);
         }
         match found {
             Named::Outside if is_known || self.is_loose => self.absent(file, self.text(name)),

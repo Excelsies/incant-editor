@@ -52,6 +52,8 @@ pub struct Family {
     /// The slot of its file, and the type it is in or that it is.
     owner: u64,
     slot: u32,
+    /// The same type, or that of all that a file declares outside of types; the member in it, or none.
+    own: (Ty, Option<Member>),
     near: Map,
     // Types that inherit from something that no file declares, and those above them. That may lead to it as well.
     doubtful: Map,
@@ -191,6 +193,7 @@ impl FamilyReader {
             what: What::Type,
             owner: ty(slot, start).key(),
             slot,
+            own: (ty(slot, 0), None),
             near: Map::new(),
             doubtful: Map::new(),
             notes: 0,
@@ -201,6 +204,7 @@ impl FamilyReader {
         let mut left = Vec::new();
         if let Some(at) = record.types().position(named) {
             let t = record.type_at(at);
+            family.own.0 = ty(slot, at);
             family.names.push(text(t.name));
             if t.kind == TypeKind::Companion && t.is_quoted && family.names[0] == "Companion" {
                 family.notes = NO_NAME;
@@ -210,6 +214,7 @@ impl FamilyReader {
             let (member, owner) = (record.member(at), record.owner_of(at));
             let (t, name) = (record.type_at(owner), text(member.name));
             family.owner = ty(slot, t.start).key();
+            family.own = (ty(slot, owner), Some(member));
             family.what = match member.receiver {
                 Some(_) => What::Extension,
                 None if is_virtual(&member, record.tongue(), t.kind) => What::Virtual(member),
@@ -341,7 +346,7 @@ impl FamilyReader {
             if self.family.doubtful.insert((key(finder, own), 0), 0).is_none() {
                 for (named, _) in finder.supers(own) {
                     if let Named::Type(above) = named {
-                        self.lost.extend(finder.twins(above));
+                        self.lost.extend(finder.parts(above));
                     }
                 }
             }
@@ -374,7 +379,7 @@ impl FamilyReader {
             let own = self.types[self.written[at].1 as usize];
             for (named, _) in finder.supers(own) {
                 if let Named::Type(above) = named {
-                    for above in finder.twins(above) {
+                    for above in finder.parts(above) {
                         let last = self.below.entry((above.key(), 0)).or_insert(0);
                         self.links.push((own, *last));
                         *last = self.links.len() as u32;
@@ -414,7 +419,7 @@ impl FamilyReader {
                     }
                     continue;
                 };
-                for above in finder.twins(above) {
+                for above in finder.parts(above) {
                     // Those next to it declare the same member anew when one above both has it.
                     if self.add(finder, above) && self.declares(finder, above) {
                         self.down.push(above);
@@ -473,7 +478,7 @@ impl Family {
                 if own > 0 {
                     return if own == places.len() { Verdict::Meant } else { Verdict::Possible };
                 }
-                let may_be = places.iter().any(|own| self.may_be(code, own, &place));
+                let may_be = places.iter().any(|own| self.may_be(code, own, &place) || self.is_part(code, own));
                 if may_be { Verdict::Possible } else { Verdict::Other }
             }
             Meaning::Outside if !self.is_open && !(code.is_groovy() && !matches!(self.what, What::Type)) => {
@@ -497,6 +502,32 @@ impl Family {
                 }
             }
             Place::Local(_) => false,
+        }
+    }
+
+    /// Whether what is found may be another part of this one, as `expect fun size()` and `actual fun size()` are.
+    fn is_part(&self, code: &Code, place: &Place) -> bool {
+        let finder = &code.finder;
+        let is_file = |own: Ty| finder.type_of(own).kind == TypeKind::File;
+        let is_near = |own: Ty| {
+            let is_outside = is_file(own) && is_file(self.own.0) && finder.record(own.file).tongue() == Tongue::Kotlin;
+            let package = |own: Ty| finder.record(own.file).package();
+            (is_outside && own.file != self.slot && package(own) == package(self.own.0))
+                || finder.is_twin(own, self.own.0)
+        };
+        // One that a class declares may be declared anew below it.
+        let is_extension = |own: Ty, member: &Member| member.receiver.is_some() && !is_file(own);
+        match (*place, &self.own.1) {
+            (Place::Type(own), None) => is_near(own),
+            (Place::Member(own, at), Some(member)) => {
+                let (record, other) = (finder.record(own.file), finder.record(own.file).member(at));
+                !other.is_private
+                    && other.name == member.name
+                    && other.kind == member.kind
+                    && (is_near(own) || (is_extension(own, &other) && is_extension(self.own.0, member)))
+                    && is_same((self.tongue, member), (record.tongue(), &other)) != Some(false)
+            }
+            _ => false,
         }
     }
 

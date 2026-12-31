@@ -921,7 +921,7 @@ impl Reader {
         while w.kind(at) == Some(Kind::Annotation) || w.kind(at) == Some(Kind::Keyword) {
             if is_annotation(w, at) {
                 at = behind_annotation(w, at);
-            } else if matches!(w.text(at), "private" | "protected" | "internal" | "public") {
+            } else if matches!(w.text(at), "private" | "protected" | "internal" | "public" | "actual" | "expect") {
                 at += 1;
             } else {
                 break;

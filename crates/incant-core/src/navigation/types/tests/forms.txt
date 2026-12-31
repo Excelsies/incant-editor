@@ -1252,3 +1252,180 @@ class U { def f(A a) { a./*o?*/OK
  a./*h?*/URL
  a./*e?*/empty
  a./*o?*/isOK() } }
+## kt values in the text of the last member
+# p/A.kt
+package p
+class C(val /*=s*/size: String) {
+ fun /*=f*/size() = /*s*/size
+ override fun toString() = "$/*s*/size and ${/*s*/size}"
+}
+class D(val size: String) {
+ val a = "$size" }
+## kt accessors in the line of their property
+# p/A.kt
+package p
+class M(que: Boolean = false) {
+ val /*=q*/que: Int? = if (/*-*/que) 1 else null
+ val a: Int? = /*-*/que
+ val b get() = /*q*/que
+ val c: Map<Int, Int> get() = /*q*/que
+ val d: Int? get() { return /*q*/que }
+ val e: Int = /*-*/que
+ var f: Int get() = 1; set(value) { /*q*/que }
+ fun get() = 1 }
+## kt parameters behind those of the type
+# p/A.kt
+package p
+class M<K : Any, V: List<K>>(
+ que: Boolean = false
+) : N<K, V>(), O<K, V> {
+ private val /*=q*/que: Int? = if (/*-*/que) 1 else null
+ fun f() = /*q*/que }
+open class N<K, V>
+interface O<K, V>
+## kt lambdas behind types and labels
+# p/A.kt
+package p
+interface S<T>
+fun <T> S<T>./*=e*/each(a: () -> T) = 1
+fun <T> /*=o*/only(a: () -> T) = 1
+fun <T> /*=s*/sync(a: Int, b: () -> T) = 1
+fun /*=t*/sync(a: Int) = 1
+fun S<Int>.f() = /*e*/each<Int> { 1 }
+fun S<Int>.g() = /*e*/each here@{ return@here 1 }
+fun S<Int>.h() = /*e*/each<Int> here@{ 1 }
+fun S<Int>.i() = this./*e*/each<Int> here@{ 1 } + /*o*/only<Int> { 1 } + /*o*/only here@{ 1 }
+fun k() = /*s*/sync(1) here@{ 1 } + /*s*/sync<Int>(1) { 1 } + /*s*/sync<Int>(1) here@{ 1 } + /*t*/sync(1)
+## kt parameters that are called like functions
+# p/A.kt
+package p
+interface S<T>
+fun <T> S<T>./*=o*/other(a: (T) -> T) = 1
+# q/B.kt
+package q
+import p.S
+import p./*o*/other
+import p./*o*/other as /*-*/trans
+fun <T, R> S<T>.map(trans: (T) -> R): Int = /*o?*/trans { a -> a }
+fun <T, R> S<T>.key(other: (T) -> R): Int = /*o?*/other { a -> a }
+fun <T, R> S<T>.set(one: (T) -> R): Int = one(1)
+fun <T, R> set(other: (T) -> R): Int = /*-*/other(1)
+## kt functions that every object has in Java
+# p/A.kt
+package p
+class C
+fun Any./*=w*/wait() = (this as Object)./*-*/wait()
+fun Any./*=n*/notify(a: Any) = (a as Object)./*-*/notify()
+fun Any./*=t*/tell() = (this as C)./*t*/tell()
+## kt types that several files have a part of
+# common/A.kt
+package p
+expect class /*=a*/Buf() { val /*=s*/size: Int
+ val near: /*a~b*/Buf
+ fun /*=r*/read(): Int }
+expect fun /*=m*/make(): Int
+# jvm/A.kt
+package p
+actual class /*=b*/Buf { actual val /*=t*/size: Int = 1
+ val all = /*u~r*/read() + /*t~s*/size
+ val near: /*b~a*/Buf = this
+ actual fun /*=u*/read(): Int = 1 }
+actual fun /*=n*/make(): Int = 1
+# common/B.kt
+package p
+fun Buf./*=e*/seek() = /*r|u*/read() + /*s|t*/size
+fun g(b: /*a|b*/Buf) = b./*e*/seek() + b./*r|u*/read() + /*m|n*/make()
+# q/C.kt
+package q
+class Buf { val size = 1
+ fun read() = 1 }
+fun make() = 1
+## kt classes with words before their constructor
+# p/A.kt
+package p
+open class /*=s*/S { fun /*=e*/each(a: Int) = 1 }
+class A actual constructor(val /*=c*/col: Int) : /*s*/S() { fun f() = /*e*/each(/*c*/col) }
+class B<in T>actual constructor (val col: Int) : /*s*/S() { fun f() = /*e*/each(1) }
+class C public expect constructor(val col: Int) : /*s*/S() { fun f() = /*e*/each(1) }
+class D
+@Inject internal
+constructor(val col: Int) : /*s*/S() { fun f() = /*e*/each(1) }
+## kt extensions that a class declares anew
+# p/A.kt
+package p
+class T
+open class A { open fun T./*=a*/show() = 1
+ open fun T.hide() = 1 }
+class B : A() { override fun T./*=b*/show() = 2
+ fun f(t: T) = t./*a|b*/show() }
+class C { fun T.hide() = 1 }
+fun T.hide() = 1
+## kt loops over what is around
+# p/A.kt
+package p
+val /*=k*/k = 1
+fun Map<Int, Int>.x() { for ((k, v) in this) { k + v }
+ for (k in this) { k }
+ /*k?*/k }
+## groovy parameters of constructors
+# p/A.java
+package p; public class /*=s*/Shell { public int /*=g*/go; }
+# p/U.groovy
+package p
+class U {
+  U(final /*s*/Shell shell, final /*s*/Shell[] rest) { shell./*g?*/go }
+  @Deprecated U(/*s*/Shell shell) { shell./*g?*/go }
+  int a = 1
+  U(int a, final /*s*/Shell shell) throws Exception { shell./*g?*/go }
+  private U(final /*s*/Shell shell, long a) { shell./*g?*/go }
+}
+enum V { A(null); V(final /*s*/Shell shell) { } }
+## groovy closures behind a call in a line of its own
+# p/A.java
+package p; public class Shell { public Shell /*=c*/code; }
+# p/U.groovy
+package p
+class U { Shell /*=m*/mask
+  void f(Shell shell, String mask) {
+    def last = shell
+    use(mask, shell.code) {
+      mask.trim()
+    }
+    this./*m?*/mask
+  }
+  void g(node) {
+    node.put /*m?*/mask, 1
+    print node, /*m?*/mask
+    node.put Shell.FOO_BAR, /*m?*/mask
+    /*m?*/mask
+  }
+}
+## groovy types of the packages that need no import
+# groovy/lang/Closure.java
+package groovy.lang; public class /*=c*/Closure { }
+# groovy/util/AbstractFactory.java
+package groovy.util; public class /*=f*/AbstractFactory { }
+# p/U.groovy
+package p
+class U extends /*f*/AbstractFactory { /*c*/Closure a
+  void f(final /*c*/Closure own) { List b = null } }
+# p/V.java
+package p; class V { /*-*/Closure a; }
+## kt types of the packages that need no import
+# A.kt
+package kotlin
+class /*=p*/Pair
+# B.kt
+package p
+fun f(a: /*p*/Pair) = a
+## kt values that are given to a property
+# p/A.kt
+package p
+class C { fun put(a: Int) = 1
+ var /*=v*/value: Int
+  get() = /*v*/value
+  set(value) = put(value)
+ var /*=n*/next: Int
+  set(next) = put(next)
+  get() = /*n*/next
+ val a = /*v*/value }

@@ -241,8 +241,8 @@ whoever adds a rule adds its form.
 fields that its classes hand down, as a type above may be one that nobody gave.
 
 A file in the index has a number for its text. A question about a file whose text has another number puts that text into
-the index first, for good. Declarations keep a number for their name, what they are in and their parameters, by which
-one that a host knows from an earlier text is found in the later ones since the file was given.
+the index first, for good. A declaration goes by a mark, a number made of its name, what it is in and its parameters, so
+a host can ask about it after its file changed. Two that are alike in one file have marks that hold for that text only.
 
 `store.rs` writes the index as bytes and reads it back, a file at a time, for a host that keeps them between two starts.
 A line in front has the version and a number that `build.rs` makes of all sources of `incant-core`, where files are
@@ -251,8 +251,10 @@ damage. Bytes with a sum that fits are not trusted either: each number in them i
 taken for what came, not for what is said to come.
 
 For the uses of a declaration, `family.rs` collects the types above its own, and all below those of them that declare
-the same member, once, and then compares what each use means: the declaration itself, one that may stand in for it when
-the code runs, or another one.
+the same member, once, and then tells for each place with the name what it means: the declaration itself, another one,
+or that it is not known, as for one that may stand in for it when the code runs. No place is left out for its verdict:
+the reader knows the forms it was given, and one it misreads must show as a wrong word in a full list, not as a place
+that is not there. The tests hold the places by type to those by name.
 
 Questions and changes of the index have turns, by which they are worked on one after another. So the index is the same
 until a question is answered, and a question sees what came before it.
@@ -463,7 +465,11 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
   without a type in Groovy, unless they are assigned something plain where they are declared and nothing later. What a
   call of such a value gives is not known either.
 - `getSize` leads to the field `size` that Lombok makes it for, but the uses of that field are only those by its name.
-- The uses of a type leave out those by a name that an import gives it.
+  The reply about them warns when the file imports Lombok, not when its annotations stand there with their full path.
+- What a form means that the reader has no rule for is not known, but one that looks like another form can be misread,
+  and a verdict be wrong then. So uses by type are a list to look through, and nothing is renamed by them alone.
+- `expect` and `actual` of Kotlin are not joined to one declaration.
+- The uses of a type have none of those by a name that an import gives it.
 - Types declared in a function are known in their own file only.
 - The index takes no file of 2 MiB or more.
 - A question does at most 200,000 steps for one name, and 20 million for all uses in one file. What is not told by then
