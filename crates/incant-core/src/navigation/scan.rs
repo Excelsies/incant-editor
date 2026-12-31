@@ -46,7 +46,7 @@ pub fn scan(text: &str, language: &'static Language, name: &str, from: usize, mo
         if holds || words.is_some() {
             state = follow(&lexer, line, state, &mut tokens);
         } else {
-            state = lexer.follow(line, state, None);
+            state = lexer.follow(line, state, None).0;
         }
         if holds {
             settle(own, line, &mut tokens, || *has_quoted_names);

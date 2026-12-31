@@ -391,14 +391,15 @@ impl Lexer {
         self.read_document(line, state, &mut Sink::new(None))
     }
 
-    /// How the next line starts, by the start of a line that is very long; its tokens go into `out`.
-    pub(crate) fn follow(&self, line: &str, state: State, out: Option<&mut Vec<Token>>) -> State {
+    /// How the next line starts, by the start of a line that is very long, and whether a keyword in it may stand for a
+    /// name; its tokens go into `out`.
+    pub(crate) fn follow(&self, line: &str, state: State, out: Option<&mut Vec<Token>>) -> (State, bool) {
         let start = &line[..floor_char_boundary(line, COLORED)];
         match out {
-            None => self.skim(start, state),
+            None => (self.skim(start, state), false),
             Some(out) => {
-                let next = self.line(line, state, out);
-                if start.len() < line.len() { self.skim(start, state) } else { next }
+                let (next, is_soft) = self.line_with_words(line, state, out);
+                (if start.len() < line.len() { self.skim(start, state) } else { next }, is_soft)
             }
         }
     }

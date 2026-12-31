@@ -79,7 +79,7 @@ pub(crate) fn are_names(text: &str, lexer: &Lexer) -> bool {
     let (mut statement, mut found) = (Statement::default(), false);
     for line in text.split_inclusive('\n').map(without_break) {
         let is_sql = is_sql(lexer.language_of(line, state));
-        state = lexer.follow(line, state, is_sql.then_some(&mut tokens));
+        state = lexer.follow(line, state, is_sql.then_some(&mut tokens)).0;
         if !is_sql {
             statement = Statement::default();
             continue;

@@ -285,7 +285,7 @@ impl Highlighter {
     }
 
     /// The same, and whether a keyword in it may stand for a name.
-    fn tokens_with_words(&self, line: usize, text: &str, out: &mut Vec<Token>) -> bool {
+    pub(crate) fn tokens_with_words(&self, line: usize, text: &str, out: &mut Vec<Token>) -> bool {
         if !self.has_spans {
             return self.lexer.line_with_words(text, self.start(line), out).1;
         }
