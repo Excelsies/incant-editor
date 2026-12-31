@@ -1086,15 +1086,21 @@ impl Lexer {
         let calculates = matches!(self.language.dialect, Dialect::Batch | Dialect::PowerShell | Dialect::Terraform);
         let mut end = at + 1;
         while end < line.len() {
-            let (byte, next) = (line[end], self.class(line, end + 1));
-            let sign = matches!(byte, b'+' | b'-') && matches!(line[end - 1], b'e' | b'E') && next == Class::Digit;
-            let hex = line[at..].starts_with(b"0x") || line[at..].starts_with(b"0X");
-            let joined = matches!(byte, b'.' | b'\'') && next == Class::Digit;
-            // A dash may be part of a name, but `10-5` calculates.
-            let inside = matches!(self.classes[byte as usize], Class::Digit | Class::Name)
-                && !matches!(byte, b'$' | 0x80..)
-                && !(byte == b'-' && calculates);
-            if !(inside || joined || (sign && !hex)) {
+            let byte = line[end];
+            let goes_on = match self.classes[byte as usize] {
+                Class::Digit => true,
+                // A dash may be part of a name, but `10-5` calculates.
+                Class::Name if !(matches!(byte, b'$' | 0x80..) || byte == b'-' && calculates) => true,
+                _ if self.class(line, end + 1) != Class::Digit => false,
+                _ => match byte {
+                    b'.' | b'\'' => true,
+                    b'+' | b'-' => {
+                        matches!(line[end - 1], b'e' | b'E') && !matches!(line[at..], [b'0', b'x' | b'X', ..])
+                    }
+                    _ => false,
+                },
+            };
+            if !goes_on {
                 break;
             }
             end += 1;
