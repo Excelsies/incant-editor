@@ -1154,7 +1154,7 @@ impl Round {
         }
         let language = self.session.documents[&EDITED[self.own]].highlighter.language();
         // Whether two words that differ in case are the same name there.
-        let any_case = is_same(&[&text[..start], "a", &text[end..]].concat(), language)(start, "A");
+        let any_case = is_same(&[&text[..start], " a ", &text[end..]].concat(), language)(start + 1, "A");
         let is_same = |one: &str, other: &str| one == other || any_case && one.eq_ignore_ascii_case(other);
         let starts = |name: &str| name.get(..part.len()).is_some_and(|start| is_same(start, part));
         // Between double quotes, SQL has names that differ only in case.

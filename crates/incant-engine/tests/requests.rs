@@ -169,6 +169,14 @@ fn a_place_in_double_quotes_of_sql_is_changed_where_it_is_the_same_name() {
     assert_eq!(host.ask(42, 0, &closed(&fits)), (4, [number(0).to_vec(), text(changed)].concat()));
     assert_eq!(host.ask(41, 1, &fits).0, 2);
     assert_eq!(host.rescued(1), changed);
+
+    // Nothing shows that names stand there.
+    let source = "select total, \"TOTAL\"";
+    host.open(2, "a.sql", source);
+    let fields = change("total", "sum", &[7, 15]);
+    let refused = "the text at byte 15 is not the one to change";
+    assert_eq!(host.error(41, 2, &fields), refused);
+    assert_eq!(host.error(42, 0, &[&fields[..], &text(source), &text("a.sql")].concat()), refused);
 }
 
 #[test]

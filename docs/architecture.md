@@ -190,8 +190,8 @@ Terraform. Rows have the same view of keywords, but not in lines over 8 KiB, whe
 a word at the end of its line, which may go on as either, rows show a keyword and `uses` finds a name.
 `reader/unnamed.rs` declares what no word leads to: rules of style sheets, blocks of Terraform and equations of Haskell,
 which are known in the whole file.
-`quoted.rs` says in SQL where a text in double quotes is a name and when two names are the same. For that it reads the
-lines in front of one, from the start of the block of 4 KiB before its own.
+`quoted.rs` says for a file of SQL whether its texts in double quotes are names, and when two names are the same. It
+reads the start of the file for that once one of them matters, and the highlighter keeps the answer until the next edit.
 
 Functions, types and modules are scopes, and so are lambdas, up to where their expression ends, and objects written out
 in JavaScript, which have members as types do. Names in `namespace {` and `extern "C" {` belong to what is around them.

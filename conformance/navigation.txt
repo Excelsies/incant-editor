@@ -754,6 +754,10 @@ create table "⟦1⟧Orders" ("Id" int);
 create table ⟦2⟧orders (id int);
 select 1 from "⟦?1⟧Orders" join "⟦?2⟧ORDERS" on ⟦?2⟧Orders.id = "⟦?1⟧Orders"."Id";
 
+=== a.sql a file that shows no name in double quotes has strings there
+create function "total"() returns int as $$ select 1 $$;
+select ⟦?⟧total(), "total";
+
 === a.sql in a file with names in backticks, double quotes hold strings
 create table `⟦1⟧orders` (`id` int);
 select 1 as "orders" from `⟦?1⟧Orders`, ⟦?1⟧ORDERS;

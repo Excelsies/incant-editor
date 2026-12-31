@@ -1502,7 +1502,9 @@ impl Open {
         let name = name_at(text, &self.highlighter, text.clamp(at)).ok_or("there is no name here")?;
         let mut found = Vec::new();
         if let Some(outline) = outline {
-            found.extend(outline.definitions(text, &name).into_iter().map(|i| outline.symbols()[i].clone()));
+            found.extend(
+                outline.definitions(text, &self.highlighter, &name).into_iter().map(|i| outline.symbols()[i].clone()),
+            );
         }
         let mut frame = Frame::new(request, 3);
         let itself = found.iter().any(|s| s.start == name.start);

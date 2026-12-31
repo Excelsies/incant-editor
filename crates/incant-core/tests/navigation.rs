@@ -152,8 +152,11 @@ fn conformance() {
             };
             let mut expected: Vec<_> = targets.iter().map(|n| declared[n]).collect();
             expected.sort_unstable();
-            let found: Vec<_> =
-                outline.definitions(doc.text(), &name).iter().map(|&i| outline.symbols()[i].start).collect();
+            let found: Vec<_> = outline
+                .definitions(doc.text(), &highlighter, &name)
+                .iter()
+                .map(|&i| outline.symbols()[i].start)
+                .collect();
             if found != expected {
                 let list = |all: &[usize]| all.iter().map(|&a| show(a)).collect::<Vec<_>>().join(" ");
                 wrong.push(format!("{head}: {} means [{}], not [{}]", show(at), list(&expected), list(&found)));
@@ -177,7 +180,7 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
     let php = "<?php class A { private int $a = 1; function b($a) { return $this->a + $a + self::$a; } }";
     let ps = "function Get-A { }\nget-a; $b = 'Get-A' # GET-A\nGET-A $B";
     let ex = "defmodule A do\n  @doc \"a\"\n  @a 1\n  def b(a), do: a + @a\nend\n";
-    let cases: [(&str, &str, &str, &[usize]); 9] = [
+    let cases: [(&str, &str, &str, &[usize]); 10] = [
         ("a.php", php, "a", &[29, 67, 83]),
         ("a.php", php, "$a", &[47, 71]),
         ("a.php", "<?php class A { public $a { get { $b = 1; return $b; } } }", "$b", &[34, 49]),
@@ -187,6 +190,7 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
         ("a.ex", ex, "a", &[41, 49]),
         ("a.ex", ex, "@doc", &[]),
         ("a.sql", "select a from A where 'a' = \"a\" and [A] = \"A b\"", "a", &[7, 14, 37]),
+        ("a.sql", "select \"\", a from \"\".b", "\"\"", &[]),
     ];
     for (file, source, name, expected) in cases {
         let (doc, highlighter) = open(file, source);
@@ -206,46 +210,95 @@ fn a_modifier_on_a_line_of_its_own_is_no_use() {
 }
 
 #[test]
-fn a_name_in_double_quotes_of_sql_is_one_where_it_cannot_be_a_string() {
-    let near = format!("create table a ({{total}} int,\n{} \"{{total}}\" int\n)", "b int,\n".repeat(500));
-    let far = format!("create table a ({{total}} int,\n{} \"‹total›\" int\n)", "b int,\n".repeat(1200));
-    let cases = [
-        // Case matters between double quotes, unless all letters are small or all are capital.
-        "create table a (\"Total\" int, {total} int); select a.\"Total\", {TOTAL}, a.\"{total}\", a.\"{TOTAL}\" from a",
-        "create table a (\"{Total}\" int, total int); select a.\"{Total}\", total, a.\"TOTAL\", Total from a",
-        "create table a (\"{total}\" int); select {Total}, a.\"TOTAL\", a.\"Total\", [{TOTAL}] from a",
-        "select `{Total}`, {total}, `{TOTAL}` from \"total\"",
-        "select [{Total}], {total} from \"{TOTAL}\", \"Total\" ",
-        // Where a value may stand.
-        "select {total} from a where b = \"‹total›\" and c <> \"‹total›\" and {total} > 1",
-        "select {total} from a where b in (\"‹total›\", \"‹total›\") or b like \"‹total›\" or \"‹total›\" = b",
-        "insert into a ({total}, \"{total}\", \"Total\") values (\"‹total›\", \"‹total›\")",
-        "insert into a ({total}) value (\"‹total›\", \"‹total›\")",
-        "insert into {total} value (\"‹total›\", \"‹total›\")",
-        "select concat(\"‹total›\", {total}), f(b, \"‹total›\"), b -> \"‹total›\", {total}(1)",
-        "select \"‹total›\", {total}, \"‹total›\" from a order by \"‹total›\"",
-        "create table a ({total} int default \"‹total›\", b enum(\"‹total›\", \"‹total›\"), \"{total}\" int)",
-        // Where only a name may.
-        "select b as \"{total}\" from \"{total}\" join \"{total}\" on \"{total}\".b = b.\"{total}\"; update \"{total}\" set {total} = 1",
-        "create table if not exists \"{total}\" (\"{total}\" int, primary key (b, \"{total}\"), foreign key (\"{total}\")\n references \"{total}\" (\"{total}\"))",
-        "insert into s.\"{total}\" (\"{total}\") select 1; create type \"{total}\" as (b int); drop view \"{total}\"",
-        "alter table \"{total}\" add column \"{total}\" int; create or replace function \"{total}\"() returns int",
-        "select b, \"{total}\"(1), {total}",
-        "update a set \"{total}\" = replace(\"‹total›\", 'b', {total}), b = \"‹total›\"; alter table a character set \"‹total›\"",
-        "set b \"‹total›\" = {total}",
-        // A list goes on over lines, but not for ever.
-        "insert into {total} (\n  b,\n  \"{total}\", -- (\n  \"{total}\"\n) values (\n  \"‹total›\",\n  \"‹total›\"\n)",
-        &near,
-        &far,
-        "create table a (\n  b text, /* ( */\n  \"{total}\" int,\n  c text default 'x'\n);\nselect f(\n  \"‹total›\",\n  {total});",
-        "create table a (b int; select {total}, \"‹total›\"",
-        // In a file with names in backticks they are strings everywhere.
-        "select {total} from a.\"‹total›\" as \"‹total›\";\nselect `b`",
-        "select {total} from a.\"{total}\" -- `b`",
+fn names_in_double_quotes_of_sql_count_in_a_file_that_shows_that_it_has_them() {
+    let deep = format!("select {{total}}, \"{{total}}\";\n{}select a.\"b\"", "select 1;\n".repeat(5000));
+    let names =
+        "select {total}, \"{total}\" from a where \"{total}\" in (\"{total}\", 'total') order by \"{total}\";\n";
+    let strings = "select {total}, \"‹total›\" from a where \"‹total›\" in (\"‹total›\", 'total');\n";
+    // Where no string can stand.
+    let evidence = [
+        "select a.\"b\"",
+        "select \"b\".c",
+        "select 1 from a join \"b\" using (c)",
+        "select 1 into \"b\" from a",
+        "update \"b\" set c = 1",
+        "drop table \"b\"",
+        "create temp table if not exists \"b\" (c int)",
+        "create table a (b int references \"c\")",
+        "create table a (\"b\" int)",
+        "create table a (b int default 1, -- (\n c decimal(1, 2) not null, /* ) */\n \"d\" int)",
+        "create table a (b int references c, \"d\" int)",
+        "create or replace table s.a (b int,\n\n \"c\" int)",
+        "create table [a] (\"b\" int)",
+        "insert into a (\"b\") select 1",
+        "INSERT INTO s.a (b, \"c\") SELECT 1",
+        "create index on a (\"b\")",
+        "create unique index if not exists i on s.a (b, \"c\")",
+        "create function f() as $$ update \"b\" set c = 1 $$",
     ];
+    let none = [
+        "select 1 as \"b\" from \"c\"",
+        "select f(\"b\"), (\"c\"), count(\"d\")",
+        "insert into a values (\"b\", \"c\")",
+        "insert into a (b) values (\"c\"),\n(\"d\", \"e\")",
+        "insert into a (b, coalesce(\"c\", 1), f(1, \"d\")) values (1)",
+        "insert into a partition (b) values (\"c\")",
+        "insert into a (select \"b\", \"c\" from d)",
+        "insert into a set b = \"c\"",
+        "insert into openrowset(\"b\", \"c\")",
+        "select insert(b, 1, 2, \"c\")",
+        "create table a (b enum(\"c\", \"d\"), e text default \"f\", g text comment \"h\", check (e in (\"f\", \"g\")))",
+        "create table a (select \"b\", \"c\")",
+        "create table a as select \"b\", \"c\"",
+        "create view a (\"b\")",
+        "create trigger a on b (\"c\")",
+        "alter table a modify b enum(\"c\", \"d\")",
+        "alter table a change b c enum(\"d\", \"e\")",
+        "alter table a add (b text default \"c\")",
+        "drop table a\nraiserror(\"b\", 1, 1)",
+        "truncate table a\nraiserror(\"b\", 1, 1)",
+        "create table a\nraiserror(\"b\", 1, 1)",
+        "create table a b (\"c\")",
+        "create table a\nif (\"b\" = c) select 1",
+        "create table a (b int;\nexec c 1, \"d\"",
+        "alter table a (\"b\")",
+        "drop index a on b (\"c\")",
+        "insert into a (b) (\"c\")",
+        "fetch a into b (\"c\")",
+        "if update(\"b\") select 1",
+        "if update = \"b\" select 1",
+        "update b\"c\" set d = 1",
+        "select trim(both \"b\" from \"c\")",
+        "select a is distinct from \"b\"",
+        "load data infile \"a\" into table b fields terminated by \"c\" (d)",
+        "select 'a join ' \"b\", 1. \"c\"",
+        "select 1 -- join\n\"b\"",
+        "'\nupdate ' \"b\"",
+        // The names of MySQL.
+        "select `b`; update \"c\" set d = 1; select a.\"b\"",
+        "update \"c\" set d = 1;\nselect a.\"b\";\nselect `b`",
+    ];
+    let more = [
+        // Case matters between double quotes, unless all letters are small or all are capital.
+        "create table a (\"Total\" int, {total} int); select a.\"Total\", {TOTAL}, a.\"{total}\", \"{TOTAL}\" from a",
+        "create table a (\"{Total}\" int, total int); select a.\"{Total}\", total, \"TOTAL\", Total from a",
+        "create table a (\"{total}\" int); select {Total}, \"TOTAL\", a.\"Total\", [{TOTAL}] from a",
+        "select {total} from a.\"{total}\" -- `b`",
+        "select `{Total}`, {total}, `{TOTAL}` from \"total\"",
+        "select {Total}\"b\", {total}, a.\"Total\" from a",
+        "select a.\"b\"{Total}, {total}, \"Total\" from a",
+        "select \"b, c\"{total}, {total}\"b, c\", \"‹total›\"",
+        "select {total}, \"‹total›\" -- a.\"b\"",
+        "select {total}, \"‹total›\", 'a.\"b\"'",
+        &deep,
+    ];
+    let cases = evidence.iter().flat_map(|place| [format!("{names}{place}"), format!("{place};\n{names}")]);
+    let cases =
+        cases.chain(none.iter().flat_map(|place| [format!("{strings}{place}"), format!("{place};\n{strings}")]));
+    let cases = cases.chain(more.iter().map(|&marked| marked.to_owned()));
     for marked in cases {
         for (file, around) in [("a.sql", ("", "")), ("a.md", ("# total\n\n> ```sql\n", "\n> ```\n\ntotal\n"))] {
-            let marked = if file == "a.md" { format!("> {}", marked.replace('\n', "\n> ")) } else { marked.to_owned() };
+            let marked = if file == "a.md" { format!("> {}", marked.replace('\n', "\n> ")) } else { marked.clone() };
             let (mut source, mut places, mut strings) = (around.0.to_owned(), Vec::new(), Vec::new());
             for c in marked.chars() {
                 match c {
@@ -267,12 +320,40 @@ fn a_name_in_double_quotes_of_sql_is_one_where_it_cannot_be_a_string() {
             }
         }
     }
+    // A statement ends with its block of code.
+    let (doc, highlighter) = open("a.md", "```sql\ncreate table a (b int\n```\n```sql\ntotal, \"total\"\n```\n");
+    assert_eq!(uses(doc.text(), &highlighter, "total").len(), 1);
     // A place that somebody else gives may be in the middle of a word.
     let (doc, highlighter) = open("a.sql", "select →total→");
     assert!(is_same_at(doc.text(), &highlighter, 10, "TOTAL"));
 }
 
-/// The lists that a line is in are known from the lines of up to two blocks before it, wherever these start.
+#[test]
+fn an_edit_may_show_that_sql_has_names_in_double_quotes() {
+    let (mut doc, mut highlighter) = open("a.sql", "select total, \"total\";\n");
+    let mut count = |text: &str| {
+        highlighter.edited(&doc.insert(text, 0));
+        highlighter.advance(doc.text(), usize::MAX);
+        uses(doc.text(), &highlighter, "total").len()
+    };
+    assert_eq!((count("a;"), count("join \"b\";"), count("`c`;")), (1, 2, 1));
+}
+
+#[test]
+fn the_start_of_sql_shows_what_it_has_in_double_quotes() {
+    const MIB: usize = 1024 * 1024;
+    let start = "select total, \"total\"; -- ";
+    // The limit is in the middle of a letter or of the name.
+    for (gap, count) in [((MIB - start.len()) / 2 - 20, 2), ((MIB - start.len()) / 2, 1), (MIB / 2, 1)] {
+        for lead in ["", "a"] {
+            let source = [start, lead, &"é".repeat(gap), "\njoin \"b\""].concat();
+            let (doc, highlighter) = open("a.sql", &source);
+            assert_eq!(uses(doc.text(), &highlighter, "total").len(), count, "{gap}");
+            assert_eq!(scan(&source, for_file("a.sql"), "total", 0, usize::MAX).len(), count, "{gap}");
+        }
+    }
+}
+
 #[test]
 fn names_in_double_quotes_are_the_same_in_a_file_that_is_not_open() {
     let lines = [
@@ -543,10 +624,10 @@ fn many_properties_declared_as_parameters_do_not_take_long() {
         let source = "<?php\n".to_owned() + &class.repeat(n);
         let (doc, highlighter) = open("a.php", &source);
         let outline = Outline::read(doc.text(), &highlighter);
-        (doc, outline, source.rfind("$size").unwrap())
+        (doc, highlighter, outline, source.rfind("$size").unwrap())
     };
-    clock::grows("follow a parameter that is a property", 8_000, ready, |(doc, outline, at)| {
-        assert_eq!(outline.definitions(doc.text(), &(*at..*at + 5)).len(), 1);
+    clock::grows("follow a parameter that is a property", 8_000, ready, |(doc, highlighter, outline, at)| {
+        assert_eq!(outline.definitions(doc.text(), highlighter, &(*at..*at + 5)).len(), 1);
     });
 }
 

@@ -11,8 +11,8 @@ pub use scan::{Found, scan};
 
 use crate::syntax::{Grammar, Highlighter, Kind, Language, Shape};
 use crate::text::Text;
-pub(crate) use quoted::{Name, is_sql};
-use quoted::{Quotes, bare};
+use quoted::bare;
+pub(crate) use quoted::{Name, SHOWN, are_names, is_sql, settle};
 use reader::{Scope, ScopeKind};
 use std::ops::Range;
 pub(crate) use words::{behind_quotes, is_soft, show_names, tokens_in, tokens_of};
@@ -84,7 +84,7 @@ impl Outline {
 
     /// The declarations the name at `word` may refer to, as indexes into [`Self::symbols`]: the nearest one around it,
     /// or every member of that name after a dot. Empty when this file does not declare it.
-    pub fn definitions(&self, text: &Text, word: &Range<usize>) -> Vec<usize> {
+    pub fn definitions(&self, text: &Text, highlighter: &Highlighter, word: &Range<usize>) -> Vec<usize> {
         let name = text.slice(word.clone());
         let own = named(text, self.language, word.clone(), &name);
         let (owner_start, owner) = owner_before(text, word.start, self.language).unzip();
@@ -96,7 +96,8 @@ impl Outline {
                 s.end - s.start == name.len() + skip && {
                     let range = s.start + skip..s.end;
                     let there = text.slice(range.clone());
-                    named(text, self.language, range, &there).is_same(own, self.language)
+                    let there = named(text, self.language, range, &there);
+                    there.is_same(own, self.language) && !is_string(text, highlighter, there)
                 }
             };
             s.hash == hash && (same(0) || (dollar == 1 && same(1) && text.slice(s.start..s.start + 1) == "$"))
@@ -249,9 +250,10 @@ pub fn name_at(text: &Text, highlighter: &Highlighter, at: usize) -> Option<Rang
     let mut tokens = Vec::new();
     let content = text.line(line);
     tokens_of(highlighter, line, &content, &mut tokens);
-    Quotes::new(text, highlighter).settle(line, &content, &mut tokens);
+    let language = highlighter.language_of(line, &content);
+    settle(language, &content, &mut tokens, || highlighter.has_quoted_names(text));
     let local = (at - start) as u32;
-    let is_php = highlighter.language_of(line, &content).name == "PHP";
+    let is_php = language.name == "PHP";
     let is_before_property = is_php && content.as_bytes().get(at - start) == Some(&b'$');
     let mut names = tokens.iter().filter(|t| is_name(t.kind) && t.start <= local && local <= t.end);
     // The dollar of a property in PHP is no part of its name, but belongs to it.
@@ -266,6 +268,11 @@ fn named<'a>(text: &Text, language: &Language, range: Range<usize>, name: &'a st
         && is_quote(text.chars_before(range.start).next())
         && is_quote(text.chars_from(range.end).next());
     Name { text: name, is_quoted }
+}
+
+/// Whether what looks like a name is a string of SQL.
+fn is_string(text: &Text, highlighter: &Highlighter, name: Name) -> bool {
+    name.is_quoted && !highlighter.has_quoted_names(text)
 }
 
 /// The name at `range` as [`uses`] and [`scan`] take it: in SQL with the double quotes around it.
@@ -292,7 +299,8 @@ pub fn is_same_at(text: &Text, highlighter: &Highlighter, at: usize, name: &str)
     let language = highlighter.language_of(line, &head(text, line));
     let range = at..at + name.len();
     let there = text.slice(range.clone());
-    named(text, language, range, &there).is_same(Name { text: name, is_quoted: false }, language)
+    let there = named(text, language, range, &there);
+    there.is_same(Name { text: name, is_quoted: false }, language) && !is_string(text, highlighter, there)
 }
 
 /// The start of a line, which shows of what language it is.
@@ -322,14 +330,14 @@ fn in_any_case(text: &str, name: &str, look: impl Fn(&str, &str) -> Option<usize
 pub fn uses(text: &Text, highlighter: &Highlighter, name: &str) -> Vec<Use> {
     let (mut found, mut line, mut tokens) = (Vec::new(), String::new(), Vec::new());
     let mut lines = text.lines_from(0);
-    let (mut start, mut quotes) = (0, Quotes::new(text, highlighter));
+    let mut start = 0;
     for number in 0..text.line_count() {
         lines.next_into(&mut line);
         let language = highlighter.language_of(number, &line);
         // Most lines do not hold the name, and looking for it costs less than reading tokens.
         if holds(names_ignore_case(language), &line, name) {
             tokens_of(highlighter, number, &line, &mut tokens);
-            quotes.settle(number, &line, &mut tokens);
+            settle(language, &line, &mut tokens, || highlighter.has_quoted_names(text));
             let name = Name::asked(language, name);
             for t in &tokens {
                 let (from, to) = (t.start as usize, t.end as usize);

@@ -1,7 +1,7 @@
 //! Names of the document that start like the one at the cursor, and putting one of them there.
 
 use crate::document::{Document, Kind as Step, LineEdit, is_word, outgrows};
-use crate::navigation::{Name, is_name, is_sql, names_ignore_case, tokens_in, tokens_of};
+use crate::navigation::{Name, is_name, is_sql, names_ignore_case, settle, tokens_in, tokens_of};
 use crate::syntax::{COLORED, Grammar, Highlighter, Kind, Language, Token};
 use crate::text::{MAX_CHAR, Text, ceil_char_boundary, floor_char_boundary};
 use crate::typing::is_in_words;
@@ -104,8 +104,8 @@ impl Line {
             text.lines_from(number).next_start(&mut self.text, COLORED);
             self.text.truncate(floor_char_boundary(&self.text, COLORED));
             self.is_text = highlighter.is_text(number, &self.text);
-            self.language = Some(highlighter.language_of(number, &self.text));
         }
+        let language = *self.language.insert(highlighter.language_of(number, &self.text));
         let local = (at - self.start).min(self.text.len());
         let least = if self.part.start == 0 { 0 } else { self.part.start + MAX_NAME };
         if self.text.len() <= MAX_LINE {
@@ -121,6 +121,7 @@ impl Line {
             self.part = start..end.max(start);
             tokens_in(highlighter, number, &self.text, self.part.clone(), &mut self.tokens);
         }
+        settle(language, &self.text, &mut self.tokens, || highlighter.has_quoted_names(text));
     }
 
     /// Where the part of a name before `at`, a place in this line, starts: `at` itself when there is none, and nothing
@@ -216,6 +217,7 @@ struct Found {
 
 /// Looks for names from a position outward.
 struct Search<'a> {
+    text: &'a Text,
     highlighter: &'a Highlighter,
     at: usize,
     part: String,
@@ -360,6 +362,8 @@ impl Search<'_> {
         }
         let mut tokens = std::mem::take(&mut self.tokens);
         tokens_of(self.highlighter, number, line, &mut tokens);
+        let language = self.highlighter.language_of(number, line);
+        settle(language, line, &mut tokens, || self.highlighter.has_quoted_names(self.text));
         self.take_all(line, 0..line.len(), start, &tokens, self.highlighter.is_text(number, line));
         self.tokens = tokens;
     }
@@ -428,14 +432,15 @@ pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion
     let Some(from) = line.part(text, at) else { return Completion { part: at..at, names: Vec::new() } };
     let before = text.slice(text.clamp(from.saturating_sub(MAX_LEAD)).max(line.start)..from);
     let sql = line.language.filter(|language| is_sql(language));
+    let is_quoted = sql.is_some() && before.ends_with('"') && line.is_name(from..at);
     let mut search = Search {
+        text,
         highlighter,
         at,
         part: text.slice(from..at),
-        is_quoted: sql.is_some() && before.ends_with('"'),
+        is_quoted,
         before,
-        // Between double quotes stands a name.
-        words: is_in_words(text, highlighter, at) && !(sql.is_some() && line.is_name(from..at)),
+        words: is_in_words(text, highlighter, at) && !is_quoted,
         any_case: line.language.is_some_and(names_ignore_case),
         sql,
         found: HashMap::new(),

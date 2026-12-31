@@ -1,9 +1,11 @@
 //! Finds a name in the text of a file that is not open, in one pass over it.
 
-use super::quoted::{Name, Running, is_sql};
-use super::words::{Words, behind_quotes, follow};
+use super::quoted::{Name, SHOWN, are_names, settle};
+use super::words::{Words, follow};
 use super::{Symbol, SymbolKind, is_name, last_of, may_ignore_case, names_ignore_case, reader::OutlineReader};
 use crate::syntax::{Language, Lexer, Shape, State, Token};
+use crate::text::floor_char_boundary;
+use std::cell::LazyCell;
 use std::ops::Range;
 
 /// Where a name stands in the code of a file.
@@ -31,7 +33,7 @@ pub fn scan(text: &str, language: &'static Language, name: &str, from: usize, mo
     let lexer = Lexer::new(language);
     let (mut words, mut tokens) = (has_outline.then(|| Words::over(text)), Vec::new());
     let (mut state, mut start) = (State::default(), 0);
-    let mut quotes = Running::new(text, &lexer);
+    let has_quoted_names = LazyCell::new(|| are_names(&text[..floor_char_boundary(text, SHOWN)], &lexer));
     for (number, whole) in text.split_inclusive('\n').enumerate() {
         // Without a use there is nothing to tell of the rest, and nothing more to find without words to keep.
         if start > last && (found.is_empty() || words.is_none()) {
@@ -40,27 +42,24 @@ pub fn scan(text: &str, language: &'static Language, name: &str, from: usize, mo
         let line = without_break(whole);
         let own = lexer.language_of(line, state);
         let holds = found.len() < most && start + line.len() > from && super::holds(names_ignore_case(own), line, name);
-        let quotes = quotes.as_mut().filter(|_| is_sql(own));
-        if holds || words.is_some() || quotes.is_some() {
+        if holds || words.is_some() {
             state = follow(&lexer, line, state, &mut tokens);
         } else {
             state = lexer.follow(line, state, None);
         }
-        let settled = quotes.and_then(|q| q.read(start, line, behind_quotes(language, line, &mut tokens)));
         if holds {
+            settle(own, line, &mut tokens, || *has_quoted_names);
             let name = Name::asked(own, name);
             let is_use = |t: &&Token| {
                 let (at, end) = (t.start as usize, t.end as usize);
                 start + at >= from && is_name(t.kind) && Name::at(own, line, at..end).is_same(name, own)
             };
-            found.extend(settled.as_ref().unwrap_or(&tokens).iter().filter(is_use).take(most - found.len()).map(|t| {
-                Found {
-                    start: start + t.start as usize,
-                    end: start + t.end as usize,
-                    line: number,
-                    around: start..start + line.len(),
-                    declares: None,
-                }
+            found.extend(tokens.iter().filter(is_use).take(most - found.len()).map(|t| Found {
+                start: start + t.start as usize,
+                end: start + t.end as usize,
+                line: number,
+                around: start..start + line.len(),
+                declares: None,
             }));
         }
         start += whole.len();

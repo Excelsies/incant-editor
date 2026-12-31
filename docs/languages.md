@@ -192,12 +192,11 @@ described in the [architecture](architecture.md#syntax).
   bracket, and not behind `array`.
 - Names are the same in any case, without marks as in `` `name` `` and `[name]`. One in double quotes is the same as one
   without only when its letters are all small or all capital: `"total"` is `Total`, but `"Total"` is only `"Total"`.
-- MySQL has strings in double quotes. All have the color of a name, but `follow` and `uses` take one only where no
-  string can stand: beside a dot, in front of a bracket, behind words such as `as`, `from`, `join`, `into`, `update`,
-  `table` and `column` or behind what is made, as in `create type`, between `set` and `=`, and in a list of columns
-  behind the name of a table or `key`. So they leave out `"total"` in `select "total"`, in `where "total" = 1` and in
-  `set a = 1, "total" = 2`. In a file with a name in backticks they take none. A list is known when it starts up to
-  4 KiB in front of its line.
+- MySQL has strings in double quotes, so a file has either names there or strings, though all have the color of a name.
+  They are names for `follow`, `uses`, `scan`, `complete` and `change places` when one of them stands where no string
+  can: beside a dot, behind `join`, `into`, `update`, `table` or `references`, or as a column in the list of a
+  `create table`, `create index` or `insert into`. In every other file, and in one with a name in backticks, they are
+  strings. The first MiB of a file decides.
 - `complete` leaves out names that need their quotes for a blank or a dash, and those that would be another one at the
   cursor: `Total` is not given for `"Total"` outside of double quotes.
 - Columns and parameters are not declared. The variables of a `declare` section and of a `for ... in` are, in code

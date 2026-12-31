@@ -21,9 +21,10 @@ pub use scripts::{for_content, open_name};
 pub(crate) use spans::is_columns;
 
 use crate::document::LineEdit;
-use crate::navigation::{behind_quotes, show_names};
+use crate::navigation::{SHOWN, are_names, behind_quotes, show_names};
 use crate::text::{Text, floor_char_boundary};
 use parts::Long;
+use std::cell::OnceCell;
 use std::ops::Range;
 
 /// Bytes of a line that have colors and decide how the next line starts. What a longer line opens after them is not seen,
@@ -76,6 +77,8 @@ pub struct Highlighter {
     has_spans: bool,
     // The long lines read so far, in order.
     long: Vec<Long>,
+    // Whether texts in double quotes are names in its SQL, once somebody asked since the last edit.
+    has_quoted_names: OnceCell<bool>,
 }
 
 impl Highlighter {
@@ -84,7 +87,14 @@ impl Highlighter {
         let states = if is_plain { Vec::new() } else { vec![State::default(); text.line_count()] };
         let has_spans = language.grammar == Grammar::Markdown;
         let lexer = Lexer::new(language);
-        Self { lexer, states, known: 1, old: 0..0, is_plain, has_spans, long: Vec::new() }
+        let has_quoted_names = OnceCell::new();
+        Self { lexer, states, known: 1, old: 0..0, is_plain, has_spans, long: Vec::new(), has_quoted_names }
+    }
+
+    /// Whether texts in double quotes are names in the SQL of the document, and not strings.
+    pub(crate) fn has_quoted_names(&self, text: &Text) -> bool {
+        let read = || are_names(&text.slice(0..text.clamp(SHOWN)), &self.lexer);
+        *self.has_quoted_names.get_or_init(read)
     }
 
     /// The language of the document. Code inside it may be of another one.
@@ -95,6 +105,7 @@ impl Highlighter {
     /// Follows the edits of a change, in the order it returned them, with the text already changed.
     pub fn edited(&mut self, edits: &[LineEdit]) {
         self.move_long(edits);
+        self.has_quoted_names.take();
         if self.is_plain {
             return;
         }

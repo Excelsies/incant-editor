@@ -1489,6 +1489,19 @@ select a."to|" from b
 ---
 names 72-74, TOW name, TOP name, Top name, total function
 
+=== a.sql between double quotes come all words where they hold strings
+: complete
+select Tone, "Top", 'tow' from b where a = "to|"
+---
+names 44-46, tow string, Top string, Tone name
+
+=== a.sql strings in double quotes are no names
+: complete
+select "token";
+select tone, "top", to|
+---
+names 36-38, tone name
+
 === a.ps1 case does not matter behind a mark of a name
 : complete
 Get-Size; $Gem = 1
