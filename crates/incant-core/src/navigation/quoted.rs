@@ -2,6 +2,7 @@
 //! names.
 
 use super::{behind_quotes, is_name, names_ignore_case, scan::without_break};
+use crate::document::is_word;
 use crate::syntax::{Kind, Language, Lexer, State, Token};
 use std::ops::Range;
 
@@ -67,12 +68,13 @@ fn is_quoted(line: &str, range: &Range<usize>) -> bool {
 }
 
 /// Whether a file has names in double quotes, which it has when one stands where no string can. With a name in backticks
-/// it is one of MySQL, which has strings there. `text` is its start, up to [`SHOWN`] bytes.
+/// or a string that goes on behind `\'` it is one of MySQL, which has strings there. `text` is its start, up to
+/// [`SHOWN`] bytes.
 pub(crate) fn are_names(text: &str, lexer: &Lexer) -> bool {
     if !text.contains('"') {
         return false;
     }
-    let may_have_ticks = text.contains('`');
+    let may_be_mysql = text.contains('`') || text.contains("\\'");
     let (mut state, mut tokens) = (State::default(), Vec::new());
     let (mut statement, mut found) = (Statement::default(), false);
     for line in text.split_inclusive('\n').map(without_break) {
@@ -82,16 +84,27 @@ pub(crate) fn are_names(text: &str, lexer: &Lexer) -> bool {
             statement = Statement::default();
             continue;
         }
-        let has_ticks = |t: &Token| line[..t.start as usize].ends_with('`');
-        if may_have_ticks && tokens.iter().any(has_ticks) {
+        let is_mysql = |t: &Token| {
+            let before = &line[..t.start as usize];
+            before.ends_with('`') || is_name(t.kind) && before.ends_with("\\'")
+        };
+        if may_be_mysql && tokens.iter().any(is_mysql) {
             return false;
         }
         found = found || statement.names_one(line, behind_quotes(lexer.language(), line, &mut tokens));
-        if found && !may_have_ticks {
+        if found && !may_be_mysql {
             break;
         }
     }
     found
+}
+
+/// Whether the name in double quotes at `range` is a part of a longer one. A full stop beside it does not make it one.
+fn is_beside_dot(line: &str, range: Range<usize>) -> bool {
+    let before = line[..range.start].strip_suffix(".\"");
+    let behind = line[range.end..].strip_prefix("\".");
+    before.is_some_and(|text| text.ends_with(|c| is_word(c) || matches!(c, '"' | ']')))
+        || behind.is_some_and(|text| text.starts_with(|c| is_word(c) || matches!(c, '"' | '[' | '*')))
 }
 
 /// The statement in which a list of columns may follow.
@@ -102,6 +115,7 @@ enum Verb {
     Create,
     CreateIndex,
     Insert,
+    Update,
 }
 
 /// Where a list of columns is.
@@ -155,8 +169,7 @@ impl Statement {
                 "." => {}
                 ";" => *self = Self::default(),
                 _ if is_name(token.kind) => {
-                    let is_beside_dot = line[..range.start].ends_with(".\"") || line[range.end..].starts_with("\".");
-                    if is_quoted(line, &range) && (self.is_due || is_beside_dot) {
+                    if is_quoted(line, &range) && (self.is_due || is_beside_dot(line, range)) {
                         return true;
                     }
                     self.list = match self.list {
@@ -194,7 +207,9 @@ impl Statement {
             "join" | "references" | "update" => {
                 self.leave();
                 self.is_due = true;
+                self.verb = if word == "update" { Verb::Update } else { Verb::Other };
             }
+            "set" if self.verb == Verb::Update && !self.is_due => *self = Self { is_due: true, ..Self::default() },
             // `create table if not exists "size"`
             "exists" | "if" | "not" if self.is_due => {}
             // `create unique index if not exists`, `create or replace table`, `create temp table`

@@ -194,9 +194,11 @@ described in the [architecture](architecture.md#syntax).
   without only when its letters are all small or all capital: `"total"` is `Total`, but `"Total"` is only `"Total"`.
 - MySQL has strings in double quotes, so a file has either names there or strings, though all have the color of a name.
   They are names for `follow`, `uses`, `scan`, `complete` and `change places` when one of them stands where no string
-  can: beside a dot, behind `join`, `into`, `update`, `table` or `references`, or as a column in the list of a
-  `create table`, `create index` or `insert into`. In every other file, and in one with a name in backticks, they are
-  strings. The first MiB of a file decides.
+  can: beside the dot of a longer name, behind `join`, `into`, `update`, `table` or `references`, between `update a set`
+  and `=`, or as a column in the list of a `create table`, `create index` or `insert into`. In every other file, and in
+  one with a name in backticks or a string such as `'it\'s'`, they are strings. The first MiB of a file decides. A
+  function that gives a table looks like a table, so `insert into s3("a")` shows names, except when it is called
+  `open...`.
 - `complete` leaves out names that need their quotes for a blank or a dash, and those that would be another one at the
   cursor: `Total` is not given for `"Total"` outside of double quotes.
 - Columns and parameters are not declared. The variables of a `declare` section and of a `for ... in` are, in code

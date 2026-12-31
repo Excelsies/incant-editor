@@ -108,8 +108,9 @@ In SQL, places come without the marks around a name, as in `"total"`, `` `total`
 stand with them here and without them there. A new name needs marks when it has a blank or a dash, when it is a word of
 the language, and in many databases when it has a capital letter. So a host that renames looks at the byte in front of
 each place, and puts marks around the new name where it needs them and has none. In a file whose texts in double quotes
-[may be strings](languages.md#sql), none of them is among the places. `scan` takes a name with its double quotes too:
-`"Total"` finds only what is the same with them.
+[may be strings](languages.md#sql), none of them is among the places, but the name without them still is, so a host
+warns before a rename when the file has the name in double quotes and they are left out. `scan` takes a name with its
+double quotes too: `"Total"` finds only what is the same with them.
 
 ### Files of any kind, size and encoding
 
