@@ -1,5 +1,7 @@
 use incant_core::document::Document;
-use incant_core::navigation::{Found, Outline, OutlineReader, Symbol, SymbolKind, name_at, name_to_ask, scan, uses};
+use incant_core::navigation::{
+    Found, Outline, OutlineReader, Symbol, SymbolKind, is_same_at, name_at, name_to_ask, scan, uses,
+};
 use incant_core::syntax::{COLORED, Highlighter, fenced, for_file};
 use std::collections::HashMap;
 
@@ -265,6 +267,9 @@ fn a_name_in_double_quotes_of_sql_is_one_where_it_cannot_be_a_string() {
             }
         }
     }
+    // A place that somebody else gives may be in the middle of a word.
+    let (doc, highlighter) = open("a.sql", "select →total→");
+    assert!(is_same_at(doc.text(), &highlighter, 10, "TOTAL"));
 }
 
 /// The lists that a line is in are known from the lines of up to two blocks before it, wherever these start.

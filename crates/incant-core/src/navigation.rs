@@ -261,11 +261,10 @@ pub fn name_at(text: &Text, highlighter: &Highlighter, at: usize) -> Option<Rang
 
 /// The name `name` that stands at `range`.
 fn named<'a>(text: &Text, language: &Language, range: Range<usize>, name: &'a str) -> Name<'a> {
+    let is_quote = |next: Option<(usize, char)>| next.is_some_and(|(_, c)| c == '"');
     let is_quoted = is_sql(language)
-        && range.start > 0
-        && range.end < text.len()
-        && text.slice(range.start - 1..range.start) == "\""
-        && text.slice(range.end..range.end + 1) == "\"";
+        && is_quote(text.chars_before(range.start).next())
+        && is_quote(text.chars_from(range.end).next());
     Name { text: name, is_quoted }
 }
 
