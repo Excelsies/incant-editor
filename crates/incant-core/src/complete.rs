@@ -115,9 +115,9 @@ impl Line {
         } else if is_new || local > self.part.end {
             // No word is cut.
             let start = floor_char_boundary(&self.text, local.saturating_sub(MAX_LINE / 2));
-            let end = floor_char_boundary(&self.text, local + MAX_LINE / 2);
+            let end = start_of(&self.text, local + MAX_LINE / 2).len();
             let start = start + if start == 0 { 0 } else { self.text[start..].find(|c| !is_in_name(c)).unwrap_or(0) };
-            self.part = start..end.max(start);
+            self.part = start..end.max(local);
             tokens_in(highlighter, number, &self.text, self.part.clone(), &mut self.tokens);
         }
     }
@@ -371,6 +371,12 @@ impl Search<'_> {
     }
 }
 
+/// The first `most` bytes of a line, without a name that may go on behind them.
+fn start_of(line: &str, most: usize) -> &str {
+    let end = floor_char_boundary(line, most);
+    if line[end..].starts_with(is_in_name) { line[..end].trim_end_matches(is_in_name) } else { &line[..end] }
+}
+
 /// The part of a name before `at` and the names of the document that start with it.
 pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion {
     let at = text.clamp(at);
@@ -412,11 +418,11 @@ pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion
                 continue;
             }
             let line = own[start..].strip_suffix('\r').unwrap_or(&own[start..]);
-            search.read(above, &line[..floor_char_boundary(line, MAX_LINE)], first + start);
+            search.read(above, start_of(line, MAX_LINE), first + start);
         } else {
             let start = lines.offset();
             lines.next_start(&mut body, MAX_LINE);
-            search.read(below, &body[..floor_char_boundary(&body, MAX_LINE)], start);
+            search.read(below, start_of(&body, MAX_LINE), start);
             below += 1;
         }
     }

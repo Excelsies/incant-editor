@@ -2,11 +2,12 @@
 //! would color the rest of a file as a string, so where a mark may mean two things, it opens nothing.
 
 use super::Kind;
+use super::documents::{blanks, is_blank_byte as is_blank};
 use super::dollars;
 use super::elements::LAST_PAIR;
 use super::languages::{Dialect, Interpolation};
 use super::lexer::{Class, JOINED, Lexer, PARENS, Sink, State, hash, is_called, regex_end, starts_value};
-use super::parts::{LOOK, ahead, before, gap_end};
+use super::parts::{LOOK, Look, ahead, before, gap_end, near, up_to};
 
 // Frame tags, below those of `lexer.rs` and above every index of a quote.
 const DELIMITED: u8 = PARENS - 1; // `q{...}` and `~w(...)`; value: the mark in DELIMITERS, with the depth of brackets
@@ -72,14 +73,6 @@ fn delimiter(byte: u8) -> Option<u8> {
     DELIMITERS.iter().position(|&b| b == byte).map(|i| i as u8)
 }
 
-fn is_blank(byte: u8) -> bool {
-    matches!(byte, b' ' | b'\t' | b'\r')
-}
-
-fn blanks(line: &[u8]) -> usize {
-    line.iter().take_while(|b| is_blank(**b)).count()
-}
-
 /// The end of the character at `at`.
 pub(super) fn after_character(line: &[u8], at: usize) -> usize {
     at + 1 + line[at + 1..].iter().take_while(|&&b| b & 0xC0 == 0x80).count()
@@ -91,7 +84,7 @@ fn find(line: &[u8], from: usize, mark: &[u8]) -> Option<usize> {
 
 /// The mark that closes a string of ordinary length on the same line, past those behind a backslash.
 fn close_of(line: &[u8], from: usize, close: u8) -> Option<usize> {
-    let line = &line[..line.len().min(from + LOOK)];
+    let line = up_to(line, from + LOOK).bytes;
     let mut at = from;
     while at < line.len() && line[at] != close {
         at += 1 + usize::from(line[at] == b'\\');
@@ -113,7 +106,7 @@ impl Lexer {
             Dialect::Haskell => self.haskell(line, at, state, sink),
             // `is empty` between two of them is one name.
             Dialect::Kotlin | Dialect::Swift if byte == b'`' => {
-                let length = ahead(line, at + 1).iter().position(|&b| b == b'`').filter(|&length| length > 0)?;
+                let length = ahead(line, at + 1).bytes.iter().position(|&b| b == b'`').filter(|&length| length > 0)?;
                 Some(self.whole_name(line, at, at + length + 2, sink))
             }
             Dialect::Swift if byte == b'#' => self.swift_string(line, at, state, sink),
@@ -124,7 +117,7 @@ impl Lexer {
             }
             Dialect::Zig => None,
             Dialect::R if byte == b'`' => {
-                let end = ahead(line, at + 1).iter().position(|&b| b == b'`').map_or(at + 1, |i| at + i + 2);
+                let end = ahead(line, at + 1).bytes.iter().position(|&b| b == b'`').map_or(at + 1, |i| at + i + 2);
                 add(line, at, end, if end > at + 1 { Kind::Name } else { Kind::Operator }, sink)
             }
             // `.5`; in other places a dot starts a name.
@@ -171,7 +164,7 @@ impl Lexer {
             // `{y}` and `y =>` are keys, whatever the word means elsewhere.
             Dialect::Perl
                 if (at > 0 && line[at - 1] == b'{' && line.get(*end) == Some(&b'}'))
-                    || line[gap_end(line, *end)..].starts_with(b"=>") =>
+                    || gap_end(line, *end).is_some_and(|next| line[next..].starts_with(b"=>")) =>
             {
                 return add(line, at, *end, Kind::Name, sink);
             }
@@ -197,11 +190,11 @@ impl Lexer {
     /// `#"a "b" \(c)"#`, in which neither quotes nor code mean anything.
     fn swift_string(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
         // More than fit into a state open nothing, and are not counted again at each of them.
-        let hashes = line[at..].iter().take(0x40).take_while(|&&b| b == b'#').count();
+        let hashes = near(line, at, 0x40).run(|b| b == b'#')?;
         let rest = &line[at + hashes..];
         let tag = self.language.quotes.iter().position(|quote| rest.starts_with(quote.open.as_bytes()))?;
         let open = at + hashes + self.language.quotes[tag].open.len();
-        (hashes <= 0x3F).then(|| self.open_quote(line, at, open, tag, 0x80 | hashes as u8, state, sink))
+        Some(self.open_quote(line, at, open, tag, 0x80 | hashes as u8, state, sink))
     }
 
     /// Reads on in what is open; what came before on this line starts at `from`.
@@ -219,6 +212,16 @@ impl Lexer {
         // A code block in a Markdown quote has its mark before the line.
         let starts = from == at && at == sink.parts.start;
         let embedded = sink.outer > 0;
+        if is_text(tag) && self.language.dialect == Dialect::Sql {
+            let (frame, depth) = ((tag, value), state.depth() - 1);
+            let end = sink.search(line, at, (depth, frame), || dollars::end_of(line, at, frame));
+            if end.is_some() {
+                state.pop();
+            }
+            let end = end.map_or(line.len(), |end| end.end);
+            sink.add(line, from, end, Kind::String);
+            return end;
+        }
         let mut close = |mark: Option<usize>, kind: Kind| {
             let end = mark.unwrap_or(line.len());
             if mark.is_some() {
@@ -227,9 +230,6 @@ impl Lexer {
             sink.add(line, from, end, kind);
             end
         };
-        if is_text(tag) && self.language.dialect == Dialect::Sql {
-            return close(dollars::end_of(line, at, (tag, value)).map(|end| end.end), Kind::String);
-        }
         if is_text(tag) {
             let end = if starts { self.text_end(line, at, tag, value, embedded) } else { None };
             if end.is_some() || (tag - TEXT) & PLAIN != 0 {
@@ -242,7 +242,7 @@ impl Lexer {
                 Dialect::Php => (Some(b'\\'), Interpolation::Dollar),
                 _ => (Some(b'\\'), Interpolation::Shell),
             };
-            return self.in_text(line, from, escape, style, state, sink);
+            return self.in_text(line, from, at, escape, style, state, sink);
         }
         match tag {
             END => close(None, Kind::Comment),
@@ -254,7 +254,7 @@ impl Lexer {
             QUASI => close(find(line, at, b"|]").map(|i| i + 2), Kind::String),
             RAW => in_raw(line, from, at, value, state, sink),
             HERE if starts && line[at..].starts_with(&[value, b'@']) => close(Some(at + 2), Kind::String),
-            HERE if value == b'"' => self.in_text(line, from, Some(b'`'), Interpolation::Parens, state, sink),
+            HERE if value == b'"' => self.in_text(line, from, at, Some(b'`'), Interpolation::Parens, state, sink),
             HERE => close(None, Kind::String),
             _ => self.in_delimited(line, from, at, tag, value, state, sink),
         }
@@ -276,7 +276,7 @@ impl Lexer {
             // Code goes on behind it, but never with another word.
             Dialect::Php => {
                 let end = from + line[from..].iter().take_while(|&&b| is_word(b)).count();
-                let next = ahead(line, end).iter().find(|&&b| !is_blank(b));
+                let next = line.get(gap_end(line, end)?);
                 next.is_none_or(|&b| !is_word(b) && !matches!(b, b'$' | b'"' | b'\'')).then_some(end)?
             }
             Dialect::Terraform => from + line[from..].trim_ascii_end().len(),
@@ -287,24 +287,25 @@ impl Lexer {
     }
 
     /// Reads a line of text that may hold code and names.
+    #[allow(clippy::too_many_arguments)]
     fn in_text(
         &self,
         line: &[u8],
         mut from: usize,
+        mut at: usize,
         escape: Option<u8>,
         style: Interpolation,
         state: &mut State,
         sink: &mut Sink,
     ) -> usize {
         let leads = style.leads();
-        let mut at = from;
-        while at < line.len() {
+        loop {
+            at = sink.next_mark(line, at, |b| Some(b) == escape || leads.contains(&b));
+            if at == line.len() {
+                break;
+            }
             if sink.leaves(from, at, Kind::String) {
                 return at;
-            }
-            if Some(line[at]) != escape && !leads.contains(&line[at]) {
-                at += 1;
-                continue;
             }
             if Some(line[at]) == escape && at + 1 < line.len() {
                 sink.add(line, from, at, Kind::String);
@@ -375,8 +376,8 @@ impl Lexer {
                 state.pop();
                 if matches!(tag, FIRST | NAMED_FIRST) {
                     // `s{...} {...}`: the second part has marks of its own.
-                    let next = gap_end(line, at);
-                    if let Some(second) = line.get(next).and_then(|&b| delimiter(b))
+                    if let Some(next) = gap_end(line, at)
+                        && let Some(second) = line.get(next).and_then(|&b| delimiter(b))
                         && state.push(second_of(tag), second)
                     {
                         (tag, value, at) = (second_of(tag), second, next + 1);
@@ -430,7 +431,7 @@ impl Lexer {
                 // An apostrophe is also part of a name, and stands before the names of types and in templates.
                 let escaped = rest.get(1) == Some(&b'\\') && rest.len() > 2;
                 let from = if escaped { after_character(line, at + 2) } else { at + 1 };
-                let near = &line[..line.len().min(from + MAX_CHARACTER)];
+                let near = up_to(line, from + MAX_CHARACTER).bytes;
                 let end = if escaped {
                     near.get(from..)?.iter().position(|b| !b.is_ascii_alphanumeric()).map(|i| from + i)
                 } else {
@@ -447,23 +448,21 @@ impl Lexer {
                 add(line, end, end + 1, Kind::String, sink)
             }
             b'{' if rest.starts_with(b"{-#") => {
-                add(line, at, at + find(ahead(line, at), 0, b"#-}")? + 3, Kind::Directive, sink)
+                add(line, at, at + find(ahead(line, at).bytes, 0, b"#-}")? + 3, Kind::Directive, sink)
             }
             b'#' if at == 0 && rest.starts_with(b"#!") => add(line, at, line.len(), Kind::Comment, sink),
             b'[' => {
-                let name = ahead(line, at + 1)
-                    .iter()
-                    .take_while(|&&b| b.is_ascii_alphanumeric() || b"_.'".contains(&b))
-                    .count();
+                let name = ahead(line, at + 1).run(|b| b.is_ascii_alphanumeric() || b"_.'".contains(&b))?;
                 let body = at + name + 2;
                 if !rest.get(1).is_some_and(u8::is_ascii_alphabetic) || line.get(body - 1) != Some(&b'|') {
                     return None;
                 }
                 // `[x|x<-xs]` is a list.
-                let near = &line[..line.len().min(body + NEAR)];
+                let look = up_to(line, body + NEAR);
+                let near = look.bytes;
                 let last = body.max(near.len() - 1);
                 let is_quote = sink.near.quote.find(body..last, |at| near[at..].starts_with(b"|]")) < last;
-                let list = !is_quote && (near[body..].contains(&b']') || near.len() == body + NEAR);
+                let list = !is_quote && (near[body..].contains(&b']') || look.is_cut);
                 if list || !state.push(QUASI, 0) {
                     return None;
                 }
@@ -540,7 +539,7 @@ impl Lexer {
                         || matches!(sink.previous, Some((Kind::Operator | Kind::Punctuation, _)))
                         || matches!(
                             word_before(line, at),
-                            b"when" | b"if" | b"unless" | b"and" | b"or" | b"not" | b"in"
+                            Some(b"when" | b"if" | b"unless" | b"and" | b"or" | b"not" | b"in")
                         ) =>
                     {
                         self.open_delimited(line, at, at, SIGIL, state, sink)
@@ -554,19 +553,19 @@ impl Lexer {
     /// Whether what is before `at` can only be a value or a name of its own, so that a mark there is an operator. A name
     /// with a capital letter or behind a dot may be that of a method.
     fn is_ruby_value(&self, line: &[u8], at: usize, previous: Option<(Kind, u8)>) -> bool {
-        let before = before(line, at).trim_ascii_end();
-        let start = before.len() - before.iter().rev().take_while(|&&b| is_word(b)).count();
-        let sign = start.checked_sub(1).map_or(b' ', |i| before[i]);
+        let before = before(line, at).trimmed();
+        let word = before.as_ref().and_then(Look::word).unwrap_or_default();
+        let sign = before.and_then(|look| look.bytes.iter().rev().nth(word.len()).copied());
         match previous {
             Some((Kind::Number | Kind::String | Kind::Escape | Kind::Constant, _)) => true,
             Some((Kind::Punctuation, byte)) => matches!(byte, b')' | b']' | b'}'),
             // `class << self`, and `def /(other)`
-            Some((Kind::Keyword, _)) => matches!(&before[start..], b"class" | b"self" | b"end" | b"def"),
+            Some((Kind::Keyword, _)) => matches!(word, b"class" | b"self" | b"end" | b"def"),
             // `:/`, `x./(y)` and `?/`
             Some((Kind::Operator, byte)) => {
                 at > 0 && !line[at - 1].is_ascii_whitespace() && matches!(byte, b':' | b'.' | b'?')
             }
-            Some(_) => matches!(sign, b'@' | b'$'),
+            Some(_) => matches!(sign, Some(b'@' | b'$')),
             None => false,
         }
     }
@@ -638,17 +637,18 @@ impl Lexer {
             _ => return None,
         };
         // `$h{y}`, `$x->s(1)`, `Foo::s(1)`, `-s $file` and `sub s {` have names.
-        let before = before(line, at).trim_ascii_end();
+        let look = before(line, at).trimmed();
+        let before = look.as_ref().map(|look| look.bytes).unwrap_or_default();
         if at > 0 && matches!(line[at - 1], b'-' | b':') || before.ends_with(b"->") || before.ends_with(b"sub") {
             return None;
         }
-        let gap = gap_end(line, end) - end;
+        let gap = gap_end(line, end)? - end;
         let open = *line.get(end + gap)?;
         let fits = match delimiter(open) {
             _ if gap > 0 => matches!(open, b'(' | b'[' | b'{' | b'<' | b'/'),
             // `$x =~ m,a,` and the statements `s,a,b,` and `m,a,`
             Some(COMMA..) => {
-                let statement = before.last().is_none_or(|b| matches!(b, b';' | b'{'));
+                let statement = look.is_some() && before.last().is_none_or(|b| matches!(b, b';' | b'{'));
                 let word = &line[at..end];
                 let comma = word == b"qw" || (statement && matches!(word, b"s" | b"m"));
                 before.ends_with(b"~") || (open == b',' && comma)
@@ -677,7 +677,7 @@ impl Lexer {
             b'-' => add(line, at, at + 1, Kind::Operator, sink),
             // Only at the end of its line does it open a text.
             b'@' if matches!(next, b'"' | b'\'') => {
-                let ends = ahead(line, at + 2).iter().all(|&b| is_blank(b));
+                let ends = ahead(line, at + 2).all(is_blank);
                 if !ends || !state.push(HERE, next) {
                     return add(line, at, at + 1, Kind::Operator, sink);
                 }
@@ -721,14 +721,13 @@ fn second_of(first: u8) -> u8 {
 }
 
 /// The word in front of `at`, past blanks.
-fn word_before(line: &[u8], at: usize) -> &[u8] {
-    let before = before(line, at).trim_ascii_end();
-    &before[before.len() - before.iter().rev().take_while(|&&b| is_word(b)).count()..]
+fn word_before(line: &[u8], at: usize) -> Option<&[u8]> {
+    before(line, at).trimmed()?.word()
 }
 
 /// Whether the method in front of `at` is one that is given texts.
 fn prints(line: &[u8], at: usize) -> bool {
-    matches!(word_before(line, at), b"puts" | b"print" | b"p" | b"raise" | b"warn" | b"eval")
+    matches!(word_before(line, at), Some(b"puts" | b"print" | b"p" | b"raise" | b"warn" | b"eval"))
 }
 
 fn add(line: &[u8], start: usize, end: usize, kind: Kind, sink: &mut Sink) -> Option<usize> {
@@ -795,7 +794,7 @@ pub(super) fn is_word(byte: u8) -> bool {
 /// `((` and `))` it shifts.
 fn shell_text(line: &[u8], at: usize, blank: bool, sink: &mut Sink) -> Option<usize> {
     // What is longer than this is no word that somebody writes twice.
-    let line = &line[..line.len().min(at + LOOK)];
+    let Look { bytes: line, is_cut } = up_to(line, at + LOOK);
     let rest = line[at..].strip_prefix(b"<<")?;
     if matches!(rest.first(), Some(b'<' | b'=')) || (at > 0 && line[at - 1] == b'<') {
         return None;
@@ -834,6 +833,9 @@ fn shell_text(line: &[u8], at: usize, blank: bool, sink: &mut Sink) -> Option<us
             }
         }
     }
+    if is_cut && end == line.len() {
+        return None;
+    }
     let bits = if indented { INDENTED } else { 0 } | if plain { PLAIN } else { 0 };
     announce(line, at, end, &word, bits, sink)
 }
@@ -841,7 +843,7 @@ fn shell_text(line: &[u8], at: usize, blank: bool, sink: &mut Sink) -> Option<us
 /// `<<<EOT`, `<<<"EOT"` and `<<<'EOT'`
 fn php_text(line: &[u8], at: usize, sink: &mut Sink) -> Option<usize> {
     let rest = line[at..].strip_prefix(b"<<<")?;
-    let from = at + 3 + blanks(&rest[..rest.len().min(LOOK)]);
+    let from = at + 3 + ahead(rest, 0).run(is_blank)?;
     let (word, end) = text_word(line, from)?;
     let bits = INDENTED | if line[from] == b'\'' { PLAIN } else { 0 };
     word.iter().all(|&b| is_word(b)).then(|| announce(line, at, end, word, bits, sink))?

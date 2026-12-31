@@ -35,7 +35,7 @@ fn code_frame(name: &[u8]) -> (u8, u8) {
 
 /// Where the mark at `at` ends, if there is one.
 fn mark_end(line: &[u8], at: usize) -> Option<usize> {
-    let name = ahead(line, at + 1).iter().take_while(|&&b| is_word(b)).count();
+    let name = ahead(line, at + 1).run(is_word)?;
     let end = at + 1 + name;
     (line.get(end) == Some(&b'$') && !line[at + 1].is_ascii_digit()).then_some(end + 1)
 }
@@ -96,7 +96,7 @@ fn has_delimiter(state: &State) -> bool {
 fn delimiter(line: &[u8]) -> Option<&[u8]> {
     let start = line.iter().position(|b| !b.is_ascii_whitespace()).filter(|&at| line[at] | 0x20 == b'd')?;
     let (word, rest) = line[start..].split_at_checked(b"delimiter".len())?;
-    let name = ahead(rest, 0).trim_ascii();
+    let name = ahead(rest, 0).bytes.trim_ascii();
     (word.eq_ignore_ascii_case(b"delimiter") && rest.first().is_some_and(u8::is_ascii_whitespace) && !name.is_empty())
         .then_some(name)
 }
@@ -125,7 +125,8 @@ impl Lexer {
     fn in_code_from(&self, text: &str, at: usize, first: usize, state: &mut State, sink: &mut Sink) {
         let is_open = |at: &usize| (CODE..CODE + TAGS).contains(&state.frame(*at).0);
         let Some(depth) = (first..state.depth()).find(is_open) else { return self.read_on(text, at, state, sink) };
-        let Some(end) = end_of(text.as_bytes(), at, state.frame(depth)) else {
+        let (line, frame) = (text.as_bytes(), state.frame(depth));
+        let Some(end) = sink.search(line, at, (depth, frame), || end_of(line, at, frame)) else {
             return self.in_code_from(text, at, depth + 1, state, sink);
         };
         self.in_code_from(&text[..end.start], at, depth + 1, state, sink);
@@ -187,7 +188,8 @@ impl Lexer {
             return line.len();
         }
         sink.add(line, at, open, Kind::Punctuation);
-        let Some(end) = end_of(line, open, (tag, value)) else { return open };
+        let frame = (tag, value);
+        let Some(end) = sink.search(line, open, (depth, frame), || end_of(line, open, frame)) else { return open };
         self.read_on(&text[..end.start], open, state, sink);
         if sink.parts.is_paused() {
             // Nothing more of the line is read.

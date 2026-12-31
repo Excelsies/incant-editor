@@ -19,8 +19,8 @@ described in the [architecture](architecture.md#syntax).
   that it goes over, have the color of the string.
 - On one line, regular expressions in slashes are looked for until 32,000 bytes were searched in vain. Behind that, a
   slash divides. Each byte of the line after the first 20,000 takes 4 off that number again.
-- What a mark is goes by the 2,000 bytes on each side of it. Longer names in backticks are none, and neither is a key
-  with more blanks than that before its colon.
+- What a mark is goes by the 2,000 bytes on each side of it. Longer names in backticks are none, and neither is a
+  key with more blanks than that before its colon. A longer word names no text that starts behind it, and no label.
 - Names declared by macros are not declared.
 - Markup, build files, Nix and formats for data have no outline.
 - A regular expression is colored when it ends within 2,000 bytes.
