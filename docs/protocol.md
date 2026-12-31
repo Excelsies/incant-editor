@@ -303,15 +303,15 @@ type of what stands before the dot, once it has an index of the project. The ind
 host fills it, and nothing goes by type unless a host asks for it. `hello` says for which languages it can.
 
 `give file` puts a file into the index. The host chooses its number, which stands in the place of the document number
-and is not one: files in the index are not open. A number given again replaces what was known, which a host does after a
-save or when a file changed on the disk. `take file back` forgets one and `empty the index` all of them. A file that
-cannot be read gets an error, others stay, and nothing is known of it any more: one in another language, one that is no
-text, one of 2 MiB or more. The index holds names and where things are declared, but no text and no paths, so a host
-keeps the list of its numbers and paths. A host gives files a few at a time, and before others those that the open
-documents are in. What is asked while files are missing is answered from those that are there: a place that may have to
-do with a type in a missing file is not known.
+and is not one, and may be any but 4294967295: files in the index are not open. A number given again replaces what was
+known, which a host does after a save or when a file changed on the disk. `take file back` forgets one and
+`empty the index` all of them. A file that cannot be read gets an error, others stay, and nothing is known of it any
+more: one in another language, one that is no text, one of 2 MiB or more. The index holds names and where things are
+declared, but no text and no paths, so a host keeps the list of its numbers and paths. A host gives files a few at a
+time, and before others those that the open documents are in. What is asked while files are missing is answered from
+those that are there: a place that may have to do with a type in a missing file is not known.
 
-The index is in the engine that was given the files. An open document needs not be in it. A host that has one engine for
+The index is in the engine that was given the files. An open document need not be in it. A host that has one engine for
 typing and one for searching gives the files to the second, opens the text there to ask about it, and closes it again.
 
 A question brings the text of its own file along: a document as it is typed, or the content in `scan`. When the index
@@ -346,17 +346,17 @@ number and an empty string for a name, as for the first place and the encoding.
 
 **Its uses.** `uses` and `scan` go by type when a declaration comes last: the number of its file in the index and its
 mark, then the number of the file that is looked through, or 4294967295 when the index does not have that. For a
-declaration in the document itself, the first is the document's own number. The name or position in the request does not
-count then.
+declaration in the document itself, where `follow` gives 4294967295 as the file of its place, the first is the number
+that the document has in the index. The name or position in the request does not count then.
 
 The reply leaves nothing out: it has every place that the same request gives by the name and by the other names of the
 declaration, and those where one of them stands in backticks. After the `u8` for more places it has a list with a
-verdict for each place, a `u8`: 1 when the place means this declaration, 2 when it means another one, 0 when that is
-not known. A verdict is what the engine reads from the code. It is no proof as a compiler gives one, though it is
-seldom wrong; the [README](../README.md#light-on-resources) says how often. So this is for looking through uses, not
-for renaming by type: a host that offers to rename shows the list first, with the verdicts, and the person decides
-which places to change. One that wants a short list takes out the places with a 2, and says so. As by name, 10,000
-places fill a reply, whatever their verdicts are, and the first place asks for those behind them.
+verdict for each place, a `u8`: 1 when the place means this declaration, 2 when it means another one, 0 when that is not
+known. A verdict is what the engine reads from the code. It is no proof as a compiler gives one, though it is seldom
+wrong ([how often](architecture.md#how-often-a-verdict-is-right)). So this is for looking through uses, not for renaming
+by type: a host that offers to rename shows the list first, with the verdicts, and the person decides which places to
+change. One that wants a short list takes out the places with a 2, and says so. As by name, 10,000 places fill a reply,
+whatever their verdicts are, and the first place asks for those behind them.
 
 Last comes a `u8` with what the places do not show. It is 0, or the sum of these, which are warnings to show with the
 list:
@@ -395,8 +395,9 @@ file it gives a stamp, 8 bytes that mean nothing to the engine, such as the time
 `save index` answers with the bytes of the index in parts, with save number 4294967295. Unlike those of a document,
 other replies may come between them. `load index in parts` and `index part` take these bytes back, cut anywhere; parts
 of 1 to 4 MiB let other requests in between. They replace what was in the index, which is empty until the last part is
-there. The answer to that part names each file by its number, with its stamp. The host then compares the stamps with the
-files on the disk, gives those that changed or are new, and takes back those that are gone.
+there. The answer to that part names each file by its number, with its stamp, which is 8 zero bytes for a file that was
+given without one. The host then compares the stamps with the files on the disk, gives those that changed or are new,
+and takes back those that are gone.
 
 - The engine keeps no paths. The host stores its list of numbers and paths together with the index in one file, and
   writes that anew as a whole before it takes the place of the old one, so that the two always belong together.
@@ -522,7 +523,9 @@ error, and the settings stay as they were.
 A host adds what is its own through these; the engine knows no host by name and runs no code of one.
 
 `hello` needs no document and says which operations and languages this engine has. A host that may meet engines of
-several versions asks before it uses an operation that some of them lack.
+several versions asks before it uses an operation that some of them lack. An engine that lists operation 56 knows all
+fields described here; one that does not ignores some that are optional, without an error, so that uses then come
+without verdicts.
 
 A mark ties something of the host's, such as a note, a finding or what changed since a commit, to a range of text. The
 layer keeps the marks of one purpose apart, and the id means what the host wants. `mark` replaces all marks of a layer,
@@ -533,7 +536,8 @@ edit, it goes there, as long as one of them is on each side only once. They are 
 100,000.
 
 `read` gives rows without changing the view, for anything a host shows beside an editor, and reads colors as far as it
-needs. It gives at most 2,000 lines, with every part counted as one at least, and the same part of each as `view` does.
+needs. More than 2,000 lines, with every part counted as one at least, are refused. Of each line it gives the same part
+as `view` does.
 
 `compare` tells how the text of an older document became that of this one. Both are open documents, so both have colors,
 and either may be edited. Lines are compared with their breaks. `changed words` gives the ranges that differ in the
@@ -700,8 +704,9 @@ that touch one of the rows, and is there without any as well.
 
 When `view` or `read` asked for a part of every line, a row's position is that of its text, which starts and ends at the
 edge of a code point, and tokens are cut to it. The list of marks is there without any as well, and the reply ends with
-a list that has two numbers for each row, in the order of all rows: the byte of the line where its text starts, and how
-many the line has. An engine that does not know these fields gives rows from the first byte on, without that list.
+a list with the number of rows as its count and two numbers for each, in the order of all rows: the byte of the line
+where its text starts, and how many the line has. An engine that does not know these fields gives rows from the first
+byte on, without that list. In a document that is laid out, `view` does not go by these fields until the layout ends.
 
 After the rows of a document that has marks comes the list of the marks that touch them. A mark is its layer, start, end
 and id, and a `u8` that is 1 when text inside it changed since `mark`.
@@ -748,8 +753,9 @@ an image is its description and may be empty. A line break in a string is a brea
 are blanks.
 
 A line of code is its string and a list of tokens as in a row. The language is the engine's name for it, or the word in
-the source when the engine does not know it. A row of a table is a list of texts, one for each cell; it may have fewer
-cells than there are columns, and the rest are empty.
+the source when the engine does not know it. A host that looks for one, such as `mermaid` for a drawing, compares it in
+any case, as a word that one version does not know can be a name in the next. A row of a table is a list of texts, one
+for each cell; it may have fewer cells than there are columns, and the rest are empty.
 
 Nothing in the reply is HTML. Tags and comments of the source are strings with bit 6, and a block of HTML is a paragraph
 of one such string. A host shows them as text or leaves them out, and never hands them to anything that interprets them;
@@ -776,8 +782,9 @@ have one.
 ## Failure
 
 A request that cannot be done, or that ends before its last field, gets an error and changes nothing, but that a file
-whose part is refused is not opened; bytes after the last field are ignored. A frame too short for its number, operation
-and document, or larger than 257 MiB, ends the engine with an exit status other than 0.
+whose part is refused is not opened; bytes after the last field are ignored. A host sends none, as a later engine may
+read them. A host takes a reason that it does not know for 0. A frame too short for its number, operation and document,
+or larger than 257 MiB, ends the engine with an exit status other than 0.
 
 To test what a host does when the engine fails on a document, start the engine with `INCANT_FAULT` set to anything:
 operation 255 then makes it fail on the document of the request.

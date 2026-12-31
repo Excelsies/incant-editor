@@ -27,9 +27,10 @@ described in the [architecture](architecture.md#syntax).
 - Names declared by macros are not declared.
 - The accessors `get` and `set` of a property are no uses of a function with that name. Each line is read by itself, so
   what looks like one counts as one: `get() { ... }` and `set(value) { ... }` at the start of a line in Kotlin,
-  `get { ... }` in Swift and PHP, and `get` at the end of a line in both. The other way round, `get()` and `set(value)` in
-  Kotlin count as uses when the `=` or the brace behind them is in the next line.
-- Makefiles, Dockerfiles, CMake, Meson, Nix, JSON, YAML, TOML, INI files, Markdown and diffs have no outline.
+  `get { ... }` in Swift and PHP, and `get` at the end of a line in both. The other way round, `get()` and `set(value)`
+  in Kotlin count as uses when the `=` or the brace behind them is in the next line.
+- Makefiles, Dockerfiles, CMake, Meson, Nix, JSON, JSON Lines, YAML, TOML, INI and Properties files, CODEOWNERS, lists
+  such as `.gitignore`, Gherkin, Mermaid, PlantUML, Markdown and diffs have no outline.
 - Java, Kotlin and Groovy can also go [by type](protocol.md#going-by-type), with the limits
   [listed there](architecture.md#types).
 - A regular expression is colored when it ends within 2,000 bytes.
@@ -43,10 +44,10 @@ described in the [architecture](architecture.md#syntax).
 - Names are the same in any case, also those of `for`, which are not in fact. `%%i` and `%i%` count as one name.
 - `toggle comment` puts `rem ` in front, as `::` is no comment between brackets, and takes only that away. Where a line
   ends in `^`, the next one needs a `rem` of its own.
-- In `%name%` a name with a blank is not read. Brackets count as they do for the program that runs the file: in a block,
-  the `)` of `echo (a)` ends it. Blocks are counted up to 24 deep. A label that stands alone in the line behind `goto ^`
-  is not known to be one, and `call ^` before `:name` makes it a label of its own. So is a name that stands in the line
-  behind `if defined ^` not known to be one.
+- In `%name%` a name with a blank or over 200 bytes is not read. Brackets count as they do for the program that runs the
+  file: in a block, the `)` of `echo (a)` ends it. Blocks are counted up to 24 deep. A label that stands alone in the
+  line behind `goto ^` is not known to be one, and `call ^` before `:name` makes it a label of its own. So is a name
+  that stands in the line behind `if defined ^` not known to be one.
 
 ## C and C++
 
@@ -119,6 +120,7 @@ described in the [architecture](architecture.md#syntax).
 ## Java
 
 - `var` is a keyword everywhere, so `int var = 1` declares nothing.
+
 ## HTML and XML
 
 - An element is listed by its `id` or else its `name`, or `xml:id`; in XML also by `Id`, `ID`, `x:Name`, `x:Key`,

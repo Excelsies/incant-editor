@@ -278,6 +278,23 @@ that is not there. The tests hold the places by type to those by name.
 Questions and changes of the index have turns, by which they are worked on one after another. So the index is the same
 until a question is answered, and a question sees what came before it.
 
+### How often a verdict is right
+
+What the engine says of the uses of a declaration was compared with what the compilers make of it, in seven libraries of
+Java, five of Kotlin and the parts of Groovy that are written in it. In Java and Groovy, no place that the compiler
+takes for a use was missing. In Kotlin 12 of 184,000 were, which finding by name misses too: a `value` alone on its
+line, or a `catch` that starts one. These are the places of which it was right:
+
+| | Means this one | Means another one | Not known |
+|---|---|---|---|
+| Java | 99.9 of 100 (62,000 places) | 100 of 100 (529,000) | 29 of 100 (13) |
+| Kotlin | 99.9 of 100 (27,000 places) | 100 of 100 (99,000) | 32 of 100 (37) |
+| Types in Groovy | 100 of 100 (4,200 places) | 99.9 of 100 (930) | 3 of 100 (75) |
+
+The last column has their share of all places and, in brackets, how many of 100 of them do mean the declaration or the
+same method in a type above or below. All this holds for that code: a form that the engine misreads may be common in
+yours. Members in Groovy are never known. The `expect` and the `actual` of a declaration count as one here.
+
 ## Memory
 
 An open file takes its own size plus about 1 MiB for the program and 13 bytes per line, and in lines over 8 KiB about 2%
@@ -409,9 +426,9 @@ answer does too.
 `conformance/` holds the expected colors, declarations, Markdown blocks and results of edits as text, apart from the
 tests that read them. The tests of `incant-engine` talk to the program named by `INCANT_ENGINE` when it is set. Together
 they are what another implementation of the engine has to pass. `frames.txt`, `files.txt` and `types.txt` hold whole
-frames, byte by byte with what each means, for the tests of hosts as well; `answers.txt` holds those of a host that lays nothing out.
-`layout.txt` shows where rows end. `encodings.txt` holds texts and their bytes in many encodings, `codepages.txt`
-the characters of those with one byte for each, and `pairs.txt` sums of those of the others.
+frames, byte by byte with what each means, for the tests of hosts as well; `answers.txt` holds those of a host that lays
+nothing out. `layout.txt` shows where rows end. `encodings.txt` holds texts and their bytes in many encodings,
+`codepages.txt` the characters of those with one byte for each, and `pairs.txt` sums of those of the others.
 
 ## Limits
 
@@ -496,7 +513,9 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
 - A question does at most 200,000 steps for one name, and 20 million for all uses in one file. What is not told by then
   is not known. One name is asked about in one go: ordinary ones take well below a millisecond, and the worst made-up
   code, with 20,000 lambdas in each other, up to 0.3 s. So does what a file near 2 MiB declares, when a question puts it
-  into the index: up to 0.25 s. A chain has at most 100,000 names, and a name at most 1,000 bytes.
+  into the index: up to 0.25 s. A chain has at most 100,000 names, and a name at most 1,000 bytes. Nothing is known of a
+  type that more than 100 files declare alike, of a name behind more than 20 others that stand for each other, and of a
+  parameter behind the first 100 words of a list.
 - A name that is declared very often is looked for by going through all files, up to 10,000 places for each reply.
 
 ### Text and caret

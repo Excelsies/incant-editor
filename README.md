@@ -49,7 +49,7 @@ The changes of a session with a note between the lines, and a merge request side
 
 ## What it does
 
-- **Colors** for 46 languages and file formats, from C, C++, Rust, Go, Java and TypeScript to Markdown, YAML and SQL.
+- **Colors** for 52 languages and file formats, from C, C++, Rust, Go, Java and TypeScript to Markdown, YAML and SQL.
 - **Finding code:** where a name is declared, all its uses in a file or a project, and an outline of a file, also of the
   named elements and headings of XML and HTML. In these two, also what refers to an `id` and to other names in
   attributes, within the file.
@@ -91,9 +91,9 @@ What it does not do is listed under [Limits](docs/architecture.md#limits) and, f
 - **Colors:** CMake, CODEOWNERS, Diff, Dockerfile, Gherkin, HTML (also Vue and Svelte), INI, JSON, JSON Lines,
   Makefile, Markdown, Mermaid, Meson, Nix, PlantUML, Properties, TOML, XML, YAML, and lists such as `.gitignore`.
 
-The uses of a name are found in both kinds, as far as a format has names. The engine goes by the name of the file. When
-that says nothing, it goes by the interpreter that a script names in its first line, or by the start of XML or HTML;
-anything else is plain text.
+HTML and XML have an outline of their elements as well. The uses of a name are found in both kinds, as far as a format
+has names. The engine goes by the name of the file. When that says nothing, it goes by the interpreter that a script
+names in its first line, or by the start of XML or HTML; anything else is plain text.
 
 ## Light on resources
 
@@ -139,20 +139,9 @@ The last row was compared with what the compilers make of every name, in samples
 Kotlin. In seven libraries of Java it is known for 83 to 99 of 100 names, the fewest where most code is in lambdas.
 Where the type is not known, the engine says so and gives all declarations by that name.
 
-What the engine says of the uses of a declaration was compared with the compilers as well, in seven libraries of Java,
-five of Kotlin and the parts of Groovy that are written in it. In Java and Groovy, no place that the compiler takes for
-a use was missing. In Kotlin 12 of 184,000 were, which finding by name misses too: a `value` alone on its line, or a
-`catch` that starts one. These are the places of which it was right:
-
-| | Means this one | Means another one | Not known |
-|---|---|---|---|
-| Java | 99.9 of 100 (62,000 places) | 100 of 100 (529,000) | 29 of 100 (13) |
-| Kotlin | 99.9 of 100 (27,000 places) | 100 of 100 (99,000) | 32 of 100 (37) |
-| Types in Groovy | 100 of 100 (4,200 places) | 99.9 of 100 (930) | 3 of 100 (75) |
-
-The last column has their share of all places and, in brackets, how many of 100 of them do mean the declaration or the
-same method in a type above or below. All this holds for that code: a form that the engine misreads may be common in
-yours. Members in Groovy are never known. The `expect` and the `actual` of a declaration count as one here.
+A list of uses by type was compared with the compilers in twelve libraries as well. What it says to mean a declaration
+did so for 99.9 of 100 places in Java and Kotlin; about 30 of 100 are not known. [More on
+this](docs/architecture.md#how-often-a-verdict-is-right).
 
 ## How it fits into an application
 
