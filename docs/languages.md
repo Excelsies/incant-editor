@@ -16,19 +16,21 @@ described in the [architecture](architecture.md#syntax).
   part of `@a.b.Name` and `@get:Name`, and so are names in `[Name]` of C#, `#[Name]` of PHP and `#[derive(Name)]` of
   Rust. `NameAttribute` in C# is not found from `[Name]`.
 - Code in strings is read in five strings around each other, in four in the script of a page and in three in a code
-  block of Markdown. Kinds that have more to remember, such as raw strings and texts up to a word, are read in two, and
-  in one in a code block of Markdown. From where deeper code starts, every word of the line counts as a name, also in
-  quotes and comments, so that `uses` and `scan` miss none of them. The rest of that code, and the lines after the first
-  that it goes over, have the color of the string.
+  block of Markdown. Kinds that have more to remember, such as texts up to a word in Terraform and strings of C# with
+  `$$` or four quotes, are read in two, and in one in a code block of Markdown. From where deeper code starts, every
+  word of the line counts as a name, also in quotes and comments, so that `uses` and `scan` miss none of them. The rest
+  of that code, and the lines after the first that it goes over, have the color of the string.
 - On one line, regular expressions in slashes are looked for until 32,000 bytes were searched in vain. Behind that, a
   slash divides. Each byte of the line after the first 20,000 takes 4 off that number again.
-- What a mark is goes by the 2,000 bytes on each side of it. Longer names in backticks are none, and neither is a
-  key with more blanks than that before its colon. A longer word names no text that starts behind it, and no label.
+- What a mark is goes by the 2,000 bytes on each side of it. Longer names in backticks are none, and neither is a key
+  with more blanks than that before its colon. A longer word names no text that starts behind it, and no label in a
+  batch file.
 - Names declared by macros are not declared.
 - The accessors `get` and `set` of a property are no uses of a function with that name. Each line is read by itself, so
   what looks like one counts as one: `get() { ... }` and `set(value) { ... }` at the start of a line in Kotlin,
   `get { ... }` in Swift and PHP, and `get` at the end of a line in both. The other way round, `get()` and `set(value)`
-  in Kotlin count as uses when the `=` or the brace behind them is in the next line.
+  in Kotlin count as uses when the `=` or the brace behind them is in the next line. In C#, a method that is itself
+  called `get` or `set` is not declared.
 - Makefiles, Dockerfiles, CMake, Meson, Nix, JSON, JSON Lines, YAML, TOML, INI and Properties files, CODEOWNERS, lists
   such as `.gitignore`, Gherkin, Mermaid, PlantUML, Markdown and diffs have no outline.
 - Java, Kotlin and Groovy can also go [by type](protocol.md#going-by-type), with the limits
@@ -68,8 +70,8 @@ described in the [architecture](architecture.md#syntax).
 
 ## CSS, SCSS and Less
 
-- A rule is declared by its whole selector, so `.a` finds `.a {` and `.a, .b {`, but not `.a:hover {`. Custom
-  properties and variables declare nothing.
+- A rule is declared by its whole selector, so `.a` finds `.a {` and `.a, .b {`, but not `.a:hover {`. Custom properties
+  and variables declare nothing. Variables of Less, `@name`, are no names, so they have no uses.
 
 ## Dart
 
@@ -85,8 +87,8 @@ described in the [architecture](architecture.md#syntax).
 
 ## Go
 
-- In `var (a int; b = 2)` on one line nothing is declared, and in one over several lines only the first name of each.
-  Parameters of types, as in `func all[T any]()`, are not declared.
+- In `var (a int; b = 2)` on one line nothing is declared, and in one over several lines nothing behind a `;` on the
+  same line. Parameters of types, as in `func all[T any]()`, are not declared.
 
 ## Groovy
 
@@ -347,7 +349,8 @@ type of a schema, operations, parts and services in WSDL, parts of Maven, `x:Nam
   it stands alone on its line, up to a comment or a line with a key.
 - Brackets are not counted from one line to the next. In a list over several lines, a comma or bracket behind a value
   has the color of text.
-- `tidy` leaves the blanks of an empty line alone that stands behind a text in YAML, as its color is that of the text.
+- `tidy` leaves the blanks of an empty line alone that stands behind a text after `|` or `>`, as its color is that of
+  the text.
 - Folds go by indentation, not by brackets, so a list in brackets folds when its lines are indented.
 
 ## Formatting
