@@ -768,6 +768,22 @@ fn every_place_that_is_told_of_has_its_mark() {
     assert_eq!(starts(&engine.scan(SHELF.0, SHELF.1.as_bytes(), (4, last.2), 4)), [(last.1, 1)]);
 }
 
+/// The marks are those of the file that a place is in, also when the one before it is in another file.
+#[test]
+fn a_mark_is_that_of_the_file_of_its_place() {
+    let files = [("A.java", "class A { int a; int size; }"), ("B.java", "class B { int b; int size; }")];
+    let text = "class U { int size; int f(Object o) { return o.b().size; } }";
+    let mut engine = Engine::with(&[files[0], files[1], ("U.java", text)]);
+    engine.open(1, "U.java", text);
+    let places = marks(&engine.ask(10, 1, &numbers(&[at(text, "size; } }"), 0, 2])));
+    assert_eq!(places.iter().map(|place| place.0).collect::<Vec<_>>(), [DOCUMENT, 0, 1]);
+    for (&(file, start, mark), text) in places.iter().zip([text, files[0].1, files[1].1]) {
+        let file = if file == DOCUMENT { 2 } else { file };
+        let name = format!("{file}.java");
+        assert!(starts(&engine.scan(&name, text.as_bytes(), (file, mark), file)).contains(&(start, 1)), "{file}");
+    }
+}
+
 /// Where the uses in a reply start and end.
 fn spans(reply: &[u8]) -> Vec<(u32, u32)> {
     uses(reply);
@@ -838,6 +854,17 @@ fn the_uses_by_type_are_those_by_name() {
         }
     }
     assert!(count > 1000, "{count}");
+}
+
+/// Kotlin may write a name in backticks, which the bytes of the name alone do not show.
+#[test]
+fn names_in_backticks_are_among_the_uses() {
+    let text = "fun f(a: Shelf) = a.size + a.`size` + a.getSize() + a.`getSize`()";
+    let shelf = ("Shelf.java", "public class Shelf { public int getSize() { return 1; } }");
+    let mut engine = Engine::with(&[shelf]);
+    let size = engine.mark(0, shelf, at(shelf.1, "getSize"));
+    let wanted = ["size + ", "`size`", "getSize() + ", "`getSize`"].map(|name| (at(text, name), 1));
+    assert_eq!(starts(&engine.scan("a.kt", text.as_bytes(), size, DOCUMENT)), wanted);
 }
 
 /// Members in the texts of Groovy are there by name, and so they are by type.

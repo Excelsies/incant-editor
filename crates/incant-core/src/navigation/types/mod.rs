@@ -367,6 +367,9 @@ impl TypeIndex {
                 let mut own = sum.clone();
                 own.add(self.names.text(member.name).as_bytes());
                 own.mix(member.kind as u64 | u64::from(member.params) << 8 | u64::from(member.signature) << 16);
+                if let Some(receiver) = member.receiver {
+                    own.add(self.names.text(receiver).as_bytes());
+                }
                 all.push((u64::from(short(&own)), member.start as u32));
             }
             paths.push(sum);
@@ -587,9 +590,6 @@ impl Code<'_> {
         // Those of the document come first.
         by_key(&mut places, |place| u64::from(place.file.wrapping_add(1)) << 32 | place.start as u64);
         places.dedup();
-        if knowledge != Knowledge::Known {
-            others.clear();
-        }
         only_once(&mut others);
         let likely = if knowledge == Knowledge::Unknown { places.len() } else { 0 };
         TypedAnswer { knowledge, places, likely, others }

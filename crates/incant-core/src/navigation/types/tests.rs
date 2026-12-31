@@ -70,6 +70,7 @@ fn methods_that_are_made_from_a_field_are_told_of() {
         ("import lombok.Data; @Data ", ALSO_ELSEWHERE),
         ("import lombok.*; ", ALSO_ELSEWHERE),
         ("import lombok.experimental.Accessors; ", ALSO_ELSEWHERE),
+        ("import lombok.experimental.*; ", ALSO_ELSEWHERE),
         ("import lombok.NonNull; ", 0),
         ("import lombok.extern.slf4j.Slf4j; ", 0),
         ("import java.util.*; ", 0),
@@ -725,6 +726,20 @@ fn a_declaration_goes_by_other_names_elsewhere() {
     let java = ("A.java", "class A { int getSize() { return 1; } }");
     assert_eq!(others(&[java, ("B.kt", "fun b(a: A) = a.«size")]), ["Size", "getSize"]);
     assert_eq!(others(&[java, ("B.java", "class B { int b(A a) { return a.«getSize(); } }")]), ["Size", "size"]);
+    let below = "class B : A() { override fun getSize() = 2 }\nfun b(a: B) = a.«size";
+    assert_eq!(others(&[java, ("B.kt", below)]), ["Size", "getSize"]);
+    // It is not sure where it leads to, but a host may ask about that.
+    assert_eq!(others(&[java, ("B.groovy", "def b(A a) { a.«size }")]), ["Size", "getSize"]);
+    let below = "class A : B { override fun getSize() = 1\n fun getArea() = 2 }";
+    let mut index = TypeIndex::new();
+    assert!(index.give(0, "A.kt", for_file("A.kt"), below));
+    let mut names = |own: &str, file: &str| {
+        family_of(&mut index, 0, below.find(own).expect("a name"), 100).names(for_file(file)).join(" ")
+    };
+    assert_eq!(names("getSize", "B.kt"), "getSize size Size `getSize` `size` `Size`");
+    assert_eq!(names("getArea", "B.kt"), "getArea `getArea`");
+    assert_eq!((names("getSize", "B.java"), names("getSize", "b.js")), ("getSize".to_owned(), "getSize".to_owned()));
+    assert_eq!(names("getArea", "B.groovy"), "getArea area Area");
     let alias = "import a.A as B\nval b: «B? = null";
     assert_eq!(others(&[("A.java", "package a; public class A { }"), ("B.kt", alias)]), ["A"]);
 }
@@ -1032,6 +1047,25 @@ fn forms() -> Vec<(&'static str, Vec<Form<'static>>)> {
     all.map(files).collect()
 }
 
+/// Where the words of a text are that stand in no comment.
+fn words(text: &str) -> Vec<Range<usize>> {
+    let mut words = Vec::new();
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        let is_part = |c: char| c.is_alphanumeric() || c == '_';
+        let end = match text[at..].strip_prefix("/*") {
+            Some(rest) => rest.find("*/").map_or(text.len(), |end| at + end + 4),
+            None if is_part(c) => at + text[at..].find(|c| !is_part(c)).unwrap_or(text.len() - at),
+            None => at + c.len_utf8(),
+        };
+        if c.is_alphabetic() {
+            words.push(at..end);
+        }
+        at = end;
+    }
+    words
+}
+
 /// `/*=a*/name` declares `a`, and `/*a*/name` means it. It is one of several behind `/*a|b*/`, it cannot be told behind
 /// `/*a?*/`, and none that is marked behind `/*-*/`. Behind `/*a~b*/` it is a use of `b` that is not sure as well, and
 /// behind `/*a^b*/` surely none.
@@ -1074,6 +1108,28 @@ fn every_form_is_told_as_it_is() {
             let is_type_name = file.text[start..].starts_with(char::is_uppercase);
             if is_type_name && answer.places.iter().any(|place| place.kind == SymbolKind::Function) {
                 made.push((at, start));
+            }
+        }
+        // What a name leads to is found by that name.
+        for (at, (file, code)) in (0..).zip(files.iter().zip(&codes)) {
+            for name in words(&file.text) {
+                let text = file.text[name.clone()].trim_matches('`');
+                let answer = index.ask(code, at, name.clone());
+                let count = if answer.knowledge == Knowledge::Known { answer.places.len() } else { answer.likely };
+                for place in &answer.places[..count] {
+                    let own = if place.file == NO_FILE { at } else { place.file };
+                    let Some(mut reader) = FamilyReader::new(&mut index, own, place.start) else { continue };
+                    while !reader.advance(&mut index, usize::MAX) {}
+                    let family = reader.finish();
+                    let is_named = family.names(for_file(file.name)).iter().any(|own| own == text);
+                    let verdict = index.judge(code, at, &family, [name.clone()].into_iter(), &mut 1).0[0];
+                    // One without a name of its own, and a name that an import gives.
+                    let is_apart = text == "object" || file.text.contains(&format!(" as {text}"));
+                    if !(is_named || is_apart) || verdict == Other {
+                        let own = family.name();
+                        wrong.push(format!("{title}: {text} at {name:?} of {} is no use of {own}", file.name));
+                    }
+                }
             }
         }
         for (&own, &(file, start)) in &declared {
@@ -1197,6 +1253,17 @@ fn a_type_above_that_is_one_of_two_leaves_uses_open() {
     judged(&[twice[0], twice[1], own, ("B.java", &local)], &[Possible, Other]);
 }
 
+#[test]
+fn a_declaration_in_broken_code_is_a_use_of_itself() {
+    let text = "enum B { c o o = class o, l foo = ";
+    let mut index = TypeIndex::new();
+    assert!(index.give(0, "B.java", for_file("B.java"), text));
+    let start = text.find("foo").expect("a name");
+    let family = family_of(&mut index, 0, start, 100);
+    let places = std::iter::once(start..start + 3);
+    assert_eq!(index.judge(&code("B.java", text), 0, &family, places, &mut 1).0, [Meant]);
+}
+
 /// The reader of a file and what follows from its name.
 fn code(name: &str, text: &str) -> CodeReader {
     CodeReader::of(name, for_file(name), text).expect("a file")
@@ -1250,8 +1317,30 @@ fn a_mark_of_one_of_several_that_are_the_same_is_for_one_text() {
     assert!(marks[0] != marks[1]);
     let one = marks_of(&mut index, "class A { int a; int b; }", &["a;", "b;"]);
     assert!(one[1] == marks[2] && !marks[..2].contains(&one[0]));
-    put(&mut index, 1, "class A { int c; int a; int  a; int b; }");
-    assert_eq!(marks.iter().map(|&mark| index.marked(1, mark).is_some()).collect::<Vec<_>>(), [false, false, true]);
+    // They are gone as well where they stand in the same places.
+    for text in ["class A { int c; int a; int  a; int b; }", "class A { int a; int  a; int b; int c; }"] {
+        put(&mut index, 1, text);
+        let are_there: Vec<_> = marks.iter().map(|&mark| index.marked(1, mark).is_some()).collect();
+        assert_eq!(are_there, [false, false, true], "{text}");
+    }
+}
+
+#[test]
+fn what_a_function_extends_belongs_to_its_mark() {
+    let mut index = TypeIndex::new();
+    let mut give = |text: &str, names: &[&str]| -> Vec<u32> {
+        assert!(index.give(1, "A.kt", for_file("A.kt"), text));
+        let marks = index.marks(1);
+        let at = |name: &&str| text.find(name).expect("a name") as u64;
+        names.iter().map(|name| marks.iter().find(|mark| mark.0 == at(name)).expect("a mark").1).collect()
+    };
+    let names = ["size() = 1", "size() = 2", "size() = 3", "wide"];
+    let own = "fun Int.size() = 1\nfun size() = 2\nfun <T> T.size() = 3\nval Int.wide get() = 4\n";
+    let first = give(own, &names);
+    assert!((1..4).all(|at| !first[..at].contains(&first[at])));
+    assert_eq!(give(&format!("val a = 1\n{own}val b = 2"), &names), first);
+    let other = give("fun String.size() = 1\nval String.wide get() = 4", &[names[0], names[3]]);
+    assert!(other.iter().all(|mark| !first.contains(mark)));
 }
 
 #[test]
