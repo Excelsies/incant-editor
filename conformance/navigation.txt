@@ -740,3 +740,395 @@ read -r ⟦1⟧first _ ⟦2⟧second < file
 while IFS= read -r -p "a b" ⟦3⟧line; do echo "$⟦?3⟧line $⟦?1⟧first"; done
 read $⟦?⟧other; cat list | read ⟦4⟧last; echo read ⟦?⟧nothing "$⟦?4⟧last $⟦?2⟧second"
 mapfile -t ⟦5⟧rows < <(sort $file); echo "${⟦?5⟧rows[0]}"
+
+=== A.java classes without a name
+class A {
+  private final Task<String, Row> ⟦1⟧task = new Task<String, Row>() {
+    private int ⟦2⟧count = 0, ⟦3⟧rest;
+    { ⟦?2⟧count = 1; }
+    @Override public Row ⟦4⟧load(String ⟦5⟧key) throws IOException { ⟦?3⟧rest++; return ⟦?6⟧find(⟦?5⟧key, ⟦?2⟧count); }
+    <T> T ⟦6⟧find(T ⟦7⟧one, int ⟦8⟧two) { int ⟦9⟧three = ⟦?8⟧two; return ⟦?7⟧one; }
+  };
+  void ⟦10⟧run(int ⟦11⟧size) {
+    add(new a.@Quick Entry.Key<Map<String, int[]>>(1, ⟦?11⟧size) {
+      void ⟦12⟧done(int ⟦13⟧size) { new Thread(() -> new Timer() { int ⟦14⟧ticks; void ⟦15⟧go() { ⟦?14⟧ticks++; } }); ⟦?13⟧size++; }
+    });
+    if (more()) { int ⟦16⟧done = ⟦?11⟧size; ⟦?16⟧done++; }
+    synchronized (this) { ⟦?11⟧size++; }
+  }
+}
+
+=== A.java constants with a body
+enum ⟦1⟧Step {
+  ⟦2⟧ADD { int ⟦3⟧go(int ⟦4⟧by) { int ⟦5⟧sum = ⟦?4⟧by; return ⟦?5⟧sum; } },
+  @Old @a.Name("x") ⟦6⟧TAKE(1, "a") { private int ⟦7⟧seen; int ⟦8⟧go(int ⟦9⟧by) { return ⟦?7⟧seen + ⟦?9⟧by; } };
+  { int ⟦10⟧here = 1; use(⟦?10⟧here); }
+  ⟦11⟧Step(int... ⟦12⟧all) { int ⟦13⟧n = ⟦?12⟧all.length; }
+  Step ⟦14⟧next() { return ⟦?6⟧TAKE; }
+}
+
+=== A.groovy classes without a name
+class A {
+  Task<Row> ⟦1⟧task = new Task<Row>() { int ⟦2⟧count = 0; void ⟦3⟧load(String ⟦4⟧key) { ⟦?2⟧count++; ⟦?4⟧key } }
+}
+enum ⟦5⟧Step { ⟦6⟧ADD { int ⟦7⟧go(int ⟦8⟧by) { ⟦?8⟧by } }, ⟦9⟧TAKE }
+
+=== A.kt objects without a name and constants with a body
+enum class ⟦1⟧Step(val ⟦2⟧rate: Int) {
+  @Old ⟦3⟧ADD(1) { override fun ⟦4⟧go(⟦5⟧n: Int) = ⟦?5⟧n },
+  @a.Name("x") ⟦6⟧TAKE(2) { private val ⟦7⟧seen = 1; override fun ⟦8⟧go(⟦9⟧n: Int) = ⟦?7⟧seen + ⟦?9⟧n };
+  val ⟦10⟧late by lazy { val ⟦11⟧x = 1; ⟦?11⟧x }
+}
+fun ⟦12⟧make(⟦13⟧size: Int) = object : Task<Row>(⟦?13⟧size), Other {
+  val ⟦14⟧count = ⟦?13⟧size
+  override fun ⟦15⟧load(⟦16⟧key: String): Row { return f(⟦?16⟧key, ⟦?14⟧count, ⟦?13⟧size) }
+}
+fun ⟦17⟧all() { on(object : Task { override fun ⟦18⟧load() { val ⟦19⟧n = 1; ⟦?19⟧n } }); use(Task::class) }
+
+=== a.ts classes without a name
+const ⟦1⟧make = (⟦2⟧size: number) => class extends mixin(Base) implements Other {
+  ⟦3⟧count = ⟦?2⟧size;
+  ⟦4⟧load(⟦5⟧key: string) { return this.⟦?3⟧count + ⟦?5⟧key + ⟦?2⟧size; }
+};
+const ⟦6⟧Box = class<T> { ⟦7⟧item?: T; ⟦8⟧get() { return this.⟦?7⟧item; } };
+
+=== a.php classes without a name
+<?php
+$⟦?⟧nothing;
+⟦1⟧$task = new class($size) extends Base implements Other {
+  private int $⟦2⟧count = 1;
+  public function ⟦3⟧load(string ⟦4⟧$key) { return $this->⟦?2⟧count . ⟦?4⟧$key; }
+};
+
+=== A.cs constants behind attributes
+enum ⟦1⟧Step { [Name("a")] ⟦2⟧Add, [Old] [Name("b, c")] ⟦3⟧Take = 2 }
+
+=== a.rs variants behind attributes
+enum ⟦1⟧Step { #[name = "a"] ⟦2⟧Add, #[old] #[serde(rename = "b")] ⟦3⟧Take(u8) }
+
+=== A.java annotations by the name of their type
+class ⟦1⟧A {
+  enum ⟦2⟧Old { ⟦3⟧X }
+  @⟦?2⟧Old @a.b.⟦?2⟧Old(1) ⟦?2⟧@Old() void ⟦4⟧f(final @⟦?2⟧Old int ⟦5⟧x) { @⟦?2⟧Old int ⟦6⟧y = ⟦?5⟧x; }
+}
+
+=== A.kt annotations, what they are put on, and labels
+annotation class ⟦1⟧Old
+@file:⟦?1⟧Old
+class ⟦2⟧A(@get:⟦?1⟧Old @⟦?1⟧Old val ⟦3⟧file: Int) {
+  @[⟦?⟧Quick ⟦?1⟧Old] fun ⟦4⟧f() { ⟦?3⟧file; g { this@⟦?2⟧A.h(); return@⟦?⟧g } }
+}
+
+=== a.py decorators
+def ⟦1⟧old(⟦2⟧f): return ⟦?2⟧f
+class ⟦3⟧A:
+    @⟦?1⟧old
+    @⟦?⟧b.c
+    def ⟦4⟧g(self): return self.x@⟦?1⟧old
+
+=== a.ts decorators
+function ⟦1⟧old(⟦2⟧by: number) {}
+@⟦?1⟧old(1) class ⟦3⟧A { @⟦?1⟧old ⟦4⟧x = 1; ⟦?1⟧@old(2) ⟦5⟧f(@⟦?1⟧old ⟦6⟧y: number) { return ⟦?6⟧y; } }
+
+=== a.swift attributes
+struct ⟦1⟧Old { }
+struct ⟦2⟧A { @⟦?1⟧Old var ⟦3⟧x: Int; @⟦?1⟧Old(1) var ⟦4⟧y = 2 }
+
+=== a.dart metadata
+class ⟦1⟧Old { const ⟦2⟧Old(); }
+class ⟦3⟧A { @⟦?1⟧Old() int ⟦4⟧x = 1; @⟦?⟧override void ⟦5⟧f(@⟦?1⟧Old int ⟦6⟧y) {} }
+
+=== a.groovy annotations
+class ⟦1⟧Old {}
+class ⟦2⟧A { @⟦?1⟧Old int ⟦3⟧x = 1 }
+
+=== a.php attributes
+<?php
+class ⟦1⟧Old {}
+#[⟦?1⟧Old] class ⟦2⟧A { #[⟦?1⟧Old(1), b\⟦?1⟧Old] public function ⟦3⟧f() {} }
+
+=== A.cs attributes
+class ⟦1⟧Old {}
+[⟦?1⟧Old] class ⟦2⟧A { [b.⟦?1⟧Old(1), ⟦?1⟧Old] void ⟦3⟧f([⟦?1⟧Old] int ⟦4⟧x) {} }
+
+=== a.rs what is derived
+trait ⟦1⟧Old {}
+#[derive(⟦?1⟧Old, b::⟦?1⟧Old)] struct ⟦2⟧A;
+
+=== b.groovy methods named in quotes
+class ⟦1⟧A {
+  def "⟦2⟧adds two"() { def ⟦3⟧x = 1; ⟦?3⟧x == 1 }
+  void '⟦4⟧gives "it" #back'(int ⟦5⟧a) { ⟦?5⟧a }
+  def <T> List<T> "⟦6⟧does\"n't \$end"(T ⟦7⟧b) { ⟦?7⟧b; add "a" (1); return "b"(2) }
+}
+def "⟦8⟧one"(int ⟦9⟧c) { ⟦?9⟧c }
+
+=== c.groovy what a script declares and what it calls
+⟦1⟧total = 1
+⟦?1⟧total = 2
+def ⟦2⟧rest = 1
+⟦?2⟧rest = 3
+Row.⟦?⟧size = 4
+apply ⟦?⟧plugin: 'a'
+List<String> ⟦3⟧names
+final ⟦4⟧LIMIT = 5
+add ⟦?2⟧rest, 3
+String ⟦5⟧show(int ⟦6⟧by) { ⟦?⟧by2 = ⟦?6⟧by; ⟦?1⟧total = 3 }
+private ⟦7⟧hide(⟦8⟧a, String ⟦9⟧b) { ⟦?8⟧a + ⟦?9⟧b }
+task ⟦?⟧build(type: Copy) { ⟦?⟧into = 1 }
+
+=== d.groovy members, locals, labels and loops
+class ⟦1⟧A {
+  List<String> ⟦2⟧names
+  static final ⟦3⟧LIMIT = 5
+  private a.b.Row ⟦4⟧row, ⟦5⟧last // the last
+  @Shared Row ⟦6⟧one$two = make()
+  ⟦7⟧A(int ⟦8⟧n) { ⟦?2⟧names = [⟦?8⟧n] }
+  private ⟦9⟧go(⟦10⟧a, Row ⟦11⟧b) { ⟦?9⟧go(⟦?10⟧a, ⟦?11⟧b) }
+  static Row ⟦12⟧run() {
+    ⟦?⟧given:
+    String ⟦13⟧text
+    int ⟦14⟧total = 1, ⟦15⟧rest
+    ⟦?14⟧total = 2
+    ⟦?⟧check(⟦?14⟧total)
+    add ⟦?14⟧total, 3
+    list.add ⟦?15⟧rest
+    assertEquals "a", ⟦?14⟧total
+    ⟦?⟧when:
+    for (long ⟦16⟧id in [1, 2]) { ⟦?16⟧id }
+    for (⟦17⟧job in jobs) { ⟦?17⟧job }
+    for (Row ⟦18⟧r : rows) { ⟦?18⟧r }
+    a.each { Row ⟦19⟧x -> ⟦?19⟧x; URL ⟦20⟧u }
+    ⟦?6⟧one$two ? ⟦?15⟧rest : ⟦?14⟧total
+    ⟦?13⟧text
+  }
+}
+
+=== e.groovy marks that are no types, and closures with types
+class ⟦1⟧A {
+  def ⟦2⟧f(⟦3⟧b) {
+    1 * g(_) >> ⟦?3⟧b
+    LOW < 1 && HIGH > ⟦?3⟧b
+    run { Row ⟦4⟧c, int ⟦5⟧d -> ⟦?4⟧c + ⟦?5⟧d }
+  }
+}
+
+=== B.java values chosen by a condition
+class ⟦1⟧A {
+  Row ⟦2⟧f(Row ⟦3⟧a, Row ⟦4⟧b) {
+    Row ⟦5⟧c = ⟦?3⟧a == null ? null : ⟦?3⟧a, ⟦6⟧d = ⟦?3⟧a != null ? ⟦?3⟧a : ⟦?4⟧b;
+    return x == MAX ? ⟦?5⟧c : y < MAX ? ⟦?4⟧b : ⟦?6⟧d;
+  }
+}
+
+=== B.cs types that may be null, and values chosen by a condition
+class ⟦1⟧A {
+  Row? ⟦2⟧row; List<int>? ⟦3⟧all; int[]? ⟦4⟧some;
+  Row? ⟦5⟧F(Row? ⟦6⟧a, Row ⟦7⟧b) { return x == MAX ? ⟦?6⟧a : ⟦?7⟧b; }
+}
+
+=== C.java declarations of annotations
+public @interface ⟦1⟧Limit {
+  int ⟦2⟧size() default 2;
+  int ⟦3⟧MAX = 5;
+  Class<?>[] ⟦4⟧kinds() default {};
+}
+@⟦?1⟧Limit(size = 3) class ⟦5⟧A {}
+
+=== C.java names with capitals, arrays and types that are asked for
+class ⟦1⟧A {
+  static final int ⟦2⟧LOW = 1, ⟦3⟧HIGH = 2, ⟦4⟧MID;
+  Map<Row, Map<Row, B, C>, D> ⟦5⟧all = make(), ⟦6⟧OTHER;
+  Check ⟦7⟧check = (int ⟦8⟧a, Row ⟦9⟧B) -> ⟦?8⟧a > ⟦?2⟧LOW;
+  <T> T[] ⟦10⟧list(int ⟦11⟧ID, T[] ⟦12⟧Rest, final a.b.Row ⟦13⟧X) {
+    int ⟦14⟧n[] = {⟦?11⟧ID}, ⟦15⟧m[][] = {};
+    if (o instanceof Row ⟦16⟧r && ⟦?16⟧r.ok || !(o instanceof final Map<A, B>.Entry<A[]> ⟦17⟧e)) {}
+    boolean ⟦18⟧b = o instanceof a.b.Row[] ⟦19⟧s
+      && ⟦?19⟧s.length > 0;
+    return switch (o) { case Row ⟦20⟧k when ⟦?20⟧k.ok && ⟦?18⟧b -> ⟦?20⟧k; case B ⟦21⟧j -> ⟦?21⟧j; };
+  }
+}
+
+=== C.java records
+record ⟦1⟧Point<T extends Row>(int ⟦2⟧x, T ⟦3⟧y) {
+  ⟦4⟧Point { if (⟦?2⟧x < 0) { int ⟦5⟧z = ⟦?2⟧x; } }
+  int ⟦6⟧sum() { return this.⟦?2⟧x + p.⟦?2⟧x(); }
+  static class ⟦7⟧B extends ⟦?4⟧Point { int ⟦8⟧w; a.b.row ⟦9⟧make() { a.b.row ⟦10⟧v = ⟦?8⟧w; } }
+}
+
+=== C.cs constructors at the type, and types that are asked for
+record struct ⟦1⟧Point(int ⟦2⟧X, int ⟦3⟧Y);
+class ⟦4⟧E<T>(string ⟦5⟧text, T[] ⟦6⟧Rest) : F(⟦?5⟧text) {
+  T[] ⟦7⟧All() { return p.⟦?2⟧X > 0 && o is Row ⟦8⟧r && ⟦?8⟧r.ok ? ⟦?6⟧Rest : null; }
+  int ⟦9⟧Of(object ⟦10⟧o) => ⟦?10⟧o switch { Row ⟦11⟧k when ⟦?11⟧k.ok => 1, _ => 2 };
+}
+
+=== c.js names with capitals in lists and patterns
+const ⟦1⟧LOW = 1, ⟦2⟧High = 2, ⟦3⟧MID = 3;
+const { ⟦4⟧Row, a: ⟦5⟧Cell = ⟦?4⟧Row } = load(), [⟦6⟧ONE, ...⟦7⟧Rest] = ⟦?2⟧High;
+function ⟦8⟧f({ ⟦9⟧Part }, ⟦10⟧By) { return ⟦?9⟧Part + ⟦?10⟧By + ⟦?1⟧LOW; }
+
+=== c.c parameters with capitals
+int ⟦1⟧f(int ⟦2⟧ID, unsigned long, const struct row *⟦3⟧Row, int ⟦4⟧a UNUSED) { return ⟦?2⟧ID + ⟦?3⟧Row->n + ⟦?4⟧a; }
+
+=== d.kt parameters of constructors
+class ⟦1⟧E<T>(⟦2⟧text: String, @field:Name("a, b") @b.C vararg ⟦3⟧rest: Int, val ⟦4⟧kept: Int = ⟦?2⟧text.length) : F(⟦?2⟧text), G by ⟦?2⟧text {
+  val ⟦5⟧size = ⟦?2⟧text.length
+  val ⟦6⟧rest = ⟦?3⟧rest.map { ⟦7⟧r -> ⟦?7⟧r + ⟦?3⟧rest }
+  val ⟦8⟧last: Int get() = ⟦?6⟧rest + ⟦?⟧text
+  var ⟦9⟧first = ⟦?3⟧rest
+    set(⟦10⟧kept) { field = ⟦?10⟧kept + ⟦?6⟧rest }
+  val ⟦11⟧made = object : H(⟦?2⟧text) { fun ⟦12⟧f() = ⟦?3⟧rest }
+  init { ⟦?2⟧text; fun ⟦13⟧g() = ⟦?2⟧text }
+  constructor(⟦14⟧text: Int) : this(⟦?14⟧text.toString()) { ⟦?14⟧text; ⟦?6⟧rest }
+  fun ⟦15⟧h(⟦16⟧a: Int) = ⟦?⟧text + this.⟦?6⟧rest + ⟦?16⟧a
+  val ⟦17⟧a = ⟦?2⟧text
+  class ⟦18⟧I { val ⟦19⟧b = ⟦?⟧text }
+}
+class ⟦20⟧J @Inject internal constructor(private val ⟦21⟧c: Int, ⟦22⟧d: Int)
+val ⟦23⟧e = ⟦?⟧d
+enum class ⟦24⟧K(⟦25⟧n: Int) { @Name("0") ⟦26⟧X(1), @A @b.C(2) ⟦27⟧Y(2) { override fun ⟦28⟧g() = 1 }; val ⟦29⟧m = ⟦?25⟧n }
+
+=== e.kt keywords that are names
+class ⟦1⟧A {
+  val ⟦2⟧constructor = 1; val ⟦3⟧internal = ⟦?2⟧constructor
+  var ⟦4⟧public: Int = ⟦?3⟧internal
+  val (⟦5⟧private, ⟦6⟧suspend) = f(⟦?4⟧public)
+  fun ⟦7⟧init() { ⟦?7⟧init(); ⟦?8⟧by(⟦?3⟧internal, ⟦?6⟧suspend) }
+  fun ⟦8⟧by(⟦9⟧where: Int, ⟦10⟧import: Int) = ⟦?9⟧where + ⟦?10⟧import
+  private suspend fun ⟦11⟧catch(⟦12⟧by: suspend () -> Int) { ⟦?11⟧catch(⟦?12⟧by); try { ⟦?12⟧by() } catch (⟦13⟧e: E) { ⟦?13⟧e } finally { } }
+  private
+  val ⟦14⟧last by lazy { 1 }
+  init { for (⟦15⟧it in a) { ⟦?15⟧it } }
+}
+
+=== f.kt accessors, and declarations that end with their line
+class ⟦1⟧A(⟦2⟧by: Int) {
+  val ⟦3⟧one = get(⟦?2⟧by)
+  val ⟦4⟧two: Map<Int, Row?>?
+    get() = ⟦?⟧by
+  var ⟦5⟧three: Row?
+    get() { val ⟦6⟧by = 1; return ⟦?6⟧by }
+    private set(⟦7⟧by) = f(⟦?7⟧by)
+  val ⟦8⟧four = ⟦?2⟧by
+  fun ⟦9⟧five(⟦10⟧by: Int): Row?
+  @B(1) private val ⟦11⟧six = ⟦?2⟧by
+  fun ⟦12⟧seven(⟦13⟧by: Int) =
+    object : C(⟦?13⟧by) { val ⟦14⟧eight = ⟦?13⟧by }
+}
+class ⟦15⟧D(⟦16⟧by: Int)
+@B(⟦?⟧by) val ⟦17⟧nine = ⟦?⟧by
+
+=== D.cs loops, patterns, queries and operators
+class ⟦1⟧A {
+  public static A operator +(A ⟦2⟧Left, A ⟦3⟧right) => Add(⟦?2⟧Left, ⟦?3⟧right);
+  Func<int, int> ⟦4⟧twice = (int ⟦5⟧x) => ⟦?5⟧x * 2;
+  void ⟦6⟧Run() {
+    var (⟦7⟧c, ⟦8⟧D) = g();
+    foreach (Row ⟦9⟧R in rows) { ⟦?9⟧R.Go(⟦?8⟧D); }
+    foreach (var (⟦10⟧k, ⟦11⟧V) in map) { ⟦?10⟧k = ⟦?11⟧V; }
+    var ⟦12⟧q = from r in rows let ⟦13⟧u = r.x where r.ok select ⟦?13⟧u;
+    if (o is not Row ⟦14⟧W) { return ⟦?14⟧W; }
+    if (o is not ⟦?1⟧A) { }
+  }
+}
+
+=== d.cpp closures, operators and attributes
+struct ⟦1⟧A {
+  bool operator()(const A& ⟦2⟧Other, int ⟦3⟧n) const { return ⟦?2⟧Other.x < ⟦?3⟧n; }
+  std::function<int(int size)> ⟦4⟧twice = [](int ⟦5⟧X) { return ⟦?5⟧X * 2; };
+};
+enum class ⟦6⟧Color { ⟦7⟧Red [[old]] = 1, ⟦8⟧Green };
+void ⟦9⟧run(int ⟦10⟧a) {
+  auto ⟦11⟧f = [&](int ⟦12⟧a) -> int { return ⟦?12⟧a; };
+  each(rows, [⟦?10⟧a](Row& ⟦13⟧R) { ⟦?13⟧R.go(⟦?10⟧a); });
+  rows[(⟦?10⟧a)] = ⟦?11⟧f(⟦?10⟧a);
+  table[0](⟦?11⟧f, x * ⟦?10⟧a);
+}
+
+=== b.go names with capitals
+type ⟦1⟧I interface { ⟦2⟧Go(⟦3⟧ID int) (⟦4⟧N int, ⟦5⟧err error) }
+func (⟦6⟧a *A) ⟦7⟧Run(⟦8⟧ID int, ⟦9⟧Rest ...Row) (⟦10⟧N int) { return ⟦?8⟧ID + len(⟦?9⟧Rest) + ⟦?10⟧N }
+
+=== b.rs arms with constants
+const ⟦1⟧LIMIT: i32 = 1;
+fn ⟦2⟧f(⟦3⟧a: i32) { match ⟦?3⟧a { ⟦?1⟧LIMIT => 1, ⟦4⟧b => ⟦?4⟧b }; let ⟦5⟧LOW = 1; }
+
+=== b.ts closures and patterns with capitals
+const ⟦1⟧f = ⟦2⟧Row => ⟦?2⟧Row.size, { a: ⟦3⟧Row } = ⟦?1⟧f(1);
+⟦?3⟧Row;
+
+=== b.php lists of constants, and imports of functions
+<?php
+use function A\⟦1⟧show; use const A\⟦2⟧SIZE;
+class ⟦3⟧B { const ⟦4⟧LOW = 1, ⟦5⟧HIGH = 2; public const string ⟦6⟧NAME = "a"; }
+function ⟦7⟧f() { static ⟦8⟧$a = [1, 2], ⟦9⟧$b = 2; return ⟦?1⟧show(⟦?8⟧$a, ⟦?9⟧$b, ⟦?2⟧SIZE); }
+
+=== b.swift initializers and patterns with labels
+struct ⟦1⟧A {
+  init(⟦2⟧size: Int, with ⟦3⟧Name: String) { self.size = ⟦?2⟧size; f(⟦?3⟧Name) }
+  subscript(⟦4⟧index: Int) -> Int { ⟦?4⟧index }
+}
+let (⟦5⟧One, ⟦6⟧two) = (1, 2)
+if case let .three(⟦7⟧Last, named: ⟦8⟧m) = a { f(⟦?7⟧Last, ⟦?8⟧m, ⟦?5⟧One) }
+
+=== b.dart loops, closures and patterns with capitals
+void ⟦1⟧main() {
+  for (Row ⟦2⟧S in rows) { ⟦?2⟧S.go(); }
+  try { } catch (⟦3⟧Err, ⟦4⟧trace) { print(⟦?3⟧Err, ⟦?4⟧trace); }
+  final (⟦5⟧a, ⟦6⟧B) = f();
+  rows.forEach((⟦7⟧R) { ⟦?7⟧R.go(⟦?5⟧a, ⟦?6⟧B); });
+}
+class ⟦8⟧A { final Function(int id) ⟦9⟧go; final ⟦10⟧twice = (int ⟦11⟧x) => ⟦?11⟧x * 2; }
+
+=== g.kt constructors one after another
+class ⟦1⟧A {
+  fun ⟦2⟧f() = 1
+  constructor(⟦3⟧a: Int) : this(⟦?3⟧a, 1)
+  constructor(⟦4⟧a: Int, ⟦5⟧b: Int) : super(⟦?4⟧a + ⟦?5⟧b)
+}
+
+=== b.sql types of a function without names
+create function ⟦1⟧f(BIGINT, VARCHAR) returns BIGINT;
+create table ⟦2⟧t (a ⟦?⟧BIGINT);
+
+=== b.zig types of a function without names
+const ⟦1⟧F = fn (Row, u8) void;
+const ⟦2⟧a: ⟦?⟧Row = 1;
+
+=== c.php values taken from an array by their keys
+<?php
+[⟦1⟧$a, 'b' => ⟦2⟧$B, KEY => [⟦3⟧$c]] = f();
+foreach ($rows as ['id' => ⟦4⟧$id]) { echo ⟦?4⟧$id, ⟦?2⟧$B, ⟦?3⟧$c, ⟦?1⟧$a; }
+
+=== D.java objects made of a class inside another object
+class ⟦1⟧A {
+  class ⟦2⟧Inner { int ⟦3⟧x; ⟦10⟧Inner(int ⟦4⟧x) {} }
+  Object ⟦5⟧one = outer.new ⟦?2⟧Inner(2) { int ⟦6⟧four; int ⟦7⟧get() { return ⟦?6⟧four; } };
+  void ⟦8⟧f() { ⟦?5⟧one = a.b.new ⟦?2⟧Inner(1, 2); int ⟦9⟧z = 1; }
+}
+
+=== c.ts types with braces in the heads of functions and classes
+function ⟦1⟧f<T = { a: 1 }>(⟦2⟧a: T): { b: number } { let ⟦3⟧c = ⟦?2⟧a; return ⟦?3⟧c; }
+function ⟦12⟧h(⟦13⟧a): "b" | "c" | 1 { return ⟦?13⟧a; }
+function ⟦10⟧g(⟦11⟧a): (b: number) => { b: number } { return ⟦?11⟧a; }
+class ⟦4⟧A<T extends { a: 1 } = {}> extends B<{ c: 1 }> {
+  ⟦5⟧get(⟦6⟧a: T): Row | { b: { c: number } } { return this.⟦?7⟧set(⟦?6⟧a); }
+  ⟦7⟧set(⟦8⟧a = {}, ⟦9⟧b): ⟦?8⟧a is { c: 1 } { return ⟦?8⟧a + ⟦?9⟧b + this.⟦?5⟧get(⟦?8⟧a); }
+}
+
+=== h.kt a class whose name starts like an object without one
+class ⟦1⟧A(⟦2⟧a: Int) {
+  val ⟦3⟧b = object : C { val ⟦4⟧c = ⟦?2⟧a }
+  class ⟦5⟧objectB { val ⟦6⟧d = ⟦?⟧a }
+}
+
+=== f.groovy functions without a body
+abstract class ⟦1⟧A {
+  int ⟦2⟧n = 1
+  abstract void ⟦3⟧a(int ⟦4⟧n)
+  static { ⟦?2⟧n = 2 }
+  void ⟦5⟧b(int ⟦6⟧n) throws
+    X
+  { ⟦?6⟧n = 3 }
+}

@@ -196,9 +196,14 @@ in JavaScript, which have members as types do. Names in `namespace {` and `exter
 
 `definitions` looks outward through the scopes around a name; after a dot it gives every member of that name, or only
 those of the class around it after `this` or `self`. Imports count only when nothing else declares the name, and so do
-members in languages that reach them through a dot only. `uses` finds a name in code, not in comments and strings,
+members in languages that reach them through a dot only. In Kotlin a parameter of a class counts while an object is
+made, so not in methods and accessors. `uses` finds a name in code, not in comments and strings,
 except for code inside strings such as `"$name"`. A token in the text of Markdown may cover a sentence, so none there
-counts as a name.
+counts as a name. An annotation such as `@Name` keeps its color, and counts as the name behind the mark.
+Words that only look like names, such as `null` and, where types are keywords, `int`, are kept in one place
+(`navigation/reserved.rs`), with what a language takes all the same: a function `null` in PHP, `def nil?` in Ruby or a
+member `true` in JavaScript. In any other place the outline does not declare them. `complete` offers one only behind a
+dot, `->` or `::`, when it stands somewhere as a member may, as in `{ true: 1 }`; it goes by the marks around the word.
 
 `scan` finds the uses of a name in a file that is not open. Most files of a project do not hold the name, so the text is
 searched for it before anything else is done; for a name in ASCII and a file without zero bytes, even before it is known

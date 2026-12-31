@@ -953,6 +953,92 @@ fn starts(name: &str) -> impl Iterator<Item = &str> {
     name.char_indices().skip(1).map(|(at, _)| &name[..at])
 }
 
+#[test]
+fn words_that_no_program_can_declare_are_not_offered() {
+    let cases = [
+        (
+            "a.java",
+            "int a; long b; Object c = null; // null\nboolean d = false;",
+            "null false int long boolean",
+            "Object",
+        ),
+        ("a.kt", "val a: Int = null; b { it }", "null", "Int it"),
+        ("a.cs", "string a = null; dynamic b;", "string null", "dynamic"),
+        ("a.ts", "let a: string = null; let b = undefined;", "null", "string undefined"),
+        ("a.py", "a: list = None", "None", "list"),
+        ("a.go", "var a string = nil", "", "string nil"),
+        ("a.groovy", "int a = null\nit.b", "int null", "it b"),
+        ("a.c", "int a = NULL; size_t b;", "int", "NULL size_t"),
+        ("a.sql", "select Null, NULL, nodes from nodes;", "Null NULL", "nodes"),
+        ("a.md", "```java\nint a = null;\n```\n```ts\nlet b: int;\n```\n```java\n", "null", "int"),
+        ("a.html", "<p>null</p>\n<p>", "", "null"),
+    ];
+    for (file, text, never, always) in cases {
+        for word in never.split_whitespace().chain(always.split(' ')) {
+            for typed in ["", &word[..1]] {
+                let (offered, _) = completed(for_file(file), &format!("{text}\n{typed}"), "", "x");
+                let is_offered = offered.iter().any(|name| name == word);
+                assert_eq!(is_offered, always.split(' ').any(|name| name == word), "{file} {word}: {offered:?}");
+            }
+        }
+    }
+    // What belongs to something may have such a name, and is offered where that is named.
+    let members = [
+        ("a.proto", "message A { bool inf = 1; bool nan = 2; }", "inf nan", ""),
+        (
+            "a.ts",
+            "interface A { null: string; true?: B; false(): C }\nlet a = b ? undefined : null;",
+            "null true false",
+            "",
+        ),
+        ("a.js", "x = { true: 1 }; y == true ? false : null; f(false, null); null == a;", "true", "null false"),
+        (
+            "a.php",
+            "<?php class A { const NULL = 1; } match (1) { true => 1, false => null };",
+            "NULL",
+            "true false null",
+        ),
+        ("a.zig", "const A = struct { bool: u8, null: u8 }; const b: u8 = undefined;", "bool null", "undefined"),
+        ("a.java", "int a = null; a.b;", "b", "int null"),
+    ];
+    for (file, text, always, never) in members {
+        for word in always.split_whitespace().chain(never.split_whitespace()) {
+            for typed in ["", &word[..1]] {
+                let lead = if file == "a.php" { "a::" } else { "a." };
+                let (offered, _) = completed(for_file(file), &format!("{text}\n{lead}{typed}"), "", "x");
+                let is_offered = offered.iter().any(|name| name == word);
+                assert_eq!(is_offered, always.split(' ').any(|name| name == word), "{file} {word}: {offered:?}");
+                let (offered, _) = completed(for_file(file), &format!("{text}\n{typed}"), "", "x");
+                assert!(word == "b" || offered.iter().all(|name| name != word), "{file} {word}: {offered:?}");
+            }
+        }
+    }
+    for (typed, expected) in [("@s", &["string", "size"][..]), ("@", &["string", "f", "size"]), ("s", &["size"])] {
+        let source = format!("int size; void f(string @string) {{ {typed}");
+        let (offered, _) = completed(for_file("a.cs"), &source, "", "x");
+        assert_eq!(offered, expected, "{typed}");
+    }
+    // The nearer place of the same word is no name, so it does not say how far away that is.
+    for source in ["a = { true: 1 }; b.tea; c = true;\na.t", "a = { true: 1 };\nb.tea;\nc = true;\na.t"] {
+        assert_eq!(completed(for_file("a.js"), source, "", "x").0, ["tea", "true"]);
+    }
+    for (typed, expected) in [("t", &["tea"][..]), ("a.t", &["tea", "true"])] {
+        let source = format!("a.true = b.true(); tea;\n{typed}");
+        assert_eq!(completed(for_file("a.js"), &source, "", "x").0, expected);
+    }
+    let (offered, _) = completed(for_file("a.js"), "a = { true: 1 };\nswitch (b) { case true: }\na.t", "", "x");
+    assert_eq!(offered, ["true"]);
+    // Words that are not offered take no place of others.
+    let many: String = (0..60).map(|i| format!("n{i} ")).collect();
+    let source = format!("{many}\nint bool char double float long short void true false nullptr;\n");
+    assert_eq!(completed(for_file("a.cpp"), &source, "", "x").0.len(), 50);
+    // In a comment every word counts, also one that is nearer as code.
+    let (offered, _) = completed(for_file("a.java"), "// null and int\nint a = null;\n// ", "", "x");
+    assert!(["null", "int"].iter().all(|word| offered.iter().any(|name| name == word)), "{offered:?}");
+    let (offered, _) = completed(for_file("a.java"), "// null;\nint a = null;\n// ", "", "x");
+    assert!(offered.contains(&"null".to_owned()), "{offered:?}");
+}
+
 /// Documents that hold code of a language: their own language, what stands before the code and before each of its lines.
 fn documents_of(language: &'static Language) -> Vec<(&'static Language, String, &'static str)> {
     let mut all = vec![(language, String::new(), "")];
@@ -1035,6 +1121,13 @@ fn a_completion_fits_what_stands_before_it() {
         ("a.php", php, "", "$store", "; } }"),
         ("a.php", php, "self::$", "total", "; } }"),
         ("a.php", php, "$this->", "total", "; } }"),
+        ("a.java", "@Entry class A {}\n", "", "Entry", "\n"),
+        ("a.java", "class Entry {}\n", "@", "Entry", " class A {}\n"),
+        ("a.py", "@a.cached\n", "@", "cached", "\n"),
+        ("a.groovy", "def \"adds two\"() {}\n", "// ", "adds", "\n"),
+        ("a.groovy", "def total = 1\n", "def \"adds ", "total", "\"() {}\n"),
+        ("a.kt", "annotation class Entry\n", "@get:", "Entry", " val x = 1\n"),
+        ("a.md", "```ts\n@Entry class A {}\n", "", "Entry", "\n```\n"),
     ];
     for (file, declared, before, name, after) in cases {
         for start in starts(name) {
@@ -1058,6 +1151,10 @@ fn a_completion_fits_what_stands_before_it() {
         ("a.php", php, "self::$", "", "$store"),
         ("a.php", php, "self::", "$total; } }", "$store"),
         ("a.ex", "x = :size\n", "<<a::si", "", ":size"),
+        ("a.groovy", "def \"adds two\"() {}\n", "ad", "", "adds two"),
+        ("a.groovy", "def \"adds two\"() {}\n", "ad", "", "adds"),
+        ("a.java", "@Entry class A {}\n", "@", "", "@Entry"),
+        ("a.java", "@interface A {}\n", "@", "", "interface"),
     ];
     for (file, declared, before, after, name) in marked {
         let (offered, _) = completed(for_file(file), &format!("{declared}{before}"), after, name);

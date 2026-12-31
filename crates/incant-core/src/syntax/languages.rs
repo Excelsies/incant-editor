@@ -395,6 +395,7 @@ static LANGUAGES: &[Language] = &[
             switch synchronized this throw throws trait transient try var volatile while",
         types: "boolean byte char double float int long short void",
         constants: "true false null it",
+        name_marks: "$",
         annotations: true,
         ..BRACES
     },

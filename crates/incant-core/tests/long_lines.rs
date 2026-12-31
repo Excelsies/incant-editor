@@ -897,4 +897,11 @@ fn names_around_a_place_far_along_a_line_are_given() {
     let cut = line.len() - 50_000;
     assert!(line[cut..].starts_with("z_nearest;"), "{}", &line[cut..cut + 20]);
     assert_eq!(complete(&text, &colors, line.len()).names, []);
+    // One that goes on behind what is read is given as a whole.
+    let from = line.len();
+    let line = format!("{line}{};  zz_farthest; {}\n", "; x".repeat(16_665), "x + 1; ".repeat(1_000));
+    let (text, colors) = colored("a.js", &line);
+    assert!(line[from + 50_000..].starts_with("_farthest"), "{}", &line[from + 49_990..from + 50_010]);
+    let names: Vec<_> = complete(&text, &colors, from).names.into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, ["zz_farthest"]);
 }
