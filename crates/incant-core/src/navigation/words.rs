@@ -506,7 +506,10 @@ impl<'a> Neighbors<'a> {
             "(" | "[" | "," => !matches!(word, "final" | "open" | "out" | "override" | "required" | "static"),
             ">" => matches!(self.before(2), "=" | "-"),
             mark => {
-                matches!(mark, "=" | ":" | "?" | "!" | "+" | "-" | "*" | "/" | "%" | "&" | "|" | "return" | "throw")
+                matches!(
+                    mark,
+                    "=" | ":" | "?" | "!" | "+" | "-" | "*" | "/" | "%" | "&" | "|" | "else" | "return" | "throw"
+                )
             }
         }
     }

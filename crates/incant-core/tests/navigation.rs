@@ -211,6 +211,7 @@ fn a_name_in_double_quotes_of_sql_is_one_where_it_cannot_be_a_string() {
         "select {total} from a where b in (\"‹total›\", \"‹total›\") or b like \"‹total›\" or \"‹total›\" = b",
         "insert into a ({total}, \"{total}\", \"Total\") values (\"‹total›\", \"‹total›\")",
         "insert into a ({total}) value (\"‹total›\", \"‹total›\")",
+        "insert into {total} value (\"‹total›\", \"‹total›\")",
         "select concat(\"‹total›\", {total}), f(b, \"‹total›\"), b -> \"‹total›\", {total}(1)",
         "select \"‹total›\", {total}, \"‹total›\" from a order by \"‹total›\"",
         "create table a ({total} int default \"‹total›\", b enum(\"‹total›\", \"‹total›\"), \"{total}\" int)",
@@ -219,11 +220,13 @@ fn a_name_in_double_quotes_of_sql_is_one_where_it_cannot_be_a_string() {
         "create table if not exists \"{total}\" (\"{total}\" int, primary key (b, \"{total}\"), foreign key (\"{total}\")\n references \"{total}\" (\"{total}\"))",
         "insert into s.\"{total}\" (\"{total}\") select 1; create type \"{total}\" as (b int); drop view \"{total}\"",
         "alter table \"{total}\" add column \"{total}\" int; create or replace function \"{total}\"() returns int",
+        "select b, \"{total}\"(1), {total}",
         // A list goes on over lines, but not for ever.
         "insert into {total} (\n  b,\n  \"{total}\", -- (\n  \"{total}\"\n) values (\n  \"‹total›\",\n  \"‹total›\"\n)",
         &near,
         &far,
         "create table a (\n  b text, /* ( */\n  \"{total}\" int,\n  c text default 'x'\n);\nselect f(\n  \"‹total›\",\n  {total});",
+        "create table a (b int; select {total}, \"‹total›\"",
         // In a file with names in backticks they are strings everywhere.
         "select {total} from a.\"‹total›\" as \"‹total›\";\nselect `b`",
         "select {total} from a.\"{total}\" -- `b`",

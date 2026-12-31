@@ -118,6 +118,7 @@ public |sealed|
 + return |record|;
 + |yield| = 1;
 a.kt
++ if (a) null else |value|
 |data|
 public |data|
 |data| // a

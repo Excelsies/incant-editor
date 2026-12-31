@@ -1484,10 +1484,10 @@ names 97-99, tow name, TOTAL name, tone name
 
 === a.sql between double quotes come names that are the same there
 : complete
-create table total (Tone int, "Top" int, TOW int);
+create table total (Tone int, "Top" int, "TOP" int, TOW int);
 select a."to|" from b
 ---
-names 61-63, TOW name, Top name, total function
+names 72-74, TOW name, TOP name, Top name, total function
 
 === a.ps1 case does not matter behind a mark of a name
 : complete
