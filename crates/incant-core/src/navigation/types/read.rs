@@ -6,6 +6,7 @@ use super::record::{
 use super::scope::has_context;
 use crate::navigation::words::Words;
 use crate::syntax::Kind;
+use crate::text::count_breaks;
 use std::borrow::Cow;
 use std::ops::Range;
 
@@ -512,7 +513,7 @@ impl Reader {
     }
 
     fn line_of(&mut self, w: &Words, start: usize) -> usize {
-        let breaks = |from: usize, to: usize| w.after(from, to - from).iter().filter(|&&b| b == b'\n').count();
+        let breaks = |from: usize, to: usize| count_breaks(w.after(from, to - from));
         if start < self.counted || !self.lines.is_empty() {
             // A value with fields in it is gone back to from what is behind it, and so are the values in it.
             for at in self.lines.len()..=start / STRIDE {
@@ -1429,6 +1430,14 @@ impl Reader {
     /// Looks for types in the code of a function.
     fn code(&mut self, w: &Words) {
         let at = self.at;
+        // Most words of a file are those that nothing starts at.
+        let end = self.top().1.min(w.len());
+        let is_plain = |&at: &usize| w.kind(at) != Some(Kind::Keyword) && w.mark(at) != b'{';
+        let plain = (at..end).take_while(is_plain).count();
+        if plain > 0 {
+            self.at = at + plain;
+            return;
+        }
         let is_keyword = is_keyword(w, at);
         if w.mark(at) == b'{' && self.tongue != Tongue::Kotlin {
             if let Some(close) = w.partner(at).filter(|&close| close > at)
@@ -1449,13 +1458,6 @@ impl Reader {
                 self.type_word(w, at, at, &Marks::default(), true);
             }
             "fun" if is_keyword => self.kotlin_function(w, at, &Marks::default(), false),
-            // `set(a) { b }` in brackets is a call.
-            _ if self.tongue == Tongue::Kotlin
-                && !matches!(w.mark(at), b'{' | b'(' | b'[')
-                && !self.open.last().is_some_and(|open| open.is_closed) =>
-            {
-                self.kotlin_code(w, at);
-            }
             _ => self.at = at + 1,
         }
     }

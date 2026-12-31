@@ -33,6 +33,7 @@ use scope::Brackets;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tops::Tops;
 
@@ -658,7 +659,7 @@ fn only_once(names: &mut Vec<String>) {
 
 /// Reads the types of a file that is not open, in steps.
 pub struct TypeReader {
-    lexer: Lexer,
+    lexer: &'static Lexer,
     state: State,
     tokens: Vec<Token>,
     at: usize,
@@ -670,8 +671,11 @@ impl TypeReader {
     /// `None` when the index does not read such files, or not one of this size.
     pub fn new(name: &str, language: &'static Language, text: &str) -> Option<Self> {
         let tongue = tongue_of(language).filter(|_| text.len() < MAX_TYPED_FILE)?;
+        // One for each language, as making it takes as long as reading a small file.
+        static LEXERS: [OnceLock<Lexer>; 3] = [const { OnceLock::new() }; 3];
+        let lexer = LEXERS[tongue as usize].get_or_init(|| Lexer::new(language));
         let (words, reader) = (Words::over(text), Reader::new(tongue, name));
-        Some(Self { lexer: Lexer::new(language), state: State::default(), tokens: Vec::new(), at: 0, words, reader })
+        Some(Self { lexer, state: State::default(), tokens: Vec::new(), at: 0, words, reader })
     }
 
     /// For questions about its code, when it has read all.
@@ -687,7 +691,7 @@ impl TypeReader {
         let mut left = amount;
         while self.at < text.len() && left > 0 {
             let whole = text[self.at..].split_inclusive('\n').next().unwrap_or("");
-            self.state = follow(&self.lexer, super::scan::without_break(whole), self.state, &mut self.tokens);
+            self.state = follow(self.lexer, super::scan::without_break(whole), self.state, &mut self.tokens);
             self.words.take_line(whole, &self.tokens);
             self.at += whole.len();
             left = left.saturating_sub(1 + whole.len() / LINE);
