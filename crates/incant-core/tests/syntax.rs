@@ -107,6 +107,7 @@ int |get| a
 a.java
 |record|
 class A |permits|
+class A<B> |permits|
 public |sealed|
 |sealed| @A class B {}
 |yield|
@@ -114,6 +115,7 @@ public |sealed|
 + |record|.a()
 + |record|(a)
 + a = |record|
++ a -> |record|
 + f(a, |with|
 + return |record|;
 + |yield| = 1;
@@ -186,6 +188,7 @@ x |of| !y
 export |abstract|
 |declare| // a
 + a = |type|
++ a => |type|
 + f(|from|
 + { |get|, a }
 + |type| = 1
