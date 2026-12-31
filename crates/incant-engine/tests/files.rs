@@ -603,6 +603,7 @@ fn the_index_reads_a_file_in_the_encoding_that_is_given() {
         let fields = [text(""), text("Use.java"), bytes(&file), number(0).to_vec(), text(encoding), of].concat();
         let reply = host.ask(20, 0, &fields);
         assert_eq!(places(&reply), [[at, at + "größe".len(), 0]], "{encoding}");
-        assert_eq!(reply.1.last(), Some(&1), "{encoding}: it is sure");
+        // It is sure, and there is nothing more to tell.
+        assert!(reply.1.ends_with(&[1, 0]), "{encoding}");
     }
 }
