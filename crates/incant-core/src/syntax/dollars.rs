@@ -6,6 +6,7 @@ use super::languages::Dialect;
 use super::lexer::{AFTER_JOINED, Class, DEPTH, Lexer, Sink, State, hash};
 use super::literals::{PLAIN, is_word, text_frame};
 use super::parts::ahead;
+use crate::text::find_byte;
 use std::ops::Range;
 
 // Frame tags, behind those of strings with code. A string between dollars is a text up to a word, see `literals.rs`.
@@ -40,19 +41,11 @@ fn mark_end(line: &[u8], at: usize) -> Option<usize> {
     (line.get(end) == Some(&b'$') && !line[at + 1].is_ascii_digit()).then_some(end + 1)
 }
 
-/// The first dollar from `from` on. A long line is searched again for each of its parts, and `contains` is many times as
-/// fast as looking at each byte.
-fn next_dollar(line: &[u8], from: usize) -> Option<usize> {
-    let block = line[from..].chunks(256).position(|block| block.contains(&b'$'))?;
-    let start = from + block * 256;
-    line[start..].iter().position(|&b| b == b'$').map(|i| start + i)
-}
-
 /// The first mark from `at` on that ends what `frame` stands for.
 pub(super) fn end_of(line: &[u8], at: usize, frame: (u8, u8)) -> Option<Range<usize>> {
     let is_code = is_code(frame.0);
     let mut from = at;
-    while let Some(start) = next_dollar(line, from) {
+    while let Some(start) = find_byte(&line[from..], b'$').map(|length| from + length) {
         if let Some(end) = mark_end(line, start) {
             let name = &line[start + 1..end - 1];
             if frame == if is_code { code_frame(name) } else { text_frame(name, PLAIN) } {

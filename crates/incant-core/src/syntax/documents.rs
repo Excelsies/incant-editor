@@ -6,6 +6,7 @@ use super::languages::{Grammar, Language, for_fence};
 use super::lexer::{Class, Inner, JOINED_QUOTES, Lexer, Sink, State};
 use super::parts::{Items, LOOK, ahead, back, before, gap_end, up_to};
 use super::spans::{self, End};
+use crate::text::find_byte;
 
 // Frame tags, below those of the code lexer.
 const TAG: u8 = 252; // inside `<...>`; value: what follows it
@@ -60,17 +61,15 @@ pub(super) fn after_character(line: &[u8], at: usize) -> usize {
     at + 1 + line[at + 1..].iter().take_while(|&&b| b & 0xC0 == 0x80).count()
 }
 
+/// Where `mark`, which starts with no letter, is first behind `from`, in any case.
 fn find(line: &[u8], from: usize, mark: &[u8]) -> Option<usize> {
-    let is_there = |at: &usize| line[*at..].get(..mark.len()).is_some_and(|w| w.eq_ignore_ascii_case(mark));
     let mut at = from;
-    // Most bytes are none of the mark's first one, which is no letter, and are passed many at once.
-    while let Some(block) = line[at..].chunks(256).position(|block| block.contains(&mark[0])) {
-        at += block * 256;
-        let end = line.len().min(at + 256);
-        if let Some(found) = (at..end).find(is_there) {
-            return Some(found);
+    while let Some(length) = find_byte(&line[at..], mark[0]) {
+        at += length;
+        if line[at..].get(..mark.len()).is_some_and(|word| word.eq_ignore_ascii_case(mark)) {
+            return Some(at);
         }
-        at = end;
+        at += 1;
     }
     None
 }
