@@ -14,8 +14,6 @@ const LINE_COST: usize = 16;
 /// Bytes taken at once on the way back, and on the way through a long line: few at first, for most partners are near.
 const BLOCK: usize = 4 * 1024;
 const LARGEST_BLOCK: usize = 64 * 1024;
-/// Bytes of a long line that are copied in the time that one is read for its colors.
-const COPIED: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Partner {
@@ -83,9 +81,7 @@ impl LongLine {
     }
 
     fn of(number: usize, body: String, reach: &mut usize) -> Self {
-        // One that is within reach costs no more than a short one.
-        let copied = if body.len() > REACH { body.len() / COPIED } else { 0 };
-        *reach = reach.saturating_sub(LINE_COST + copied);
+        *reach = reach.saturating_sub(LINE_COST);
         Self { number, body, tokens: Vec::new(), found: Vec::new() }
     }
 

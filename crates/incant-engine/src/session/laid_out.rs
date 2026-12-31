@@ -1,6 +1,6 @@
 //! Documents laid out in rows of a set width: what `lay out` and `look` do, and the replies that follow.
 
-use super::{MAX_ROWS, Open, SLICE, write_marks, write_state, write_tokens};
+use super::{FOR_ROWS, MAX_ROWS, Open, SLICE, write_marks, write_state, write_tokens};
 use crate::wire::{Fields, Frame};
 use incant_core::document::LineEdit;
 use incant_core::layout::{Layout, Purpose};
@@ -225,7 +225,7 @@ impl Open {
         }
         // The line whose text is at hand, and how far the tokens go that were read of it.
         let (mut body, mut colored, mut tokens) = (String::new(), None, Vec::new());
-        let mut left = COLORED;
+        let mut left = FOR_ROWS;
         let mut places = Vec::with_capacity(shows.len());
         self.guessed = false;
         for row in shows.clone() {

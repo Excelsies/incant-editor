@@ -111,10 +111,13 @@ strings share a place with the code in them, and so do two elements with code ar
 line that starts as it did before. `advance` takes a number of lines, so a frontend spreads a large file over several
 frames; until a line is reached its tokens are a guess. The engine reads only as far as the rows a host shows.
 
-A line over 8 KiB is read in parts. `parts.rs` keeps all that the lexer goes by at a place about every 8 KiB of it,
-always between two tokens. The tokens of a row in the middle are read on from the place before it, and are those that
-reading from the start gives. An edit in the line forgets its places, as what is behind a mark may decide what it is, so
-a key reads the line once: 5 to 10 ms for 1 MB, as the language goes. A step of `advance` ends within such a line.
+A line over 8 KiB is read in parts. `parts.rs` keeps all that the lexer goes by at a place about every 8 KiB of it, also
+within long strings and comments. The tokens of a row in the middle are read on from the place before it, and are those
+that reading from the start gives. What a mark is goes by no more than 2,000 bytes on each side of it. So the places in
+front of an edit still hold, and those behind it do once reading on comes to one of them with everything as it was. A
+key in a line of 1 MB takes 2 to 3 ms then, and most of that is for going through the text. One that opens a string or
+the like is followed by reading up to all of the line, 15 to 60 ms for 1 MB, as the language goes. The reply to a key
+waits for half of a mebibyte of that; rows that need more are sent again. A step of `advance` ends within such a line.
 
 Emphasis in Markdown may end on a later line, and is none when it does not. So `spans.rs` looks at the lines below, at
 most eight, before the state of the next line says that one goes on, and an edit makes that many lines above it be read
@@ -206,15 +209,15 @@ is searched by a second engine process, which reads one file at a time and never
 
 ## Memory
 
-An open file takes its own size plus about 1 MiB for the program and 13 bytes per line, and in lines over 8 KiB about 1%
+An open file takes its own size plus about 1 MiB for the program and 13 bytes per line, and in lines over 8 KiB about 2%
 of their size once their colors were read. Nothing else that can be computed again on request is kept: an outline is
 read anew each time, and takes four to five times the file while it is read. A layout takes 1 byte more per line, and as
 much again while the next one is counted. A text in an older encoding is held as UTF-8, where most letters beyond ASCII
 take 2 or 3 bytes. Opening at once takes twice the file for a moment, as the request holds it too; opening and saving in
 parts takes a few MiB more than the document. A reload in parts takes the rest of the file from the first difference on,
 and the lines that differ about five times while they change, of which the text before stays as the undo step. The
-blocks of a screen of Markdown take about 100 KiB while they are read, and those of a whole document two to seven times
-the file, the reply included.
+blocks of a screen of Markdown take about 100 KiB while they are read, and those of a whole document three to six times
+the file for prose and 10 to 30 times for code, short items and tables, the reply included.
 
 A reload or `replace all` with very many selections takes much more for a moment: up to about 160 MiB for a file of 7
 MiB with 100,000 of them when all of its lines change. A third to almost half of that is for keeping text from elsewhere
@@ -345,6 +348,10 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
 - `tidy` on a large file that was just opened and `take` of many thousand lines in a document with many marks hold up
   other requests in proportion to their size.
 - Outline steps are short except on one very long line: its tokens are read at once, 15 to 30 ms for 1 MB.
+- `read` reads all colors up to its last row in one go, and `blocks` those of the code in it: 50 to 60 ms for 1 MB, in
+  long lines and short ones. Thirty lines of 1 MB in one block of code take 1.6 s and 550 MB.
+- Each reply reads a long line on from the place before its rows, 1 to 3 ms for a line of 1 MB. Where that is one word
+  or operator, or strings and code hold each other deeper than is read, it takes up to 30 ms.
 - An edit that touches most of a large laid out text counts it again in its own turn, about as long as a layout takes.
 - What goes by every cursor, hidden range or line is done in one go, and other documents wait for it: 100,000 cursors
   that move by rows, as many hidden ranges, or an edit that adds lines to millions of others.

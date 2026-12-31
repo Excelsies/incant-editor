@@ -6,6 +6,7 @@ use super::dollars;
 use super::elements::LAST_PAIR;
 use super::languages::{Dialect, Interpolation};
 use super::lexer::{Class, JOINED, Lexer, PARENS, Sink, State, hash, is_called, regex_end, starts_value};
+use super::parts::{LOOK, ahead, before, gap_end};
 
 // Frame tags, below those of `lexer.rs` and above every index of a quote.
 const DELIMITED: u8 = PARENS - 1; // `q{...}` and `~w(...)`; value: the mark in DELIMITERS, with the depth of brackets
@@ -88,8 +89,9 @@ fn find(line: &[u8], from: usize, mark: &[u8]) -> Option<usize> {
     line.get(from..)?.windows(mark.len()).position(|w| w == mark).map(|i| from + i)
 }
 
-/// The mark that closes a string on the same line, past those behind a backslash.
+/// The mark that closes a string of ordinary length on the same line, past those behind a backslash.
 fn close_of(line: &[u8], from: usize, close: u8) -> Option<usize> {
+    let line = &line[..line.len().min(from + LOOK)];
     let mut at = from;
     while at < line.len() && line[at] != close {
         at += 1 + usize::from(line[at] == b'\\');
@@ -111,7 +113,7 @@ impl Lexer {
             Dialect::Haskell => self.haskell(line, at, state, sink),
             // `is empty` between two of them is one name.
             Dialect::Kotlin | Dialect::Swift if byte == b'`' => {
-                let length = line[at + 1..].iter().position(|&b| b == b'`').filter(|&length| length > 0)?;
+                let length = ahead(line, at + 1).iter().position(|&b| b == b'`').filter(|&length| length > 0)?;
                 Some(self.whole_name(line, at, at + length + 2, sink))
             }
             Dialect::Swift if byte == b'#' => self.swift_string(line, at, state, sink),
@@ -122,7 +124,7 @@ impl Lexer {
             }
             Dialect::Zig => None,
             Dialect::R if byte == b'`' => {
-                let end = line[at + 1..].iter().position(|&b| b == b'`').map_or(at + 1, |i| at + i + 2);
+                let end = ahead(line, at + 1).iter().position(|&b| b == b'`').map_or(at + 1, |i| at + i + 2);
                 add(line, at, end, if end > at + 1 { Kind::Name } else { Kind::Operator }, sink)
             }
             // `.5`; in other places a dot starts a name.
@@ -169,7 +171,7 @@ impl Lexer {
             // `{y}` and `y =>` are keys, whatever the word means elsewhere.
             Dialect::Perl
                 if (at > 0 && line[at - 1] == b'{' && line.get(*end) == Some(&b'}'))
-                    || line[*end + blanks(&line[*end..])..].starts_with(b"=>") =>
+                    || line[gap_end(line, *end)..].starts_with(b"=>") =>
             {
                 return add(line, at, *end, Kind::Name, sink);
             }
@@ -215,7 +217,7 @@ impl Lexer {
         sink: &mut Sink,
     ) -> usize {
         // A code block in a Markdown quote has its mark before the line.
-        let starts = at == 0 || (from == at && matches!(line[at - 1], b' ' | b'>'));
+        let starts = from == at && at == sink.parts.start;
         let embedded = sink.outer > 0;
         let mut close = |mark: Option<usize>, kind: Kind| {
             let end = mark.unwrap_or(line.len());
@@ -250,7 +252,7 @@ impl Lexer {
                 close(ends.then_some(line.len()), Kind::Comment)
             }
             QUASI => close(find(line, at, b"|]").map(|i| i + 2), Kind::String),
-            RAW => close(raw_end(line, at, value), Kind::String),
+            RAW => in_raw(line, from, at, value, state, sink),
             HERE if starts && line[at..].starts_with(&[value, b'@']) => close(Some(at + 2), Kind::String),
             HERE if value == b'"' => self.in_text(line, from, Some(b'`'), Interpolation::Parens, state, sink),
             HERE => close(None, Kind::String),
@@ -274,13 +276,13 @@ impl Lexer {
             // Code goes on behind it, but never with another word.
             Dialect::Php => {
                 let end = from + line[from..].iter().take_while(|&&b| is_word(b)).count();
-                let next = line[end..].iter().find(|&&b| !is_blank(b));
+                let next = ahead(line, end).iter().find(|&&b| !is_blank(b));
                 next.is_none_or(|&b| !is_word(b) && !matches!(b, b'$' | b'"' | b'\'')).then_some(end)?
             }
             Dialect::Terraform => from + line[from..].trim_ascii_end().len(),
             _ => line.len(),
         };
-        let is_end = end > from && text_frame(&line[from..end], bits) == (tag, value);
+        let is_end = (1..=LOOK).contains(&(end - from)) && text_frame(&line[from..end], bits) == (tag, value);
         is_end.then_some(if dialect == Dialect::Terraform { line.len() } else { end })
     }
 
@@ -297,12 +299,19 @@ impl Lexer {
         let leads = style.leads();
         let mut at = from;
         while at < line.len() {
+            if sink.leaves(from, at, Kind::String) {
+                return at;
+            }
+            if Some(line[at]) != escape && !leads.contains(&line[at]) {
+                at += 1;
+                continue;
+            }
             if Some(line[at]) == escape && at + 1 < line.len() {
                 sink.add(line, from, at, Kind::String);
                 from = after_character(line, at + 1);
                 sink.add(line, at, from, Kind::Escape);
                 at = from;
-            } else if leads.contains(&line[at])
+            } else if Some(line[at]) != escape
                 && let Some((end, opened)) = self.interpolated(style, false, line, from, at, state, sink)
             {
                 if opened {
@@ -348,6 +357,11 @@ impl Lexer {
         while at < line.len() {
             let open = DELIMITERS[usize::from(value & DELIMITER) % DELIMITERS.len()];
             let (byte, close) = (line[at], closing(open));
+            if sink.leaves(from, at, Kind::String) {
+                state.pop();
+                state.push(tag, value);
+                return at;
+            }
             if byte == b'\\' {
                 at = (at + 2).min(line.len());
             } else if byte == close && value >= DEPTH_STEP {
@@ -361,7 +375,7 @@ impl Lexer {
                 state.pop();
                 if matches!(tag, FIRST | NAMED_FIRST) {
                     // `s{...} {...}`: the second part has marks of its own.
-                    let next = at + blanks(&line[at..]);
+                    let next = gap_end(line, at);
                     if let Some(second) = line.get(next).and_then(|&b| delimiter(b))
                         && state.push(second_of(tag), second)
                     {
@@ -432,10 +446,15 @@ impl Lexer {
                 sink.add(line, at + 1, end, Kind::Escape);
                 add(line, end, end + 1, Kind::String, sink)
             }
-            b'{' if rest.starts_with(b"{-#") => add(line, at, find(line, at, b"#-}")? + 3, Kind::Directive, sink),
+            b'{' if rest.starts_with(b"{-#") => {
+                add(line, at, at + find(ahead(line, at), 0, b"#-}")? + 3, Kind::Directive, sink)
+            }
             b'#' if at == 0 && rest.starts_with(b"#!") => add(line, at, line.len(), Kind::Comment, sink),
             b'[' => {
-                let name = rest[1..].iter().take_while(|&&b| b.is_ascii_alphanumeric() || b"_.'".contains(&b)).count();
+                let name = ahead(line, at + 1)
+                    .iter()
+                    .take_while(|&&b| b.is_ascii_alphanumeric() || b"_.'".contains(&b))
+                    .count();
                 let body = at + name + 2;
                 if !rest.get(1).is_some_and(u8::is_ascii_alphabetic) || line.get(body - 1) != Some(&b'|') {
                     return None;
@@ -535,7 +554,7 @@ impl Lexer {
     /// Whether what is before `at` can only be a value or a name of its own, so that a mark there is an operator. A name
     /// with a capital letter or behind a dot may be that of a method.
     fn is_ruby_value(&self, line: &[u8], at: usize, previous: Option<(Kind, u8)>) -> bool {
-        let before = line[..at].trim_ascii_end();
+        let before = before(line, at).trim_ascii_end();
         let start = before.len() - before.iter().rev().take_while(|&&b| is_word(b)).count();
         let sign = start.checked_sub(1).map_or(b' ', |i| before[i]);
         match previous {
@@ -544,7 +563,9 @@ impl Lexer {
             // `class << self`, and `def /(other)`
             Some((Kind::Keyword, _)) => matches!(&before[start..], b"class" | b"self" | b"end" | b"def"),
             // `:/`, `x./(y)` and `?/`
-            Some((Kind::Operator, byte)) => before.len() == at && matches!(byte, b':' | b'.' | b'?'),
+            Some((Kind::Operator, byte)) => {
+                at > 0 && !line[at - 1].is_ascii_whitespace() && matches!(byte, b':' | b'.' | b'?')
+            }
             Some(_) => matches!(sign, b'@' | b'$'),
             None => false,
         }
@@ -617,11 +638,11 @@ impl Lexer {
             _ => return None,
         };
         // `$h{y}`, `$x->s(1)`, `Foo::s(1)`, `-s $file` and `sub s {` have names.
-        let before = line[..at].trim_ascii_end();
+        let before = before(line, at).trim_ascii_end();
         if at > 0 && matches!(line[at - 1], b'-' | b':') || before.ends_with(b"->") || before.ends_with(b"sub") {
             return None;
         }
-        let gap = blanks(&line[end..]);
+        let gap = gap_end(line, end) - end;
         let open = *line.get(end + gap)?;
         let fits = match delimiter(open) {
             _ if gap > 0 => matches!(open, b'(' | b'[' | b'{' | b'<' | b'/'),
@@ -656,7 +677,7 @@ impl Lexer {
             b'-' => add(line, at, at + 1, Kind::Operator, sink),
             // Only at the end of its line does it open a text.
             b'@' if matches!(next, b'"' | b'\'') => {
-                let ends = line[at + 2..].iter().all(|&b| is_blank(b));
+                let ends = ahead(line, at + 2).iter().all(|&b| is_blank(b));
                 if !ends || !state.push(HERE, next) {
                     return add(line, at, at + 1, Kind::Operator, sink);
                 }
@@ -690,7 +711,7 @@ impl Lexer {
 
 /// Whether a line says that no code follows.
 fn ends_code(line: &[u8], dialect: Dialect) -> bool {
-    let line = line.trim_ascii_end();
+    let line = if line.len() > LOOK { line } else { line.trim_ascii_end() };
     line == b"__END__" || (line == b"__DATA__" && dialect == Dialect::Perl)
 }
 
@@ -701,7 +722,7 @@ fn second_of(first: u8) -> u8 {
 
 /// The word in front of `at`, past blanks.
 fn word_before(line: &[u8], at: usize) -> &[u8] {
-    let before = line[..at].trim_ascii_end();
+    let before = before(line, at).trim_ascii_end();
     &before[before.len() - before.iter().rev().take_while(|&&b| is_word(b)).count()..]
 }
 
@@ -773,6 +794,8 @@ pub(super) fn is_word(byte: u8) -> bool {
 /// `<<EOF`, `<<-'EOF'`, `<< \EOF` in shells, and without the blank in Dockerfiles. `<<<` puts in a string, and between
 /// `((` and `))` it shifts.
 fn shell_text(line: &[u8], at: usize, blank: bool, sink: &mut Sink) -> Option<usize> {
+    // What is longer than this is no word that somebody writes twice.
+    let line = &line[..line.len().min(at + LOOK)];
     let rest = line[at..].strip_prefix(b"<<")?;
     if matches!(rest.first(), Some(b'<' | b'=')) || (at > 0 && line[at - 1] == b'<') {
         return None;
@@ -818,7 +841,7 @@ fn shell_text(line: &[u8], at: usize, blank: bool, sink: &mut Sink) -> Option<us
 /// `<<<EOT`, `<<<"EOT"` and `<<<'EOT'`
 fn php_text(line: &[u8], at: usize, sink: &mut Sink) -> Option<usize> {
     let rest = line[at..].strip_prefix(b"<<<")?;
-    let from = at + 3 + blanks(rest);
+    let from = at + 3 + blanks(&rest[..rest.len().min(LOOK)]);
     let (word, end) = text_word(line, from)?;
     let bits = INDENTED | if line[from] == b'\'' { PLAIN } else { 0 };
     word.iter().all(|&b| is_word(b)).then(|| announce(line, at, end, word, bits, sink))?
@@ -834,20 +857,27 @@ fn raw(line: &[u8], at: usize, end: usize, state: &mut State, sink: &mut Sink) -
     if dashes > DASHES as usize || !state.push(RAW, value) {
         return None;
     }
-    let close = raw_end(line, open + 1, value);
-    if close.is_some() {
-        state.pop();
-    }
-    add(line, at, close.unwrap_or(line.len()), Kind::String, sink)
+    Some(in_raw(line, at, open + 1, value, state, sink))
 }
 
-fn raw_end(line: &[u8], from: usize, value: u8) -> Option<usize> {
+/// Reads on in one of these.
+fn in_raw(line: &[u8], from: usize, mut at: usize, value: u8, state: &mut State, sink: &mut Sink) -> usize {
     let close = BRACKETS[usize::from(value >> 5 & 3) % BRACKETS.len()].1;
     let quote = if value & 0x80 == 0 { b'"' } else { b'\'' };
     let dashes = usize::from(value & DASHES);
-    (from..line.len()).filter(|&at| line[at] == close).find_map(|at| {
+    while let Some(next) = line[at..].iter().position(|&b| b == close) {
+        at += next;
+        if sink.leaves(from, at, Kind::String) {
+            return at;
+        }
         let quoted = at + 1 + dashes;
-        let fits = line.get(quoted) == Some(&quote) && line[at + 1..quoted].iter().all(|&b| b == b'-');
-        fits.then_some(quoted + 1)
-    })
+        at += 1;
+        if line.get(quoted) == Some(&quote) && line[at..quoted].iter().all(|&b| b == b'-') {
+            state.pop();
+            sink.add(line, from, quoted + 1, Kind::String);
+            return quoted + 1;
+        }
+    }
+    sink.add(line, from, line.len(), Kind::String);
+    line.len()
 }

@@ -563,6 +563,38 @@ fn rows_hold_the_part_of_a_line_that_a_host_asks_for() {
     assert!(part(reply, head).0.iter().all(|row| row.2 & 1 == 1));
 }
 
+/// What takes long to read again does not hold up the reply to a key, nor other documents.
+#[test]
+fn a_key_in_a_long_line_reads_what_it_changes() {
+    let mut host = Host::start();
+    let known = |reply: Reply| reply.rows().rows.iter().map(|row| row.known).collect::<Vec<_>>();
+    host.open(1, "a.js", &("x + 1; ".repeat(140_000) + "\nlet b\n"));
+    let mut reply = host.ask(3, 1, &[&number(0), &number(2)]);
+    while known(reply) != [true, true] {
+        let (request, again) = host.receive();
+        assert_eq!(request, 0);
+        reply = again;
+    }
+    host.ask(4, 1, &[&number(1), &number(140_000), &number(140_000), &number(0)]);
+    assert_eq!(known(host.ask(5, 1, &[&text("y")])), [true, true]);
+    // A string from there on, which has no end.
+    assert_eq!(known(host.ask(5, 1, &[&text("`")])), [true, false]);
+    let (request, reply) = host.receive();
+    assert_eq!((request, known(reply)), (0, vec![true, true]));
+}
+
+/// Lines without a language are read so fast that the rows of a whole screen come once.
+#[test]
+fn long_lines_of_plain_text_are_sent_once() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", &("some words; ".repeat(9_000) + "\n").repeat(60));
+    let reply = host.ask(3, 1, &[&number(0), &number(60)]);
+    assert!(reply.rows().rows.iter().all(|row| row.known));
+    // Else the rows would come first.
+    host.send(3, 1, &[&number(0), &number(1)]);
+    assert_ne!(host.receive().0, 0);
+}
+
 #[test]
 fn colors_that_were_guessed_are_sent_again_when_something_else_made_them_known() {
     let mut host = Host::start();

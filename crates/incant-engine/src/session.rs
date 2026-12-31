@@ -23,7 +23,7 @@ use incant_core::opening::{Opening, Reloading};
 use incant_core::replace::{ReplaceError, Search};
 use incant_core::search::Finding;
 use incant_core::syntax::{
-    COLORED, Highlighter, JUDGED, Kind, Language, Token, for_content, for_file, languages, open_name,
+    COLORED, Highlighter, JUDGED, Kind, LONG_LINE, Language, Token, for_content, for_file, languages, open_name,
 };
 use incant_core::text::{Text, floor_char_boundary};
 use laid_out::LaidOut;
@@ -43,6 +43,9 @@ const MAX_ROW: usize = 20_000;
 const MAX_PART: usize = 1024 * 1024;
 const MAX_TEXT: usize = 8 * 1024 * 1024;
 const MAX_ROWS: usize = 2_000;
+/// Bytes of long lines that are read for the colors of the rows in one reply, about 15 ms. Rows that need more are sent
+/// again, so that other documents do not wait for them.
+const FOR_ROWS: usize = 512 * 1024;
 /// Places in one reply.
 const MAX_PLACES: usize = 10_000;
 /// The largest file that opens in one request, and the largest that opens in parts.
@@ -1306,7 +1309,7 @@ impl Open {
         let line = text.line_of(caret);
         frame.number(line);
         frame.number(caret - text.line_start(line));
-        let mut written = Written::new(COLORED);
+        let mut written = Written::new(FOR_ROWS);
         self.write_rows(&mut frame, self.first, self.count, self.columns, &mut written);
         self.guessed = written.guessed;
         if self.columns.are_told || !self.doc.marks().is_empty() {
@@ -1365,11 +1368,19 @@ impl Open {
                     text.clamp(start + at.min(length)) - start
                 }
             };
-            let row = place(columns.first)..place(end);
-            if !self.highlighter.is_known(at) {
+            // Nearly every row is one like that.
+            let is_whole = columns.first == 0 && line.len() <= most.min(LONG_LINE);
+            let row = if is_whole { 0..line.len() } else { place(columns.first)..place(end) };
+            let mut known = self.highlighter.is_known(at);
+            if !known {
                 self.highlighter.finish_line(text, at, &mut written.left);
+                known = self.highlighter.is_known(at);
             }
-            let known = self.highlighter.read_in(at, &line, row.clone(), &mut written.left, &mut tokens);
+            if is_whole {
+                self.highlighter.tokens(at, &line, &mut tokens);
+            } else {
+                known = self.highlighter.read_in(at, &line, row.clone(), &mut written.left, &mut tokens);
+            }
             written.guessed |= !known;
             written.text += row.len();
             if columns.are_told {

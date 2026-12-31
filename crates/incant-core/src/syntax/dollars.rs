@@ -5,6 +5,7 @@ use super::Kind;
 use super::languages::Dialect;
 use super::lexer::{AFTER_JOINED, Class, DEPTH, Lexer, Sink, State, hash};
 use super::literals::{PLAIN, is_word, text_frame};
+use super::parts::ahead;
 use std::ops::Range;
 
 // Frame tags, behind those of strings with code. A string between dollars is a text up to a word, see `literals.rs`.
@@ -34,7 +35,7 @@ fn code_frame(name: &[u8]) -> (u8, u8) {
 
 /// Where the mark at `at` ends, if there is one.
 fn mark_end(line: &[u8], at: usize) -> Option<usize> {
-    let name = line[at + 1..].iter().take_while(|&&b| is_word(b)).count();
+    let name = ahead(line, at + 1).iter().take_while(|&&b| is_word(b)).count();
     let end = at + 1 + name;
     (line.get(end) == Some(&b'$') && !line[at + 1].is_ascii_digit()).then_some(end + 1)
 }
@@ -95,7 +96,7 @@ fn has_delimiter(state: &State) -> bool {
 fn delimiter(line: &[u8]) -> Option<&[u8]> {
     let start = line.iter().position(|b| !b.is_ascii_whitespace()).filter(|&at| line[at] | 0x20 == b'd')?;
     let (word, rest) = line[start..].split_at_checked(b"delimiter".len())?;
-    let name = rest.trim_ascii();
+    let name = ahead(rest, 0).trim_ascii();
     (word.eq_ignore_ascii_case(b"delimiter") && rest.first().is_some_and(u8::is_ascii_whitespace) && !name.is_empty())
         .then_some(name)
 }

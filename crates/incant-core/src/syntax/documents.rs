@@ -4,6 +4,7 @@
 use super::Kind;
 use super::languages::{Grammar, Language, for_fence};
 use super::lexer::{Class, Inner, Lexer, Sink, State};
+use super::parts::{LOOK, ahead, before, gap_end};
 use super::spans::{self, End};
 
 // Frame tags, below those of the code lexer.
@@ -44,12 +45,23 @@ fn after_character(line: &[u8], at: usize) -> usize {
 }
 
 fn find(line: &[u8], from: usize, mark: &[u8]) -> Option<usize> {
-    line[from..].windows(mark.len()).position(|w| w.eq_ignore_ascii_case(mark)).map(|i| from + i)
+    let is_there = |at: &usize| line[*at..].get(..mark.len()).is_some_and(|w| w.eq_ignore_ascii_case(mark));
+    let mut at = from;
+    // Most bytes are none of the mark's first one, which is no letter, and are passed many at once.
+    while let Some(block) = line[at..].chunks(256).position(|block| block.contains(&mark[0])) {
+        at += block * 256;
+        let end = line.len().min(at + 256);
+        if let Some(found) = (at..end).find(is_there) {
+            return Some(found);
+        }
+        at = end;
+    }
+    None
 }
 
 /// `&amp;` or `&#160;` at `at`: where it ends.
 pub(super) fn entity(line: &[u8], at: usize) -> Option<usize> {
-    let name = line[at + 1..].iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'#').count();
+    let name = ahead(line, at + 1).iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'#').count();
     (name > 0 && line.get(at + 1 + name) == Some(&b';')).then_some(at + name + 2)
 }
 
@@ -89,7 +101,10 @@ impl Lexer {
             return state;
         };
         sink.outer = depth;
-        let inner = sink.parts.inner.take().unwrap_or_else(|| lexer.at_start(&text[at..], state.above(depth)));
+        let inner = sink.parts.inner.take().unwrap_or_else(|| {
+            sink.parts.start = at;
+            lexer.at_start(&text[at..], state.above(depth))
+        });
         sink.parts.around = Some(state);
         let inner = lexer.read_code(text, at, inner, sink);
         sink.parts.around = None;
@@ -237,7 +252,7 @@ impl Lexer {
                 at = code + blanks(&line[code..]);
             }
             let run = line[at..].iter().take_while(|&&b| b == sign).count();
-            if run >= (mark & LENGTH) as usize && line[at + run..].iter().all(|b| matches!(b, b' ' | b'\t' | b'\r')) {
+            if run >= (mark & LENGTH) as usize && blanks(ahead(line, at + run)) == ahead(line, at + run).len() {
                 sink.add(line, at, at + run, Kind::Directive);
                 return State::default();
             }
@@ -382,12 +397,15 @@ impl Lexer {
                     let target = match line.get(close + 1) {
                         Some(b'(') => closing(near, close + 1, b'(', b')'),
                         Some(b'[') => closing(near, close + 1, b'[', b']'),
-                        Some(b':') if blanks(line) == at => Some(line.trim_ascii_end().len() - 1),
+                        Some(b':') if *sink.parts.first.get_or_insert_with(|| blanks(line)) == at => {
+                            Some(line.trim_ascii_end().len() - 1)
+                        }
                         _ => None,
                     };
                     if let Some(target) = target {
-                        add(at, close + 1, Kind::Function);
-                        return add(close + 1, target + 1, Kind::String);
+                        sink.add(line, at, close + 1, Kind::Function);
+                        sink.add(line, close + 1, target + 1, Kind::String);
+                        return target + 1;
                     }
                 }
                 return self.open_span(line, at, 1, sink);
@@ -422,7 +440,7 @@ impl Lexer {
             }
             state.pop();
         }
-        if state.top().is_none() && matches!(line.trim_ascii_end(), b"---" | b"...") {
+        if state.top().is_none() && line.len() <= LOOK && matches!(line.trim_ascii_end(), b"---" | b"...") {
             sink.add(line, 0, 3, Kind::Directive);
             return state;
         }
@@ -483,7 +501,7 @@ impl Lexer {
                     sink.add(line, at, end, Kind::Operator);
                     // At the top of the file, text may start at the line's start.
                     state.push(BLOCK, indent.min(255) as u8);
-                    let comment = end + blanks(&line[end..]);
+                    let comment = gap_end(line, end);
                     sink.add(line, comment, line.len(), Kind::Comment);
                     return state;
                 }
@@ -535,8 +553,8 @@ impl Lexer {
             return None;
         }
         let end = self.name_end(line, at);
-        let before = line[..at].trim_ascii_end().last();
-        let colon = end + blanks(&line[end..]);
+        let before = before(line, at).trim_ascii_end().last();
+        let colon = gap_end(line, end);
         if line.get(colon) != Some(&b':') || !before.is_none_or(|b| matches!(b, b'{' | b';' | b'(' | b'/')) {
             return None;
         }
@@ -551,8 +569,9 @@ impl Lexer {
 
 /// Where a plain YAML word ends: before `: `, before ` #`, and in brackets before a comma or bracket.
 fn plain_end(line: &[u8], at: usize, inside: bool) -> usize {
-    let mut end = at;
-    while end < line.len() {
+    // Where the last character ends that is no blank.
+    let (mut end, mut last) = (at, at);
+    while end < line.len() && end - last < LOOK {
         let stops = match line[end] {
             b':' => is_blank(line, end + 1) && end > at,
             b'#' => end > at && is_blank(line, end - 1),
@@ -563,8 +582,9 @@ fn plain_end(line: &[u8], at: usize, inside: bool) -> usize {
             break;
         }
         end += 1;
+        last = if line[end - 1].is_ascii_whitespace() { last } else { end };
     }
-    at + line[at..end].trim_ascii_end().len().max(1)
+    last.max(at + 1)
 }
 
 /// `>`, `-`, `*`, `+` or `1.` in front of a Markdown line: where it ends.
@@ -583,6 +603,9 @@ pub(super) fn list_mark(line: &[u8], at: usize) -> Option<usize> {
 /// Three or more of one mark and nothing else.
 pub(super) fn is_rule(line: &[u8]) -> bool {
     let mark = line.first().copied().unwrap_or(0);
+    if line.len() > LOOK {
+        return false;
+    }
     let marks = line.iter().filter(|&&b| b == mark).count();
     matches!(mark, b'-' | b'*' | b'_') && marks >= 3 && line.iter().all(|&b| b == mark || b.is_ascii_whitespace())
 }
@@ -591,7 +614,7 @@ pub(super) fn is_rule(line: &[u8]) -> bool {
 pub(super) fn fence(line: &[u8], at: usize) -> Option<(usize, u8)> {
     let mark = *line.get(at)?;
     let run = line[at..].iter().take_while(|&&b| b == mark).count();
-    let opens = run >= 3 && (mark == b'~' || (mark == b'`' && !line[at + run..].contains(&b'`')));
+    let opens = run >= 3 && (mark == b'~' || (mark == b'`' && !ahead(line, at + run).contains(&b'`')));
     opens.then(|| (run, run.min(LENGTH as usize) as u8 | if mark == b'~' { TILDE } else { 0 }))
 }
 

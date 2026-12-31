@@ -4,6 +4,7 @@
 use super::Kind;
 use super::lexer::{Class, Lexer, Sink, State};
 use super::literals::LOWEST;
+use super::parts::ahead;
 use super::spans::SPAN;
 
 /// What a line leaves open for the next one; value: a [`Mode`], and above it how many blocks are open.
@@ -93,7 +94,7 @@ impl Lexer {
                 Mode::Calculation => reader.calculation(),
                 Mode::Arguments | Mode::Text | Mode::For | Mode::List => reader.part(),
             }
-            if reader.at < line.len() && reader.sink.parts.is_due(reader.at) {
+            if reader.at < line.len() && reader.sink.leaves(reader.at, reader.at, Kind::Name) {
                 return reader.leave(state);
             }
         }
@@ -247,7 +248,7 @@ impl Reader<'_, '_, '_> {
                 self.mode = Mode::Text;
                 self.skip_blanks();
                 let end = self.name_end();
-                let rest = self.line[end..].trim_ascii_start();
+                let rest = ahead(self.line, end).trim_ascii_start();
                 if matches!(&self.word(end).1[..], "on" | "off") && rest.first().is_none_or(|&byte| ends_word(byte)) {
                     self.add(end, Kind::Constant);
                 }
@@ -259,7 +260,7 @@ impl Reader<'_, '_, '_> {
     /// Reads a label with or without its colon, unless a part of it is a variable.
     fn label(&mut self) {
         let colon = usize::from(self.byte() == b':');
-        let name = &self.line[self.at + colon..];
+        let name = ahead(self.line, self.at + colon);
         let length = name.iter().take_while(|&&byte| !ends_word(byte) && !b":+%!^".contains(&byte)).count();
         if length == 0 || matches!(name.get(length), Some(b'%' | b'!')) {
             return;
@@ -297,7 +298,7 @@ impl Reader<'_, '_, '_> {
                 "defined" => {
                     self.add(end, Kind::Keyword);
                     self.skip_blanks();
-                    let length = self.line[self.at..].iter().take_while(|&&byte| !ends_word(byte)).count();
+                    let length = ahead(self.line, self.at).iter().take_while(|&&byte| !ends_word(byte)).count();
                     self.mode = Mode::Value;
                     if length > 0 && !self.line[self.at..self.at + length].iter().any(|byte| b"%!^".contains(byte)) {
                         self.add(self.at + length, Kind::Name);
@@ -354,7 +355,7 @@ impl Reader<'_, '_, '_> {
         }
         let is_quoted = self.byte() == b'"';
         let from = self.at + usize::from(is_quoted);
-        let rest = &self.line[from..];
+        let rest = ahead(self.line, from);
         let ends: &[u8] = match () {
             () if is_quoted => b"=\"",
             () if self.blocks > 0 => b"=&|<>)",
@@ -389,6 +390,9 @@ impl Reader<'_, '_, '_> {
     fn calculation(&mut self) {
         let (mut is_quoted, mut open) = (false, 0usize);
         while self.at < self.line.len() {
+            if !is_quoted && open == 0 && self.sink.leaves(self.at, self.at, Kind::Name) {
+                return;
+            }
             let byte = self.byte();
             let found = if matches!(byte, b'%' | b'!') { variable(self.line, self.at) } else { None };
             match byte {
