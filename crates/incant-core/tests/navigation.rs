@@ -1,5 +1,5 @@
 use incant_core::document::Document;
-use incant_core::navigation::{Found, Outline, OutlineReader, Symbol, SymbolKind, name_at, scan, uses};
+use incant_core::navigation::{Found, Outline, OutlineReader, Symbol, SymbolKind, name_at, name_to_ask, scan, uses};
 use incant_core::syntax::{COLORED, Highlighter, fenced, for_file};
 use std::collections::HashMap;
 
@@ -184,7 +184,7 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
         ("a.ex", ex, "@a", &[28, 53]),
         ("a.ex", ex, "a", &[41, 49]),
         ("a.ex", ex, "@doc", &[]),
-        ("a.sql", "select a from A where 'a' = \"a\" and [A] = \"A b\"", "a", &[7, 14, 29, 37]),
+        ("a.sql", "select a from A where 'a' = \"a\" and [A] = \"A b\"", "a", &[7, 14, 37]),
     ];
     for (file, source, name, expected) in cases {
         let (doc, highlighter) = open(file, source);
@@ -192,6 +192,119 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
         assert_eq!(found, expected, "{name} in {file}: {source}");
         assert_eq!(scan(source, for_file(file), name, 0, usize::MAX), found_when_open(file, source, name));
     }
+}
+
+/// Asked for the first name in braces, the others are its uses and nothing else is. `‹total›` is none.
+#[test]
+fn a_name_in_double_quotes_of_sql_is_one_where_it_cannot_be_a_string() {
+    let near = format!("create table a ({{total}} int,\n{} \"{{total}}\" int\n)", "b int,\n".repeat(500));
+    let far = format!("create table a ({{total}} int,\n{} \"‹total›\" int\n)", "b int,\n".repeat(1200));
+    let cases = [
+        // Case matters between double quotes, unless all letters are small or all are capital.
+        "create table a (\"Total\" int, {total} int); select a.\"Total\", {TOTAL}, a.\"{total}\", a.\"{TOTAL}\" from a",
+        "create table a (\"{Total}\" int, total int); select a.\"{Total}\", total, a.\"TOTAL\", Total from a",
+        "create table a (\"{total}\" int); select {Total}, a.\"TOTAL\", a.\"Total\", [{TOTAL}] from a",
+        "select `{Total}`, {total}, `{TOTAL}` from \"total\"",
+        "select [{Total}], {total} from \"{TOTAL}\", \"Total\" ",
+        // Where a value may stand.
+        "select {total} from a where b = \"‹total›\" and c <> \"‹total›\" and {total} > 1",
+        "select {total} from a where b in (\"‹total›\", \"‹total›\") or b like \"‹total›\" or \"‹total›\" = b",
+        "insert into a ({total}, \"{total}\", \"Total\") values (\"‹total›\", \"‹total›\")",
+        "insert into a ({total}) value (\"‹total›\", \"‹total›\")",
+        "select concat(\"‹total›\", {total}), f(b, \"‹total›\"), b -> \"‹total›\", {total}(1)",
+        "select \"‹total›\", {total}, \"‹total›\" from a order by \"‹total›\"",
+        "create table a ({total} int default \"‹total›\", b enum(\"‹total›\", \"‹total›\"), \"{total}\" int)",
+        // Where only a name may.
+        "select b as \"{total}\" from \"{total}\" join \"{total}\" on \"{total}\".b = b.\"{total}\"; update \"{total}\" set {total} = 1",
+        "create table if not exists \"{total}\" (\"{total}\" int, primary key (b, \"{total}\"), foreign key (\"{total}\")\n references \"{total}\" (\"{total}\"))",
+        "insert into s.\"{total}\" (\"{total}\") select 1; create type \"{total}\" as (b int); drop view \"{total}\"",
+        "alter table \"{total}\" add column \"{total}\" int; create or replace function \"{total}\"() returns int",
+        // A list goes on over lines, but not for ever.
+        "insert into {total} (\n  b,\n  \"{total}\", -- (\n  \"{total}\"\n) values (\n  \"‹total›\",\n  \"‹total›\"\n)",
+        &near,
+        &far,
+        "create table a (\n  b text, /* ( */\n  \"{total}\" int,\n  c text default 'x'\n);\nselect f(\n  \"‹total›\",\n  {total});",
+        // In a file with names in backticks they are strings everywhere.
+        "select {total} from a.\"‹total›\" as \"‹total›\";\nselect `b`",
+        "select {total} from a.\"{total}\" -- `b`",
+    ];
+    for marked in cases {
+        for (file, around) in [("a.sql", ("", "")), ("a.md", ("# total\n\n> ```sql\n", "\n> ```\n\ntotal\n"))] {
+            let marked = if file == "a.md" { format!("> {}", marked.replace('\n', "\n> ")) } else { marked.to_owned() };
+            let (mut source, mut places, mut strings) = (around.0.to_owned(), Vec::new(), Vec::new());
+            for c in marked.chars() {
+                match c {
+                    '{' => places.push(source.len()),
+                    '‹' => strings.push(source.len()),
+                    '}' | '›' => {}
+                    _ => source.push(c),
+                }
+            }
+            source.push_str(around.1);
+            let (doc, highlighter) = open(file, &source);
+            let at = |at: usize| name_at(doc.text(), &highlighter, at + 1);
+            let name = name_to_ask(doc.text(), &highlighter, at(places[0]).unwrap());
+            let found = |all: Vec<usize>| assert_eq!(all, places, "{name} in {source}");
+            found(uses(doc.text(), &highlighter, &name).iter().map(|u| u.start).collect());
+            found(scan(&source, for_file(file), &name, 0, usize::MAX).iter().map(|f| f.start).collect());
+            for string in strings {
+                assert_eq!(at(string), None, "at {string} in {source}");
+            }
+        }
+    }
+}
+
+/// The lists that a line is in are known from the lines of up to two blocks before it, wherever these start.
+#[test]
+fn names_in_double_quotes_are_the_same_in_a_file_that_is_not_open() {
+    let lines = [
+        "insert into t (",
+        "\"total\",",
+        "\"total\", b,",
+        ") values (",
+        ")",
+        ");",
+        "create table t (",
+        "  \"total\" int,",
+        "select f(\"total\", a.\"total\")",
+        "from \"total\"",
+        "-- (",
+        "/* a",
+        "*/",
+        "'",
+        "\"Total\"",
+        "total",
+        "Total",
+        "(",
+        "x ('",
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    ];
+    let mut random = 7_u64;
+    let mut next = |limit: usize| {
+        random = random.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (random >> 33) as usize % limit
+    };
+    let mut quoted = 0;
+    for round in 0..60 {
+        let count = if round % 2 == 0 { 40 } else { 1500 };
+        let mut source: String = (0..count).map(|_| lines[next(lines.len())].to_owned() + "\n").collect();
+        if round % 8 == 0 {
+            let start = next(count);
+            source.insert_str(source.match_indices('\n').nth(start).unwrap().0, " `b`");
+        }
+        for name in ["total", "Total", "\"Total\""] {
+            let (doc, highlighter) = open("a.sql", &source);
+            let open: Vec<_> = uses(doc.text(), &highlighter, name).iter().map(|u| u.start).collect();
+            let closed: Vec<_> =
+                scan(&source, for_file("a.sql"), name, 0, usize::MAX).iter().map(|f| f.start).collect();
+            assert_eq!(open, closed, "{name} in round {round}: {source}");
+            quoted += open.iter().filter(|&&at| source[..at].ends_with('"')).count();
+            for &at in open.iter().take(20) {
+                assert!(name_at(doc.text(), &highlighter, at).is_some(), "{name} at {at} in round {round}");
+            }
+        }
+    }
+    assert!(quoted > 1000, "{quoted}");
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Names of the document that start like the one at the cursor, and putting one of them there.
 
 use crate::document::{Document, Kind as Step, LineEdit, is_word, outgrows};
-use crate::navigation::{is_name, names_ignore_case, tokens_in, tokens_of};
+use crate::navigation::{Name, is_name, is_sql, names_ignore_case, tokens_in, tokens_of};
 use crate::syntax::{COLORED, Grammar, Highlighter, Kind, Language, Token};
 use crate::text::{MAX_CHAR, Text, ceil_char_boundary, floor_char_boundary};
 use crate::typing::is_in_words;
@@ -130,6 +130,13 @@ impl Line {
         Some(self.with_mark(start - self.start, at - self.start) + self.start)
     }
 
+    /// Whether a place in this line is read as a part of a name.
+    fn is_name(&self, range: Range<usize>) -> bool {
+        let (start, end) = (range.start - self.start, range.end - self.start);
+        let next = self.tokens.partition_point(|t| (t.end as usize) < end);
+        self.tokens.get(next).is_some_and(|t| t.start as usize <= start && is_name(t.kind))
+    }
+
     /// The same, where a name that is too long starts anywhere that shows it.
     fn name_before(&self, text: &Text, at: usize) -> Option<usize> {
         let local = at - self.start;
@@ -216,9 +223,12 @@ struct Search<'a> {
     before: String,
     // Whether words of comments, strings and running text count as well.
     words: bool,
-    // Whether names are the same in any case, and whether names in quotes may hold what no other name does.
+    // Whether names are the same in any case.
     any_case: bool,
-    is_sql: bool,
+    // The language where it is SQL, whose names in quotes may hold what no other name does, and whether the part is in
+    // double quotes there.
+    sql: Option<&'static Language>,
+    is_quoted: bool,
     // By their letters, which are small ones where case does not count.
     found: HashMap<String, Found>,
     // Names as far away as this are not among the nearest.
@@ -240,7 +250,7 @@ impl Search<'_> {
         } else {
             name.starts_with(self.part.as_str())
         };
-        if name.len() > MAX_NAME || !starts || self.is_sql && name.contains([' ', '-']) {
+        if name.len() > MAX_NAME || !starts || !self.is_same_here(line, range.clone()) {
             return;
         }
         let (from, to) = (start + range.start, start + range.end);
@@ -271,9 +281,22 @@ impl Search<'_> {
         }
     }
 
+    /// Whether the name at `range` of a line would be the same where the part is.
+    fn is_same_here(&self, line: &str, range: Range<usize>) -> bool {
+        let Some(language) = self.sql else { return true };
+        let text = &line[range.clone()];
+        !text.contains([' ', '-'])
+            && (self.words
+                || Name { text, is_quoted: self.is_quoted }.is_same(Name::at(language, line, range), language))
+    }
+
     /// What names that are the same have in common.
     fn letters<'n>(&self, name: &'n str) -> Cow<'n, str> {
-        if self.any_case { name.to_ascii_lowercase().into() } else { name.into() }
+        if (Name { text: name, is_quoted: self.is_quoted }).is_mixed() { name.into() } else { self.folded(name) }
+    }
+
+    fn folded<'n>(&self, text: &'n str) -> Cow<'n, str> {
+        if self.any_case { text.to_ascii_lowercase().into() } else { text.into() }
     }
 
     /// Whether the marks that a name starts with stand before the part already, so that they would be there twice.
@@ -313,7 +336,7 @@ impl Search<'_> {
             return false;
         }
         self.steps += (line.len() + self.part.len()) / SEARCHED;
-        let part = self.letters(&self.part).into_owned();
+        let part = self.folded(&self.part).into_owned();
         if part.is_empty() {
             let mut inside = false;
             return line.char_indices().any(|(at, c)| {
@@ -326,7 +349,7 @@ impl Search<'_> {
         let marks = self.highlighter.language().grammar == Grammar::Markdown;
         let goes_on = |c: char| is_in_name(c) && !(marks && c == '_');
         let inside = |at: usize| part.starts_with(is_in_name) && line[..at].chars().next_back().is_some_and(goes_on);
-        let letters = self.letters(line);
+        let letters = self.folded(line);
         letters.match_indices(&part).any(|(at, _)| !inside(at) && self.is_news(line, at, start))
     }
 
@@ -403,14 +426,18 @@ pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion
     let mut line = Line::default();
     line.go_to(text, highlighter, at);
     let Some(from) = line.part(text, at) else { return Completion { part: at..at, names: Vec::new() } };
+    let before = text.slice(text.clamp(from.saturating_sub(MAX_LEAD)).max(line.start)..from);
+    let sql = line.language.filter(|language| is_sql(language));
     let mut search = Search {
         highlighter,
         at,
         part: text.slice(from..at),
-        before: text.slice(text.clamp(from.saturating_sub(MAX_LEAD)).max(line.start)..from),
-        words: is_in_words(text, highlighter, at),
+        is_quoted: sql.is_some() && before.ends_with('"'),
+        before,
+        // Between double quotes stands a name.
+        words: is_in_words(text, highlighter, at) && !(sql.is_some() && line.is_name(from..at)),
         any_case: line.language.is_some_and(names_ignore_case),
-        is_sql: line.language.is_some_and(|language| language.name == "SQL"),
+        sql,
         found: HashMap::new(),
         limit: usize::MAX,
         tokens: Vec::new(),

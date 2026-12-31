@@ -104,6 +104,13 @@ a word in the text of Markdown, or one in code that has no colors, or those of a
 them as well, so a host that renames shows the list before it changes anything. `find` gives the other places of the
 name. `outline` gives every declaration but parameters and imports.
 
+In SQL, places come without the marks around a name, as in `"total"`, `` `total` `` and `[total]`, and the same name may
+stand with them here and without them there. A new name needs marks when it has a blank or a dash, when it is a word of
+the language, and in many databases when it has a capital letter. So a host that renames looks at the byte in front of
+each place, and puts marks around the new name where it needs them and has none. Names in double quotes that may be
+strings are [left out](languages.md#sql). `scan` takes a name with its double quotes too: `"Total"` finds only what is
+the same with them.
+
 ### Files of any kind, size and encoding
 
 `identify` needs no document and tells what a file is before it is opened, so that a host knows how to show it: as text
@@ -232,9 +239,10 @@ those of its text in UTF-8. One that is no text gets an error, unless it has no 
 a name in ASCII: then it has no uses, as every file has none of an empty name. To find all uses in a project, a host
 starts a second engine, so that typing does not wait, and sends it the files, a few at a time. The host ends that engine
 to cancel. It may leave out a file that does not hold the bytes of the name when that file is UTF-8, or when the name is
-ASCII and the file has no zero byte. In others, such as one in UTF-16, the name has other bytes. In a file of Batch,
-PowerShell and SQL, or a code block of them in Markdown, ASCII letters count in any case: `scan` for `Get-Size` finds
-`get-size` too. A host that cannot tell the language compares so in every file, and sends a few more.
+ASCII and the file has no zero byte. In others, such as one in UTF-16, the name has other bytes, and the double quotes
+of one do not count. In a file of Batch, PowerShell and SQL, or a code block of them in Markdown, ASCII letters count in
+any case: `scan` for `Get-Size` finds `get-size` too. A host that cannot tell the language compares so in every file,
+and sends a few more.
 
 ### Typing and changing text
 
@@ -262,13 +270,13 @@ where none is called so. One new text may ask for nine different groups.
 `change places` puts the new text in place of the old one at every start given, as for renaming. The starts may come in
 any order, such as from `uses` and `scan`. Unless each of them holds the old text, byte for byte, and no two places
 share text, the request gets an error and nothing changes. In Batch, PowerShell and SQL, whose names ignore case, also
-in a code block of Markdown, ASCII letters may have another one than in the old text. An empty old text is refused. It
-is one undo step, and the selections and marks stay on their text, as a mark around the old text is around the new one.
-A cursor inside of it goes as with `replace`. `rewrite` does the same to a file that is not open and answers with all of
-it, with save number 0; its document number means nothing, and without a file name case matters in every file. Every
-byte beside the places stays, and starts count from behind a byte order mark, as those of `scan` do. New line breaks are
-those most lines of the file have. It takes UTF-8 only; a file in another encoding is opened in parts, changed with
-`change places` and saved.
+in a code block of Markdown, ASCII letters may have another one than in the old text where the name is the same. An
+empty old text is refused. It is one undo step, and the selections and marks stay on their text, as a mark around the
+old text is around the new one. A cursor inside of it goes as with `replace`. `rewrite` does the same to a file that is
+not open and answers with all of it, with save number 0; its document number means nothing, and without a file name case
+matters in every file. Every byte beside the places stays, and starts count from behind a byte order mark, as those of
+`scan` do. New line breaks are those most lines of the file have. It takes UTF-8 only; a file in another encoding is
+opened in parts, changed with `change places` and saved.
 
 A mark that belongs to a name, as in `#size` of JavaScript, `@limit` of Elixir, `r#type` of Rust or in backticks, is in
 the places of `follow`, `uses` and `scan`, so it is part of the old text, and a host puts it in the new one. In PHP,

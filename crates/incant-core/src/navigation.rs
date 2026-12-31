@@ -1,6 +1,7 @@
 //! Where a name is declared and where it is used in one file. It goes by names and scopes, not by types: members of
 //! the same name in different classes are all found.
 
+mod quoted;
 mod reader;
 mod scan;
 mod words;
@@ -10,6 +11,8 @@ pub use scan::{Found, scan};
 
 use crate::syntax::{Grammar, Highlighter, Kind, Language, Shape};
 use crate::text::Text;
+pub(crate) use quoted::{Name, is_sql};
+use quoted::{Quotes, bare};
 use reader::{Scope, ScopeKind};
 use std::ops::Range;
 pub(crate) use words::{behind_quotes, is_soft, show_names, tokens_in, tokens_of};
@@ -83,14 +86,18 @@ impl Outline {
     /// or every member of that name after a dot. Empty when this file does not declare it.
     pub fn definitions(&self, text: &Text, word: &Range<usize>) -> Vec<usize> {
         let name = text.slice(word.clone());
+        let own = named(text, self.language, word.clone(), &name);
         let (owner_start, owner) = owner_before(text, word.start, self.language).unzip();
         let hash = hash(&name);
         // PHP declares `$name` and reads it as `$this->name`.
         let dollar = usize::from(owner.is_some() && self.language.name == "PHP" && !name.starts_with('$'));
         let named = |s: &Symbol| {
             let same = |skip: usize| {
-                s.end - s.start == name.len() + skip
-                    && is_same(self.language, &text.slice(s.start + skip..s.end), &name)
+                s.end - s.start == name.len() + skip && {
+                    let range = s.start + skip..s.end;
+                    let there = text.slice(range.clone());
+                    named(text, self.language, range, &there).is_same(own, self.language)
+                }
             };
             s.hash == hash && (same(0) || (dollar == 1 && same(1) && text.slice(s.start..s.start + 1) == "$"))
         };
@@ -234,13 +241,15 @@ fn owner_before(text: &Text, at: usize, language: &Language) -> Option<(usize, S
     Some((start + name, body[name..].to_owned()))
 }
 
-/// The name at `at`, or just before it; nothing in comments, strings, numbers, marks and the text of Markdown.
+/// The name at `at`, or just before it; nothing in comments, strings, numbers, marks and the text of Markdown,
+/// nor in what may be a string.
 pub fn name_at(text: &Text, highlighter: &Highlighter, at: usize) -> Option<Range<usize>> {
     let line = text.line_of(at);
     let start = text.line_start(line);
     let mut tokens = Vec::new();
     let content = text.line(line);
     tokens_of(highlighter, line, &content, &mut tokens);
+    Quotes::new(text, highlighter).settle(line, &content, &mut tokens);
     let local = (at - start) as u32;
     let is_php = highlighter.language_of(line, &content).name == "PHP";
     let is_before_property = is_php && content.as_bytes().get(at - start) == Some(&b'$');
@@ -250,10 +259,22 @@ pub fn name_at(text: &Text, highlighter: &Highlighter, at: usize) -> Option<Rang
     names.next_back().or_else(marked).map(|t| start + t.start as usize..start + t.end as usize)
 }
 
-/// Whether two words are the same name: Batch, PowerShell and SQL ignore case. In SQL that goes for names in quotes too,
-/// though `"Total"` and `total` may be two: a rename shows one too many rather than to miss one.
-fn is_same(language: &Language, one: &str, other: &str) -> bool {
-    one == other || (names_ignore_case(language) && one.eq_ignore_ascii_case(other))
+/// The name `name` that stands at `range`.
+fn named<'a>(text: &Text, language: &Language, range: Range<usize>, name: &'a str) -> Name<'a> {
+    let is_quoted = is_sql(language)
+        && range.start > 0
+        && range.end < text.len()
+        && text.slice(range.start - 1..range.start) == "\""
+        && text.slice(range.end..range.end + 1) == "\"";
+    Name { text: name, is_quoted }
+}
+
+/// The name at `range` as [`uses`] and [`scan`] take it: in SQL with the double quotes around it.
+pub fn name_to_ask(text: &Text, highlighter: &Highlighter, range: Range<usize>) -> String {
+    let name = text.slice(range.clone());
+    let line = text.line_of(range.start);
+    let language = highlighter.language_of(line, &head(text, line));
+    if named(text, language, range, &name).is_quoted { format!("\"{name}\"") } else { name }
 }
 
 pub fn names_ignore_case(language: &Language) -> bool {
@@ -265,12 +286,20 @@ pub fn may_ignore_case(language: &Language) -> bool {
     names_ignore_case(language) || language.grammar == Grammar::Markdown
 }
 
-/// The same of the line of `at`, once its colors are known.
-pub fn ignores_case_at(text: &Text, highlighter: &Highlighter, at: usize) -> bool {
+/// Whether what stands at `at` is the same name as `name`, which is as long and differs in the case of its letters. The
+/// colors of the line have to be known.
+pub fn is_same_at(text: &Text, highlighter: &Highlighter, at: usize, name: &str) -> bool {
     let line = text.line_of(at);
+    let language = highlighter.language_of(line, &head(text, line));
+    let range = at..at + name.len();
+    let there = text.slice(range.clone());
+    named(text, language, range, &there).is_same(Name { text: name, is_quoted: false }, language)
+}
+
+/// The start of a line, which shows of what language it is.
+fn head(text: &Text, line: usize) -> String {
     let start = text.line_start(line);
-    let head = text.slice(start..text.clamp(text.line_end(line).min(start + MAX_HEAD)));
-    names_ignore_case(highlighter.language_of(line, &head))
+    text.slice(start..text.clamp(text.line_end(line).min(start + MAX_HEAD)))
 }
 
 /// The last place `name` stands at in `text`, be it code or not.
@@ -284,25 +313,28 @@ pub fn holds(any_case: bool, text: &str, name: &str) -> bool {
 }
 
 /// Looks for a name in a text, both with small letters where ASCII has them. Comparing at every place takes far longer
-/// for a long name.
+/// for a long name. The double quotes of one do not count, as it may stand without them.
 fn in_any_case(text: &str, name: &str, look: impl Fn(&str, &str) -> Option<usize>) -> Option<usize> {
+    let name = bare(name);
     if text.len() < name.len() { None } else { look(&text.to_ascii_lowercase(), &name.to_ascii_lowercase()) }
 }
 
-/// Every place `name` stands in code, in order.
+/// Every place `name` stands in code, in order. In SQL it may have its double quotes.
 pub fn uses(text: &Text, highlighter: &Highlighter, name: &str) -> Vec<Use> {
     let (mut found, mut line, mut tokens) = (Vec::new(), String::new(), Vec::new());
     let mut lines = text.lines_from(0);
-    let mut start = 0;
+    let (mut start, mut quotes) = (0, Quotes::new(text, highlighter));
     for number in 0..text.line_count() {
         lines.next_into(&mut line);
         let language = highlighter.language_of(number, &line);
         // Most lines do not hold the name, and looking for it costs less than reading tokens.
         if holds(names_ignore_case(language), &line, name) {
             tokens_of(highlighter, number, &line, &mut tokens);
+            quotes.settle(number, &line, &mut tokens);
+            let name = Name::asked(language, name);
             for t in &tokens {
                 let (from, to) = (t.start as usize, t.end as usize);
-                if is_name(t.kind) && is_same(language, &line[from..to], name) {
+                if is_name(t.kind) && Name::at(language, &line, from..to).is_same(name, language) {
                     found.push(Use { start: start + from, end: start + to, line: number });
                 }
             }

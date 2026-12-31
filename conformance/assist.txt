@@ -1477,10 +1477,17 @@ names 18-19, Total type
 
 === a.sql case does not matter, and each name comes once
 : complete
-create table Total (x int, "Tone" int, "To Do" int); select TOTAL, tow, 'top';
+create table Total (x int, "tone" int, "Top" int, "To Do" int); select TOTAL, tow, 'top';
 select to|
 ---
-names 86-88, tow name, TOTAL name, Tone name
+names 97-99, tow name, TOTAL name, tone name
+
+=== a.sql between double quotes come names that are the same there
+: complete
+create table total (Tone int, "Top" int, TOW int);
+select a."to|" from b
+---
+names 61-63, TOW name, Top name, total function
 
 === a.ps1 case does not matter behind a mark of a name
 : complete

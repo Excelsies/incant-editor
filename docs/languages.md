@@ -187,12 +187,18 @@ described in the [architecture](architecture.md#syntax).
 
 ## SQL
 
-- Names are the same in any case, also those in quotes. In the standard `"Total"` and `total` are two names, while
-  `"total"` and `total` are one in some databases, so a new name for one of them comes with all that may be the same.
 - `"name"`, `` `name` `` and `[name]` hold a name of letters, digits, blanks and `$#@-` on one line, and their marks are
-  no part of it. So a word in double quotes that MySQL takes for a string is a name too. Brackets hold one only where a
-  name is due: behind a keyword, an operator, a dot, a comma or an opening bracket, and not behind `array`.
-- `complete` leaves out names that need their quotes for a blank or a dash.
+  no part of it. Brackets hold one only where a name is due: behind a keyword, an operator, a dot, a comma or an opening
+  bracket, and not behind `array`.
+- Names are the same in any case, without marks as in `` `name` `` and `[name]`. One in double quotes is the same as one
+  without only when its letters are all small or all capital: `"total"` is `Total`, but `"Total"` is only `"Total"`.
+- MySQL has strings in double quotes. All have the color of a name, but `follow` and `uses` take one only where no
+  string can stand: beside a dot, in front of a bracket, behind words such as `as`, `from`, `join`, `into`, `update`,
+  `table` and `column` or behind what is made, as in `create type`, and in a list of columns behind the name of a table
+  or `key`. So they leave out `"total"` in `select "total"` and `where "total" = 1`. In a file with a name in backticks
+  they take none. A list is known when it starts up to 4 KiB in front of its line.
+- `complete` leaves out names that need their quotes for a blank or a dash, and those that would be another one at the
+  cursor: `Total` is not given for `"Total"` outside of double quotes.
 - Columns and parameters are not declared. The variables of a `declare` section and of a `for ... in` are, in code
   between dollar quotes.
 - What stands between `$$` or `$name$` behind `as` or `do` is read as SQL, whatever its language is, so an apostrophe in

@@ -18,7 +18,7 @@ use incant_core::format::has_formatter;
 use incant_core::lines::LineAction;
 use incant_core::marks::Mark;
 use incant_core::motion::{Motion, Pick};
-use incant_core::navigation::{self, Outline, OutlineReader, Symbol, SymbolKind, name_at, uses};
+use incant_core::navigation::{self, Outline, OutlineReader, Symbol, SymbolKind, name_at, name_to_ask, uses};
 use incant_core::opening::{Opening, Reloading};
 use incant_core::replace::{ReplaceError, Search};
 use incant_core::search::Finding;
@@ -1127,7 +1127,7 @@ impl<'a> PlaceChange<'a> {
         let any_case = |text: &Text, at: usize| {
             navigation::may_ignore_case(colors.language()) && {
                 read_to_line(colors, text, text.line_of(at));
-                navigation::ignores_case_at(text, colors, at)
+                navigation::is_same_at(text, colors, at, self.old)
             }
         };
         doc.change_places(self.old, self.new, self.starts, any_case, room(doc, most), now).map_err(refusal)
@@ -1507,10 +1507,9 @@ impl Open {
             self.write_places(&mut frame, found.iter().map(symbol_place).collect(), from);
             return Ok(frame);
         }
-        let name = text.slice(name);
-        let found = uses(text, &self.highlighter, &name);
+        let found = uses(text, &self.highlighter, &name_to_ask(text, &self.highlighter, name.clone()));
         frame.byte(1);
-        frame.text(&name);
+        frame.text(&text.slice(name));
         self.write_places(&mut frame, found.into_iter().map(|u| (u.start, u.end, u.line, 0, 255)).collect(), from);
         Ok(frame)
     }
