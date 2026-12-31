@@ -1,10 +1,10 @@
 //! One lexer for every language described by a table.
 
 use super::batch::BATCH;
-use super::documents::GOES_ON;
+use super::documents::{GOES_ON, after_character};
 use super::languages::{Dialect, Grammar, Interpolation, Language, fenced};
 use super::literals::{
-    END, LOWEST, NEW_TICKS, POD, SQL_ESCAPED, TICKS, after_character, is_text, next_tick, opens_groovy, slash_escape,
+    END, LOWEST, NEW_TICKS, POD, SQL_ESCAPED, TICKS, is_text, next_tick, opens_groovy, slash_escape,
 };
 use super::parts::{LOOK, Near, Parts, ahead, before, near, up_to};
 use super::properties::{PROPERTY, end_property};
