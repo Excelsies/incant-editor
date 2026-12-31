@@ -1475,6 +1475,40 @@ let Total, total; T|
 ---
 names 18-19, Total type
 
+=== a.sql case does not matter, and each name comes once
+: complete
+create table Total (x int, "tone" int, "Top" int, "To Do" int); select TOTAL, tow, 'top';
+select to|
+---
+names 97-99, tow name, TOTAL name, tone name
+
+=== a.sql between double quotes come names that are the same there
+: complete
+create table total (Tone int, "Top" int, "TOP" int, TOW int);
+select a."to|" from b
+---
+names 72-74, TOW name, TOP name, Top name, total function
+
+=== a.sql between double quotes come all words where they hold strings
+: complete
+select Tone, "Top", 'tow' from b where a = "to|"
+---
+names 44-46, tow string, Top string, Tone name
+
+=== a.sql strings in double quotes are no names
+: complete
+select "token";
+select tone, "top", to|
+---
+names 36-38, tone name
+
+=== a.ps1 case does not matter behind a mark of a name
+: complete
+Get-Size; $Gem = 1
+get|
+---
+names 19-22, Get-Size name
+
 === a.js words of comments and strings are not names
 : complete
 let a = "tone"; // tomorrow

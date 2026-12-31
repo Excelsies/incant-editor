@@ -1,7 +1,7 @@
 //! Emphasis, code and links of Markdown that go on over the end of a line. The state of a line says which one it starts
 //! in. A mark only opens one when a line below closes it, so the lines below are looked at before that is written down.
 
-use super::documents::{blanks, closing, fence, is_blank, is_rule, list_mark};
+use super::documents::{NEAR_IN_TEXT, blanks, closing, fence, is_blank, is_rule, list_mark};
 use super::dollars::AFTER_DOLLARS;
 use super::lexer::{Lexer, Sink, State};
 use super::literals::LOWEST;
@@ -20,8 +20,6 @@ const LENGTH: u8 = 0x1F;
 
 /// The lines behind the first one that are looked at.
 pub(super) const LINES: usize = 8;
-/// A longer line neither opens a span nor goes on with one, in bytes.
-const LONG: usize = 1000;
 /// The marks of a line that may open a span.
 const TRIES: usize = 4;
 
@@ -66,7 +64,7 @@ pub(super) fn end(line: &[u8], at: usize, value: u8) -> End {
     let (mark, length) = (MARKS[(value >> 5) as usize], (value & LENGTH) as usize);
     let run = |at: usize| line[at..].iter().take_while(|&&b| b == line[at]).count();
     let (start, mut at, mut depth) = (at, at, 0);
-    if line.len() > LONG {
+    if line.len() > NEAR_IN_TEXT {
         return End::Never;
     }
     while at < line.len() {
@@ -201,12 +199,14 @@ impl State {
 }
 
 impl Lexer {
-    /// Puts the tokens of `line` in `out`, when the next one starts in the span `goes_on`.
-    pub(super) fn line_with_spans(&self, line: &str, state: State, goes_on: Option<u8>, out: &mut Vec<Token>) {
+    /// Puts the tokens of `line` in `out`, when the next one starts in the span `goes_on`. Says whether a keyword in it
+    /// may stand for a name.
+    pub(super) fn line_with_spans(&self, line: &str, state: State, goes_on: Option<u8>, out: &mut Vec<Token>) -> bool {
         out.clear();
         let mut sink = Sink::new(Some(out));
         sink.spans.goes_on = goes_on;
         self.read_document(line, state.as_read(), &mut sink);
+        sink.is_soft
     }
 
     /// How the next line starts, which is the first of those `below`; `first` is the first line of the text.
@@ -226,7 +226,7 @@ impl Lexer {
         let closes = |value: u8| {
             let (mut lines, mut line) = (below.clone(), String::new());
             for _ in 0..LINES {
-                if !lines.next_start(&mut line, LONG) {
+                if !lines.next_start(&mut line, NEAR_IN_TEXT) {
                     return false;
                 }
                 let line = line.as_bytes();
@@ -254,7 +254,7 @@ impl Lexer {
             Some(_) => (!text.is_empty()).then_some(TABLE),
             None if first && line.trim_end() == "---" => {
                 let (mut lines, mut line) = (below.clone(), String::new());
-                (lines.next_start(&mut line, LONG) && !line.trim_end().is_empty()).then_some(FRONT)
+                (lines.next_start(&mut line, NEAR_IN_TEXT) && !line.trim_end().is_empty()).then_some(FRONT)
             }
             None => is_columns(text.as_bytes()).then_some(TABLE),
         }

@@ -60,6 +60,8 @@ described in the [architecture](architecture.md#syntax).
 
 - `@string` is another name than `string`, and `complete` offers it behind an `@`. `@row` is the same as `row`.
 - `case Row { Size: 1 } row` does not declare `row`, and `this[int index]` does not declare `index`.
+- In front of a string between three quotes or more, up to four `$` are counted, and up to 18 quotes around it. In
+  `$$"""{{a}}"""`, the inner braces are marks, and the outer ones have the color of the string.
 
 ## CSS, SCSS and Less
 
@@ -91,6 +93,8 @@ described in the [architecture](architecture.md#syntax).
 - In code, `row a` calls `row`, so a type before a name is known by its capital or as one of the language: `Row a`,
   `int a`. `record` leads a declaration in front of a name with a capital. Outside of functions and classes, the first
   `a = 1` of a script declares `a`; elsewhere it uses it.
+- A slash behind a value divides, and so does one behind a name, as in `println /a/`, which Groovy reads in the same
+  way. One that nothing on its line closes opens a string where a value has to follow and no blank stands behind it.
 
 ## Haskell
 
@@ -102,6 +106,10 @@ described in the [architecture](architecture.md#syntax).
 
 - HTML reads every script as JavaScript and every style as CSS. Jinja and other template marks are read as text,
   and so is the Java in a page of JSP.
+- `<title>`, `<textarea>`, `<xmp>`, `<noembed>` and `<plaintext>` hold no tags, but in a page of JSP they do. That
+  goes for the `<title>` of a drawing in HTML as well, which may hold some. `<listing>` and `<pre>` hold tags, as in
+  the standard.
+- `<!--` and `-->` open a comment in a script where they start a line of it, and not behind other code.
 - In the code blocks of Markdown and the scripts of HTML, quotes get partners by the rules of the document around them.
   So a new line there is not indented further behind the `:` of Python.
 - A `.` alone completes no classes when the `<style>` starts on the same line.
@@ -201,10 +209,10 @@ type of a schema, operations, parts and services in WSDL, parts of Maven, `x:Nam
 
 ## Markdown
 
-- A link, emphasis or tag is colored when it ends within 1,000 bytes. Brackets in a link count up to 32 deep, and a tag
+- A link, emphasis or tag is colored when it ends within 4,000 bytes. Brackets in a link count up to 32 deep, and a tag
   with a `<` in it is no tag.
 - Emphasis, code and the text of a link go on over the lines of a paragraph, for up to eight lines below the first and
-  in lines of up to 1,000 bytes. The marks have to be plain: only the first four of a line that nothing on it closes
+  in lines of up to 4,000 bytes. The marks have to be plain: only the first four of a line that nothing on it closes
   are looked at, a mark that ends emphasis does not stand before a letter, and emphasis with another one of its own
   kind or with code over a line end in it stays within its line. The target of a link stands on the line that its text
   ends on. Blocks made by indentation, and text inside HTML, are read as text of a paragraph.
@@ -244,6 +252,17 @@ type of a schema, operations, parts and services in WSDL, parts of Maven, `x:Nam
 - Names are the same in any case. What stands behind a dot ends before a dash, so `$a.Count-1` calculates. A bare
   argument such as `a.b-c` is split there too.
 
+## Mermaid, PlantUML and Gherkin
+
+- Only the first word of a line is a keyword, for the rest may be running text, and a comment starts at the start of a
+  line. So `B` in `A -> B` and `class` in `abstract class A` are names.
+
+## Properties
+
+- The property files of Java are read by its rules: `#` and `!` open a comment only at the start of a line, and quotes
+  mean nothing. `MANIFEST.MF` is read so too, but where a value goes on behind a blank, its first word there has the
+  color of a key. Every word of a key and of a value is a name of its own, so `uses` finds the `port` of `server.port`.
+
 ## Python
 
 - Names in a comprehension belong to the function around it.
@@ -261,6 +280,7 @@ type of a schema, operations, parts and services in WSDL, parts of Maven, `x:Nam
 
 ## Shells
 
+- Backticks in a string hold code when the second one stands on the same line.
 - A `<<` opens a text in a calculation that goes over several lines or started more than 200 bytes before it.
 - `read` declares the names behind its options, also behind `IFS=,`. `set` in Fish declares a name that is written out,
   not one that a variable holds.
@@ -278,6 +298,20 @@ type of a schema, operations, parts and services in WSDL, parts of Maven, `x:Nam
 
 ## SQL
 
+- `"name"`, `` `name` `` and `[name]` hold a name of letters, digits, blanks and `$#@-` on one line, and their marks are
+  no part of it. Brackets hold one only where a name is due: behind a keyword, an operator, a dot, a comma or an opening
+  bracket, and not behind `array`.
+- Names are the same in any case, without marks as in `` `name` `` and `[name]`. One in double quotes is the same as one
+  without only when its letters are all small or all capital: `"total"` is `Total`, but `"Total"` is only `"Total"`.
+- MySQL has strings in double quotes, so a file has either names there or strings, though all have the color of a name.
+  They are names for `follow`, `uses`, `scan`, `complete` and `change places` when one of them stands where no string
+  can: beside the dot of a longer name, behind `join`, `into`, `update`, `table` or `references`, between `update a set`
+  and `=`, or as a column in the list of a `create table`, `create index` or `insert into`. In every other file, and in
+  one with a name in backticks or a string such as `'it\'s'`, they are strings. The first MiB of a file decides. A
+  function that gives a table looks like a table, so `insert into s3("a")` shows names, except when it is called
+  `open...`.
+- `complete` leaves out names that need their quotes for a blank or a dash, and those that would be another one at the
+  cursor: `Total` is not given for `"Total"` outside of double quotes.
 - Columns and parameters are not declared. The variables of a `declare` section and of a `for ... in` are, in code
   between dollar quotes.
 - What stands between `$$` or `$name$` behind `as` or `do` is read as SQL, whatever its language is, so an apostrophe in
@@ -303,6 +337,10 @@ type of a schema, operations, parts and services in WSDL, parts of Maven, `x:Nam
 
 ## YAML
 
+- A text without quotes goes on in the lines below it that are indented further than its key, or as far as itself where
+  it stands alone on its line, up to a comment or a line with a key.
+- Brackets are not counted from one line to the next. In a list over several lines, a comma or bracket behind a value
+  has the color of text.
 - `tidy` leaves the blanks of an empty line alone that stands behind a text in YAML, as its color is that of the text.
 - Folds go by indentation, not by brackets, so a list in brackets folds when its lines are indented.
 

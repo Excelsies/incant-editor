@@ -4,7 +4,7 @@
 use super::Kind;
 use super::lexer::{Class, Lexer, Sink, State};
 use super::literals::LOWEST;
-use super::parts::{NO_ITEMS, ahead, near};
+use super::parts::{Items, NO_ITEMS, ahead, near};
 use super::spans::SPAN;
 
 /// What a line leaves open for the next one; value: a [`Mode`], and above it how many blocks are open.
@@ -87,7 +87,7 @@ impl Lexer {
         let mut reader = Reader { lexer: self, line, at, mode, blocks: open / BLOCK, goes_on: false, sink };
         if reader.is_in_string() {
             let from = reader.sink.token_start(at);
-            let name_end = at + reader.sink.parts.items.1;
+            let name_end = at + reader.sink.parts.items.depth as usize;
             reader.string(from);
             if reader.mode == Mode::Set {
                 reader.name_with_marks(name_end);
@@ -193,7 +193,7 @@ impl Reader<'_, '_, '_> {
     /// What the word up to `end` is anywhere, and in small letters if it has a meaning.
     fn word(&self, end: usize) -> (Option<Kind>, &'static str) {
         let known = std::str::from_utf8(&self.line[self.at..end]).ok().and_then(|word| self.lexer.known_word(word));
-        known.map_or((None, ""), |(word, kind)| (Some(kind), word))
+        known.map_or((None, ""), |(word, kind, _)| (Some(kind), word))
     }
 
     fn command(&mut self) {
@@ -346,10 +346,10 @@ impl Reader<'_, '_, '_> {
     /// whether a bracket is open.
     fn operand(&mut self) {
         let mode = std::mem::replace(&mut self.mode, Mode::Arguments);
-        let mut open = std::mem::replace(&mut self.sink.parts.items, NO_ITEMS).1 > 1;
+        let mut open = std::mem::replace(&mut self.sink.parts.items, NO_ITEMS).depth > 1;
         while self.at < self.line.len() {
             if self.is_in_string() || self.sink.leaves(self.at, self.at, Kind::Name) {
-                self.sink.parts.items.1 = 1 + usize::from(open);
+                self.sink.parts.items.depth = 1 + u32::from(open);
                 self.mode = mode;
                 return;
             }
@@ -416,7 +416,7 @@ impl Reader<'_, '_, '_> {
             self.part();
         }
         if self.is_in_string() {
-            self.sink.parts.items.1 = end.saturating_sub(self.at);
+            self.sink.parts.items.depth = end.saturating_sub(self.at) as u32;
             self.mode = Mode::Set;
         } else if self.byte() == b'=' {
             self.add(self.at + 1, Kind::Operator);
@@ -425,11 +425,11 @@ impl Reader<'_, '_, '_> {
 
     /// Reads what `set /a` calculates.
     fn calculation(&mut self) {
-        let (quotes, mut open, _) = std::mem::replace(&mut self.sink.parts.items, NO_ITEMS);
+        let Items { indent: quotes, depth: mut open, .. } = std::mem::replace(&mut self.sink.parts.items, NO_ITEMS);
         let mut is_quoted = quotes > 0;
         while self.at < self.line.len() {
             if self.sink.leaves(self.at, self.at, Kind::Name) {
-                self.sink.parts.items = (usize::from(is_quoted), open, true);
+                self.sink.parts.items = Items { indent: u8::from(is_quoted), depth: open, ..NO_ITEMS };
                 return;
             }
             let byte = self.byte();

@@ -1,4 +1,4 @@
-use incant_core::brackets::{Partner, REACH, bracket_at};
+use incant_core::brackets::{FAR_REACH, Pairing, Partner, REACH, bracket_at};
 use incant_core::complete::complete;
 use incant_core::document::{Document, LineEdit, Selection, Unit};
 use incant_core::folds::folds;
@@ -7,7 +7,7 @@ use incant_core::navigation::name_at;
 use incant_core::regex::{Matcher, Pattern};
 use incant_core::replace::{ReplaceError, Search, find_pattern};
 use incant_core::search::{Finding, find};
-use incant_core::syntax::{Highlighter, Language, fenced, for_file, languages};
+use incant_core::syntax::{COLORED, Highlighter, Language, fenced, for_file, languages};
 use incant_core::text::Text;
 use std::rc::Rc;
 
@@ -388,6 +388,51 @@ fn brackets_agree_with_a_plain_count() {
                 assert_eq!(bracket_at(&text, &highlighter, end), Some((end, Partner::At(at))), "{source:?}");
             }
         }
+    }
+}
+
+#[test]
+fn a_partner_is_found_at_any_distance() {
+    let word = "[a] \"}\" /* { */ b ";
+    let fill = |bytes: usize, size: usize| {
+        let line = word.repeat(size.div_ceil(word.len())) + "\n";
+        line.repeat(bytes / line.len())
+    };
+    let first = "{a} ".repeat(REACH);
+    let (short, long, one) = (fill(3 * FAR_REACH, 20), fill(3 * FAR_REACH, 20_000), word.repeat(20_000));
+    let blank = "\n".repeat(FAR_REACH);
+    // A part ends between two brackets of a line, or between two lines with one each.
+    let wide = format!("{{{}}}\n", "a ".repeat(2000)).repeat(3 * FAR_REACH / 4000);
+    let steps = format!("{{{0}\n}}{0}\n", "a ".repeat(1100)).repeat(3 * FAR_REACH / 4400);
+    for between in [&*short, &long, &one, &blank, &first, &wide, &steps, &format!("{short}{one}{blank}{long}{short}")] {
+        for end in ["}", ""] {
+            let source = format!("({{{between}\r\n é{end} [c]");
+            let text = Text::new(&source);
+            let mut colors = Highlighter::new(for_file("a.js"), &text);
+            let last = source.len() - 5;
+            for (at, partner) in [(1, last), (last, 1)] {
+                let found = |partner| if end.is_empty() { Partner::None } else { Partner::At(partner) };
+                let expected = (at == 1 || !end.is_empty()).then_some((at, found(partner)));
+                let mut pairing = Pairing::new(at);
+                let mut parts = 0;
+                let given = loop {
+                    if let Some(given) = pairing.advance(&text, &mut colors) {
+                        break given;
+                    }
+                    parts += 1;
+                    assert!(parts < 200, "{} bytes from {at}", source.len());
+                };
+                assert_eq!(given, expected, "{} bytes from {at}", source.len());
+            }
+        }
+    }
+    // Behind the last colors of a line nothing is known.
+    let text = Text::new(&format!("{{\n[{}", "a ".repeat(COLORED)));
+    let mut colors = Highlighter::new(for_file("a.js"), &text);
+    for at in [0, 2, COLORED + 10] {
+        let mut pairing = Pairing::new(at);
+        let given = (0..200).find_map(|_| pairing.advance(&text, &mut colors)).unwrap();
+        assert_eq!(given, (at < 3).then_some((at, Partner::Unknown)));
     }
 }
 
@@ -834,6 +879,33 @@ fn a_name_that_starts_out_of_reach_is_not_offered_in_part() {
 }
 
 /// The caret is where `‸` stands.
+#[test]
+fn a_name_of_sql_in_quotes_is_offered_whole_or_not_at_all() {
+    // Here texts in double quotes are names.
+    let (sql, names) = (for_file("a.sql"), "select \"b\".\"c\" from \"d\".\"e\"\n");
+    for (name, whole) in [("[abc]", "abc"), ("[abc de]", ""), ("\"abc\"", "abc"), ("\"abc de\"", "")] {
+        // In the line of the cursor, in the one below and in the one above, over the end of what is read of it.
+        for (lines, size) in [(0, 50_000), (1, 100_000), (2, 100_000)] {
+            let mut seen = 0;
+            for blanks in size - 25..size - 5 {
+                let far = format!(" , {}{name}, 1 {}", " ".repeat(blanks), "1 ".repeat(3_000));
+                let (offered, _) = match lines {
+                    0 => completed(sql, &format!("{names}select ab"), &far, "abc"),
+                    1 => completed(sql, &format!("{names}select ab"), &format!("\nselect 1{far}"), "abc"),
+                    _ => completed(sql, &format!("{names}select 1{far}\nselect ab"), "", "abc"),
+                };
+                assert!(offered.iter().all(|name| name == whole), "{name} behind {blanks} in {lines}: {offered:?}");
+                seen += offered.len();
+            }
+            assert_eq!(seen > 0, !whole.is_empty(), "{name} in {lines}");
+        }
+    }
+    // A name that is a word of the language needs its quotes.
+    let source = format!("{names}select \"null\", nulls, ");
+    assert_eq!(completed(sql, &format!("{source}nu"), "", "null").0, ["nulls"]);
+    assert!(completed(sql, &format!("{source}\"nu"), "\"", "null").0.contains(&"null".to_owned()));
+}
+
 fn completed_in_markdown(marked: &str) -> (String, Vec<String>) {
     let at = marked.find('‸').unwrap();
     let source = marked.replacen('‸', "", 1);

@@ -6,7 +6,7 @@ mod laid_out;
 
 use crate::blocks::blocks;
 use crate::wire::{Fields, Frame};
-use incant_core::brackets::{Partner, bracket_at};
+use incant_core::brackets::{Pairing, Partner, bracket_at};
 use incant_core::changes::{Change, ChangeKind, changed_words, changes};
 use incant_core::complete::complete;
 use incant_core::config::{LineBreak, MAX_FILES, Style, TooMuch};
@@ -19,7 +19,7 @@ use incant_core::lines::LineAction;
 use incant_core::marks::Mark;
 use incant_core::motion::{Motion, Pick};
 use incant_core::navigation::{
-    self, Outline, OutlineReader, Reference, ReferenceReader, Symbol, SymbolKind, name_at, uses,
+    self, Outline, OutlineReader, Reference, ReferenceReader, Symbol, SymbolKind, name_at, name_to_ask, uses,
 };
 use incant_core::opening::{Opening, Reloading};
 use incant_core::replace::{ReplaceError, Search};
@@ -157,6 +157,7 @@ enum Want {
     /// The position, and whether only declarations are wanted.
     References(usize, bool, From),
     Find(Box<Seek>),
+    Bracket(Pairing),
 }
 
 /// A search on its way.
@@ -396,9 +397,9 @@ impl Session {
         fields: &mut Fields,
         now: u64,
     ) -> Result<Option<Frame>, String> {
-        if operation == 18 {
+        if matches!(operation, 18 | 25) {
             let open = self.documents.get_mut(&number).ok_or("no such document")?;
-            return open.find(request, fields);
+            return if operation == 18 { open.find(request, fields) } else { open.bracket(request, fields) };
         }
         if matches!(operation, 10..=12 | 62) {
             let open = self.documents.get_mut(&number).ok_or("no such document")?;
@@ -623,7 +624,6 @@ impl Session {
                 let extras = !fields.is_empty() && fields.byte()? & 1 != 0;
                 return blocks(request, open.doc.text(), open.highlighter.language(), lines, extras);
             }
-            25 => return open.bracket(request, fields.number()?),
             26 => {
                 let found = folds(open.doc.text(), &open.highlighter);
                 let mut frame = Frame::new(request, 9);
@@ -866,9 +866,14 @@ impl Session {
             // Those of many long lines take several rounds, and are sent once.
             return (rows.filter(|_| !open.guessed).into_iter().collect(), true);
         }
-        // Someone waits for a search, which is mostly shorter than what the others need.
-        let seeks = |o: &Open| o.jobs.iter().any(|job| matches!(job.want, Want::Find(_)));
-        let next = self.documents.iter().filter(|(_, o)| !o.jobs.is_empty()).max_by_key(|(_, o)| seeks(o));
+        // Someone waits for a search, which is mostly shorter than what the others need, and that for a bracket is the
+        // shortest.
+        let rank = |o: &Open| match o.search().map(|at| &o.jobs[at].want) {
+            Some(Want::Bracket(_)) => 2,
+            Some(_) => 1,
+            None => 0,
+        };
+        let next = self.documents.iter().filter(|(_, o)| !o.jobs.is_empty()).max_by_key(|(_, o)| rank(o));
         let Some(open) = next.map(|(&number, _)| number).and_then(|number| self.documents.get_mut(&number)) else {
             return (Vec::new(), false);
         };
@@ -895,6 +900,20 @@ fn read_style(fields: &mut Fields) -> Result<Style, String> {
         }
     }
     Style::read(&files).map_err(|TooMuch| "the project's settings are too large".to_owned())
+}
+
+fn bracket_frame(request: usize, found: Option<(usize, Partner)>) -> Frame {
+    let (what, at, partner) = match found {
+        None => (0, 0, 0),
+        Some((at, Partner::At(partner))) => (1, at, partner),
+        Some((at, Partner::None)) => (2, at, 0),
+        Some((at, Partner::Unknown)) => (3, at, 0),
+    };
+    let mut frame = Frame::new(request, 8);
+    frame.byte(what);
+    frame.number(at);
+    frame.number(partner);
+    frame
 }
 
 fn style_frame(request: usize, style: Style) -> Frame {
@@ -1131,7 +1150,7 @@ impl<'a> PlaceChange<'a> {
         let any_case = |text: &Text, at: usize| {
             navigation::may_ignore_case(colors.language()) && {
                 read_to_line(colors, text, text.line_of(at));
-                navigation::ignores_case_at(text, colors, at)
+                navigation::is_same_at(text, colors, at, self.old)
             }
         };
         doc.change_places(self.old, self.new, self.starts, any_case, room(doc, most), now).map_err(refusal)
@@ -1384,7 +1403,7 @@ impl Open {
                 known = self.highlighter.is_known(at);
             }
             if is_whole {
-                self.highlighter.tokens(at, &line, &mut tokens);
+                self.highlighter.colors(at, &line, &mut tokens);
             } else {
                 known = self.highlighter.read_in(at, &line, row.clone(), &mut written.left, &mut tokens);
             }
@@ -1464,17 +1483,35 @@ impl Open {
         }
     }
 
+    /// The search to go on with: for a bracket, which is short, else for a pattern.
+    fn search(&self) -> Option<usize> {
+        let of = |is: fn(&Want) -> bool| self.jobs.iter().position(|job| is(&job.want));
+        of(|want| matches!(want, Want::Bracket(_))).or_else(|| of(|want| matches!(want, Want::Find(_))))
+    }
+
     /// Reads a slice for the first request that waits, and answers it when that was the last one.
     fn step(&mut self) -> Option<Frame> {
         let text = self.doc.text();
-        for at in 0..self.jobs.len() {
-            let Want::Find(seek) = &mut self.jobs[at].want else { continue };
-            let done = seek.advance(text, SEARCH_SLICE);
+        if let Some(at) = self.search() {
+            let request = self.jobs[at].request;
+            let mut frame = None;
+            let done = match &mut self.jobs[at].want {
+                Want::Find(seek) => seek.advance(text, SEARCH_SLICE),
+                Want::Bracket(pairing) => {
+                    let found = pairing.advance(text, &mut self.highlighter);
+                    frame = found.map(|found| bracket_frame(request, found));
+                    Ok(frame.is_some())
+                }
+                _ => return None,
+            };
             if done == Ok(false) {
                 return None;
             }
-            let Job { request, want: Want::Find(seek), .. } = self.jobs.remove(at) else { return None };
-            return Some(done.map_or_else(|message| error(request, &message), |_| seek.answer(request, text)));
+            let want = self.jobs.remove(at).want;
+            if let (Want::Find(seek), Ok(_)) = (want, &done) {
+                frame = Some(seek.answer(request, text));
+            }
+            return frame.or_else(|| done.err().map(|message| error(request, &message)));
         }
         if !self.highlighter.advance(text, SLICE) {
             return None;
@@ -1501,7 +1538,7 @@ impl Open {
                 self.references(job.request, at, declares, from, job.references.as_ref())
             }
             // Answered above.
-            Want::Find(_) => return None,
+            Want::Find(_) | Want::Bracket(_) => return None,
         };
         Some(reply.unwrap_or_else(|message| error(job.request, &message)))
     }
@@ -1514,7 +1551,9 @@ impl Open {
         let name = name_at(text, &self.highlighter, text.clamp(at)).ok_or(NO_NAME)?;
         let mut found = Vec::new();
         if let Some(outline) = outline {
-            found.extend(outline.definitions(text, &name).into_iter().map(|i| outline.symbols()[i].clone()));
+            found.extend(
+                outline.definitions(text, &self.highlighter, &name).into_iter().map(|i| outline.symbols()[i].clone()),
+            );
         }
         let mut frame = Frame::new(request, 3);
         let itself = found.iter().any(|s| s.start == name.start);
@@ -1524,10 +1563,9 @@ impl Open {
             self.write_places(&mut frame, found.iter().map(symbol_place).collect(), from);
             return Ok(frame);
         }
-        let name = text.slice(name);
-        let found = uses(text, &self.highlighter, &name);
+        let found = uses(text, &self.highlighter, &name_to_ask(text, &self.highlighter, name.clone()));
         frame.byte(1);
-        frame.text(&name);
+        frame.text(&text.slice(name));
         self.write_places(&mut frame, found.into_iter().map(|u| (u.start, u.end, u.line, 0, 255)).collect(), from);
         Ok(frame)
     }
@@ -1578,22 +1616,26 @@ impl Open {
         }
     }
 
-    fn bracket(&mut self, request: usize, at: usize) -> Result<Frame, String> {
+    /// Looks nearby, and leaves the rest to `step` when the host wants the partner `far` away too.
+    fn bracket(&mut self, request: usize, fields: &mut Fields) -> Result<Option<Frame>, String> {
+        if self.broken {
+            return Err(BROKEN.to_owned());
+        }
+        let at = fields.number()?;
+        // An older host ends the request here.
+        let far = !fields.is_empty() && fields.byte()? & 1 != 0;
         if at > self.doc.text().len() {
             return Err("no such position".to_owned());
         }
         self.read_to(at);
-        let (what, at, partner) = match bracket_at(self.doc.text(), &self.highlighter, at) {
-            None => (0, 0, 0),
-            Some((at, Partner::At(partner))) => (1, at, partner),
-            Some((at, Partner::None)) => (2, at, 0),
-            Some((at, Partner::Unknown)) => (3, at, 0),
-        };
-        let mut frame = Frame::new(request, 8);
-        frame.byte(what);
-        frame.number(at);
-        frame.number(partner);
-        Ok(frame)
+        let found = bracket_at(self.doc.text(), &self.highlighter, at);
+        let want = Want::Bracket(Pairing::new(at));
+        self.replace_job(&want);
+        if far && matches!(found, Some((_, Partner::Unknown))) {
+            self.jobs.push(Job { request, want, reader: None, references: None });
+            return Ok(None);
+        }
+        Ok(Some(bracket_frame(request, found)))
     }
 
     fn complete(&mut self, request: usize, at: usize) -> Result<Frame, String> {

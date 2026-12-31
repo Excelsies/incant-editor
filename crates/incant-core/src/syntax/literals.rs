@@ -2,11 +2,13 @@
 //! would color the rest of a file as a string, so where a mark may mean two things, it opens nothing.
 
 use super::Kind;
-use super::documents::{blanks, is_blank_byte as is_blank};
+use super::documents::{RAW_TEXT, blanks, is_blank_byte as is_blank};
 use super::dollars;
 use super::elements::LAST_PAIR;
 use super::languages::{Dialect, Interpolation};
-use super::lexer::{Class, JOINED, Lexer, PARENS, Sink, State, hash, is_called, regex_end, starts_value};
+use super::lexer::{
+    Class, DEPTH, JOINED, Lexer, PARENS, Sink, State, WITH_CODE, hash, is_called, regex_end, starts_value,
+};
 use super::parts::{LOOK, Look, ahead, before, gap_end, near, up_to};
 
 // Frame tags, below those of `lexer.rs` and above every index of a quote.
@@ -21,6 +23,9 @@ pub(super) const POD: u8 = PARENS - 8; // documentation between `=word` and `=cu
 pub(super) const END: u8 = PARENS - 9; // what follows `__END__`
 const NAMED_FIRST: u8 = PARENS - 10; // the same as FIRST with `$name` inside, before a NAMED
 pub(super) const LOWEST: u8 = NAMED_FIRST; // of those above
+// A command of a shell in backticks inside a string; value: whether reading it has started.
+pub(super) const TICKS: u8 = RAW_TEXT + 1;
+pub(super) const NEW_TICKS: (u8, u8) = (TICKS, 0);
 // Lines up to one with a word on it. The tags from here on hold a part of the word's hash, whose rest is the value, and:
 const TEXT: u8 = 64;
 const INDENTED: u8 = 64; // blanks may stand before the word
@@ -36,7 +41,7 @@ pub(super) fn is_text(tag: u8) -> bool {
 
 /// What the frame of a text remembers of the word that ends it. One word in 8,192 passes for another.
 pub(super) fn text_frame(word: &[u8], bits: u8) -> (u8, u8) {
-    let hash = hash(word, false) % (u32::from(PLAIN) << 8);
+    let hash = hash(word) % (u32::from(PLAIN) << 8);
     (TEXT + (bits | (hash >> 8) as u8), hash as u8)
 }
 
@@ -56,8 +61,16 @@ const BRACKETS: [(u8, u8); 3] = [(b'(', b')'), (b'[', b']'), (b'{', b'}')];
 /// Bytes a character such as `'\x10FFFF'` takes at most.
 const MAX_CHARACTER: usize = 16;
 
-/// Bytes searched for what tells a quotation from a list in Haskell.
+/// Bytes searched for what tells a quotation from a list in Haskell, and a string from a division in Groovy.
 const NEAR: usize = 1000;
+
+/// Bytes of a name in quotes in SQL.
+pub(crate) const MAX_SQL_NAME: usize = 128;
+/// The place of the strings of SQL in which a backslash means something among its quotes.
+pub(super) const SQL_ESCAPED: usize = 2;
+
+/// The bits that hold how many quotes more than three a string of C# has.
+const MORE_QUOTES: u8 = 0x0F;
 
 fn closing(open: u8) -> u8 {
     match open {
@@ -102,7 +115,10 @@ impl Lexer {
     pub(super) fn literal(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
         let byte = line[at];
         match self.language.dialect {
-            Dialect::None | Dialect::Batch | Dialect::Nix | Dialect::Sql => None,
+            Dialect::None | Dialect::Batch | Dialect::Groovy | Dialect::Nix | Dialect::Properties => None,
+            Dialect::Sql if byte != b'\'' => self.sql_name(line, at, sink),
+            Dialect::Sql => None,
+            Dialect::CSharp => self.csharp(line, at, state, sink),
             Dialect::Haskell => self.haskell(line, at, state, sink),
             // `is empty` between two of them is one name.
             Dialect::Kotlin | Dialect::Swift if byte == b'`' => {
@@ -195,6 +211,128 @@ impl Lexer {
         let tag = self.language.quotes.iter().position(|quote| rest.starts_with(quote.open.as_bytes()))?;
         let open = at + hashes + self.language.quotes[tag].open.len();
         Some(self.open_quote(line, at, open, tag, 0x80 | hashes as u8, state, sink))
+    }
+
+    /// `@"a\"`, `$@"a\{b}"`, `"""a"b"""` and `$$"""{a {{b}}}"""`; the tables know the others.
+    #[inline(never)]
+    fn csharp(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> Option<usize> {
+        // The first of these marks was looked at with all of them.
+        if at > 0 && matches!(line[at - 1], b'$' | b'@') {
+            return None;
+        }
+        let marks = ahead(line, at).run(|b| matches!(b, b'$' | b'@'))?;
+        let (open, dollars) = (at + marks, line[at..at + marks].iter().filter(|&&b| b == b'$').count());
+        let quotes = line[open..].iter().take_while(|&&b| b == b'"').count();
+        if dollars < marks && quotes > 0 {
+            return Some(self.open_quote(line, at, open + 1, 1, u8::from(dollars > 0) * WITH_CODE, state, sink));
+        }
+        if quotes < 3 {
+            return None;
+        }
+        // As many as a state can tell apart.
+        let code = if dollars > 0 { WITH_CODE | ((dollars - 1).min(3) as u8) << 4 } else { 0 };
+        let value = (quotes - 3).min(usize::from(MORE_QUOTES)) as u8 | code;
+        Some(self.open_quote(line, at, open + quotes, 0, value, state, sink))
+    }
+
+    /// Reads on in a string of C# between three quotes or more, which as many end. As many braces as it has dollars in
+    /// front open code, and those before them are text.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub(super) fn in_raw_quotes(
+        &self,
+        line: &[u8],
+        mut from: usize,
+        mut at: usize,
+        value: u8,
+        state: &mut State,
+        sink: &mut Sink,
+    ) -> usize {
+        let quotes = usize::from(value & MORE_QUOTES) + 3;
+        let braces = if value & WITH_CODE == 0 { usize::MAX } else { usize::from(value >> 4 & 3) + 1 };
+        loop {
+            at = sink.next_mark(line, at, |b| matches!(b, b'"' | b'{'));
+            if at == line.len() {
+                break;
+            }
+            if sink.leaves(from, at, Kind::String) {
+                return at;
+            }
+            let mark = line[at];
+            let run = line[at..].iter().take_while(|&&b| b == mark).count();
+            at += run;
+            if mark == b'"' && run >= quotes {
+                state.pop();
+                sink.add(line, from, at, Kind::String);
+                return at;
+            }
+            if mark == b'{'
+                && run >= braces
+                && let Some((end, opened)) =
+                    self.interpolated(Interpolation::Braces, true, line, from, at - 1, state, sink)
+            {
+                if opened {
+                    return end;
+                }
+                from = end;
+            }
+        }
+        sink.add(line, from, line.len(), Kind::String);
+        line.len()
+    }
+
+    /// Opens the command in backticks at `at` in a string whose text before it starts at `from`.
+    #[inline(never)]
+    pub(super) fn open_ticks(
+        &self,
+        line: &[u8],
+        from: usize,
+        at: usize,
+        state: &mut State,
+        sink: &mut Sink,
+    ) -> Option<(usize, bool)> {
+        if self.language.dialect != Dialect::Shell || next_tick(line, at + 1, sink).is_none() {
+            return None;
+        }
+        // A string in it takes a place too.
+        if sink.outer + state.depth() + 2 > DEPTH || !state.push(NEW_TICKS.0, NEW_TICKS.1) {
+            sink.deep.get_or_insert(at + 1);
+            return None;
+        }
+        sink.add(line, from, at, Kind::String);
+        sink.add(line, at, at + 1, Kind::Operator);
+        Some((at + 1, true))
+    }
+
+    /// `"a b"`, `` `a b` `` and `[a b]` are names, as far as they look like one: MySQL has strings in double quotes, and
+    /// brackets behind a value choose one of a list.
+    #[inline(never)]
+    fn sql_name(&self, line: &[u8], at: usize, sink: &mut Sink) -> Option<usize> {
+        let (open, start) = (line[at], at + 1);
+        let near = near(line, start, MAX_SQL_NAME + 1).bytes;
+        let name = &near[..near.iter().position(|&b| b == closing(open))?];
+        let end = start + name.len();
+        let is_part = |&b: &u8| is_word(b) || b" -$#@".contains(&b);
+        let is_plain = name.iter().all(is_part) && name.iter().any(|&b| is_word(b) && !b.is_ascii_digit());
+        // A mark that stands twice stands for itself.
+        if !is_plain || name.trim_ascii().len() < name.len() || line.get(end + 1) == Some(&open) {
+            return None;
+        }
+        if open == b'[' {
+            let touches = at > 0 && (is_word(line[at - 1]) || b")]\"`".contains(&line[at - 1]));
+            if touches || !starts_value(sink.previous) {
+                return None;
+            }
+        }
+        let marks = if open == b'[' { Kind::Punctuation } else { Kind::String };
+        let kind = match () {
+            () if is_called(line, end + 1) => Kind::Function,
+            () if sink.is_after_dot() => Kind::Property,
+            () => Kind::Name,
+        };
+        sink.add(line, at, start, marks);
+        sink.add(line, start, end, kind);
+        add(line, end, end + 1, marks, sink)
     }
 
     /// Reads on in what is open; what came before on this line starts at `from`.
@@ -733,6 +871,46 @@ fn prints(line: &[u8], at: usize) -> bool {
 fn add(line: &[u8], start: usize, end: usize, kind: Kind, sink: &mut Sink) -> Option<usize> {
     sink.add(line, start, end, kind);
     Some(end)
+}
+
+/// Whether the mark of a string at `at` opens one in Groovy. A slash behind a value divides, and one that nothing on its
+/// line closes opens a string over lines only where a value has to follow.
+#[inline(never)]
+pub(super) fn opens_groovy(line: &[u8], at: usize, sink: &Sink) -> bool {
+    let is_dollar = line[at] == b'$';
+    if matches!(line[at], b'"' | b'\'') {
+        return true;
+    }
+    let before = before(line, at).trimmed();
+    let is_value = before.is_none_or(|look| look.bytes.ends_with(b"++") || look.bytes.ends_with(b"--"))
+        || matches!(word_before(line, at), Some(b"this" | b"super"))
+        || is_dollar && at > 0 && is_word(line[at - 1]);
+    if is_value || !starts_value(sink.previous) {
+        return false;
+    }
+    // A line may go on with a division.
+    let touches = line.get(at + 1).is_some_and(|&b| !is_blank(b));
+    let is_closed = close_of(up_to(line, at + NEAR).bytes, at + 1, b'/').is_some();
+    is_dollar || if sink.previous.is_some() { touches || is_closed } else { touches && is_closed }
+}
+
+/// Reads `\/` when its slash is the one at `at` in a string of Groovy. `\\/` ends one, unless another slash follows.
+#[inline(never)]
+pub(super) fn slash_escape(line: &[u8], from: usize, at: usize, sink: &mut Sink) -> Option<usize> {
+    let marks = before(line, at).last_run(|b| b == b'\\')?;
+    if marks == 0 || marks % 2 == 0 && !ahead(line, at + 1).bytes.contains(&b'/') {
+        return None;
+    }
+    sink.add(line, from, at - 1, Kind::String);
+    sink.add(line, at - 1, at + 1, Kind::Escape);
+    Some(at + 1)
+}
+
+/// Where the next backtick stands that no backslash takes away.
+pub(super) fn next_tick(line: &[u8], at: usize, sink: &mut Sink) -> Option<usize> {
+    let is_free = |at: usize| before(line, at).last_run(|b| b == b'\\').is_some_and(|length| length % 2 == 0);
+    let end = up_to(line, at + LOOK).bytes.len();
+    Some(sink.near.tick.find(at..end, |at| line[at] == b'`' && is_free(at))).filter(|&tick| tick < end)
 }
 
 /// `empty?` and `read!` are names; `a!=b` is none.

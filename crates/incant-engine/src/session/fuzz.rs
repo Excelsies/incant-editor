@@ -8,6 +8,7 @@ mod laid_out;
 mod rows;
 
 use super::*;
+use incant_core::brackets::REACH;
 use incant_core::document::HISTORY_BYTES;
 use incant_core::layout::LONG;
 use incant_core::syntax::{Language, Token, for_file};
@@ -317,9 +318,9 @@ fn places(text: &str, old: &str) -> Vec<usize> {
     text.match_indices(old).map(|(at, _)| at).collect()
 }
 
-/// The text after `change places` or `rewrite` with these fields, in which case may matter; nothing when they have to be
-/// refused.
-fn changed_places(text: &str, own: &str, any_case: impl Fn(usize) -> bool, fields: &[u8]) -> Option<String> {
+/// The text after `change places` or `rewrite` with these fields, where `is_same` says whether a place that has another
+/// case holds a name too; nothing when they have to be refused.
+fn changed_places(text: &str, own: &str, is_same: impl Fn(usize, &str) -> bool, fields: &[u8]) -> Option<String> {
     let mut fields = Fields(fields);
     let (old, new) = (fields.text().ok()?, fields.text().ok()?);
     let mut starts = (0..fields.number().ok()?).map(|_| fields.number()).collect::<Result<Vec<_>, _>>().ok()?;
@@ -329,7 +330,7 @@ fn changed_places(text: &str, own: &str, any_case: impl Fn(usize) -> bool, field
     let (mut out, mut last) = (String::new(), 0);
     for at in starts {
         let end = at + old.len();
-        let is_old = |there: &str| there == old || there.eq_ignore_ascii_case(old) && any_case(at);
+        let is_old = |there: &str| there == old || there.eq_ignore_ascii_case(old) && is_same(at, old);
         if at < last || old.is_empty() || !text.get(at..end).is_some_and(is_old) || inside(at) || inside(end) {
             return None;
         }
@@ -339,12 +340,12 @@ fn changed_places(text: &str, own: &str, any_case: impl Fn(usize) -> bool, field
     (!old.is_empty() && !new.contains('\0')).then(|| out + &text[last..])
 }
 
-/// Whether names are the same in any case in the line of a place.
-fn ignores_case(text: &str, language: &'static Language) -> impl Fn(usize) -> bool {
+/// Whether a name is the same as what stands at a place.
+fn is_same(text: &str, language: &'static Language) -> impl Fn(usize, &str) -> bool {
     let text = Text::new(text);
     let mut colors = Highlighter::new(language, &text);
     colors.advance(&text, usize::MAX);
-    move |at| navigation::ignores_case_at(&text, &colors, at)
+    move |at, name| navigation::is_same_at(&text, &colors, at, name)
 }
 
 /// The text with every line indented by `blanks`, or with these for all others too, which changes it in many places.
@@ -794,8 +795,8 @@ impl Round {
             43 if reply.kind != 0 => self.check_taken(&before.0, &after.0, &fields)?,
             41 if !ends_early && fields.len() >= 12 => {
                 let colors = &self.session.documents[&own].highlighter;
-                let any_case = ignores_case(&before.0, colors.language());
-                let wanted = changed_places(&before.0, self.document().line_break(), any_case, &fields);
+                let is_same = is_same(&before.0, colors.language());
+                let wanted = changed_places(&before.0, self.document().line_break(), is_same, &fields);
                 if (reply.kind != 0) != wanted.is_some() || after.0 != wanted.unwrap_or(before.0.clone()) {
                     return Err(format!("places were changed to {:?}", after.0));
                 }
@@ -810,8 +811,8 @@ impl Round {
                 let own = if crlf { "\r\n" } else { "\n" };
                 let is_named = Self::length_needed(42, &fields) < fields.len();
                 let own_language = if is_named { language(&self.name, &Text::new(body)) } else { for_file("") };
-                let any_case = ignores_case(body, own_language);
-                let wanted = changed_places(body, own, any_case, &fields).map(|text| mark.to_owned() + &text);
+                let is_same = is_same(body, own_language);
+                let wanted = changed_places(body, own, is_same, &fields).map(|text| mark.to_owned() + &text);
                 // What is not ASCII is not written into a file whose name of an encoding counts.
                 let (encoding, _) = by_content(before.0.as_bytes(), true).unwrap_or((UTF_8, 0));
                 let is_kept = |text: &String| text.is_ascii() || !before.0.is_ascii() || !encoding.is_older();
@@ -819,6 +820,7 @@ impl Round {
                     return Err(format!("the rewritten file is {given:?}"));
                 }
             }
+            25 if reply.kind != 0 && !odd => self.check_bracket(&fields, &reply)?,
             22 if reply.kind != 0 => self.check_format(&before.0, &after.0)?,
             51 if !odd && !fields.is_empty() => {
                 let wanted = if fields[0] == 1 { Some(before.0.clone().into_bytes()) } else { self.file() };
@@ -1037,7 +1039,7 @@ impl Round {
         match operation {
             3 => 8,
             4 | 33 => 4 + 8 * count(0),
-            10 | 11 => 4,
+            10 | 11 | 25 => 4,
             62 => 5,
             12 => 0,
             16 => 6,
@@ -1112,7 +1114,10 @@ impl Round {
             }
             5 => out = text(&random.mixture(sources)),
             7 => out = vec![random.below(2) as u8, random.below(3) as u8],
-            25 => out.extend(number(random.below(past))),
+            25 => {
+                out.extend(number(random.below(past)));
+                out.extend(random.one_in(2).then_some(1));
+            }
             10..=12 => {
                 if operation != 12 {
                     out.extend(number(random.below(past)));
@@ -1359,12 +1364,63 @@ impl Round {
                 return Err("a name of a wrong kind".to_owned());
             }
         }
-        let fits = |name: &&str| name.starts_with(part) && !name.is_empty() && text.contains(*name);
-        let once = (1..given.len()).all(|i| !given[..i].contains(&given[i]));
+        let language = self.session.documents[&EDITED[self.own]].highlighter.language();
+        // Whether two words that differ in case are the same name there.
+        let any_case = is_same(&[&text[..start], " a ", &text[end..]].concat(), language)(start + 1, "A");
+        let is_same = |one: &str, other: &str| one == other || any_case && one.eq_ignore_ascii_case(other);
+        let starts = |name: &str| name.get(..part.len()).is_some_and(|start| is_same(start, part));
+        // Between double quotes, SQL has names that differ only in case.
+        let may_differ = any_case && text[..start].ends_with('"');
+        let fits = |name: &&str| starts(name) && !name.is_empty() && text.contains(*name);
+        let is_known =
+            |name: &str, given: &[&str]| given.iter().any(|one| name == *one || !may_differ && is_same(name, one));
+        let once = (1..given.len()).all(|i| !is_known(given[i], &given[..i]));
         if end != self.document().text().clamp(at) || given.len() > 50 || !given.iter().all(fits) || !once {
             return Err(format!("wrong names for {part:?} at {start}: {given:?}"));
         }
         Ok(())
+    }
+
+    /// The partner is the one that a count of all brackets gives. Only a search nearby may say that it does not know.
+    fn check_bracket(&self, asked: &[u8], reply: &Reply) -> Result<(), String> {
+        let (content, far) = (self.document().text(), asked.get(4).is_some_and(|options| options & 1 != 0));
+        let mut colors = Highlighter::new(self.session.documents[&EDITED[self.own]].highlighter.language(), content);
+        colors.advance(content, usize::MAX);
+        let (mut found, mut tokens) = (Vec::new(), Vec::new());
+        for i in 0..content.line_count() {
+            let line = content.line(i);
+            colors.read(&line, colors.start(i), &mut tokens);
+            tokens.retain(|t| matches!(t.kind, Kind::Comment | Kind::String | Kind::Escape));
+            for (at, byte) in line.bytes().enumerate().filter(|(_, b)| b"()[]{}".contains(b)) {
+                if !tokens.iter().any(|t| (t.start as usize..t.end as usize).contains(&at)) {
+                    found.push((content.line_start(i) + at, byte));
+                }
+            }
+        }
+        let at = content.clamp(Fields(asked).number()?);
+        let own = [Some(at), at.checked_sub(1)].into_iter().flatten();
+        let own = own.filter_map(|at| found.iter().position(|b| b.0 == at)).next();
+        let wanted = own.map(|own| {
+            let (at, byte) = found[own];
+            let pair = [b"()", b"[]", b"{}"].into_iter().find(|pair| pair.contains(&byte)).unwrap();
+            let mut depth = 0;
+            let mut ends = |b: &&(usize, u8)| {
+                depth += i32::from(b.1 == pair[0]) - i32::from(b.1 == pair[1]);
+                depth == 0
+            };
+            let partner = if byte == pair[0] {
+                found[own..].iter().find(&mut ends)
+            } else {
+                found[..=own].iter().rfind(&mut ends)
+            };
+            (if partner.is_some() { 1 } else { 2 }, at, partner.map_or(0, |b| b.0))
+        });
+        let mut fields = Fields(&reply.fields);
+        let given = (fields.byte()?, fields.number()?, fields.number()?);
+        if given == wanted.unwrap_or((0, 0, 0)) || !far && given.0 == 3 && content.len() > REACH / 32 {
+            return Ok(());
+        }
+        Err(format!("the bracket is {given:?} and not {wanted:?}"))
     }
 
     /// Any of the names given stands in place of the part before the caret once it is taken.

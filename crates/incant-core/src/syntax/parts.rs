@@ -32,15 +32,29 @@ struct Place {
     // As it would be at the start of the line.
     looked: u32,
     is_deep: bool,
-    items: (u8, u32, bool),
+    items: Items,
     state: State,
     around: Option<State>,
     after: State,
     previous: Option<(Kind, u8)>,
 }
 
+/// What a line of YAML goes by. A batch file notes here what it is in the middle of.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Items {
+    /// Brackets that are open on the line.
+    pub(super) depth: u32,
+    /// Where the innermost list item or key of the line stands, or the greatest number when that is farther.
+    pub(super) indent: u8,
+    /// Whether a value may start.
+    pub(super) value: bool,
+    /// The last token is a text without quotes; the least indent of a line that it goes on in. At a line's start, the
+    /// same of the text above.
+    pub(super) goes_on: Option<u8>,
+}
+
 /// Those at the start of a line.
-pub(super) const NO_ITEMS: (usize, usize, bool) = (0, 0, true);
+pub(super) const NO_ITEMS: Items = Items { depth: 0, indent: 0, value: true, goes_on: None };
 
 /// What a [`Sink`] knows of the parts of a line.
 pub(super) struct Parts<'a> {
@@ -64,9 +78,7 @@ pub(super) struct Parts<'a> {
     pub(super) inner: Option<State>,
     /// Bytes that were searched for marks far away.
     searched: usize,
-    /// What a line of YAML goes by: the last item's indent, the brackets that are open, and whether a value may start. A
-    /// batch file notes here what it is in the middle of.
-    pub(super) items: (usize, usize, bool),
+    pub(super) items: Items,
 }
 
 /// What reading a long line leaves for the next time.
@@ -152,7 +164,7 @@ impl Sink<'_> {
     /// Whether there is more to read at `at`, which is between two tokens.
     #[inline]
     pub(super) fn goes_on(&mut self, line: &[u8], at: usize, state: &State) -> bool {
-        at < line.len() && (at < self.parts.due || self.keep(line, at, state))
+        at < line.len() && (at < self.parts.due || !self.parts.paused && self.keep(line, at, state))
     }
 
     /// Whether to go back to the loop that keeps places, from the token that starts at `from`, whose state is set.
@@ -185,13 +197,12 @@ impl Sink<'_> {
         if self.parts.keeps
             && let Some(kept) = self.parts.kept.as_deref_mut()
         {
-            let (indent, depth, value) = self.parts.items;
             kept.places.push(Place {
                 at: at as u32,
                 token: self.parts.token.map(|(from, kind)| (from as u32, kind)),
                 looked: self.looked.saturating_sub(rested(at)) as u32,
                 is_deep: self.deep.is_some(),
-                items: (indent.min(255) as u8, depth as u32, value),
+                items: self.parts.items,
                 state: *state,
                 around: self.parts.around,
                 after: self.after,
@@ -303,6 +314,7 @@ pub(super) struct Near {
     pub(super) brace: Next,
     pub(super) end_tag: Next,
     pub(super) quote: Next,
+    pub(super) tick: Next,
 }
 
 /// Up to where none was found. Every range that is searched starts behind the one before it, and whether one is at a
@@ -472,8 +484,7 @@ fn read_from(lexer: &Lexer, body: &str, start: State, place: Option<&Place>, sin
     let from = place.map_or(0, |place| place.at as usize);
     sink.parts.due = sink.parts.stop.min(if sink.parts.keeps { from + LONG_LINE } else { usize::MAX });
     let Some(place) = place else { return lexer.read_document(body, start.as_read(), sink) };
-    let (indent, depth, value) = place.items;
-    sink.parts.items = (indent as usize, depth as usize, value);
+    sink.parts.items = place.items;
     sink.parts.token = place.token.map(|(from, kind)| (from as usize, kind));
     sink.looked = place.looked as usize + rested(from);
     sink.deep = place.is_deep.then_some(from);
@@ -594,14 +605,28 @@ mod tests {
             ("a.xml", "<a b='", "&amp; "),
             ("a.yaml", "", "- "),
             ("a.yaml", "\"", "\\n "),
+            ("a.html", "<title>", "a "),
+            ("a.html", "<title>", "&amp; < "),
+            ("a.cs", "$$\"\"\"", "a \" {b} "),
+            ("a.cs", "$\"\"\"", "{a} "),
+            ("a.groovy", "x = /", "\\/ "),
+            ("a.groovy", "x = $/", "$a "),
+            ("a.groovy", "\"$a", ".b"),
+            ("a.sh", "\"", "`a` "),
+            ("a.py", "r\"", "\\\" "),
+            ("a.sql", "e'", "\\' "),
+            ("a.sql", "", "\"a b\" "),
+            ("a.properties", "a=", "b "),
         ];
         for (file, start, piece) in shapes {
             let line = format!("{start}{}", piece.repeat(80_000 / piece.len()));
             let mut long = Long::new(0, State::default());
             long.read_to(&Lexer::new(for_file(file)), &line, line.len(), usize::MAX, None);
+            // The names behind the dots of one are read at once, as far as a look goes.
+            let most = LONG_LINE + if piece == ".b" { LOOK } else { 20 };
             let mut from = 0;
             for at in long.kept.places.iter().map(|place| place.at as usize).chain([line.len()]) {
-                assert!(at - from <= LONG_LINE + 20, "{file} {start}{piece}: {from} to {at}");
+                assert!(at - from <= most, "{file} {start}{piece}: {from} to {at}");
                 from = at;
             }
         }

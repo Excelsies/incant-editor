@@ -516,3 +516,66 @@ fn a_header_keeps_its_language_while_it_is_edited() {
     let changed = "the text changed".to_owned();
     assert_eq!(got, [(11, 2, String::new()), (10, 0, changed)]);
 }
+
+#[test]
+fn a_bracket_far_from_its_partner_is_answered_late_when_asked() {
+    let mut host = Host::start();
+    let content = format!("{{\n{}}}\n(", "f({a: [1]});\n".repeat(600_000));
+    host.open(1, "a.js", &content);
+    let far = |at: usize| [&number(at)[..], &[1]].concat();
+    let last = content.len() - 3;
+    let mut ask = |fields: &[u8]| {
+        let (kind, fields) = host.ask(25, 1, fields);
+        let number = |at: usize| u32::from_le_bytes(fields[at..at + 4].try_into().unwrap()) as usize;
+        (kind, fields[0], number(1), number(5))
+    };
+    // One that does not ask for more is answered at once.
+    assert_eq!(ask(&number(0)), (8, 3, 0, 0));
+    assert_eq!(ask(&far(0)), (8, 1, 0, last));
+    assert_eq!(ask(&far(last)), (8, 1, last, 0));
+    assert_eq!(ask(&far(content.len())), (8, 2, content.len() - 1, 0));
+    // Other requests go first, the next move of the caret takes its place, and an edit ends it.
+    let (rows, bracket) = (2, 8);
+    let got = ask_all(
+        &mut host,
+        &[
+            (10, 25, 1, far(0)),
+            (11, 4, 1, numbers(&[1, 5, 5])),
+            (12, 25, 1, far(last)),
+            (13, 25, 1, number(3).to_vec()),
+            (14, 25, 1, far(0)),
+            (15, 5, 1, text("x")),
+        ],
+    );
+    let replaced = || "a later request took its place".to_owned();
+    let mut kinds: Vec<_> = got.iter().map(|r| (r.0, r.1, r.2.clone())).collect();
+    kinds.sort();
+    let wanted = [
+        (10, 0, replaced()),
+        (11, rows, String::new()),
+        (12, 0, replaced()),
+        (13, bracket, String::new()),
+        (14, 0, "the text changed".to_owned()),
+        (15, rows, String::new()),
+    ];
+    assert_eq!(kinds, wanted);
+    let place = |request: usize| got.iter().position(|r| r.0 == request).unwrap();
+    assert!(place(11) < place(10), "{got:?}");
+}
+
+/// A bracket is asked for at every move of the caret, and a search may take long.
+#[test]
+fn a_bracket_does_not_wait_for_a_search_in_another_document() {
+    let mut host = Host::start();
+    let code = format!("{{\n{}}}\n", "f({a: [1]});\n".repeat(60_000));
+    let words = "some words here zz\n".repeat(200_000);
+    // Which document is looked at first is up to chance.
+    for (bracket, search) in [(1, 2), (4, 3), (5, 6), (8, 7), (9, 10)] {
+        host.open(bracket, "a.js", &code);
+        host.open(search, "a.txt", &words);
+        let pattern = [&text("(w.*r.*q|h.*e.*q)")[..], &[4]].concat();
+        let far = [&number(0)[..], &[1]].concat();
+        let got = ask_all(&mut host, &[(10, 18, search, pattern), (11, 25, bracket, far)]);
+        assert_eq!(got.iter().map(|reply| (reply.0, reply.1)).collect::<Vec<_>>(), [(11, 8), (10, 3)]);
+    }
+}

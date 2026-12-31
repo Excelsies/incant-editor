@@ -161,7 +161,7 @@ fn check(language: &'static Language, source: &str, from: usize, scans: bool) {
         assert!(places.iter().any(|place| (place.start..place.end) == name), "{word:?} at {name:?}: {places:?}");
         assert!(places.iter().all(|place| is_inside(&(place.start..place.end))), "{places:?}");
         let count = outline.symbols().len();
-        assert!(outline.definitions(&text, &name).iter().all(|&symbol| symbol < count));
+        assert!(outline.definitions(&text, &highlighter, &name).iter().all(|&symbol| symbol < count));
         known.push(name.clone());
         if !scans {
             continue;

@@ -7,6 +7,10 @@ use std::ops::Range;
 /// Bytes read in one direction before the search gives up, so that it can run at every move of the caret. A line
 /// without the brackets in question costs an eighth of its bytes, for it is not colored.
 pub const REACH: usize = 32 * 1024;
+/// The same for one part of a search that goes on.
+pub const FAR_REACH: usize = 64 * 1024;
+/// Lines read for their colors in such a part.
+const FAR_LINES: usize = 1000;
 /// Bytes read past a bracket on its own line: what follows may decide what it is, as in a regular expression.
 const AHEAD: usize = 1000;
 /// What a line costs on top of its bytes.
@@ -62,6 +66,15 @@ fn brackets(line: &str, range: Range<usize>, tokens: &[Token], out: &mut Vec<(us
     add(at, range.end);
 }
 
+/// What a look for a partner came to.
+enum Seen {
+    Partner(Partner),
+    /// It is not on this line.
+    No,
+    /// All that may be read was, or there are no colors yet; the place and the depth say where to go on.
+    More,
+}
+
 /// A line that is read in parts, up to where colors end.
 struct LongLine {
     number: usize,
@@ -94,32 +107,31 @@ impl LongLine {
         Some(&self.found)
     }
 
-    /// Looks for the bracket that ends `depth` before or after `at`, in the order that leads away from it. Nothing when
-    /// it is not on the line.
+    /// Looks for the bracket that ends `depth` before or after `at`, in the order that leads away from it.
     fn partner(
         &mut self,
         highlighter: &Highlighter,
-        mut at: usize,
+        at: &mut usize,
         (own, other): (u8, u8),
         depth: &mut usize,
         reach: &mut usize,
-    ) -> Option<Partner> {
+    ) -> Seen {
         let back = opens(other);
-        if at > self.body.len() {
-            return Some(Partner::Unknown);
+        if *at > self.body.len() {
+            return Seen::Partner(Partner::Unknown);
         }
         let mut size = BLOCK;
-        while at != if back { 0 } else { self.body.len() } {
+        while *at != if back { 0 } else { self.body.len() } {
             if *reach == 0 {
-                return Some(Partner::Unknown);
+                return Seen::More;
             }
             let part = size.min(*reach);
-            let range = if back { at.saturating_sub(part)..at } else { at..self.body.len().min(at + part) };
+            let range = if back { at.saturating_sub(part)..*at } else { *at..self.body.len().min(*at + part) };
             let colored = self.body.as_bytes()[range.clone()].iter().any(|&b| b == own || b == other);
             *reach -= if colored { range.len() } else { range.len().div_ceil(8) };
-            at = if back { range.start } else { range.end };
+            let next = if back { range.start } else { range.end };
             if colored {
-                let Some(found) = self.brackets(highlighter, range) else { return Some(Partner::Unknown) };
+                let Some(found) = self.brackets(highlighter, range) else { return Seen::More };
                 let count = found.len();
                 for i in 0..count {
                     let (place, byte) = found[if back { count - 1 - i } else { i }];
@@ -128,19 +140,87 @@ impl LongLine {
                     } else if byte == other {
                         *depth -= 1;
                         if *depth == 0 {
-                            return Some(Partner::At(place));
+                            return Seen::Partner(Partner::At(place));
                         }
                     }
                 }
             }
+            *at = next;
             size = (size * 2).min(LONG_LINE);
         }
-        None
+        Seen::No
     }
 }
 
-/// The bracket at `at`, else the one just before it, and its partner.
+/// A search for a partner anywhere in the text.
+pub struct Pairing {
+    asked: usize,
+    // The bracket, its byte, and where the search goes on with how many brackets open.
+    found: Option<(usize, u8, usize, usize)>,
+}
+
+impl Pairing {
+    /// Looks for the partner of the bracket that [`bracket_at`] finds at `at`.
+    pub fn new(at: usize) -> Self {
+        Self { asked: at, found: None }
+    }
+
+    /// Reads a part more. Gives what [`bracket_at`] does once that is known; the partner is unknown only when a line goes
+    /// on behind where colors end in front of it.
+    pub fn advance(&mut self, text: &Text, highlighter: &mut Highlighter) -> Option<Option<(usize, Partner)>> {
+        let line = text.line_of(text.clamp(self.found.map_or(self.asked, |found| found.2)));
+        if !highlighter.is_known(line) {
+            highlighter.advance(text, FAR_LINES);
+            return None;
+        }
+        let mut left = FAR_REACH;
+        highlighter.finish_line(text, line, &mut left);
+        let is_read = left == FAR_REACH;
+        let Some((bracket, byte, at, depth)) = &mut self.found else {
+            let (bracket, byte) = match own_bracket(text, highlighter, self.asked) {
+                None => return Some(None),
+                Some((_, None)) if !is_read => return None,
+                Some((bracket, None)) => return Some(Some((bracket, Partner::Unknown))),
+                Some((bracket, Some(byte))) => (bracket, byte),
+            };
+            self.found = Some((bracket, byte, bracket + usize::from(opens(byte)), 1));
+            return None;
+        };
+        let (before, mut reach) = ((*at, *depth), FAR_REACH);
+        let partner = seek(text, highlighter, at, *byte, depth, &mut reach);
+        // Nothing is left to wait for when all of the line was read before and it still does not go on.
+        let stands = partner.is_none() && is_read && before == (*at, *depth);
+        let partner = partner.or(stands.then_some(Partner::Unknown))?;
+        Some(Some((*bracket, partner)))
+    }
+}
+
+/// The bracket at `at`, else the one just before it, and its partner when that is within [`REACH`].
 pub fn bracket_at(text: &Text, highlighter: &Highlighter, at: usize) -> Option<(usize, Partner)> {
+    let (at, byte) = own_bracket(text, highlighter, at)?;
+    let Some(byte) = byte else { return Some((at, Partner::Unknown)) };
+    let partner = seek(text, highlighter, &mut (at + usize::from(opens(byte))), byte, &mut 1, &mut REACH.clone());
+    Some((at, partner.unwrap_or(Partner::Unknown)))
+}
+
+/// Looks for the partner of a bracket from `at` on, which moves with what was read; nothing when there is more to read.
+fn seek(
+    text: &Text,
+    highlighter: &Highlighter,
+    at: &mut usize,
+    byte: u8,
+    depth: &mut usize,
+    reach: &mut usize,
+) -> Option<Partner> {
+    if opens(byte) {
+        closer_after(text, highlighter, at, byte, depth, reach)
+    } else {
+        opener_from(text, highlighter, at, byte, depth, reach)
+    }
+}
+
+/// The bracket at `at`, else the one just before it, with its byte once the colors there are known.
+fn own_bracket(text: &Text, highlighter: &Highlighter, at: usize) -> Option<(usize, Option<u8>)> {
     let at = text.clamp(at);
     let near = text.slice(text.clamp(at.saturating_sub(1))..text.clamp((at + 1).min(text.len())));
     if !near.bytes().any(is_bracket) {
@@ -151,7 +231,7 @@ pub fn bracket_at(text: &Text, highlighter: &Highlighter, at: usize) -> Option<(
     let unknown = || {
         let byte = |i: usize| text.slice(text.clamp(i)..text.clamp((i + 1).min(text.len()))).bytes().next();
         let here = byte(at).is_some_and(is_bracket);
-        Some((if here { at } else { at - 1 }, Partner::Unknown))
+        Some((if here { at } else { at - 1 }, None))
     };
     if !highlighter.is_known(line) || at - start > COLORED {
         return unknown();
@@ -172,13 +252,7 @@ pub fn bracket_at(text: &Text, highlighter: &Highlighter, at: usize) -> Option<(
     };
     let of = |at: usize| found.iter().find(|b| start + b.0 == at);
     let &(local, byte) = of(at).or_else(|| of(at.checked_sub(1)?))?;
-    let (at, mut reach) = (start + local, REACH);
-    let partner = if opens(byte) {
-        closer_after(text, highlighter, at + 1, byte, &mut reach)
-    } else {
-        opener_before(text, highlighter, at, byte, &mut reach)
-    };
-    Some((at, partner))
+    Some((start + local, Some(byte)))
 }
 
 fn cost(length: usize, colored: bool) -> usize {
@@ -193,11 +267,25 @@ pub(crate) fn opener_before(
     close: u8,
     reach: &mut usize,
 ) -> Partner {
+    opener_from(text, highlighter, &mut { at }, close, &mut 1, reach).unwrap_or(Partner::Unknown)
+}
+
+/// The same from further before on, with `depth` brackets that wait for their opening ones. When there is more to read,
+/// `next` and `depth` say where to go on.
+fn opener_from(
+    text: &Text,
+    highlighter: &Highlighter,
+    next: &mut usize,
+    close: u8,
+    depth: &mut usize,
+    reach: &mut usize,
+) -> Option<Partner> {
+    let at = *next;
     let mut line = text.line_of(at);
     if !highlighter.is_known(line) {
-        return Partner::Unknown;
+        return None;
     }
-    let (open, mut depth) = (partner_of(close), 1usize);
+    let open = partner_of(close);
     let (mut tokens, mut found) = (Vec::new(), Vec::new());
     let line_end = text.line_start(line + 1) - usize::from(line + 1 < text.line_count());
     let (mut end, mut size) = (text.clamp(line_end.min(at + AHEAD)), BLOCK);
@@ -208,12 +296,16 @@ pub(crate) fn opener_before(
         if end - start > LONG_LINE
             && let Some(mut long) = LongLine::new(text, highlighter, line, reach)
         {
-            let at = (from_here - start).min(text.line_end(line) - start);
-            match long.partner(highlighter, at, (close, open), &mut depth, reach) {
-                Some(Partner::At(place)) => return Partner::At(start + place),
-                Some(partner) => return partner,
-                None if line == 0 => return Partner::None,
-                None => {}
+            let mut at = (from_here - start).min(text.line_end(line) - start);
+            match long.partner(highlighter, &mut at, (close, open), depth, reach) {
+                Seen::Partner(Partner::At(place)) => return Some(Partner::At(start + place)),
+                Seen::Partner(partner) => return Some(partner),
+                Seen::More => {
+                    *next = start + at;
+                    return None;
+                }
+                Seen::No if line == 0 => return Some(Partner::None),
+                Seen::No => {}
             }
             line -= 1;
             end = start - 1;
@@ -226,7 +318,7 @@ pub(crate) fn opener_before(
         let first = if from == 0 { 0 } else { text.line_of(from) + 1 };
         if first > line {
             if size == LARGEST_BLOCK {
-                return Partner::Unknown;
+                return Some(Partner::Unknown);
             }
             size *= 4;
             continue;
@@ -240,7 +332,8 @@ pub(crate) fn opener_before(
             let body = body.strip_suffix('\r').unwrap_or(body);
             let colored = body.bytes().any(|b| b == open || b == close);
             if *reach < cost(body.len(), colored) {
-                return Partner::Unknown;
+                *next = base + start + body.len();
+                return None;
             }
             *reach -= cost(body.len(), colored);
             if colored {
@@ -248,17 +341,17 @@ pub(crate) fn opener_before(
                 brackets(body, 0..body.len(), &tokens, &mut found);
                 for &(local, byte) in found.iter().rev().filter(|b| base + start + b.0 < at) {
                     if byte == close {
-                        depth += 1;
+                        *depth += 1;
                     } else if byte == open {
-                        depth -= 1;
-                        if depth == 0 {
-                            return Partner::At(base + start + local);
+                        *depth -= 1;
+                        if *depth == 0 {
+                            return Some(Partner::At(base + start + local));
                         }
                     }
                 }
             }
             if line == 0 {
-                return Partner::None;
+                return Some(Partner::None);
             }
             line -= 1;
             rest = &rest[..start.saturating_sub(1)];
@@ -268,37 +361,53 @@ pub(crate) fn opener_before(
     }
 }
 
-/// Where the bracket that closes `open`, which stands before `at`, is. Takes what it reads from `reach`.
-fn closer_after(text: &Text, highlighter: &Highlighter, at: usize, open: u8, reach: &mut usize) -> Partner {
+/// Where the bracket that closes the last of `depth` brackets `open` before `next` is. Takes what it reads from `reach`;
+/// when there is more to read, `next` and `depth` say where to go on.
+fn closer_after(
+    text: &Text,
+    highlighter: &Highlighter,
+    next: &mut usize,
+    open: u8,
+    depth: &mut usize,
+    reach: &mut usize,
+) -> Option<Partner> {
+    let at = *next;
     let mut line = text.line_of(at);
     if !highlighter.is_known(line) {
-        return Partner::Unknown;
+        return None;
     }
-    let (close, mut depth) = (partner_of(open), 1usize);
+    let close = partner_of(open);
     let (mut lines, mut body) = (text.lines_from(line), String::new());
     let (mut tokens, mut found) = (Vec::new(), Vec::new());
     let mut state = highlighter.start(line);
     loop {
         let start = lines.offset();
+        *next = at.max(start);
         if !lines.next_start(&mut body, COLORED) {
-            return Partner::None;
+            return Some(Partner::None);
         }
         if body.len() > LONG_LINE && highlighter.is_known(line) {
             let is_whole = body.len() <= COLORED;
             body.truncate(floor_char_boundary(&body, COLORED));
             let mut long = LongLine::of(line, std::mem::take(&mut body), reach);
-            match long.partner(highlighter, at.saturating_sub(start), (open, close), &mut depth, reach) {
-                Some(Partner::At(place)) => return Partner::At(start + place),
-                Some(partner) => return partner,
-                None if !is_whole => return Partner::Unknown,
-                None => {}
+            let mut local = *next - start;
+            match long.partner(highlighter, &mut local, (open, close), depth, reach) {
+                Seen::Partner(Partner::At(place)) => return Some(Partner::At(start + place)),
+                Seen::Partner(partner) => return Some(partner),
+                Seen::More => {
+                    *next = start + local;
+                    return None;
+                }
+                Seen::No if !is_whole => return Some(Partner::Unknown),
+                Seen::No => {}
             }
             line += 1;
             if line == text.line_count() {
-                return Partner::None;
+                return Some(Partner::None);
             }
             if !highlighter.is_known(line) {
-                return Partner::Unknown;
+                *next = text.line_start(line);
+                return None;
             }
             state = highlighter.start(line);
             continue;
@@ -312,24 +421,34 @@ fn closer_after(text: &Text, highlighter: &Highlighter, at: usize, open: u8, rea
         let known = highlighter.is_known(line);
         let colored = !known || body.bytes().any(|b| b == open || b == close);
         *reach = reach.saturating_sub(cost(body.len(), colored));
+        let before = *depth;
         if colored {
             state = highlighter.read(&body, state, &mut tokens);
             brackets(&body, 0..body.len(), &tokens, &mut found);
             for &(local, byte) in found.iter().filter(|b| start + b.0 >= at) {
                 if byte == open {
-                    depth += 1;
+                    *depth += 1;
                 } else if byte == close {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Partner::At(start + local);
+                    *depth -= 1;
+                    if *depth == 0 {
+                        return Some(Partner::At(start + local));
                     }
                 }
             }
         }
-        if cut || *reach == 0 {
-            return if line == text.line_count() && !cut { Partner::None } else { Partner::Unknown };
+        if cut {
+            // It is read again as a whole.
+            *depth = before;
+            return None;
         }
-        if known && line < text.line_count() {
+        if line == text.line_count() {
+            return Some(Partner::None);
+        }
+        if *reach == 0 {
+            *next = lines.offset();
+            return None;
+        }
+        if known {
             state = highlighter.start(line);
         }
     }

@@ -1742,8 +1742,15 @@ impl OutlineReader {
         while ["if", "not", "exists", "body", "concurrently"].iter().any(|w| same(name, w)) {
             name += 1;
         }
-        while self.mark(name + 1) == b'.' && self.is_name(name + 2) {
-            name += 2;
+        // `[shop].[order lines]`
+        let inside = |at: usize| at + usize::from(self.mark(at) == b'[');
+        name = inside(name);
+        loop {
+            let next = name + 1 + usize::from(self.mark(name + 1) == b']');
+            if self.mark(next) != b'.' || !self.is_name(inside(next + 1)) {
+                break;
+            }
+            name = inside(next + 1);
         }
         if self.is_name(name) {
             let routine = same(kind, "function") || same(kind, "procedure") || same(kind, "trigger");

@@ -4,8 +4,9 @@
 //! INCANT_FUZZ_SECONDS makes it go on for that long, and INCANT_FUZZ_SEED starts it elsewhere.
 
 use crate::document::{Document, Selection, Unit};
-use crate::syntax::{COLORED, Highlighter, LONG_LINE, Language, Lexer, Token, for_file, languages};
-use crate::text::floor_char_boundary;
+use crate::syntax::documents::NEAR_IN_TEXT;
+use crate::syntax::{COLORED, Highlighter, LONG_LINE, Language, Lexer, State, Token, for_file, languages};
+use crate::text::{Text, floor_char_boundary};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -39,7 +40,9 @@ const PIECES: &str = r##"" ' ` """ ''' /* */ // # -- --[[ ]] ${ { } \ R"x( )x" r
 ** * _a_ + - \\ \" \' \` ~r/ ~S( ? : #{ %{ $( $ qw( s{ m, <<A <<~'A' A =pod =cut __END__ @' '@ r'--( )--' [a| |] {- -}
 {-# #-} . , ; <a> <A.b /> </a> => r#a format!( {a :>b$} \( `a` #" "${ $a->b {$a [ ] | a: b= ! as do $b$ language delimiter
 %a% %%i ^ & ( ) set for in if "a= /a > rem echo goto :a call else %a:b=c% !a! == not exist defined <![CDATA[ ]]> <?xml
-''' '' - return typeof ... > a:hover {color:red;} #fff q(1) %w[ ::"##;
+''' '' - return typeof ... > a:hover {color:red;} #fff q(1) %w[ :: <title> </title> <textarea> </textarea> <plaintext>
+$/ /$ \/ $""" $$""" """" $" {{ }} {{{ r" rb''' \\ e' E' "a [a b] match case type record value get in Given k: k= \u00e9 ! *
+@startuml note"##;
 
 /// What a line may start with that says how much of it is read.
 const STARTS: &[&str] = &[
@@ -91,6 +94,30 @@ const STARTS: &[&str] = &[
     "<<A ",
     "__END__",
     "=pod",
+    "<title>",
+    "<a><textarea>",
+    "<script><!-- ",
+    "<style> <!--",
+    "<plaintext>",
+    "\"a `",
+    "\"`a \"",
+    "x = /",
+    "x = $/",
+    "\"${a}",
+    "x = \"\"\"\"\"",
+    "$$\"\"\"",
+    "x = $\"\"\"{",
+    "$@\"",
+    "r'''",
+    "r\"",
+    "e'",
+    "k: a ",
+    "k = ",
+    "k ",
+    "a b",
+    "Given ",
+    "# a",
+    "select [a",
 ];
 
 fn piece(random: &mut Random) -> String {
@@ -173,8 +200,10 @@ fn check(colors: &mut Highlighter, doc: &Document, language: &'static Language, 
         let mut body = text.line(number);
         body.truncate(floor_char_boundary(&body, COLORED));
         assert_eq!(colors.start(number), fresh.start(number), "{} line {number}", language.name);
-        // Emphasis goes by the lines below, in short lines.
-        if body.len() > 1_000 || language.name != "Markdown" {
+        // Short lines have names where a keyword stands for one, and emphasis goes by the lines below.
+        if body.len() <= LONG_LINE {
+            fresh.colors(number, &body, &mut whole);
+        } else if body.len() > NEAR_IN_TEXT || language.name != "Markdown" {
             lexer.line(&body, fresh.start(number), &mut whole);
         } else {
             fresh.tokens(number, &body, &mut whole);
@@ -202,7 +231,10 @@ fn round(seed: u64) {
     if language.name == "Markdown" && random.below(2) == 0 {
         let quote = random.of(&["", "> "]);
         lines.iter_mut().for_each(|line| line.insert_str(0, quote));
-        lines.insert(0, format!("{quote}```{}", random.of(&["js", "sql", "bat", "html", "yaml", "sh"])));
+        lines.insert(
+            0,
+            format!("{quote}```{}", random.of(&["js", "sql", "bat", "html", "yaml", "sh", "py", "cs", "gherkin"])),
+        );
         lines.push(format!("{quote}```"));
     }
     let mut doc = Document::open(lines.join("\n").as_bytes()).unwrap();
@@ -285,6 +317,36 @@ fn parts_of_long_lines_are_right_after_any_edit() {
     }
 }
 
+#[test]
+fn a_part_ends_at_any_byte() {
+    for (file, start, piece) in [
+        ("a.groovy", "x = /", "\\/ ${b} "),
+        ("a.groovy", "x = $/", "$/ $$ $a.b "),
+        ("a.cs", "x = $$\"\"\"", "{{a}} {b} \"\" "),
+        ("a.html", "<title>", "&amp; <b> "),
+        ("a.html", "<script>", "f(\"a\") </b "),
+        ("a.sh", "x \"", "`a \"b\"` \\` "),
+        ("a.py", "x = r\"", "\\\" a "),
+        ("a.sql", "select e'", "\\' '' "),
+        ("a.sql", "select ", "\"a b\".[c d], "),
+        ("a.js", "x = ", "`a${b}` + /c/g + "),
+        ("a.nix", "x = ''", "''$ ''' ${a} "),
+        ("a.yaml", "k: ", "a b# "),
+        ("a.properties", "a = ", "\\u00e9 b "),
+    ] {
+        let (language, line) = (for_file(file), start.to_owned() + &piece.repeat(12));
+        let text = Text::new(&line);
+        let (mut colors, mut whole, mut part) = (Highlighter::new(language, &text), Vec::new(), Vec::new());
+        Lexer::new(language).line(&line, State::default(), &mut whole);
+        for to in 1..line.len() {
+            for range in [0..to, to.saturating_sub(5)..to] {
+                assert!(colors.read_in(0, &line, range.clone(), &mut usize::MAX.clone(), &mut part));
+                assert_eq!(within(&range, &part), within(&range, &whole), "{file} {start} {range:?}");
+            }
+        }
+    }
+}
+
 /// Undoes and redoes an edit that puts `text` in place of `erased` bytes, also where there is one some way in front of
 /// it, and looks at the colors each time.
 fn change(language: &'static Language, before: &str, at: usize, erased: usize, text: &str) {
@@ -331,6 +393,19 @@ fn a_difference_far_behind_an_edit_is_seen() {
         ("a.bat", "a ".repeat(12_000) + "& set /a a=", "\"", "1+".repeat(3_000) + "1 & 2\" & c"),
         ("a.bat", "a ".repeat(12_000) + "& if ", "(", format!("\"{words}\"%a%) echo if a on")),
         ("a.bat", "a ".repeat(12_000) + "& set /a a=", "(", format!("{}) & echo 1) & 2", "1+".repeat(3_000))),
+        ("a.sh", start.clone() + "\"a ", "`", format!("echo {} ` b\" 'c'", "w ".repeat(900))),
+        ("a.sh", start.clone() + "\"a ", "`", format!("echo {} ` b\" 'c'", "w ".repeat(1_100))),
+        ("a.sh", start.clone() + "\"a `echo " + &words, "`", " b\" c".to_owned()),
+        ("a.md", start.clone() + "*" + &words, "b* ", "c [d](e)".to_owned()),
+        ("a.md", start.clone() + "[" + &words, "](b) ", "c *d*".to_owned()),
+        ("a.groovy", start.clone() + "x = /a", "\\", "\\".repeat(6_001) + "/ c 'd'"),
+        ("a.groovy", start.clone() + "x = ", "1 ", format!("/{}/ c / 'd'", "w ".repeat(400))),
+        ("a.groovy", start.clone() + "x = /a", "\\", format!("/{}/ c", "w ".repeat(990))),
+        ("a.cs", start.clone(), "$", format!("$\"\"\"{words}{{a}} {{{{b}}}} \"\"\"\" 'c'")),
+        ("a.md", start.clone(), "[", format!("{}](b) c", "w ".repeat(1_900))),
+        ("a.md", start.clone(), "*", format!("{}b* [c](d)", "w ".repeat(1_990))),
+        ("a.html", "a ".repeat(12_000), "<title>", format!("{words}<b> &amp; </title><b>")),
+        ("a.yaml", format!("k: {}", "a ".repeat(12_000)), "- ", format!("{words} # c")),
     ];
     // Behind code that is too deep, the words in strings are names.
     shapes.extend((2..8).map(|levels| ("a.js", deep(levels), "`${a}`", format!("; {words}'b c'; d"))));

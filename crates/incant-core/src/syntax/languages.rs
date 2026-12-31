@@ -23,7 +23,7 @@ pub enum Interpolation {
     Parens,
     /// `${code}` and `%{code}`, but not `$${` and `%%{`
     Template,
-    /// `${code}`, `$(code)` and `$name`
+    /// `${code}`, `$(code)`, `` `code` `` and `$name`
     Shell,
     /// `$name`, and never code: a quote inside of brackets ends the string all the same.
     Names,
@@ -38,7 +38,8 @@ impl Interpolation {
     pub(super) fn leads(self) -> [u8; 2] {
         match self {
             Self::None => [0; 2],
-            Self::DollarBraces | Self::Dollar | Self::Parens | Self::Shell | Self::Names => [b'$'; 2],
+            Self::DollarBraces | Self::Dollar | Self::Parens | Self::Names => [b'$'; 2],
+            Self::Shell => *b"$`",
             Self::Braces | Self::PrefixedBraces | Self::Format => [b'{'; 2],
             Self::Backslash => [b'\\'; 2],
             Self::Hash => [b'#'; 2],
@@ -52,14 +53,17 @@ impl Interpolation {
 pub enum Dialect {
     None,
     Batch,
+    CSharp,
     Elixir,
     Docker,
+    Groovy,
     Haskell,
     Kotlin,
     Nix,
     Perl,
     Php,
     PowerShell,
+    Properties,
     R,
     Ruby,
     Script,
@@ -74,7 +78,8 @@ impl Dialect {
     /// The first bytes of what is its own.
     pub(super) fn opens(self) -> &'static [u8] {
         match self {
-            Self::None | Self::Batch | Self::Nix | Self::Sql => b"",
+            Self::None | Self::Batch | Self::Groovy | Self::Nix | Self::Properties => b"",
+            Self::CSharp => b"\"$@",
             Self::Elixir => b":?~",
             Self::Haskell => b"-'{[#",
             Self::Perl => b"$@%&*<=/",
@@ -84,6 +89,7 @@ impl Dialect {
             Self::Ruby => b"<%/=$?",
             Self::Kotlin => b"`",
             Self::Script => b"#",
+            Self::Sql => b"\"`[",
             Self::Swift => b"`#",
             Self::Terraform => b"<-",
             Self::Zig => b"\\@",
@@ -98,6 +104,8 @@ pub struct Quote {
     pub multiline: bool,
     /// The closing mark twice stands for itself.
     pub doubles: bool,
+    /// So many more quotes at most may stand before the closing mark and belong to the string: `"""a""""`.
+    pub more: usize,
     pub interpolation: Interpolation,
 }
 
@@ -146,6 +154,8 @@ pub struct Language {
     pub dialect: Dialect,
     /// Scripts and style sheets stand in it as they are.
     pub embeds: bool,
+    /// The elements that hold text and no tags are known, such as `<title>`.
+    pub raw_text: bool,
     /// Separated by spaces, lowercase.
     pub extensions: &'static str,
     /// Whole file names, separated by spaces, lowercase.
@@ -159,6 +169,9 @@ pub struct Language {
     pub escapes: bool,
     /// A line comment starts only after a blank, a bracket or a semicolon.
     pub spaced_comments: bool,
+    /// Only the first word of a line is a keyword, and a comment starts in front of everything else on its line. What
+    /// follows may be running text.
+    pub by_lines: bool,
     pub block_comment: Option<&'static Comment>,
     /// A longer mark comes before a shorter one it starts with.
     pub quotes: &'static [Quote],
@@ -201,6 +214,7 @@ const fn quote(mark: &'static str) -> Quote {
         escape: Some(b'\\'),
         multiline: false,
         doubles: false,
+        more: 0,
         interpolation: Interpolation::None,
     }
 }
@@ -217,6 +231,10 @@ const fn with(quote: Quote, interpolation: Interpolation) -> Quote {
     Quote { interpolation, ..quote }
 }
 
+const fn before(more: usize, quote: Quote) -> Quote {
+    Quote { more, ..quote }
+}
+
 const SLASH: Comment = Comment { open: "/*", close: "*/", nests: false };
 const NESTED: Comment = Comment { open: "/*", close: "*/", nests: true };
 const PLAIN_QUOTES: &[Quote] = &[quote("\""), quote("'")];
@@ -226,6 +244,7 @@ const BASE: Language = Language {
     grammar: Grammar::Code,
     dialect: Dialect::None,
     embeds: false,
+    raw_text: false,
     extensions: "txt text log",
     file_names: "license readme authors",
     line_comments: &[],
@@ -233,6 +252,7 @@ const BASE: Language = Language {
     attributes: false,
     escapes: false,
     spaced_comments: false,
+    by_lines: false,
     block_comment: None,
     quotes: &[],
     prefixes: "",
@@ -291,6 +311,8 @@ const MARKUP: Language = Language {
     shape: Shape::Elements,
     ..BASE
 };
+
+const HTML: Language = Language { name: "HTML", name_leads: &["#"], embeds: true, ..MARKUP };
 
 const STYLE: Language = Language {
     name: "CSS",
@@ -371,7 +393,11 @@ static LANGUAGES: &[Language] = &[
         arrow: "->",
         extensions: "kt kts",
         block_comment: Some(&NESTED),
-        quotes: &[with(literal("\"\"\""), Interpolation::Dollar), with(quote("\""), Interpolation::Dollar), quote("'")],
+        quotes: &[
+            before(usize::MAX, with(literal("\"\"\""), Interpolation::Dollar)),
+            with(quote("\""), Interpolation::Dollar),
+            quote("'"),
+        ],
         keywords: "abstract actual annotation as break by catch class companion const constructor continue crossinline \
             data do else enum expect external final finally for fun if import in infix init inline inner interface \
             internal is lateinit noinline object open operator out override package private protected public reified \
@@ -382,16 +408,19 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Groovy",
+        dialect: Dialect::Groovy,
         shape: Shape::TypeFirst,
         arrow: "->",
         extensions: "groovy gradle gvy",
         file_names: "jenkinsfile",
         line_comments: SCRIPT_COMMENTS,
         quotes: &[
-            with(block("\"\"\""), Interpolation::Dollar),
-            block("'''"),
+            before(2, with(block("\"\"\""), Interpolation::Dollar)),
+            before(2, block("'''")),
             with(quote("\""), Interpolation::Dollar),
             quote("'"),
+            with(literal("/"), Interpolation::Dollar),
+            with(Quote { close: "/$", ..literal("$/") }, Interpolation::Dollar),
         ],
         keywords: "abstract as assert break case catch class continue def default do else enum extends final finally \
             for if implements import in instanceof interface new package private protected public return static super \
@@ -474,12 +503,13 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "C#",
+        dialect: Dialect::CSharp,
         shape: Shape::TypeFirst,
         arrow: "=>",
         extensions: "cs csx",
         quotes: &[
-            Quote { multiline: true, ..literal("\"\"\"") },
-            Quote { open: "@\"", close: "\"", doubles: true, ..literal("\"") },
+            literal("\"\"\""),
+            with(Quote { open: "@\"", doubles: true, ..literal("\"") }, Interpolation::PrefixedBraces),
             with(Quote { open: "$\"", close: "\"", ..quote("\"") }, Interpolation::Braces),
             quote("\""),
             quote("'"),
@@ -614,7 +644,13 @@ static LANGUAGES: &[Language] = &[
         shape: Shape::Create,
         extensions: "sql psql ddl",
         line_comments: &["--"],
-        quotes: &[Quote { doubles: true, ..literal("'") }, Quote { doubles: true, ..literal("\"") }],
+        // The last one stands behind an `e`.
+        quotes: &[
+            Quote { doubles: true, ..literal("'") },
+            Quote { doubles: true, ..literal("\"") },
+            Quote { doubles: true, ..block("'") },
+        ],
+        prefixes: "e",
         keywords: "add all alter and any as asc begin between by cascade case check column commit constraint create \
             cross declare default delete desc distinct do drop else elsif end except exception execute exists explain \
             fetch for foreign from full function grant group having if ilike in index inner insert intersect into is \
@@ -892,7 +928,12 @@ static LANGUAGES: &[Language] = &[
         name: "TOML",
         extensions: "toml",
         file_names: "cargo.lock uv.lock poetry.lock",
-        quotes: &[block("\"\"\""), literal("'''"), quote("\""), Quote { escape: None, ..quote("'") }],
+        quotes: &[
+            before(2, block("\"\"\"")),
+            before(2, literal("'''")),
+            quote("\""),
+            Quote { escape: None, ..quote("'") },
+        ],
         constants: "true false inf nan",
         name_marks: "-",
         ..HASH
@@ -900,11 +941,73 @@ static LANGUAGES: &[Language] = &[
     Language {
         name: "INI",
         spaced_comments: true,
-        extensions: "ini cfg conf properties desktop service editorconfig",
+        extensions: "ini cfg conf desktop service editorconfig",
         file_names: ".gitconfig .editorconfig .npmrc",
-        line_comments: &["#", ";", "!"],
+        line_comments: &["#", ";"],
         quotes: &[],
         name_marks: "-",
+        ..HASH
+    },
+    Language {
+        name: "Properties",
+        dialect: Dialect::Properties,
+        // A manifest has the form of one, too.
+        extensions: "properties mf bnd",
+        quotes: &[],
+        constants: "true false",
+        name_marks: "-",
+        ..HASH
+    },
+    Language {
+        name: "Ignore list",
+        by_lines: true,
+        extensions: "gitignore dockerignore npmignore gitattributes eslintignore prettierignore helmignore",
+        quotes: &[],
+        ..HASH
+    },
+    Language {
+        name: "CODEOWNERS",
+        spaced_comments: true,
+        annotations: true,
+        file_names: "codeowners",
+        quotes: &[],
+        ..HASH
+    },
+    Language {
+        name: "Gherkin",
+        by_lines: true,
+        annotations: true,
+        extensions: "feature",
+        quotes: &[block("\"\"\""), block("```"), quote("\"")],
+        keywords: "Feature Background Rule Scenario Scenarios Example Examples Given When Then And But",
+        ..HASH
+    },
+    Language {
+        name: "Mermaid",
+        by_lines: true,
+        extensions: "mmd mermaid",
+        line_comments: &["%%"],
+        quotes: &[quote("\"")],
+        keywords: "accDescr accTitle activate actor alt and autonumber axisFormat box branch break checkout class \
+            classDef classDiagram click commit create critical dateFormat deactivate destroy direction else end \
+            erDiagram flowchart gantt gitGraph graph journey linkStyle loop merge mindmap namespace note Note opt option \
+            par participant pie quadrantChart rect requirementDiagram section sequenceDiagram state stateDiagram style \
+            subgraph timeline title",
+        ..HASH
+    },
+    Language {
+        name: "PlantUML",
+        by_lines: true,
+        annotations: true,
+        extensions: "puml plantuml iuml pu wsd",
+        line_comments: &["'"],
+        block_comment: Some(&Comment { open: "/'", close: "'/", nests: false }),
+        quotes: &[quote("\"")],
+        keywords: "abstract activate actor alt annotation artifact autonumber boundary box break case class cloud \
+            collections component control create critical database deactivate destroy detach else elseif end endif \
+            endlegend endswitch endwhile entity enum folder footer fork frame group header hide if interface kill left \
+            legend loop map namespace newpage node note object opt package par participant partition queue rectangle ref \
+            repeat return right scale show skinparam split start state static stop switch title together usecase while",
         ..HASH
     },
     Language {
@@ -919,8 +1022,8 @@ static LANGUAGES: &[Language] = &[
     },
     Language {
         name: "Makefile",
-        extensions: "mk mak",
-        file_names: "makefile gnumakefile justfile",
+        extensions: "mk mak am",
+        file_names: "makefile makefile.in gnumakefile justfile",
         keywords: "define else endef endif export ifdef ifeq ifndef ifneq include override unexport",
         ..HASH
     },
@@ -942,13 +1045,9 @@ static LANGUAGES: &[Language] = &[
         constants: "true false",
         ..HASH
     },
-    Language {
-        name: "HTML",
-        name_leads: &["#"],
-        extensions: "html htm xhtml shtml xht jsp jspf tag tagf vue svelte",
-        embeds: true,
-        ..MARKUP
-    },
+    Language { extensions: "html htm xhtml shtml xht vue svelte", raw_text: true, ..HTML },
+    // The tags of a page of JSP are read before those of HTML, also in a title.
+    Language { extensions: "jsp jspf tag tagf", ..HTML },
     Language {
         name: "XML",
         extensions: "xml svg xsd xsl xslt wsdl plist pom csproj props targets resx xaml ui qrc jrxml kml rss iml application \

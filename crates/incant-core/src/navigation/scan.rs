@@ -1,8 +1,11 @@
 //! Finds a name in the text of a file that is not open, in one pass over it.
 
+use super::quoted::{Name, SHOWN, are_names, settle};
 use super::words::{Words, follow, name_in};
-use super::{Symbol, SymbolKind, is_same, last_of, may_ignore_case, names_ignore_case, reader::OutlineReader};
+use super::{Symbol, SymbolKind, last_of, may_ignore_case, names_ignore_case, reader::OutlineReader};
 use crate::syntax::{Language, Lexer, Shape, State, Token};
+use crate::text::floor_char_boundary;
+use std::cell::LazyCell;
 use std::ops::Range;
 
 /// Where a name stands in the code of a file.
@@ -22,7 +25,7 @@ pub struct Found {
 const PATIENCE: usize = 1024 * 1024;
 
 /// The first `most` places from `from` on at which `name` stands in the code of `text`, in order: those that
-/// [`super::uses`] finds in a document, with what the outline says of them.
+/// [`super::uses`] finds in a document, with what the outline says of them. In SQL a name may have its double quotes.
 pub fn scan(text: &str, language: &'static Language, name: &str, from: usize, most: usize) -> Vec<Found> {
     let mut found: Vec<Found> = Vec::new();
     let Some(last) = last_of(may_ignore_case(language), text, name).filter(|_| !name.is_empty()) else { return found };
@@ -31,6 +34,7 @@ pub fn scan(text: &str, language: &'static Language, name: &str, from: usize, mo
     let lexer = Lexer::new(language);
     let (mut words, mut tokens) = (has_outline.then(|| Words::over(text)), Vec::new());
     let (mut state, mut start) = (State::default(), 0);
+    let has_quoted_names = LazyCell::new(|| are_names(&text[..floor_char_boundary(text, SHOWN)], &lexer));
     for (number, whole) in text.split_inclusive('\n').enumerate() {
         // Without a use there is nothing to tell of the rest, and nothing more to find without words to keep.
         if start > last && (found.is_empty() || words.is_none()) {
@@ -45,8 +49,11 @@ pub fn scan(text: &str, language: &'static Language, name: &str, from: usize, mo
             state = lexer.follow(line, state, None);
         }
         if holds {
+            settle(own, line, &mut tokens, || *has_quoted_names);
+            let name = Name::asked(own, name);
             let names = tokens.iter().filter_map(|t: &Token| name_in(own, line, t));
-            let uses = names.filter(|at| start + at.start >= from && is_same(own, &line[at.clone()], name));
+            let uses =
+                names.filter(|at| start + at.start >= from && Name::at(own, line, at.clone()).is_same(name, own));
             found.extend(uses.take(most - found.len()).map(|at| Found {
                 start: start + at.start,
                 end: start + at.end,
@@ -86,6 +93,6 @@ fn words_of(text: &str, lexer: &Lexer) -> Words {
     words
 }
 
-fn without_break(line: &str) -> &str {
+pub(super) fn without_break(line: &str) -> &str {
     line.strip_suffix('\n').map_or(line, |line| line.strip_suffix('\r').unwrap_or(line))
 }

@@ -29,7 +29,7 @@ pub(super) fn is_code(tag: u8) -> bool {
 
 /// What the frame of code remembers of its mark. One name in 4,096 passes for another.
 fn code_frame(name: &[u8]) -> (u8, u8) {
-    let hash = hash(name, false) % (u32::from(TAGS) << 8);
+    let hash = hash(name) % (u32::from(TAGS) << 8);
     (CODE + (hash >> 8) as u8, hash as u8)
 }
 

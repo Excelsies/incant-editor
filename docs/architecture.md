@@ -36,9 +36,9 @@ Edits return `LineEdit`s, which the highlighter and the layout follow.
 
 `motion.rs` moves cursors and picks words and lines, `lines.rs` edits whole lines and keeps the selections on their
 text, `search.rs` finds text, and `occurrence.rs` selects one place after another that holds the same. The step of an
-indent is what the project says, else it is read from the file's first 2,000 lines. The caret is the head of the
-selection that moved last. For a step, 1 KiB on each side of a cursor is read. A word or character that goes on beyond
-that is read once for all cursors in it, by `long_runs.rs`.
+indent is what the project says, else it is read from 2,000 lines of the file, of a longer one half at its start and
+half in its middle. The caret is the head of the selection that moved last. For a step, 1 KiB on each side of a cursor
+is read. A word or character that goes on beyond that is read once for all cursors in it, by `long_runs.rs`.
 
 `comments.rs` toggles comments. Where a language has only comments with an end, these do not nest, so each line gets its
 own, and lines that hold a mark of another one are refused. The state at the first line of a run of lines says which
@@ -69,7 +69,8 @@ the time is at most the text times the program. Of the groups, it follows only t
 asks for, at most nine. A search that takes more than 50 million steps and 16 for each byte of the file ends with an
 error.
 
-`brackets.rs` finds partners line by line, and colors only lines that hold the bracket. `folds.rs` reads the folds in
+`brackets.rs` finds partners line by line, and colors only lines that hold the bracket. Nearby this is done at once, and
+further away in parts of 64 KiB: `Pairing` keeps the place and the depth between them. `folds.rs` reads the folds in
 one pass with the colors, without keeping either.
 
 ## Encodings
@@ -87,10 +88,11 @@ long as it can be read in that. `named.rs` looks for the name in the first line 
 As in browsers, ISO-8859-1 and ASCII are windows-1252 there.
 
 `guess.rs` finds the encoding of text that does not say it. Of those in which the bytes are text at all, it takes the
-one that reads best: letters that go together as those of one language, no capitals or signs inside of words, and in
-East Asian text the characters in daily use. It judges by 8 KiB of words that are not all ASCII. Texts of a few lines
-are mostly read in the right encoding. Single words, texts in capitals and the frames that DOS programs draw often are
-not, and the right one may then be missing among the six that a host is told of.
+one that reads best: letters that go together as those of one language, no capitals or signs inside of words, quotation
+marks and signs such as `®` where a sentence has them, and in East Asian text the characters in daily use. It judges by
+8 KiB of words that are not all ASCII. Texts of a few lines are mostly read in the right encoding. Single words, texts
+in capitals and the frames that DOS programs draw often are not, and the right one may then be missing among the six
+that a host is told of.
 
 `files.rs` knows other kinds of files by the bytes they start with, and reads the size of a picture from its header.
 
@@ -191,8 +193,12 @@ reads the tokens and joins each bracket to its partner; `reader.rs` then goes ov
 of lines, as the highlighter does, so a frontend spreads a large file over several frames; `Outline::read` does it all
 at once. A language's `Shape` says whether the type or a keyword comes before a name. Words such as `type`, `match` and
 `data` are names where the tokens around them show that they are not keywords, and so is the last label of a block in
-Terraform. `reader/unnamed.rs` declares what no word leads to: rules of style sheets, blocks of Terraform and equations
-of Haskell, which are known in the whole file.
+Terraform. Rows have the same view of keywords, but not in lines over 8 KiB, where the tokens around may be missing. Of
+a word at the end of its line, which may go on as either, rows show a keyword and `uses` finds a name.
+`reader/unnamed.rs` declares what no word leads to: rules of style sheets, blocks of Terraform and equations of Haskell,
+which are known in the whole file.
+`quoted.rs` says for a file of SQL whether its texts in double quotes are names, and when two names are the same. It
+reads the start of the file for that once one of them matters, and the highlighter keeps the answer until the next edit.
 
 In XML and HTML, `markup.rs` has the attributes that name an element, which only the outline reads as names; to all else
 in a value there is none. `reader/markup.rs` declares the elements that have one. Which elements are open is kept on a

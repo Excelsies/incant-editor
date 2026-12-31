@@ -9,19 +9,23 @@ mod languages;
 mod lexer;
 mod literals;
 mod parts;
+mod properties;
 mod scripts;
 mod spans;
 
 pub use headers::JUDGED;
 pub use languages::{Comment as BlockComment, Grammar, Language, Shape, all as languages, fenced, for_fence, for_file};
 pub use lexer::{Lexer, State};
+pub(crate) use literals::MAX_SQL_NAME;
 pub use parts::LONG_LINE;
 pub use scripts::{for_content, open_name};
 pub(crate) use spans::is_columns;
 
 use crate::document::LineEdit;
+use crate::navigation::{SHOWN, are_names, behind_quotes, show_names};
 use crate::text::{Text, floor_char_boundary};
 use parts::Long;
+use std::cell::OnceCell;
 use std::ops::Range;
 
 /// Bytes of a line that have colors and decide how the next line starts. What a longer line opens after them is not seen,
@@ -76,6 +80,8 @@ pub struct Highlighter {
     has_spans: bool,
     // The long lines read so far, in order.
     long: Vec<Long>,
+    // Whether texts in double quotes are names in its SQL, once somebody asked since the last edit.
+    has_quoted_names: OnceCell<bool>,
 }
 
 impl Highlighter {
@@ -83,7 +89,15 @@ impl Highlighter {
         let is_plain = std::ptr::eq(language, for_file(""));
         let states = if is_plain { Vec::new() } else { vec![State::default(); text.line_count()] };
         let has_spans = language.grammar == Grammar::Markdown;
-        Self { lexer: Lexer::new(language), states, known: 1, old: 0..0, is_plain, has_spans, long: Vec::new() }
+        let lexer = Lexer::new(language);
+        let has_quoted_names = OnceCell::new();
+        Self { lexer, states, known: 1, old: 0..0, is_plain, has_spans, long: Vec::new(), has_quoted_names }
+    }
+
+    /// Whether texts in double quotes are names in the SQL of the document, and not strings.
+    pub(crate) fn has_quoted_names(&self, text: &Text) -> bool {
+        let read = || are_names(&text.slice(0..text.clamp(SHOWN)), &self.lexer);
+        *self.has_quoted_names.get_or_init(read)
     }
 
     /// The language of the document. Code inside it may be of another one.
@@ -94,6 +108,7 @@ impl Highlighter {
     /// Follows the edits of a change, in the order it returned them, with the text already changed.
     pub fn edited(&mut self, edits: &[LineEdit]) {
         self.move_long(edits);
+        self.has_quoted_names.take();
         if self.is_plain {
             return;
         }
@@ -266,15 +281,29 @@ impl Highlighter {
 
     /// Puts the tokens of `line`, whose text is `text`, in `out`.
     pub fn tokens(&self, line: usize, text: &str, out: &mut Vec<Token>) {
-        if !self.has_spans {
-            self.lexer.line(text, self.start(line), out);
-            return;
-        }
-        let goes_on = self.states.get(line + 1).and_then(State::span);
-        self.lexer.line_with_spans(text, self.states[line], goes_on, out);
+        self.tokens_with_words(line, text, out);
     }
 
-    /// Puts the tokens of `line` that touch `range` in `out`, where the first and the last one may go on beyond it.
+    /// The same, and whether a keyword in it may stand for a name.
+    fn tokens_with_words(&self, line: usize, text: &str, out: &mut Vec<Token>) -> bool {
+        if !self.has_spans {
+            return self.lexer.line_with_words(text, self.start(line), out).1;
+        }
+        let goes_on = self.states.get(line + 1).and_then(State::span);
+        self.lexer.line_with_spans(text, self.states[line], goes_on, out)
+    }
+
+    /// The same as a host shows them: a keyword that stands for a name has the kind of one, but not in a long line.
+    pub fn colors(&self, line: usize, text: &str, out: &mut Vec<Token>) {
+        if !self.tokens_with_words(line, text, out) || text.len() > LONG_LINE {
+            return;
+        }
+        let is_code = self.language().grammar == Grammar::Code;
+        let language = if is_code { self.language() } else { self.language_of(line, text) };
+        show_names(language.name, text, behind_quotes(self.language(), text, out));
+    }
+
+    /// Puts the colors of `line` that touch `range` in `out`, where the first and the last one may go on beyond it.
     /// `body` is the text of the line up to [`COLORED`] bytes. A long line is read on for that by `left` bytes at most,
     /// which are taken from it. Says whether these are the right ones: they may be a guess, or be missing.
     pub fn read_in(
@@ -286,7 +315,7 @@ impl Highlighter {
         out: &mut Vec<Token>,
     ) -> bool {
         if body.len() <= LONG_LINE {
-            self.tokens(line, body, out);
+            self.colors(line, body, out);
             keep_in(range, out);
             return self.is_known(line);
         }

@@ -25,10 +25,10 @@ impl Random {
 
 /// What opens, closes and goes on in some language, one behind a blank each.
 const PIECES: &str = r##"" ' ` """ ''' /* */ // # -- --[[ ]] ${ { } \ R"x( )x" r#" "# f' f"{ $$ $a$ @" / /[ ]/ <?php ?> $a #[ é 日
-word Type if class 12.5e-3 ( ) 'a @x = < </a <a <script> </script> <style> </style> <style > <!-- --> &amp; ``` ```js [a](b)
+word Type if class 12.5e-3 ( ) 'a @x = < </a <a <script> </script> <style> </style> <style > <!-- --> <title> </title> <xmp> </xmp> <script><!-- &amp; ``` ```js [a](b)
 ** * _a_ + - \\ \" \' \` ~r/ ~S( ? : #{ %{ $( $ qw( s{ m, <<A <<~'A' A =pod =cut __END__ @' '@ r'--( )--' [a| |] {- -}
 {-# . , ; <a> <A.b /> </a> => r#a format!( {a :>b$} \( `a` #" "${ $a->b {$a [ ] | a: b= ! as as do $b$ language delimiter
-%a% %%i ^ & && ( ) set for in if "a= /a > rem"##;
+%a% %%i ^ & && ( ) set "` echo "` `" from [a] [b] "c" E' for in if a:{b = /a \/ $/ /$ $a.b $$ "a= /a > rem """" ''''' $" $@" @$" $$""" """" {{ }} {{{"##;
 
 /// A line of about `length` bytes. Most start with something that is open in it to its end or for long, and many hold only
 /// a few pieces: with all of them, one that ends the line comes soon.
@@ -83,6 +83,9 @@ fn check(colors: &mut Highlighter, text: &Text, language: &'static Language, ran
         let body = text.line(number);
         assert_eq!(colors.start(number), state, "{} line {number}", language.name);
         state = lexer.line(&body, state, &mut whole);
+        if body.len() <= 8_192 {
+            colors.colors(number, &body, &mut whole);
+        }
         // The first place is somewhere behind 8 KiB, where reading goes on.
         let boundary = |at: usize| floor_char_boundary(&body, at);
         let near = (8_192..8_216).map(|at| boundary(at)..boundary(at + 20));
@@ -997,6 +1000,27 @@ fn keys_far_along_a_line_put_in_what_they_do_at_its_start() {
             assert_eq!(complete(&text, &colors, before.len()).names, [], "{file} {start} {count}");
         }
     }
+    // In texts that a language has besides its strings.
+    for (file, start, piece, end) in [
+        ("a.html", "<title>", "a \"b\" &amp; ", "</title>(b"),
+        ("a.html", "<script><!-- ", "a (b ", "</script>(b"),
+        ("a.cs", "x = $$\"\"\"", "a {b} {{c(d)}} ", "\"\"\" + (b"),
+        ("a.groovy", "x = /", "a \\/ ${b(c)} ", "/ + (b"),
+        ("a.groovy", "x = $/", "a $/ $b ", "/$ + (b"),
+        ("a.sh", "echo \"", "a `b 'c'` ", "\" (b"),
+        ("a.py", "x = r\"", "a \\\" b ", "\" + (b"),
+        ("a.sql", "select e'", "a \\' b ", "' || (b"),
+        ("a.yaml", "a: ", "b c# ", "# (b"),
+        ("a.properties", "a = ", "b (c ", "= b"),
+    ] {
+        let line = |count: usize| format!("{start}{}{end}\n", piece.repeat(count));
+        for at in 0..piece.len() + end.len() {
+            for key in ["\"", "'", "(", "`"] {
+                let far = typed(file, &line(3_000), start.len() + 2_999 * piece.len() + at, key);
+                assert_eq!(far, typed(file, &line(3), start.len() + 2 * piece.len() + at, key), "{file} {at} {key}");
+            }
+        }
+    }
     let indented = format!("    {}{{\n", "a ".repeat(30_000));
     assert_eq!(typed("a.js", &indented, indented.len() - 1, "\n"), "\n        ");
     // A line that was not read yet is read as far as that takes no time.
@@ -1104,6 +1128,46 @@ fn a_name_goes_in_at_cursors_far_apart_on_a_line() {
     };
     assert_eq!(put(1), "this.size; '#size'; f('#size');\n");
     assert_eq!(put(30_000), put(1));
+}
+
+#[test]
+fn keywords_that_stand_for_names_are_found_in_long_lines() {
+    for (file, piece, words) in [
+        ("a.js", "x = { delete: a.type, get() { of = b.delete } }; type(of); ", &["delete", "type", "get", "of"][..]),
+        ("a.ts", "let type: number = type + of; readonly = of; ", &["type", "readonly", "of"]),
+        ("a.kt", "val by = value + inner(by); a.data = suspend; ", &["by", "value", "inner", "data", "suspend"]),
+        ("a.groovy", "def record = record + b.new(permits); a.\"b c\"(); ", &["record", "permits"]),
+        ("a.java", "record = yield.with(permits); ", &["record", "with", "permits"]),
+        ("a.py", "match = type(case); ", &["match", "type", "case"]),
+        ("a.sql", "select \"a b\".\"c\", [d], c, \"C\"; ", &["\"C\"", "c", "d"]),
+        ("a.sql", "select `a b`.`c`, \"c\"; do $a$ select `d`, c; $a$; ", &["c", "d"]),
+    ] {
+        let of = |count: usize| {
+            let source = format!("{}\n", piece.repeat(count));
+            let (text, colors) = colored(file, &source);
+            (source, text, colors)
+        };
+        let ((_, short, few), (source, long, many)) = (of(3), of(1_000));
+        assert!(source.len() > 2 * 8_192);
+        let (one, far) = (piece.len(), 900 * piece.len());
+        let moved = |range: Range<usize>, from: usize, by: usize| range.start - from + by..range.end - from + by;
+        for word in words {
+            let all = uses(&long, &many, word);
+            let near: Vec<_> = uses(&short, &few, word).iter().map(|found| found.start..found.end).collect();
+            assert!(!near.is_empty(), "{file} {word}");
+            assert_eq!(all.len(), near.len() / 3 * 1_000, "{file} {word}");
+            let there = |range: &&Range<usize>| (one..2 * one).contains(&range.start);
+            let wanted: Vec<_> = near.iter().filter(there).map(|range| moved(range.clone(), one, far)).collect();
+            let found = all.iter().map(|found| found.start..found.end);
+            let found: Vec<_> = found.filter(|range| (far..far + one).contains(&range.start)).collect();
+            assert_eq!(found, wanted, "{file} {word}");
+        }
+        for at in 0..one {
+            let near = name_at(&short, &few, one + at).filter(|name| name.start >= one);
+            let found = name_at(&long, &many, far + at).filter(|name| name.start >= far);
+            assert_eq!(found, near.map(|name| moved(name, one, far)), "{file} {at}");
+        }
+    }
 }
 
 #[test]
