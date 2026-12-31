@@ -638,6 +638,45 @@ fn types_that_go_in_circles_end() {
         ("Use.java", "class Use { int use(B a) { return a.«a(); } }"),
     ]);
     unknown(&[("A.kt", "typealias A = B\ntypealias B = A\nfun use(a: A) = a.«size()\n")]);
+    // Through what a type inherits its types from.
+    unknown(&[
+        ("A.java", "class A extends B.A { }"),
+        ("B.java", "class B extends A { }"),
+        ("Use.java", "class Use { int use(A a, B b) { return a.«size() + b.«size(); } }"),
+    ]);
+    // One after another without a circle, more than there is room for.
+    let far = |count: usize| {
+        let types: String = (0..count).map(|n| format!("class A{n} extends A{}.I {{ }}\n", n + 1)).collect();
+        let last = format!("class A{count} {{ static class I extends A{count} {{ int »size() {{ return 1; }} }} }}");
+        (types + &last, "class Use { int use(A0 a) { return a.«size(); } }")
+    };
+    let (types, user) = far(4);
+    known(&[("A.java", &types), ("Use.java", user)]);
+    let (types, user) = far(50_000);
+    unknown(&[("A.java", &types.replace('»', "")), ("Use.java", user)]);
+}
+
+/// However deep a file is read, and also when its code is broken.
+#[test]
+fn what_uses_lombok_goes_by_the_words_of_a_file() {
+    let ways = [
+        "class A { int size; Object a = new A() { @lombok.Data class B { } }; int b() { @lombok.Data class C { } } }",
+        "class A { int size; } } ) import lombok.Data; {",
+        "class A { int size; { import lombok.*; } }",
+        "class A { int size; } // import lombok.Data;",
+        "class A { int size; String a = \"import lombok.Data;\"; }",
+        "class A { int size; Object lombok; int b() { return lombok.Data.a; } }",
+    ];
+    let has_made = ways.map(|text| {
+        let mut index = TypeIndex::new();
+        assert!(index.give(0, "A.java", for_file("A.java"), text));
+        let is_made = index.files[0].1.has_made();
+        let code = CodeReader::of("A.java", for_file("A.java"), text).expect("a file");
+        index.lend(&code, 0);
+        assert_eq!(index.files[0].1.has_made(), is_made, "{text}");
+        is_made
+    });
+    assert_eq!(has_made, [true, true, true, false, false, false]);
 }
 
 #[test]

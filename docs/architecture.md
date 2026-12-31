@@ -519,9 +519,10 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
 - A question does at most 200,000 steps for one name, and 20 million for all uses in one file. What is not told by then
   is not known. One name is asked about in one go: ordinary ones take well below a millisecond, and the worst made-up
   code, with 20,000 lambdas in each other, up to 0.3 s. So does what a file near 2 MiB declares, when a question puts it
-  into the index: up to 0.25 s. A chain has at most 100,000 names, and a name at most 1,000 bytes. Nothing is known of a
-  type that more than 100 files declare alike, of a name behind more than 20 others that stand for each other, and of a
-  parameter behind the first 100 words of a list.
+  into the index: up to 0.25 s. A chain has at most 100,000 names, a name at most 1,000 bytes, and of types that are
+  each found through what another one inherits, as in `class A extends B.C`, 40 may lead to each other. Nothing is known
+  of a type that more than 100 files declare alike, of a name behind more than 20 others that stand for each other, and
+  of a parameter behind the first 100 words of a list.
 - A name that is declared very often is looked for by going through all files, up to 10,000 places for each reply.
 
 ### Text and caret

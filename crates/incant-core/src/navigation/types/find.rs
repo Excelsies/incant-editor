@@ -8,8 +8,8 @@ use super::{Map, TypeIndex, Work, outside};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// How many names may lead to each other, as those of aliases do.
-const MAX_LINKS: usize = 20;
+/// How many names may lead to each other, as those of aliases do, and types that are found through what others inherit.
+const MAX_LINKS: usize = 40;
 /// With more types in a file, their names are looked up.
 const MANY: usize = 64;
 /// So many files may declare the same type. With more, nothing is said of it.
@@ -44,6 +44,7 @@ pub(super) enum Named {
 }
 
 /// A type and all it inherits from.
+#[derive(Default)]
 pub(super) struct Line {
     /// The type and its superclasses, the nearest first, and then its interfaces.
     pub(super) types: Vec<Ty>,
@@ -672,15 +673,22 @@ impl<'a> Finder<'a> {
         if let Some(known) = known {
             return Rc::clone(&self.lines.borrow().1[known as usize]);
         }
-        let mut line = Line {
-            types: Vec::new(),
-            classes: 0,
-            is_open: false,
-            outside: Vec::new(),
-            has_types: false,
-            is_mixed: false,
-            is_known: true,
+        // What asks for it before it is found, as `class A extends B.C` does when `B` inherits from `A`, ends here.
+        let own = {
+            let mut lines = self.lines.borrow_mut();
+            let own = lines.1.len();
+            lines.1.push(Rc::new(Line { types: vec![ty], classes: 1, is_known: false, ..Line::default() }));
+            lines.0.insert((ty.key(), 0), own as u32);
+            own
         };
+        if let Some(line) = self.linked(|| Rc::new(self.find_line(ty))) {
+            self.lines.borrow_mut().1[own] = line;
+        }
+        Rc::clone(&self.lines.borrow().1[own])
+    }
+
+    fn find_line(&self, ty: Ty) -> Line {
+        let mut line = Line { is_known: true, ..Line::default() };
         let mut seen = Map::from_iter([((ty.key(), 0), 0)]);
         let (mut class, mut interfaces, mut next) = (Some(ty), Vec::new(), 0);
         loop {
@@ -724,11 +732,6 @@ impl<'a> Finder<'a> {
         }
         line.is_mixed |= line.is_open;
         line.is_known &= !self.work.is_done();
-        let line = Rc::new(line);
-        let mut lines = self.lines.borrow_mut();
-        let own = lines.1.len() as u32;
-        lines.0.insert((ty.key(), 0), own);
-        lines.1.push(Rc::clone(&line));
         line
     }
 

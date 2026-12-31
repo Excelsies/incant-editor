@@ -173,11 +173,18 @@ pub(super) fn path_start(w: &Words, at: usize) -> usize {
     first
 }
 
-/// Whether Lombok makes methods from fields for what has this path, or this may be so for some of it.
-fn makes_methods(path: &str) -> bool {
-    path.strip_prefix("lombok.").is_some_and(|name| match name.split_once('.') {
-        Some((package, _)) => package == "experimental",
-        None => !matches!(name, "Cleanup" | "Generated" | "NonNull" | "SneakyThrows" | "Synchronized" | "val" | "var"),
+/// Whether a file of Java imports something of Lombok that makes methods from fields, or has its annotation with the full
+/// path. It goes by the words alone, as broken code is not read the same when it is read less deep.
+fn uses_lombok(w: &Words) -> bool {
+    w.text_so_far().match_indices("lombok").any(|(start, _)| {
+        let annotation = start.checked_sub(1).and_then(|start| w.position(start)).filter(|&at| w.is(at, "@lombok"));
+        let is_imported = |&at: &usize| w.is(at, "lombok") && at > 0 && w.is(at - 1, "import");
+        let Some(at) = annotation.or_else(|| w.position(start).filter(is_imported)) else { return false };
+        let name = |at: usize| if w.mark(at - 1) == b'.' { w.text(at) } else { "" };
+        match (name(at + 2), name(at + 4)) {
+            ("" | "Cleanup" | "Generated" | "NonNull" | "SneakyThrows" | "Synchronized" | "val" | "var", _) => false,
+            (package, inner) => inner.is_empty() || package == "experimental",
+        }
     })
 }
 
@@ -453,6 +460,9 @@ impl Reader {
 
     /// Reads about `amount` words more; true when none are left.
     pub(super) fn advance(&mut self, w: &Words, amount: usize) -> bool {
+        if self.at == 0 {
+            self.draft.has_made = self.tongue == Tongue::Java && uses_lombok(w);
+        }
         let stop = self.at.saturating_add(amount).min(w.len());
         while self.at < stop {
             let at = self.at;
@@ -684,11 +694,6 @@ impl Reader {
                 if owner == NONE && w.is(at, "@file") {
                     self.name_of_file(w, at);
                 }
-                if self.tongue == Tongue::Java && w.is(at, "@lombok") {
-                    let names = (at + 2..w.len()).step_by(2).take_while(|&i| w.mark(i - 1) == b'.' && is_word(w, i));
-                    let path = names.fold("lombok".to_owned(), |path, i| path + "." + w.text(i));
-                    self.draft.has_made |= makes_methods(&path);
-                }
                 at = behind_annotation(w, at);
                 continue;
             }
@@ -763,7 +768,6 @@ impl Reader {
         let is_static = w.is(at + 1, "static");
         let (path, next) = self.path(w, at + 1 + usize::from(is_static));
         self.at = next.max(at + 1);
-        self.draft.has_made |= self.tongue == Tongue::Java && makes_methods(&path);
         let Some((path, name)) = path.rsplit_once('.') else {
             // One that is in no package.
             let name = self.draft.spell(&path);
