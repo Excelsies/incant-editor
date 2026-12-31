@@ -53,8 +53,41 @@ const TOGETHER: &[&[(&str, &str)]] = &[
     ],
 ];
 
+/// Code that can stand in code of its own kind, many times.
+#[rustfmt::skip]
+const NESTED: &[(&str, &str)] = &[
+    ("foo(", ")"), ("foo(1, ", ")"), ("(", ")"), ("{ ", "}"), ("try (", ")"), ("for (foo in ", ")"), ("catch (", ")"),
+    ("foo { bar -> ", "}"), ("foo.apply { ", "}"), ("\"${", "}\""), ("new Foo() { Foo foo = ", "; }"),
+    ("class Bar { ", "}"), ("class Bar { fun foo(bar: Foo = object : Foo { ", "}) }"), ("@Foo(", ")"),
+    ("when (val foo = ", ") { }"), ("switch (foo) { case bar -> ", "}"), ("if (bar instanceof Foo foo && ", ")"),
+];
+
+/// A file that asks for much: names that lead to many others each, or code that is many levels deep.
+fn hard(random: &mut Random) -> (String, String) {
+    if random.one_in(2) {
+        let (open, close) = *random.of(NESTED);
+        let count = 1 + random.below(300);
+        let (before, behind) = (*random.of(CODE), *random.of(CODE));
+        let text = format!("class Foo {{ {before}{}foo{} foo {behind}", open.repeat(count), close.repeat(count));
+        return (random.of::<&str>(&["Foo.java", "Foo.kt", "Foo.groovy"]).to_string(), text);
+    }
+    let count = 5 + random.below(20);
+    let mut text = "class Foo {\nfun foo() = 1\n".to_owned();
+    for i in 0..count {
+        let path: String = (0..1 + random.below(3)).map(|_| format!(".A{}", i + 1 + random.below(2))).collect();
+        text.push_str(&format!("typealias A{i} = Foo{path}\n"));
+    }
+    text.push_str(&format!("typealias A{count} = Foo\n}}\nfun bar(foo: Foo.A0) = foo.foo()\n"));
+    // From some number on, the types of a file are looked for in another way.
+    (0..random.below(100)).for_each(|i| text.push_str(&format!("class B{i}\n")));
+    ("Foo.kt".to_owned(), text)
+}
+
 /// A file with types.
 pub(super) fn file(random: &mut Random) -> (String, String) {
+    if random.one_in(10) {
+        return hard(random);
+    }
     if random.one_in(3) {
         let files = *random.of(TOGETHER);
         let &(name, text) = random.of(files);

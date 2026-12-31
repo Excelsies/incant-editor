@@ -1247,6 +1247,26 @@ fn what_takes_too_long_is_not_known() {
 }
 
 #[test]
+fn heads_that_stand_in_very_many_others_are_not_known() {
+    let user = |count: usize| {
+        let (open, close) = ("try (".repeat(count), ")".repeat(count));
+        format!("class A {{ int »size; void f(int b) {{ {open}b{close} «size++; }} }}")
+    };
+    known(&[("A.java", &user(5))]);
+    unknown(&[("A.java", &user(5_000).replace('»', ""))]);
+}
+
+#[test]
+fn a_parameter_of_a_long_function_may_reach_further_than_it() {
+    let file = |count: usize| {
+        let sum = "1 + ".repeat(count);
+        format!("class T {{ fun »size() = 1 }}\nfun <T> a(b: T) = {sum}1\nfun f(c: T) = c.«size()")
+    };
+    known(&[("A.kt", &file(20))]);
+    unknown(&[("A.kt", &file(200).replace('»', ""))]);
+}
+
+#[test]
 fn a_type_that_very_many_files_declare_is_not_known() {
     let with = |count: usize| {
         let files: Vec<_> =

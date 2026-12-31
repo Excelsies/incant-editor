@@ -3,6 +3,7 @@
 use super::{has_annotations, is_name, markup};
 use crate::syntax::{Grammar, Highlighter, Kind, Language, Lexer, State, Token};
 use crate::text::{Text, floor_char_boundary};
+use std::cell::Cell;
 use std::ops::Range;
 
 /// A token of the file; comments, strings and numbers are left out. There are millions of them in a large file, so it
@@ -23,6 +24,8 @@ struct Word {
 
 /// How far a closing bracket looks for its opening one past others that are not closed.
 const UNCLOSED: usize = 8;
+/// Looks that it is worth to go to another place, which the processor has to wait for.
+const FAR: usize = 16;
 /// Tokens that count as one line of work, and the bytes of a line that cost as much to read as one token.
 const TOKENS: usize = 20;
 const BYTES: usize = 6;
@@ -57,6 +60,8 @@ pub(super) struct Words {
     in_string: bool,
     // Whether the rest of the line is a text, as behind `#error`.
     in_text: bool,
+    // How many words were looked at, by which a question about them knows what it took.
+    looks: Cell<usize>,
 }
 
 impl Words {
@@ -193,8 +198,18 @@ impl Words {
         self.list.len()
     }
 
+    fn look(&self, amount: usize) {
+        self.looks.set(self.looks.get().wrapping_add(amount));
+    }
+
+    /// How often a word was looked at since they were read.
+    pub(super) fn looks(&self) -> usize {
+        self.looks.get()
+    }
+
     /// The text of a word; empty when there is none.
     pub(super) fn text(&self, at: usize) -> &str {
+        self.look(2);
         if at < self.list.len() { &self.all[self.start(at)..self.end(at)] } else { "" }
     }
 
@@ -204,6 +219,7 @@ impl Words {
     }
 
     pub(super) fn slice(&self, range: Range<usize>) -> &str {
+        self.look(range.len() / BYTES);
         &self.all[range]
     }
 
@@ -231,10 +247,12 @@ impl Words {
 
     /// The byte of a word of one byte; zero for other words and when there is none.
     pub(super) fn mark(&self, at: usize) -> u8 {
+        self.look(1);
         self.list.get(at).map_or(0, |w| w.mark)
     }
 
     pub(super) fn kind(&self, at: usize) -> Option<Kind> {
+        self.look(1);
         self.list.get(at).map(|w| w.kind)
     }
 
@@ -244,6 +262,7 @@ impl Words {
 
     /// The bracket that closes or opens the one at `at`.
     pub(super) fn partner(&self, at: usize) -> Option<usize> {
+        self.look(FAR);
         let word = self.list.get(at)?;
         (is_bracket(word.kind, word.mark) && word.end as usize != at).then_some(word.end as usize)
     }
@@ -266,7 +285,9 @@ impl Words {
 
     /// Where the line of the first word of a line starts.
     pub(super) fn line_start(&self, at: usize) -> usize {
-        self.all.as_bytes()[..self.start(at)].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1)
+        let start = self.all.as_bytes()[..self.start(at)].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        self.look((self.start(at) - start) / BYTES);
+        start
     }
 
     /// `end`, or where the line of `start` ends before it.

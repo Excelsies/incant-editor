@@ -357,10 +357,6 @@ impl Record {
         }
     }
 
-    pub(super) fn import_count(&self) -> usize {
-        self.size(IMPORTS)
-    }
-
     pub(super) fn imports(&self) -> impl Iterator<Item = Import> {
         let all = &self.0[self.imports_at()..self.supers_at()];
         all.as_chunks::<IMPORT>().0.iter().map(|w| {

@@ -13,6 +13,8 @@ use std::cell::Cell;
 
 /// How many words a list of parameters of a lambda may have.
 const MAX_PARAMS: usize = 100;
+/// How many heads of loops may be in each other, which only broken code has.
+const MAX_HEADS: usize = 8;
 
 /// Where the type of a name comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,7 +69,9 @@ pub(super) struct Scopes<'a> {
     /// The word behind the text that a name is asked about in, which belongs to what is before that word.
     pub(super) behind_text: Cell<usize>,
     pub(super) brackets: &'a Brackets,
-    pub(super) work: &'a Work,
+    /// How many heads of loops are looked into, each in the one before it.
+    pub(super) heads: Cell<usize>,
+    pub(super) work: &'a Work<'a>,
 }
 
 /// The brackets that have a partner, in order, each with the place in this list of the one around it.
@@ -151,7 +155,7 @@ impl Scopes<'_> {
 
     /// The brackets that are open at a word, from the innermost to the one at `floor`, which is not among them.
     fn brackets(&self, at: usize, floor: usize) -> impl Iterator<Item = usize> {
-        self.brackets.around(self.w, at).take_while(move |&open| (floor == NONE || open > floor) && self.work.spend(1))
+        self.brackets.around(self.w, at).take_while(move |&open| (floor == NONE || open > floor) && self.work.spend(2))
     }
 
     /// The bracket that a word stands in.
@@ -202,6 +206,9 @@ impl Scopes<'_> {
     /// is found nowhere. Puts what is passed on the way into `implicit`.
     pub(super) fn find(&self, name: &str, from: usize, implicit: &mut Vec<Implicit>) -> Option<Local> {
         let w = self.w;
+        if !self.work.spend(1) {
+            return None;
+        }
         let body = self.body_around(from.min(w.len().saturating_sub(1)));
         let floor = if body == NONE { NONE } else { self.bodies[body].open };
         let (mut at, mut in_function) = (from, false);
@@ -246,7 +253,7 @@ impl Scopes<'_> {
     /// The function that has something at `open`, which is behind its name.
     fn function_with(&self, open: usize, is_it: impl Fn(&&Function) -> bool) -> Option<&Function> {
         let end = self.functions.partition_point(|f| f.keyword < open);
-        self.functions[..end].iter().rev().take(MAX_PARAMS).find(is_it)
+        self.functions[..end].iter().rev().take(MAX_PARAMS).filter(|_| self.work.look(1)).find(is_it)
     }
 
     /// Whether names behind commas may be declared right in the bracket at `open`.
@@ -300,7 +307,7 @@ impl Scopes<'_> {
         };
         let mut is_accessor = accesses(at);
         let mut i = at;
-        while i > floor && self.work.spend(1) {
+        while i > floor && self.work.look(1) {
             i -= 1;
             if accesses(i) {
                 // `set(value) = put(value)`
@@ -418,7 +425,7 @@ impl Scopes<'_> {
     fn bound(&self, name: &str, open: usize, close: usize, passed: Passed) -> Option<Local> {
         let (w, floor) = (self.w, open + 1);
         let (mut found, mut is_split, mut has_not, mut i) = (None, false, false, floor);
-        while i < close && self.work.spend(1) {
+        while i < close && self.work.look(1) {
             match w.mark(i) {
                 b'{' => {
                     i = behind(w, i);
@@ -427,7 +434,7 @@ impl Scopes<'_> {
                 b'!' if w.mark(i + 1) != b'=' => has_not = true,
                 b'?' => is_split = true,
                 b'|' if w.is_pair(i, "||") => is_split = true,
-                _ if found.is_none() && is_word(w, i) && w.is(i, name) => {
+                _ if found.is_none() && is_word(w, i) && w.is(i, name) && self.work.spend(14) => {
                     found = self.type_before(i, floor).filter(|&start| self.is_pattern(start)).map(|start| (i, start));
                 }
                 _ => {}
@@ -459,7 +466,7 @@ impl Scopes<'_> {
 
     /// A name that stands by itself in a list.
     fn named(&self, name: &str, open: usize, close: usize, kind: SymbolKind) -> Option<Local> {
-        let is_it = |&i: &usize| self.work.spend(1) && bare(self.w.text(i)) == name && is_word(self.w, i);
+        let is_it = |&i: &usize| self.work.look(1) && bare(self.w.text(i)) == name && is_word(self.w, i);
         let word = if self.tongue == Tongue::Kotlin {
             // Behind a colon stands a type.
             let mut part = open + 1;
@@ -508,7 +515,14 @@ impl Scopes<'_> {
             }
             return Some(found);
         }
-        self.level(name, open, close, true, false, &mut Vec::new(), &mut false)
+        if self.heads.get() == MAX_HEADS {
+            self.work.give_up();
+            return None;
+        }
+        self.heads.set(self.heads.get() + 1);
+        let found = self.level(name, open, close, true, false, &mut Vec::new(), &mut false);
+        self.heads.set(self.heads.get() - 1);
+        found
     }
 
     /// The parameters of a lambda whose arrow is at `arrow`.
@@ -533,7 +547,7 @@ impl Scopes<'_> {
     /// Whether the arrow behind the word at `last` ends a label: `case FOO, BAR ->`, `case Foo a when a.b() == BAR ->`.
     fn is_label(&self, floor: usize, last: usize) -> bool {
         let (w, mut i, mut colons) = (self.w, last, 0_usize);
-        while i > floor && self.work.spend(1) {
+        while i > floor && self.work.look(1) {
             i -= 1;
             match w.mark(i) {
                 b')' | b']' | b'}' => i = w.partner(i).filter(|&open| open < i).unwrap_or(i),
@@ -680,9 +694,9 @@ impl Scopes<'_> {
                 return false;
             }
             let Body { head, open: end, .. } = self.bodies[body];
-            let is_it = |&at: &usize| self.work.spend(1) && w.is(at, w.text(open - 1)) && is_word(w, at);
+            let is_it = |&at: &usize| self.work.look(1) && w.is(at, w.text(open - 1)) && is_word(w, at);
             let is_built =
-                (head..end).find(|&at| !self.work.spend(1) || matches!(w.text(at), "class" | "enum")).map(|at| at + 1);
+                (head..end).find(|&at| !self.work.look(1) || matches!(w.text(at), "class" | "enum")).map(|at| at + 1);
             if is_built.filter(is_it).is_some() {
                 return true;
             }
@@ -773,7 +787,7 @@ impl Scopes<'_> {
     pub(super) fn is_inner(&self, body: usize) -> bool {
         let Body { head, open, .. } = self.bodies[body];
         let mut i = head;
-        while i < open && !matches!(self.w.text(i), "class" | "object" | "interface") && self.work.spend(1) {
+        while i < open && !matches!(self.w.text(i), "class" | "object" | "interface") && self.work.look(1) {
             if self.w.is(i, "inner") {
                 return true;
             }
@@ -927,7 +941,7 @@ impl Scopes<'_> {
     fn listed(&self, comma: usize, floor: usize) -> Option<Source> {
         let w = self.w;
         let (mut start, mut is_unclear) = (comma, false);
-        while start > floor && self.work.spend(1) {
+        while start > floor && self.work.look(1) {
             match w.mark(start - 1) {
                 _ if self.tongue == Tongue::Groovy && w.is_first(start) && !goes_on(w, start) => break,
                 b')' | b']' => start = w.partner(start - 1).filter(|&open| open < start)?,
@@ -943,7 +957,7 @@ impl Scopes<'_> {
         while matches!(w.text(start), "case" | "default") && start < comma {
             // `case RED: int size, count;`
             let is_end = |&at: &usize| w.mark(at) == b':' && !w.is_pair(at, "::") && !w.is_pair(at - 1, "::");
-            start = (start + 1..comma).filter(|_| self.work.spend(1)).find(is_end)? + 1;
+            start = (start + 1..comma).filter(|_| self.work.look(1)).find(is_end)? + 1;
         }
         let start = behind_marks(w, start);
         let t = type_at(w, start, self.tongue).filter(|t| t.next < comma)?;

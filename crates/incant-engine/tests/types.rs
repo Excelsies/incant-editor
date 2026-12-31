@@ -437,6 +437,27 @@ fn more_uses_than_a_reply_holds_come_with_the_next_ones() {
 }
 
 #[test]
+fn uses_that_are_not_told_apart_in_time_are_in_the_list() {
+    const COUNT: usize = 3_000;
+    let open: String = (0..500).map(|i| format!("class A{i} {{ ")).collect();
+    let text = format!("{open}\nfun size() = 1\nfun a() {{\n{}}}{}", "size()\n".repeat(COUNT), "}".repeat(500));
+    let file = ("A.kt", &text[..]);
+    let mut engine = Engine::with(&[file]);
+    let size = engine.mark(0, file, at(&text, "size"));
+    let mut found = Vec::new();
+    let is_soon = support::worked::is_within(6_000.0, || {
+        let ask = |engine: &mut Engine| uses(&engine.scan(file.0, text.as_bytes(), size, 0)).0;
+        let (took, reply) = support::worked::time(&mut engine, |engine| &engine.0, ask);
+        found = reply;
+        took
+    });
+    let verdicts: Vec<_> = found.iter().map(|place| place.2).collect();
+    let known = verdicts.iter().take_while(|&&verdict| verdict == 1).count();
+    assert_eq!((found.len(), is_soon), (COUNT + 1, true));
+    assert!(known > 100 && known < COUNT && verdicts[known..].iter().all(|&verdict| verdict == 0), "{known}");
+}
+
+#[test]
 fn an_older_host_is_told_what_the_engine_can_do() {
     let mut engine = Engine::start();
     let reply = engine.ask(30, 0, &[]);

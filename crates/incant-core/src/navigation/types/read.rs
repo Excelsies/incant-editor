@@ -7,14 +7,15 @@ use super::scope::has_context;
 use crate::navigation::words::Words;
 use crate::syntax::Kind;
 use std::borrow::Cow;
+use std::ops::Range;
 
 /// How many words a list in angle brackets may have, and how many names a path.
 const MAX_ANGLES: usize = 120;
 const MAX_PATH: usize = 60;
 /// How deep types are in each other.
 const MAX_DEPTH: usize = 8;
-/// How far the end of an expression is looked for.
-const MAX_EXPRESSION: usize = 10_000;
+/// How many words the end of an expression is looked for in.
+const MAX_EXPRESSION: usize = 200;
 const NONE: usize = usize::MAX;
 /// Stands for the type that an argument such as `Foo.class` names.
 pub(super) const BY_CLASS: &str = "<class>";
@@ -434,6 +435,8 @@ pub(super) struct Reader {
     pub(super) generics: Vec<Generic>,
     // How many of `generics` were added, and those that are still known.
     known: Vec<(usize, usize)>,
+    // Words among which no type of a lambda is that knows members, up to one or as far as was looked.
+    plain: Range<usize>,
 }
 
 impl Reader {
@@ -455,6 +458,7 @@ impl Reader {
             functions: Vec::new(),
             generics: Vec::new(),
             known: Vec::new(),
+            plain: 0..0,
         }
     }
 
@@ -1095,7 +1099,7 @@ impl Reader {
         }
         if is_member && named.is_some() {
             let owner = self.top().0;
-            let has_receiver = (params..close).any(|at| self.is_scoped(w, at));
+            let has_receiver = self.has_scoped(w, params, close);
             let marks = Marks { has_receiver, ..*marks };
             self.add_to(w, owner, name, MemberKind::Method, &marks, written, receiver);
         }
@@ -1112,18 +1116,30 @@ impl Reader {
         self.at = if self.deep { params } else { next };
     }
 
-    /// Whether `Foo.() -> Bar` starts at the dot at `at`: the type of a lambda that knows the members of `Foo`.
-    fn is_scoped(&self, w: &Words, at: usize) -> bool {
-        w.mark(at) == b'.' && w.mark(at + 1) == b'(' && w.is_pair(behind(w, at + 1), "->")
+    /// Whether `Foo.() -> Bar` stands between two words: the type of a lambda that knows the members of `Foo`. Functions
+    /// may be in the parameters of others, so no word is looked at again for those.
+    fn has_scoped(&mut self, w: &Words, from: usize, to: usize) -> bool {
+        let is_scoped = |at: usize| w.mark(at) == b'.' && w.mark(at + 1) == b'(' && w.is_pair(behind(w, at + 1), "->");
+        if from < self.plain.start || from > self.plain.end {
+            self.plain = from..from;
+        }
+        while self.plain.end < to && !is_scoped(self.plain.end) {
+            self.plain.end += 1;
+        }
+        self.plain.end < to
     }
 
-    /// About where an expression at the end of a member ends.
+    /// About where an expression at the end of a member ends; that of what is around it when it is a long one, as a name
+    /// that may be a parameter then is not known to be a type.
     fn expression_end(&self, w: &Words, mut at: usize) -> usize {
-        let end = self.top().1.min(w.len()).min(at + MAX_EXPRESSION);
-        while at < end && !self.starts_member(w, at) && w.mark(at) != b'}' {
+        let end = self.top().1.min(w.len());
+        for _ in 0..MAX_EXPRESSION {
+            if at >= end || self.starts_member(w, at) || w.mark(at) == b'}' {
+                return at.min(end);
+            }
             at = if opens(w.mark(at)) { behind(w, at) } else { at + 1 };
         }
-        at.min(end)
+        end
     }
 
     /// The type that an extension is for, written at `from`. That of a parameter is empty.

@@ -5,7 +5,7 @@ mod support {
 }
 
 use incant_core::navigation::{
-    CodeReader, FamilyReader, Knowledge, NO_FILE, TypeIndex, TypeReader, TypedAnswer, Verdict,
+    CodeReader, FamilyReader, IndexReader, IndexWriter, Knowledge, NO_FILE, TypeIndex, TypeReader, TypedAnswer, Verdict,
 };
 use incant_core::syntax::for_file;
 use support::clock;
@@ -63,6 +63,7 @@ const PIECES: &[(&str, &str)] = &[
     ("A.kt", "fun a()=a()\n"),
     ("A.kt", "fun A.a(){"),
     ("A.kt", "fun <A> A.a()=a\n"),
+    ("A.kt", "fun <A> a()=1 "),
     ("A.kt", "a{"),
     ("A.kt", "a.apply{"),
     ("A.kt", "a{a->"),
@@ -90,13 +91,47 @@ const PIECES: &[(&str, &str)] = &[
     ("A.groovy", "[a:"),
 ];
 
+/// The same for code that is in code of its own kind: what comes before the inner one, and what behind it.
+const NESTED: &[(&str, &str, &str)] = &[
+    ("A.java", "class A{void a(){", "}}"),
+    ("A.java", "new A(){A a=", "};"),
+    ("A.java", "a(", ")"),
+    ("A.java", "a(1,", ")"),
+    ("A.java", "try(", ")"),
+    ("A.java", "for(", ")"),
+    ("A.java", "catch(", ")"),
+    ("A.java", "if(a instanceof A a&&", ")"),
+    ("A.java", "switch(a){case a->", "}"),
+    ("A.java", "@A(", ")"),
+    ("A.kt", "class A{fun a(){", "}}"),
+    ("A.kt", "class A{inner class A{", "}}"),
+    ("A.kt", "class A(val a:A=object:A{", "})"),
+    ("A.kt", "class A{fun a(a:A=object:A{", "})}"),
+    ("A.kt", "fun a(a:A=object:A{", "})"),
+    ("A.kt", "fun a(a:A.()->A={", "}){}"),
+    ("A.kt", "a(", ")"),
+    ("A.kt", "a{", "}"),
+    ("A.kt", "a.apply{", "}"),
+    ("A.kt", "for(a in ", ")"),
+    ("A.kt", "when(val a=", ")"),
+    ("A.kt", "\"${", "}\""),
+    ("A.groovy", "class A{def a(){", "}}"),
+    ("A.groovy", "a(", ")"),
+    ("A.groovy", "a{a->", "}"),
+    ("A.groovy", "for(a in ", ")"),
+    ("A.groovy", "try(", ")"),
+    ("A.groovy", "[a:", "]"),
+];
+
 #[test]
 fn reading_a_file_takes_as_long_as_it_is() {
-    for (name, piece) in PIECES {
-        let what = format!("{name}: {piece:?}");
-        clock::grows(&what, 8_000, |n| piece.repeat(n), |text| give(&mut TypeIndex::new(), 1, name, text));
+    let pieces = PIECES.iter().map(|&(name, piece)| (name, piece, ""));
+    for (name, piece, end) in pieces.chain(NESTED.iter().copied()) {
+        let what = format!("{name}: {piece:?} {end:?}");
+        let text = |n: usize| piece.repeat(n) + &end.repeat(n);
+        clock::grows(&what, 8_000, text, |text| give(&mut TypeIndex::new(), 1, name, text));
         let ready = |n: usize| {
-            let text = piece.repeat(n) + " a";
+            let text = text(n) + " a";
             let mut index = TypeIndex::new();
             give(&mut index, 1, name, &text);
             (index, code(name, &text), text)
@@ -277,4 +312,102 @@ fn files_given_again_take_no_more_memory() {
     }
     assert_eq!((index.sizes().names, index.sizes().members), (once.names, once.members));
     assert!(index.sizes().bytes <= once.bytes * 11 / 10, "{:?}, then {:?}", once, index.sizes());
+}
+
+fn read_back(bytes: &[u8]) -> TypeIndex {
+    let mut reader = IndexReader::new(bytes.len());
+    assert!(reader.push(bytes));
+    while !reader.advance(1 << 20).expect("an index") {}
+    reader.finish().expect("an index")
+}
+
+/// A type with aliases that each lead to the next one twice, and `more` types beside it.
+fn aliases(count: usize, more: usize) -> String {
+    let aliases: String = (0..count).map(|i| format!("typealias T{i} = T.T{0}.T{0}\n", i + 1)).collect();
+    let types: String = (0..more).map(|i| format!("class P{i}\n")).collect();
+    format!("class T {{\nfun a() {{}}\n{aliases}typealias T{count} = T\n}}\n{types}")
+}
+
+#[test]
+fn aliases_that_lead_to_each_other_twice_are_looked_at_once() {
+    let user = "fun use(t: T.T0) { t.a() }";
+    for more in [0, 100] {
+        let ready = || {
+            let mut index = TypeIndex::new();
+            give(&mut index, 0, "T.kt", &aliases(35, more));
+            // Another engine may have written it as well.
+            let mut writer = IndexWriter::new(&mut index);
+            let mut bytes = Vec::new();
+            while !writer.write(&index, 1 << 20, &mut bytes) {}
+            (index, bytes)
+        };
+        let ask = |index: &mut TypeIndex| {
+            let code = code("Use.kt", user);
+            assert_eq!(ask_last(index, "Use.kt", &code, user).knowledge, Knowledge::Known, "{more}");
+            let mut reader = FamilyReader::new(index, 0, aliases(0, 0).find("a()").unwrap()).expect("a declaration");
+            while !reader.advance(index, 1000) {}
+            let at = user.rfind('a').unwrap();
+            let (verdicts, _) = index.judge(&code, NO_FILE, &reader.finish(), std::iter::once(at..at + 1), &mut 1);
+            assert_eq!(verdicts, [Verdict::Meant], "{more}");
+        };
+        clock::within("aliases", 50, ready, |(index, _)| ask(index));
+        clock::within("aliases that were read back", 50, ready, |(_, bytes)| ask(&mut read_back(bytes)));
+    }
+}
+
+/// The name of a file, and what is in it by a size.
+type Growing = (&'static str, fn(usize) -> String);
+
+/// Code that asks for much at each name. The first `a` that is a member is the one asked for.
+const HARD: &[Growing] = &[
+    ("A.java", |n| format!("class A{{int a;void b(){{{}}}}}", "a=a;".repeat(n))),
+    ("A.java", |n| format!("class A{{int a(int b){{return {}1{};}}}}", "a(".repeat(n), ")".repeat(n))),
+    ("A.java", |n| format!("class A{{A a(int b,int c){{return a{};}}}}", ".a(1,2,3,4,5,6,7,8)".repeat(n))),
+    ("A.java", |n| {
+        let imports: String = (0..n).map(|i| format!("import static p{i}.B.*;\n")).collect();
+        format!("{imports}class A{{void a(){{}}}}class C{{void c(){{{}}}}}", "a();".repeat(2000))
+    }),
+    ("A.java", |n| {
+        let above: Vec<_> = (0..n).map(|i| format!("L{i}Listener")).collect();
+        format!("class A implements {}{{void a(){{{}}}}}", above.join(","), "a();".repeat(2000))
+    }),
+    ("A.java", |n| {
+        let own = |i: usize| format!("void a(T{i} b){{}}");
+        let (above, below): (String, String) = ((0..n).map(own).collect(), (0..n).map(own).collect());
+        format!("class A{{{above}}}class B extends A{{{below}void b(){{{}}}}}", "a(1);".repeat(200))
+    }),
+    ("A.java", |n| format!("class A{{int a;void b(){{{}1{};{}}}}}", "(".repeat(n), ")".repeat(n), "c(a);".repeat(n))),
+    ("A.kt", |n| format!("class A\n{}", "fun A.a(b:A){a(b)}\n".repeat(n))),
+    ("A.kt", |n| {
+        let imports: String = (0..n).map(|i| format!("import p{i}.*\n")).collect();
+        format!("{imports}class A{{fun a(){{}}}}\nfun b(){{{}}}", "a()\n".repeat(2000))
+    }),
+    ("A.kt", |n| {
+        let open: String = (0..n / 20).map(|i| format!("class A{i}{{")).collect();
+        format!("{open}fun a()=1;fun b(){{{}}}{}", "a();".repeat(2000), "}".repeat(n / 20))
+    }),
+    ("A.kt", |n| format!("class A{{{}{}}}", "fun a(b:A=object:A{".repeat(n), "})".repeat(n))),
+    ("A.groovy", |n| format!("class A{{def a\ndef b(){{{}}}}}", "a=a\n".repeat(n))),
+];
+
+/// What is done is counted where it is done, so that no code makes so many steps take longer.
+#[test]
+fn a_step_takes_as_long_in_any_code() {
+    for (name, text) in HARD {
+        let text = text(20_000);
+        let what = format!("{name}: {:?}", text[text.len() / 2..].chars().take(40).collect::<String>());
+        let is_part = |at: usize| text.as_bytes().get(at).is_some_and(u8::is_ascii_alphanumeric);
+        let uses = || text.match_indices('a').map(|(at, _)| at..at + 1);
+        let uses: Vec<_> = uses().filter(|at| !is_part(at.end) && !is_part(at.start.wrapping_sub(1))).collect();
+        let ready = || {
+            let mut index = TypeIndex::new();
+            give(&mut index, 0, name, &text);
+            let mut reader = uses.iter().find_map(|at| FamilyReader::new(&mut index, 0, at.start)).expect("a member");
+            while !reader.advance(&mut index, 1000) {}
+            (reader.finish(), code(name, &text), index)
+        };
+        clock::within(&what, 300, ready, |(family, code, index)| {
+            index.judge(code, 0, family, uses.iter().cloned(), &mut 4_000_000);
+        });
+    }
 }
