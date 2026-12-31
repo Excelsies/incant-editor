@@ -232,10 +232,9 @@ A name starts as not known. It is known only when each step to it is one of the 
 and the text and the index prove it; a form without a rule, or with two readings, leaves it so, and what is not known
 makes the rest of a chain so. A name is said to be another's only when it is known to be. A type that no file declares
 is one of a library only when an import, a list of names in `outside.rs` or its package says so; else its file may be
-missing, and what hangs on it is not known. In Groovy a member is never known, as the code that runs decides; `code.rs`
-only notes when what stands before it surely has the member itself. `tests/forms.txt` has the
-forms of the three languages with what each name in them means, and both the declarations and the uses are held to it:
-whoever adds a rule adds its form.
+missing, and what hangs on it is not known. In Groovy a member is never known, as the code that runs decides.
+`tests/forms.txt` has the forms of the three languages with what each name in them means, and both the declarations and
+the uses are held to it: whoever adds a rule adds its form.
 
 `outside.rs` has the members of the runtime's types that most code uses, such as those of `Object`, and the names of the
 fields that its classes hand down, as a type above may be one that nobody gave.
