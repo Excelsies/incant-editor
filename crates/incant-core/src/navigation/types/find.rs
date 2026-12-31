@@ -35,6 +35,8 @@ pub(super) enum Named {
     Type(Ty),
     /// It is not in the project.
     Outside,
+    /// No file declares it, and nothing says that it is of a library: a file of the project may be missing.
+    Missing,
     Unknown,
 }
 
@@ -82,6 +84,8 @@ pub(super) struct Finder<'a> {
     lines: RefCell<(Map, Vec<Rc<Line>>)>,
     heads: RefCell<(Map, Vec<Named>)>,
     links: Cell<usize>,
+    /// Whether something would be known if more files were there.
+    pub(super) has_gap: Cell<bool>,
     /// Whether to take what is most likely when it is not certain what a name leads to.
     is_loose: bool,
 }
@@ -164,6 +168,7 @@ impl<'a> Finder<'a> {
             lines: RefCell::default(),
             heads: RefCell::default(),
             links: Cell::new(0),
+            has_gap: Cell::new(false),
             is_loose: false,
         }
     }
@@ -329,12 +334,30 @@ impl<'a> Finder<'a> {
     /// The same, but an alias when the path ends with one.
     pub(super) fn spelled(&self, file: u32, outer: usize, path: &str) -> Named {
         let (head, rest) = path.split_once('.').map_or((path, None), |(head, rest)| (head, Some(rest)));
-        let first = self.head(file, outer, self.id(head));
+        let first = self.head(file, outer, head);
         let Some(rest) = rest else { return first };
         match self.real(first) {
-            Named::Outside => self.full(path, file).unwrap_or(Named::Outside),
+            first @ (Named::Outside | Named::Missing) => {
+                let is_package = head.starts_with(char::is_lowercase);
+                self.full(path, file).unwrap_or(if is_package { self.behind_package(path) } else { first })
+            }
             first => self.inside(first, rest),
         }
+    }
+
+    /// What a path means that starts with a package and leads to no type.
+    fn behind_package(&self, path: &str) -> Named {
+        let names = path.match_indices('.').find(|(at, _)| path[at + 1..].starts_with(char::is_uppercase));
+        let package = &path[..names.map_or(path.len(), |(at, _)| at)];
+        if self.may_be_missing(self.id(package)) { Named::Missing } else { Named::Outside }
+    }
+
+    /// What a name is that no file declares or imports.
+    fn absent(&self, file: u32, name: &str) -> Named {
+        let mut all = self.imports_as(file, 0).map(|import| self.text(import.path));
+        let is_known = outside::is_of_language(self.record(file).tongue(), name)
+            || (outside::is_of_packages(name) && all.any(|path| path.starts_with("java")));
+        if is_known { Named::Outside } else { Named::Missing }
     }
 
     fn inside(&self, first: Named, path: &str) -> Named {
@@ -378,10 +401,11 @@ impl<'a> Finder<'a> {
     }
 
     /// What a name without a dot means where a type is due.
-    fn head(&self, file: u32, outer: usize, name: Name) -> Named {
+    fn head(&self, file: u32, outer: usize, text: &str) -> Named {
+        let name = self.id(text);
         if name == 0 {
             // No file has it.
-            return Named::Outside;
+            return if text.is_empty() { Named::Unknown } else { self.absent(file, text) };
         }
         let key = (Ty { file, at: outer, is_shared: false }.key(), name);
         let known = self.heads.borrow().0.get(&key).copied();
@@ -419,7 +443,9 @@ impl<'a> Finder<'a> {
                 for ty in std::iter::once(ty).chain(self.companions(ty)) {
                     match self.nested(ty, name) {
                         Named::Outside => {}
-                        Named::Unknown => (is_unsure, is_known) = (true, is_known && self.line(ty).is_known),
+                        Named::Unknown | Named::Missing => {
+                            (is_unsure, is_known) = (true, is_known && self.line(ty).is_known)
+                        }
                         found => return sure(found, is_unsure),
                     }
                 }
@@ -436,7 +462,10 @@ impl<'a> Finder<'a> {
                 Named::Outside if import.is_static => is_unsure = true,
                 // It may be a function as well.
                 Named::Outside if self.files_with(import.path, import.name).next().is_some() => {}
-                Named::Outside if self.may_be_missing(import.path) => return Named::Unknown,
+                Named::Outside if self.may_be_missing(import.path) => {
+                    self.has_gap.set(true);
+                    return Named::Unknown;
+                }
                 found => return found,
             }
         }
@@ -451,10 +480,13 @@ impl<'a> Finder<'a> {
                 Named::Type(ty) if found != Named::Outside && is_other(ty) => return Named::Unknown,
                 Named::Type(_) => found = own,
                 Named::Unknown => is_unsure = true,
-                Named::Outside => {}
+                Named::Outside | Named::Missing => {}
             }
         }
-        if found == Named::Outside && is_known { found } else { sure(found, is_unsure || !is_known) }
+        match found {
+            Named::Outside if is_known || self.is_loose => self.absent(file, self.text(name)),
+            _ => sure(found, is_unsure || !is_known),
+        }
     }
 
     /// Whether a name that no file declares may be of the project all the same: in a file that the index does not have, or
@@ -476,7 +508,7 @@ impl<'a> Finder<'a> {
     /// The same for one that may come from the language itself or an import of all there is somewhere.
     fn may_be_java(&self, file: u32, path: &str) -> bool {
         let head = path.split('.').next().unwrap_or(path);
-        let (own, mut is_there) = (self.id(head), outside::is_of_language(head));
+        let (own, mut is_there) = (self.id(head), outside::is_of_language(Tongue::Java, head));
         let mut may_be = |import: Import| {
             if import.name != 0 {
                 return import.alias != own;
@@ -496,7 +528,10 @@ impl<'a> Finder<'a> {
         for ty in self.twins(ty) {
             let (record, outer) = (self.record(ty.file), self.type_of(ty).outer);
             for (name, _) in record.supers(ty.at) {
-                self.work.spend(1 + all.len() / 16);
+                if !self.work.spend(1 + all.len() / 16) {
+                    all.push((Named::Unknown, 0));
+                    return all;
+                }
                 let named = if name == 0 { Named::Unknown } else { self.path(ty.file, outer, self.text(name)) };
                 if !all.contains(&(named, name)) {
                     all.push((named, name));
@@ -552,6 +587,10 @@ impl<'a> Finder<'a> {
                         line.is_open = true;
                         line.outside.push((name, is_java));
                         line.has_types |= !is_java;
+                    }
+                    Named::Missing => {
+                        line.is_known = false;
+                        self.has_gap.set(true);
                     }
                     Named::Unknown => line.is_known = false,
                 }

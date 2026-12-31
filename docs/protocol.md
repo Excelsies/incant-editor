@@ -262,8 +262,8 @@ save or when a file changed on the disk. `take file back` forgets one and `empty
 cannot be read gets an error, others stay, and nothing is known of it any more: one in another language, one that is no
 text, one of 2 MiB or more. The index holds names and where things are declared, but no text and no paths, so a host
 keeps the list of its numbers and paths. A host gives files a few at a time, and before others those that the open
-documents are in. What is asked while files are missing is answered from those that are there, so uses may be missing as
-well: a host renames once it gave all files.
+documents are in. What is asked while files are missing is answered from those that are there: a place that may have to
+do with a type in a missing file is not known. A host renames once it gave all files.
 
 The index is in the engine that was given the files. An open document needs not be in it. A host that has one engine for
 typing and one for searching gives the files to the second, opens the text there to ask about it, and closes it again.
@@ -279,9 +279,12 @@ asks about it, only the others that changed. In a text of 2 MiB or more `follow`
   several methods with the same name, those that take as many arguments as the call has. What makes an object, as in
   `new Shelf(1)`, leads to the constructors that take the arguments, or to the type when none is written. The name is
   surely one of these places.
-- **Outside.** What is declared in no file of the index, but in the Java runtime or a library. There are no places.
-- **Not known.** All declarations by that name in the index, those of the document first; none of them is sure. The
-  first place then says how many to leave out, as places in many files have no order of their own.
+- **Outside.** What is declared in no file of the index, but in the Java runtime or a library. There are no places. A
+  type that an import names in a package without files in the index is one of a library. One that is in no package that
+  the engine knows is not known, as its file may be missing.
+- **Not known.** All declarations by that name in the index, none of them sure: first those that the types lead to when
+  the code does not prove them, as for all members in Groovy, then those of the document. The first place then says how
+  many to leave out, as places in many files have no order of their own.
 
 A place has the number of its file, or 4294967295 for the document itself, and no line of text, as the engine has none.
 The reply gives the other names that the declaration goes by as well: Kotlin calls `getSize` of Java `size`, and an
@@ -294,15 +297,27 @@ number and an empty string for a name, as for the first place and the encoding.
 **Its uses.** `uses` and `scan` go by type when a declaration comes last: the number of its file in the index and its
 start there, as `follow` gives them, then the number of the file that is looked through, or 4294967295. For a
 declaration in the document itself, that is the document's own number; it has to be in the index. The name or position
-in the request does not count then. The reply leaves out the places that surely mean another declaration. After the
-`u8` for more places it has a list with a `u8` for each place: 1 when it surely means this one, 0 when it may.
+in the request does not count then. The reply leaves out only the places that surely mean another declaration, and those
+in comments and strings. After the `u8` for more places it has a list with a `u8` for each place: 1 when it surely means
+this one, 0 when it may. Last comes a `u8` with what the places do not show. It is 0, or the sum of these:
 
-- The constructors of a type and what they make are uses of the type, and sure when they are.
+| Value | What it says | What it means for a rename |
+|---|---|---|
+| 1 | The declaration overrides one that is in no file, such as `close` of `AutoCloseable`, or may do so, or a language calls it without its name: operators, `component1`, `iterator`, `invoke` and delegates of Kotlin, operators of Groovy, `value` of an annotation. | It may break the code although every place is right. The host asks before it renames. |
+| 2 | A type that has to do with the declaration or with a place in this file is in no file of the index. The file may be missing, refused or too large. | Places that hang on it are not sure. The host gives the file, or shows the places. |
+| 4 | It has no name of its own: a constructor, or a `companion object` without one, whose place is the word `object`. | There is nothing to rename. For a constructor, the host asks for the uses of the type around it, which `outline` has. |
+
+- The constructors of a type and what they make are uses of the type, and sure when they are. The uses of a constructor
+  are only what calls it, without the name of the type elsewhere.
 - A call through a type above or below the one that declares a method is not sure when that type has the method as well,
   as the object decides which of them runs. The same method in the types above, below and beside it, below one that has
   it too, stays as well and is not sure: whoever renames one of them has to rename them all, from whichever the uses are
   asked for.
 - What stands before the dot is often not known. Such a place stays and is not sure.
+- Groovy finds members while the code runs: a closure may ask another object, a list reads the member of each entry, and
+  a class may answer to any name. So a member in a file of Groovy is never sure but where it is declared. It is left out
+  only when what stands before the dot, or the class around, surely has another member by that name of its own, and no
+  closure is around it. Types and variables may be sure.
 - In files of other languages every place by that name stays and is not sure.
 - A name that an import gives, as `B` in `import a.A as B`, is no place of `A`: a host looks for `B` there.
 - `getSize` of Java and `size` of Kotlin are the same property when one of the files is Java's and the other one
@@ -312,8 +327,8 @@ in the request does not count then. The reply leaves out the places that surely 
 A declaration that the index does not know gets an error. A variable, a parameter and what a type in a function declares
 always get it, as their uses are in their own file only: the host asks for the uses there by name. When the file of the
 declaration changed since `follow` told its place, the engine finds it again by its name and what it is in. When that is
-not certain, the error has reason 8, and the host asks `follow` again. A host that renames shows which places are not
-sure, with the [limits](architecture.md#types) in mind.
+not certain, the error has reason 8. Every request with a place in that file gets it then, until a reply to `follow` has
+a place there. A host that renames shows which places are not sure, with the [limits](architecture.md#types) in mind.
 
 **Between two starts.** A host may store the index, so that it gives only those files anew that changed since. With each
 file it gives a stamp, 8 bytes that mean nothing to the engine, such as the time and size of the file on the disk.

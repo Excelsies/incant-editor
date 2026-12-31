@@ -112,6 +112,8 @@ pub(super) struct Member {
     pub(super) is_private: bool,
     pub(super) is_public: bool,
     pub(super) is_protected: bool,
+    /// Whether it says that it overrides another one, which it has to in Kotlin.
+    pub(super) is_override: bool,
     pub(super) params: u8,
     /// Stands for the types of the parameters; 0 when they are not known.
     pub(super) signature: u32,
@@ -133,8 +135,8 @@ pub(super) struct Import {
     pub(super) is_static: bool,
 }
 
-/// How much of a word stands for the parameters.
-const SIGNATURE: u32 = u32::MAX >> 1;
+/// How much of a word stands for the parameters; it has two marks beside it.
+pub(super) const SIGNATURE: u32 = u32::MAX >> 2;
 
 /// Whether two functions have parameters of the same types; `None` when that is not known. In Kotlin a type may have two
 /// names.
@@ -334,7 +336,8 @@ impl Record {
             line: (w[3] & PLACE) as usize,
             params: (w[3] >> PLACE_BITS) as u8 & 15,
             is_public: mark(3, 4),
-            is_protected: w[4] > SIGNATURE,
+            is_protected: w[4] & SECOND_MARK != 0,
+            is_override: w[4] & FIRST_MARK != 0,
             signature: w[4] & SIGNATURE,
             is_quoted: mark(3, 5),
             has_receiver: mark(3, 6),
@@ -486,7 +489,7 @@ impl Draft {
             written,
             place(m.start, kind | bits(&marks) << 2),
             place(m.line, u32::from(m.params) | bits(&[m.is_public, m.is_quoted, m.has_receiver]) << 4),
-            m.signature & SIGNATURE | u32::from(m.is_protected) << 31,
+            m.signature & SIGNATURE | u32::from(m.is_override) * FIRST_MARK | u32::from(m.is_protected) * SECOND_MARK,
         ];
         self.members.push((owner as u32, words));
     }

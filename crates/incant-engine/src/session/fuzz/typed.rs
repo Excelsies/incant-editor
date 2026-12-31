@@ -229,7 +229,8 @@ impl Round {
                 return Err(format!("{name} is not at {} in line {}", place.start, place.line));
             }
             if place.file != NO_FILE {
-                self.check_uses(place.file, place.start, place.end)?;
+                let follow = [number(at), number(0), number(own)].concat();
+                self.check_uses(place.file, place.start, place.end, &follow)?;
                 self.older = Some((place.file, place.start, name.clone()));
             }
         }
@@ -237,13 +238,19 @@ impl Round {
     }
 
     /// The uses of a declaration in its own file have the declaration, and are among those of its names.
-    fn check_uses(&mut self, file: u32, start: usize, end: usize) -> Result<(), String> {
+    /// `follow` are the fields of what told of it.
+    fn check_uses(&mut self, file: u32, start: usize, end: usize, follow: &[u8]) -> Result<(), String> {
         let (document, (path, content)) = (EDITED[self.own], self.given[&file].clone());
         let declared = [number(file as usize), number(start), number(file as usize)].concat();
         let fields = [&text("")[..], &text(&path), &text(&content), &number(0), &text(""), &declared].concat();
         let mut reply = self.ask(20, document, &fields)?;
         if reply.kind == 0 && reply.fields.last() == Some(&LOST) {
-            // An earlier text has another declaration at that place, and is forgotten now.
+            // An earlier text has another declaration at that place. That holds until the host is told of it anew.
+            let again = self.ask(20, document, &fields)?;
+            if again.kind != 0 || again.fields.last() != Some(&LOST) {
+                return Err(format!("the declaration at {start} of file {file} is certain by itself"));
+            }
+            self.ask(10, document, follow)?;
             reply = self.ask(20, document, &fields)?;
         }
         let (found, sure) = Self::read_uses(&reply)?;
@@ -291,6 +298,7 @@ impl Round {
             return Err("uses out of order, or not as many as there are".to_owned());
         }
         let sure = (0..found.len()).map(|_| fields.byte().map(|sure| sure == 1)).collect::<Result<_, _>>()?;
-        if fields.is_empty() { Ok((found, sure)) } else { Err("something follows the uses".to_owned()) }
+        let notes = fields.byte()?;
+        if fields.is_empty() && notes < 8 { Ok((found, sure)) } else { Err(format!("{notes} follows the uses")) }
     }
 }

@@ -1,6 +1,8 @@
 //! Reads the types of a file and what they declare, in one pass over its words that can stop anywhere.
 
-use super::record::{ANY_COUNT, Draft, DraftType, Import, Member, MemberKind, Spelled, Tongue, TypeKind, Written};
+use super::record::{
+    ANY_COUNT, Draft, DraftType, Import, Member, MemberKind, SIGNATURE, Spelled, Tongue, TypeKind, Written,
+};
 use crate::navigation::words::Words;
 use crate::syntax::Kind;
 use std::borrow::Cow;
@@ -25,9 +27,9 @@ fn with_param(hash: u32, name: &str, arrays: u8) -> u32 {
     bytes.fold(hash, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193))
 }
 
-/// The first bit is not kept, and 0 has a meaning of its own.
+/// The first bits are not kept, and 0 has a meaning of its own.
 fn kept(hash: u32) -> u32 {
-    (hash & (u32::MAX >> 1)).max(1)
+    (hash & SIGNATURE).max(1)
 }
 
 /// The number for one parameter of a type that is no array.
@@ -285,6 +287,14 @@ fn behind_result(w: &Words, mut at: usize, tongue: Tongue, depth: usize) -> usiz
     type_in(w, at, tongue, depth + 1).map_or(at, |t| t.next)
 }
 
+/// Whether a value may start at a word, as one does behind a sign that compares.
+pub(super) fn starts_value(w: &Words, at: usize) -> bool {
+    is_word(w, at)
+        || w.follows_literal(at)
+        || matches!(w.mark(at), b'(' | b'-' | b'+' | b'!' | b'~')
+        || matches!(w.text(at), "new" | "this" | "super" | "switch" | "if" | "when" | "it")
+}
+
 /// How many parameters or arguments there are in the brackets at `open`.
 pub(super) fn count(w: &Words, open: usize, declares: bool, tongue: Tongue) -> u8 {
     let Some(close) = w.partner(open).filter(|&close| close > open) else { return ANY_COUNT };
@@ -300,12 +310,15 @@ pub(super) fn count(w: &Words, open: usize, declares: bool, tongue: Tongue) -> u
             }
             // `a < b, c > (d)` is no list of types but in Kotlin, and `new Map<A, B>()` holds one.
             b'<' => {
-                let is_built = |at: usize| at > 0 && w.is(path_start(w, at - 1).wrapping_sub(1), "new");
+                let leads = |at: usize, word: &str| at > 0 && w.is(path_start(w, at - 1).wrapping_sub(1), word);
+                let (is_built, is_asked) = (|at| leads(at, "new"), |at| leads(at, "instanceof"));
                 if let Some(end) = behind_angles(w, i)
                     && (declares
                         || is_built(i)
                         || w.mark(i - 1) == b'.'
                         || w.is_pair(end, "::")
+                        || !starts_value(w, end)
+                        || is_asked(i)
                         || (tongue == Tongue::Kotlin && matches!(w.mark(end), b'(' | b'{')))
                 {
                     i = end;
@@ -381,6 +394,7 @@ struct Marks {
     is_protected: bool,
     is_enum: bool,
     is_companion: bool,
+    is_override: bool,
     has_receiver: bool,
     any: bool,
 }
@@ -569,6 +583,7 @@ impl Reader {
             has_receiver: marks.has_receiver,
             is_public: marks.is_public || kind == MemberKind::Constant || self.is_open(owner, marks),
             is_protected: marks.is_protected,
+            is_override: marks.is_override,
             params,
             signature,
             written,
@@ -670,11 +685,12 @@ impl Reader {
                 "protected" => marks.is_protected = true,
                 "enum" if self.tongue == Tongue::Kotlin => marks.is_enum = true,
                 "companion" => marks.is_companion = true,
+                "override" if self.tongue == Tongue::Kotlin => marks.is_override = true,
                 "final" | "abstract" | "synchronized" | "native" | "transient" | "volatile" | "default"
                 | "strictfp" | "sealed" => {}
-                "open" | "override" | "internal" | "data" | "inner" | "lateinit" | "const" | "suspend" | "inline"
-                | "operator" | "tailrec" | "infix" | "value" | "annotation" | "vararg" | "noinline" | "crossinline"
-                | "actual" | "expect" | "external"
+                "open" | "internal" | "data" | "inner" | "lateinit" | "const" | "suspend" | "inline" | "operator"
+                | "tailrec" | "infix" | "value" | "annotation" | "vararg" | "noinline" | "crossinline" | "actual"
+                | "expect" | "external"
                     if self.tongue == Tongue::Kotlin => {}
                 _ => break,
             }
@@ -933,6 +949,7 @@ impl Reader {
                 match w.text(i) {
                     "val" | "var" => is_member = true,
                     "private" => marks.is_private = true,
+                    "override" => marks.is_override = true,
                     _ => {}
                 }
                 i += 1;
@@ -1244,6 +1261,8 @@ impl Reader {
         // `int a = 1, b[];`
         let end = end.min(w.len());
         let from = i + 1;
+        // Whether something that is not surely a sign to compare came before.
+        let mut is_unclear = false;
         loop {
             let mut next = i + 1;
             let mut written = written;
@@ -1259,9 +1278,9 @@ impl Reader {
             self.add(w, i, MemberKind::Field, marks, written);
             i = next;
             if w.mark(next) == b'=' {
-                i = value_end(w, next + 1, end, groovy);
+                i = value_end(w, next + 1, end, groovy, &mut is_unclear);
             }
-            if w.mark(i) != b',' || !is_word(w, i + 1) {
+            if w.mark(i) != b',' || !is_word(w, i + 1) || (is_unclear && !may_declare(w, i + 1)) {
                 break;
             }
             i += 1;
@@ -1293,7 +1312,7 @@ impl Reader {
     fn method_body(&mut self, w: &Words, from: usize, generics: usize, known: usize) {
         let mut at = self.behind_throws(w, from);
         if w.is(at, "default") {
-            at = value_end(w, at + 1, self.top().1.min(w.len()), false);
+            at = value_end(w, at + 1, self.top().1.min(w.len()), false, &mut false);
         }
         self.known.truncate(known);
         let end = if w.mark(at) == b'{' { behind(w, at) } else { at };
@@ -1433,8 +1452,9 @@ pub(super) fn next_part(w: &Words, mut at: usize, close: usize) -> usize {
     close
 }
 
-/// Where the value that starts at `at` ends: at a comma, a semicolon, or a line that does not go on with it.
-fn value_end(w: &Words, from: usize, end: usize, by_lines: bool) -> usize {
+/// Where the value that starts at `at` ends: at a comma, a semicolon, or a line that does not go on with it. Notes when
+/// it passes a `<` that may have been the start of a list of types.
+fn value_end(w: &Words, from: usize, end: usize, by_lines: bool, is_unclear: &mut bool) -> usize {
     let mut at = from;
     while at < end {
         match w.mark(at) {
@@ -1444,19 +1464,37 @@ fn value_end(w: &Words, from: usize, end: usize, by_lines: bool) -> usize {
                 at = behind(w, at);
                 continue;
             }
+            // In `a < b, c > d` the `c` declares nothing either.
             b'<' => {
-                if let Some(next) = behind_angles(w, at)
-                    && matches!(w.mark(next), b'(' | b'{' | b'[' | b'.' | b':')
-                {
+                if let Some(next) = behind_angles(w, at) {
                     at = next;
                     continue;
                 }
+                *is_unclear = true;
             }
             _ => {}
         }
         at += 1;
     }
     end
+}
+
+/// Whether the name behind a comma is one more that is declared, and surely no type in angle brackets.
+pub(super) fn may_declare(w: &Words, at: usize) -> bool {
+    let mut next = at + 1;
+    while w.mark(next) == b'[' && w.mark(next + 1) == b']' {
+        next += 2;
+    }
+    match w.mark(next) {
+        b'=' => !w.is_pair(next, "=="),
+        b';' => true,
+        // Of `a < b, c, d > (e)` nothing says at `c` what it is.
+        b',' => {
+            let ends = |&at: &usize| matches!(w.mark(at), b';' | b'=' | b'>');
+            (next..w.len()).take(MAX_ANGLES).find(ends).is_some_and(|at| w.mark(at) != b'>')
+        }
+        _ => false,
+    }
 }
 
 /// Whether the line that starts at `at` goes on with the one above it.

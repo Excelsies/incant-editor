@@ -52,7 +52,8 @@ The changes of a session with a note between the lines, and a merge request side
 - **Colors** for 45 languages and file formats, from C, C++, Rust, Go, Java and TypeScript to Markdown, YAML and SQL.
 - **Finding code:** where a name is declared, all its uses in a file or a project, and an outline of a file.
 - **Going by type** in Java, Kotlin and Groovy: `shelf.size()` leads to the `size` of a `Shelf`, and its uses leave out
-  those of others. An application asks for it and gives the engine the files of the project.
+  those that surely mean another one and tell which are sure. In Groovy, which finds members while the code runs, those
+  are never sure. An application asks for it and gives the engine the files of the project.
 - **Editing** with several cursors, also one after another at the places that hold the same text: undo and redo,
   partners for brackets and quotes, indentation, moving, copying and commenting lines, and folding.
 - **Completion** with the names of the document, nearest first.

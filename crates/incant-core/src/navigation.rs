@@ -9,8 +9,8 @@ mod words;
 pub use reader::OutlineReader;
 pub use scan::{Found, scan};
 pub use types::{
-    CodeReader, Family, FamilyReader, IndexReader, IndexWriter, Knowledge, MAX_TYPED_FILE, NO_FILE, Now, StoreError,
-    TypeIndex, TypeReader, TypeSizes, TypedAnswer, TypedPlace, Verdict, has_types,
+    ALSO_ELSEWHERE, CodeReader, Family, FamilyReader, HAS_GAPS, IndexReader, IndexWriter, Knowledge, MAX_TYPED_FILE,
+    NO_FILE, NO_NAME, Now, StoreError, TypeIndex, TypeReader, TypeSizes, TypedAnswer, TypedPlace, Verdict, has_types,
 };
 
 use crate::syntax::{Grammar, Highlighter, Kind, Language, Shape};

@@ -4,11 +4,21 @@
 use super::code::{Code, Meaning, Place};
 use super::find::{Finder, Named, Ty, other_names};
 use super::names::Name;
+use super::outside::{is_called_by, may_have};
 use super::record::{ANY_COUNT, Member, MemberKind, Tongue, TypeKind, is_same};
 use super::{CodeReader, Map, TypeIndex, WORK, Work, last_name, tongue_of};
 use crate::sort::sort;
 use crate::syntax::Language;
 use std::ops::Range;
+
+/// What a reply says of a declaration besides its uses. Each is a bit.
+///
+/// Something that is not in the project may declare it as well, or a language uses it without its name.
+pub const ALSO_ELSEWHERE: u8 = 1;
+/// Something that has to do with it could not be found among the files.
+pub const HAS_GAPS: u8 = 2;
+/// It has no name of its own: a constructor, or a companion of Kotlin without a name.
+pub const NO_NAME: u8 = 4;
 
 /// Whether a use of a name means a declaration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +53,10 @@ pub struct Family {
     owner: u64,
     slot: u32,
     near: Map,
+    // Types that inherit from something that no file declares, and those above them. That may lead to it as well.
+    doubtful: Map,
+    // What is said of it, of the bits above.
+    notes: u8,
     // Whether types that are not in the project may lead to it.
     is_open: bool,
     // Whether all that its type inherits from is known.
@@ -69,6 +83,11 @@ impl Family {
         &self.names[0]
     }
 
+    /// Of [`ALSO_ELSEWHERE`], [`HAS_GAPS`] and [`NO_NAME`] those that are so.
+    pub fn notes(&self) -> u8 {
+        self.notes | if self.is_known { 0 } else { HAS_GAPS }
+    }
+
     /// The [`TypeIndex::version`] it goes with.
     pub fn version(&self) -> u64 {
         self.version
@@ -91,6 +110,8 @@ impl Family {
 enum Step {
     /// Reading what the types of files are said to inherit from, from this slot on.
     Files(usize),
+    /// Looking for what these inherit from that no file declares, from this one on.
+    Gaps(usize),
     /// Looking at types above and below, until there are no more.
     Types,
     Done,
@@ -116,6 +137,10 @@ pub struct FamilyReader {
     down: Vec<Ty>,
     has_gone_down: Map,
     waits: Option<Ty>,
+    // Those above types that inherit from something missing.
+    lost: Vec<Ty>,
+    // The type that declares it.
+    own: Option<Ty>,
 }
 
 /// Whether a type below may have a member of its own in the place of this one.
@@ -158,13 +183,19 @@ impl FamilyReader {
             owner: ty(slot, start).key(),
             slot,
             near: Map::new(),
+            doubtful: Map::new(),
+            notes: 0,
             is_open: false,
             is_known: true,
             version: index.version,
         };
         let mut left = Vec::new();
         if let Some(at) = record.types().position(named) {
-            family.names.push(text(record.type_at(at).name));
+            let t = record.type_at(at);
+            family.names.push(text(t.name));
+            if t.kind == TypeKind::Companion && t.is_quoted && family.names[0] == "Companion" {
+                family.notes = NO_NAME;
+            }
         } else {
             let at = (0..record.member_count()).find(|&at| record.start_of(at) == start)?;
             let (member, owner) = (record.member(at), record.owner_of(at));
@@ -178,6 +209,16 @@ impl FamilyReader {
             };
             let is_common = matches!(&name[..], "equals" | "hashCode" | "toString" | "clone" | "finalize");
             family.is_open = is_common || matches!(family.what, What::Extension);
+            let has = |tongue: Tongue| index.files.iter().any(|(_, record)| record.tongue() == tongue);
+            let calls = |&tongue: &Tongue| is_called_by(tongue, &name) && (record.tongue() == tongue || has(tongue));
+            let is_method = member.kind == MemberKind::Method;
+            // `@Size(1)` gives `value`.
+            let is_value = name == "value" && member.params == 0 && t.kind == TypeKind::Interface;
+            if member.kind == MemberKind::Constructor {
+                family.notes = NO_NAME;
+            } else if is_method && (is_common || is_value || [Tongue::Kotlin, Tongue::Groovy].iter().any(calls)) {
+                family.notes = ALSO_ELSEWHERE;
+            }
             family.names = other_names(record.tongue(), &name, &member);
             family.names.insert(0, name);
             left.push(ty(slot, owner));
@@ -197,6 +238,8 @@ impl FamilyReader {
             known: Map::new(),
             below: Map::new(),
             links: Vec::new(),
+            own: left.first().copied(),
+            lost: Vec::new(),
             up: left.clone(),
             down: left,
             has_gone_down: Map::new(),
@@ -217,6 +260,7 @@ impl FamilyReader {
                 Step::Files(from) => {
                     work.spend(self.read(index, from));
                 }
+                Step::Gaps(from) => self.find_gaps(&finder, from),
                 Step::Types => self.look(&finder),
                 Step::Done => return true,
             }
@@ -237,11 +281,11 @@ impl FamilyReader {
     fn read(&mut self, index: &TypeIndex, slot: usize) -> usize {
         let Some((_, record)) = index.files.get(slot) else {
             sort(&mut self.written);
-            self.step = Step::Types;
+            self.step = Step::Gaps(0);
             return 0;
         };
         self.step = Step::Files(slot + 1);
-        let count = self.types.len();
+        let count = self.types.len() + self.written.len();
         let renamed = record.imports().filter(|i| i.name != i.alias && i.name != 0);
         let mut renamed: Vec<_> = renamed.map(|i| (u64::from(i.alias), i.name)).collect();
         sort(&mut renamed);
@@ -253,11 +297,13 @@ impl FamilyReader {
                     .map_or_else(|_| index.names.find(last_name(path)), |at| renamed[at].1);
                 if last != 0 {
                     self.written.push((u64::from(last), self.types.len() as u32));
-                    self.types.push(ty(slot as u32, at));
                 }
             }
+            if record.supers(at).next().is_some() {
+                self.types.push(ty(slot as u32, at));
+            }
         }
-        self.types.len() - count + record.type_count()
+        self.types.len() + self.written.len() - count + record.type_count()
     }
 
     /// One more of the types that belong together, whose own types above are to be found.
@@ -275,6 +321,36 @@ impl FamilyReader {
         let named = |&name: &Name| record.named(own.at, name);
         let mut all = self.names.iter().flat_map(named).filter(|_| finder.work.spend(1));
         all.any(|at| self.family.is_like(record.tongue(), &record.member(at), kind))
+    }
+
+    /// Notes one of the types above one that inherits from something missing, or looks at the next type for that.
+    fn find_gaps(&mut self, finder: &Finder, from: usize) {
+        if let Some(own) = self.lost.pop() {
+            if self.family.doubtful.insert((key(finder, own), 0), 0).is_none() {
+                for (named, _) in finder.supers(own) {
+                    if let Named::Type(above) = named {
+                        self.lost.extend(finder.twins(above));
+                    }
+                }
+            }
+        } else if let Some(&own) = self.types.get(from) {
+            self.step = Step::Gaps(from + 1);
+            if finder.supers(own).iter().any(|own| matches!(own.0, Named::Missing | Named::Unknown)) {
+                self.lost.push(own);
+            }
+        } else {
+            self.step = Step::Types;
+        }
+    }
+
+    /// Whether a type that is not in the project may declare the member too, when `below` inherits from it.
+    fn is_elsewhere(&self, finder: &Finder, below: Ty, above: &str) -> bool {
+        let What::Virtual(member) = &self.family.what else { return false };
+        // Kotlin says so where a member is declared.
+        let is_new = self.family.tongue == Tongue::Kotlin
+            && !member.is_override
+            && self.own.is_some_and(|own| finder.is_in_line(own, below));
+        !is_new && may_have(above, self.family.name())
     }
 
     fn look(&mut self, finder: &Finder) {
@@ -312,10 +388,13 @@ impl FamilyReader {
                 self.looked = start..self.written.partition_point(|w| w.0 <= last);
             }
         } else if let Some(own) = self.up.pop() {
-            for (named, _) in finder.supers(own) {
+            for (named, name) in finder.supers(own) {
                 let Named::Type(above) = named else {
                     self.family.is_open = true;
                     self.family.is_known &= named == Named::Outside;
+                    if named == Named::Outside && self.is_elsewhere(finder, own, finder.text(name)) {
+                        self.family.notes |= ALSO_ELSEWHERE;
+                    }
                     continue;
                 };
                 for above in finder.twins(above) {
@@ -333,7 +412,8 @@ impl FamilyReader {
 
 impl TypeIndex {
     /// Tells of places at which one of the names of a declaration stands in the code of a file whether they mean it, in
-    /// their order. Stops when that took about `amount` steps, which it takes from it, but tells of one at least.
+    /// their order, and whether some would be known if no file were missing. Stops when that took about `amount` steps,
+    /// which it takes from it, but tells of one at least.
     /// `file` is the number of the file in the index, or [`NO_FILE`](super::NO_FILE).
     pub fn judge(
         &mut self,
@@ -342,7 +422,7 @@ impl TypeIndex {
         family: &Family,
         places: impl Iterator<Item = Range<usize>>,
         amount: &mut usize,
-    ) -> Vec<Verdict> {
+    ) -> (Vec<Verdict>, bool) {
         if self.lent.as_ref().is_none_or(|lent| lent.reader != code.number) {
             // It starts with putting in what the file declares, for which some uses have to be told apart as well.
             *amount = amount.saturating_sub(code.reader.draft.member_count()).max(*amount / 2);
@@ -357,7 +437,8 @@ impl TypeIndex {
                     break;
                 }
             }
-            verdicts
+            let is_unsure = verdicts.contains(&Verdict::Possible);
+            (verdicts, is_unsure && code.finder.has_gap.get())
         })
     }
 }
@@ -367,13 +448,25 @@ impl Family {
         match code.meaning_of(place.clone()) {
             Meaning::Known(places, true) => {
                 let own = places.iter().filter(|&place| self.is_it(code, place)).count();
+                // Groovy looks at the arguments themselves for the one to call.
+                let is_dynamic = matches!(self.what, What::Constructor) && code.is_groovy();
+                if own > 0 && is_dynamic && !code.is_declared(place.start) {
+                    return Verdict::Possible;
+                }
                 if own > 0 {
                     return if own == places.len() { Verdict::Meant } else { Verdict::Possible };
                 }
                 let may_be = places.iter().any(|own| self.may_be(code, own, &place));
                 if may_be { Verdict::Possible } else { Verdict::Other }
             }
-            Meaning::Outside if !self.is_open => Verdict::Other,
+            // In Groovy what a value has may be anything, but for one that surely has another of its own.
+            Meaning::Known(places, false) if code.is_own() => {
+                let may_be = |own: &Place| self.is_it(code, own) || self.may_be(code, own, &place);
+                if places.iter().any(may_be) { Verdict::Possible } else { Verdict::Other }
+            }
+            Meaning::Outside if !self.is_open && !(code.is_groovy() && !matches!(self.what, What::Type)) => {
+                Verdict::Other
+            }
             _ => Verdict::Possible,
         }
     }
@@ -411,7 +504,12 @@ impl Family {
         if !self.is_like(record.tongue(), &record.member(member), owner.kind) {
             return false;
         }
-        let is_near = |own: Ty| self.near.contains_key(&(key(finder, own), 0));
+        let is_near = |own: Ty| {
+            let own = (key(finder, own), 0);
+            let is_doubtful = self.doubtful.contains_key(&own);
+            finder.has_gap.set(finder.has_gap.get() || is_doubtful);
+            is_doubtful || self.near.contains_key(&own)
+        };
         if !self.is_known || !owner.is_local {
             return !self.is_known || is_near(own);
         }

@@ -164,7 +164,7 @@ ff ff ff ff                                     the document in the index: not t
 ff ff ff ff                                     the document in the index: not there
 
 === reply: without that of `crate`
-c9 00 00 00                                     bytes that follow
+ca 00 00 00                                     bytes that follow
 07 00 00 00                                     number of the request
 03                                              kind: places
 01                                              what: uses
@@ -196,6 +196,7 @@ ff                                              kind: use
 02 00 00 00                                     places that are told to be sure or not
 01                                              sure: yes
 00                                              sure: no
+00                                              nothing else to know
 
 === request: its uses in a file that is not open
 5c 00 00 00                                     bytes that follow
@@ -216,7 +217,7 @@ ff                                              kind: use
 01 00 00 00                                     this file in the index
 
 === reply: the declaration
-55 00 00 00                                     bytes that follow
+56 00 00 00                                     bytes that follow
 08 00 00 00                                     number of the request
 03                                              kind: places
 01                                              what: uses
@@ -235,6 +236,7 @@ ff                                              kind: use
 00                                              more: no
 01 00 00 00                                     places that are told to be sure or not
 01                                              sure: yes
+00                                              nothing else to know
 
 === request: take a file out of the index
 09 00 00 00                                     bytes that follow

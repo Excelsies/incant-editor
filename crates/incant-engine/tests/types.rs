@@ -95,8 +95,15 @@ fn uses(reply: &[u8]) -> (Vec<(u32, u8, u8)>, u8) {
     let more = fields.byte();
     assert_eq!(fields.number() as usize, lines.len());
     let found = lines.into_iter().map(|(line, kind)| (line, kind, fields.byte())).collect();
+    fields.byte();
     assert!(fields.0.is_empty());
     (found, more)
+}
+
+/// What a reply with uses says of the declaration.
+fn notes(reply: &[u8]) -> u8 {
+    uses(reply);
+    reply[reply.len() - 1]
 }
 
 impl Engine {
@@ -286,7 +293,8 @@ fn a_file_is_replaced_and_taken_away() {
     assert_eq!(followed(&engine.follow(text, "size", 0)).places, [(0, 3, 2, 1)]);
     assert_eq!(engine.ask(57, 0, &[])[4], 5);
     let reply = followed(&engine.follow(text, "size", 0));
-    assert_eq!((reply.what, reply.places), (2, vec![]));
+    // The file may be one that the host could not give.
+    assert_eq!((reply.what, reply.places), (0, vec![(1, 2, 2, 0)]));
     // One that is not there is as well.
     assert_eq!(engine.ask(57, 99, &[])[4], 5);
 }
@@ -297,7 +305,7 @@ fn a_file_that_cannot_be_read_is_an_error_and_the_others_stay() {
     let text = "class Use { int a(Shelf shelf, Crate crate) { return shelf.size() + crate.size(); } }";
     engine.open(1, "Use.java", text);
     assert!(message(&engine.give(0, "Shelf.java", b"class A { \0 }")).contains("not a text file"));
-    assert_eq!(followed(&engine.follow(text, "size() +", 0)).what, 2);
+    assert_eq!(followed(&engine.follow(text, "size() +", 0)).what, 0);
     assert_eq!(followed(&engine.follow(text, "size(); }", 0)).places, [(1, 2, 2, 1)]);
     assert_eq!(message(&engine.give(1, "crate.py", b"a = 1")), "the index does not read files of this language");
     let large = vec![b' '; 32 * 1024 * 1024];
@@ -675,11 +683,120 @@ fn a_declaration_that_is_gone_has_to_be_asked_for_again() {
     ] {
         let mut engine = Engine::with(&[("Pot.java", old)]);
         assert_eq!(refused(&engine.scan("Pot.java", new.as_bytes(), (0, at(old, "size")), 0)), lost, "{new}");
-        // From now on the host is taken to know the new text.
-        if let Some(start) = new.find("count") {
-            assert_eq!(starts(&engine.scan("Pot.java", new.as_bytes(), (0, start as u32), 0)), [(start as u32, 1)]);
-        }
+        // That stays so for every file that is looked through, until the host is told of a place in the new text.
+        let Some(start) = new.find("count") else { continue };
+        let count = (0, start as u32);
+        assert_eq!(refused(&engine.scan("Pot.java", new.as_bytes(), (0, at(old, "size")), 0)), lost, "{new}");
+        assert_eq!(refused(&engine.scan("Use.java", b"class Use { int size; }", (0, at(old, "size")), 1)), lost);
+        let text = "class Use { int f(Pot a) { return a.count + a.size; } }";
+        engine.open(1, "Use.java", text);
+        assert_eq!(first(&engine.follow(text, "count", 0)), if new.contains("Pot") { count } else { (0, count.1) });
+        assert_eq!(starts(&engine.scan("Pot.java", new.as_bytes(), count, 0)), [(count.1, 1)]);
     }
+}
+
+/// A file with another declaration at the place that a host knows, and other files after it.
+#[test]
+fn an_old_place_is_refused_for_every_file() {
+    let old = "class A {\n int size() { return 1; }\n int area() { return 2; }\n}\n";
+    let new = "class A {\n int area() { return 2; }\n int size() { return 1; }\n}\n";
+    let text = "class U { int f(A a) { return a.size() + a.area(); } }";
+    let mut engine = Engine::with(&[("A.java", old), ("B.java", "class B { int depth; }")]);
+    engine.open(3, "A.java", new);
+    // The host is told of the new text before it asks with the old place.
+    engine.ask(10, 3, &numbers(&[at(new, "area"), 0, 0]));
+    let place = (0, at(old, "size"));
+    assert_eq!(place.1, at(new, "area"));
+    for _ in 0..3 {
+        assert_eq!(refused(&engine.scan("U.java", text.as_bytes(), place, 2)).1, 8);
+    }
+    // To be told of another file does not help.
+    let other = "class V { int f(B b) { return b.depth; } }";
+    engine.open(1, "V.java", other);
+    assert_eq!(first(&engine.follow(other, "depth", 0)).0, 1);
+    assert_eq!(refused(&engine.scan("U.java", text.as_bytes(), place, 2)).1, 8);
+    engine.ask(10, 3, &numbers(&[at(new, "area"), 0, 0]));
+    assert_eq!(starts(&engine.scan("U.java", text.as_bytes(), place, 2)), [(at(text, "area"), 1)]);
+}
+
+/// What a rename has to know of a declaration beside its uses: 1 for one that something outside may declare or call
+/// too, 2 for one that misses a file, 4 for one without a name of its own.
+#[test]
+fn a_reply_tells_what_the_uses_do_not_show() {
+    let file = ("A.java", "public class A { public int size() { return 1; } }");
+    for (name, text, of, wanted) in [
+        ("B.java", "class B { int size() { return 1; } }", "size", 0),
+        ("B.java", "class B implements AutoCloseable { public void close() { } }", "close", 1),
+        ("B.java", "class B implements AutoCloseable { public void open() { } }", "open", 0),
+        ("B.java", "import lib.C; class B extends C { public void open() { } }", "open", 1),
+        ("B.java", "class B extends C { public void open() { } } class C implements Runnable { }", "open", 0),
+        ("B.java", "class B extends C { public void run() { } } class C implements Runnable { }", "run", 1),
+        ("B.java", "class B { public void run() { } } class C extends B implements Runnable { }", "run", 1),
+        ("B.java", "class B { public String toString() { return null; } }", "toString", 1),
+        ("B.java", "@interface B { int value(); }", "value", 1),
+        ("B.java", "@interface B { int size(); }", "size", 0),
+        ("B.java", "class B extends Gone { int open() { return 1; } }", "open", 2),
+        ("B.java", "class B { B() { } }", "B() {", 4),
+        ("B.kt", "class B : lib.C() { fun open() = 1 }", "open", 0),
+        ("B.kt", "class B : lib.C() { override fun open() = 1 }", "open", 1),
+        ("B.kt", "class B : lib.C() { override val open = 1 }", "open", 1),
+        ("B.kt", "open class B { open fun run() = 1 }\nclass C : B(), Runnable", "run", 1),
+        ("B.kt", "class B { operator fun plus(a: B) = a }", "plus", 1),
+        ("B.kt", "class B { operator fun component12() = 1 }", "component12", 1),
+        ("B.kt", "operator fun A.invoke() = 1", "invoke", 1),
+        ("B.kt", "class B { companion object { val a = 1 } }", "object", 4),
+        ("B.kt", "class B { companion object Foo }", "Foo", 0),
+        ("B.groovy", "class B { B leftShift(int a) { this } }", "leftShift", 1),
+        ("B.groovy", "class B { B open(int a) { this } }", "open", 0),
+        // Kotlin and Groovy may call those of Java by a sign.
+        ("B.java", "class B { public B plus(B a) { return a; } }", "plus", 0),
+    ] {
+        let mut engine = Engine::with(&[file, (name, text)]);
+        let reply = engine.scan(name, text.as_bytes(), (1, at(text, of)), 1);
+        assert_eq!(notes(&reply), wanted, "{text}");
+        assert_eq!(uses(&reply).0.len(), usize::from(of != "object"), "{text}");
+    }
+    let plus = "class B { public B plus(B a) { return a; } }";
+    let mut engine = Engine::with(&[("A.kt", "class A"), ("B.java", plus)]);
+    assert_eq!(notes(&engine.scan("B.java", plus.as_bytes(), (1, at(plus, "plus")), 1)), 1);
+}
+
+/// A use that would be known if no file were missing says so, and those that have nothing to do with it do not.
+#[test]
+fn a_reply_tells_when_a_missing_file_may_change_it() {
+    let foo = ("p/Foo.java", "package p; public class Foo { public int size() { return 1; } }");
+    let size = (0, at(foo.1, "size"));
+    let big = "package p; public class Big { public int size() { return 2; } }";
+    for (text, sure, wanted) in [
+        ("package p; class U { int f(Foo a) { return a.size(); } }", 1, 0),
+        ("package p; class U { int f(Big a) { return a.size(); } }", 0, 2),
+        ("package p; class U extends Big { int f() { return size(); } }", 0, 2),
+        ("package q; import p.*; class U { int f(Big a) { return a.size(); } }", 0, 2),
+        ("package q; import p.Big; class U { int f(Big a) { return a.size(); } }", 0, 2),
+        ("package p; class U { int f(Object a) { return a.b().size(); } }", 0, 0),
+    ] {
+        let mut engine = Engine::with(&[foo]);
+        let reply = engine.scan("U.java", text.as_bytes(), size, DOCUMENT);
+        assert_eq!((uses(&reply).0, notes(&reply)), (vec![(0, 255, sure)], wanted), "{text}");
+        // With the file there, it is surely another one.
+        engine.give(1, "p/Big.java", big.as_bytes());
+        let reply = engine.scan("U.java", text.as_bytes(), size, DOCUMENT);
+        assert_eq!(notes(&reply), 0, "{text}");
+        assert_eq!(uses(&reply).0.is_empty(), text.contains("Big"), "{text}");
+    }
+    // One that inherits from a type that is not there may be above or below any other.
+    let below = ("p/V.java", "package p; class V extends Big { public int size() { return 1; } }");
+    let mut engine = Engine::with(&[foo, below]);
+    let reply = engine.scan(below.0, below.1.as_bytes(), size, 1);
+    assert_eq!((uses(&reply).0, notes(&reply)), (vec![(0, 2, 0)], 2));
+    let below = ("p/V.java", "package q; class V extends p.Big { public int size() { return 1; } }");
+    let mut engine = Engine::with(&[foo, below]);
+    assert_eq!(uses(&engine.scan(below.0, below.1.as_bytes(), size, 1)).0, [(0, 2, 0)]);
+    // A file that is refused counts as one that is not there.
+    let mut engine = Engine::with(&[foo]);
+    assert_eq!(engine.give(1, "p/Big.java", &[big.as_bytes(), &vec![b' '; 2 << 20]].concat())[4], 0);
+    let text = "package p; class U { int f(Big a) { return a.size(); } }";
+    assert_eq!(notes(&engine.scan("U.java", text.as_bytes(), size, DOCUMENT)), 2);
 }
 
 /// Another declaration stands where the one was that is meant. Which of them that is, only the host can tell, until it

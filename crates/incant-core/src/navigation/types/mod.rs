@@ -17,7 +17,7 @@ mod store;
 mod tests;
 mod tops;
 
-pub use family::{Family, FamilyReader, Verdict};
+pub use family::{ALSO_ELSEWHERE, Family, FamilyReader, HAS_GAPS, NO_NAME, Verdict};
 pub use store::{IndexReader, IndexWriter, StoreError};
 
 use super::SymbolKind;
@@ -148,9 +148,16 @@ pub struct TypeIndex {
     names: Names,
     version: u64,
     lent: Option<Lent>,
-    // Files that were read again by themselves, with what each declared in every text it had since it was given: a
-    // number for what that is, and where its name starts.
-    texts: Vec<(u32, Vec<(u64, u32)>)>,
+    texts: Vec<Texts>,
+}
+
+/// The texts of a file that was read again by itself.
+struct Texts {
+    file: u32,
+    /// What it declared in every text it had since it was given: a number for what that is, and where its name starts.
+    known: Vec<(u64, u32)>,
+    /// Whether a declaration was asked for that is not certain. Then no place in it is, until it is told anew.
+    is_lost: bool,
 }
 
 /// Where a declaration is by now.
@@ -202,8 +209,21 @@ pub enum Knowledge {
 pub struct TypedAnswer {
     pub knowledge: Knowledge,
     pub places: Vec<TypedPlace>,
+    /// How many of the first places are those that the types lead to, when the name is not known.
+    pub likely: usize,
     /// What else files may call the same: `size` for `getSize`, and for `B` of `import a.A as B` the name `A`.
     pub others: Vec<String>,
+}
+
+impl TypedAnswer {
+    /// Takes away the places by name that the types led to as well.
+    pub fn drop_twice(&mut self) {
+        let (likely, mut at) = (self.places[..self.likely].to_vec(), 0);
+        self.places.retain(|place| {
+            at += 1;
+            at <= likely.len() || !likely.contains(place)
+        });
+    }
 }
 
 impl TypeIndex {
@@ -293,7 +313,7 @@ impl TypeIndex {
     /// Takes in a file that is read, in place of what was known of it. The stamp is kept with it.
     pub fn put(&mut self, file: u32, reader: TypeReader, stamp: [u8; 8]) {
         self.take_back();
-        self.texts.retain(|text| text.0 != file);
+        self.texts.retain(|text| text.file != file);
         let hash = Sum::of(reader.words.text_so_far().as_bytes());
         let mut record = reader.reader.draft.record(&mut self.names, hash, false);
         record.set_stamp(stamp);
@@ -315,7 +335,7 @@ impl TypeIndex {
 
     pub fn forget(&mut self, file: u32) {
         self.take_back();
-        self.texts.retain(|text| text.0 != file);
+        self.texts.retain(|text| text.file != file);
         if let Some(slot) = self.slot_of(file) {
             self.version += 1;
             self.remove(slot);
@@ -344,15 +364,15 @@ impl TypeIndex {
             return false;
         }
         self.take_back();
-        let at = self.texts.iter().position(|text| text.0 == file).unwrap_or_else(|| {
-            self.texts.push((file, self.declarations(file)));
+        let at = self.texts.iter().position(|text| text.file == file).unwrap_or_else(|| {
+            self.texts.push(Texts { file, known: self.declarations(file), is_lost: false });
             self.texts.len() - 1
         });
         let record = code.reader.draft.record(&mut self.names, code.hash, false);
         self.version += 1;
         self.add(file, record);
         let now = self.declarations(file);
-        let known = &mut self.texts[at].1;
+        let known = &mut self.texts[at].known;
         known.extend(now);
         sort(known);
         known.dedup();
@@ -361,7 +381,7 @@ impl TypeIndex {
             *known = Vec::new();
         }
         if self.texts.len() > MAX_CHANGED {
-            self.texts[..=MAX_CHANGED / 2].iter_mut().for_each(|text| text.1 = Vec::new());
+            self.texts[..=MAX_CHANGED / 2].iter_mut().for_each(|text| text.known = Vec::new());
         }
         true
     }
@@ -391,20 +411,27 @@ impl TypeIndex {
     }
 
     /// Where a declaration is now that started at an offset of a file, in this text or an earlier one since the file was
-    /// given. After [`Now::Lost`], offsets are those of the text that it knows now.
+    /// given. After [`Now::Lost`], no offset of the file is taken until [`Self::told`].
     pub fn now_at(&mut self, file: u32, start: usize) -> Now {
-        let Some(at) = self.texts.iter().position(|text| text.0 == file) else { return Now::At(start) };
+        let Some(at) = self.texts.iter().position(|text| text.file == file) else { return Now::At(start) };
         self.take_back();
-        let mut meant = self.texts[at].1.iter().filter(|own| own.1 as usize == start).map(|own| own.0);
-        if let (Some(own), None) = (meant.next(), meant.next()) {
+        let own = &self.texts[at];
+        let mut meant = own.known.iter().filter(|known| known.1 as usize == start).map(|known| known.0);
+        if let (false, Some(own), None) = (own.is_lost, meant.next(), meant.next()) {
             let now = self.declarations(file);
             let mut places = now.iter().filter(|place| place.0 == own);
             if let (Some(place), None) = (places.next(), places.next()) {
                 return Now::At(place.1 as usize);
             }
         }
-        self.texts.swap_remove(at);
+        self.texts[at].is_lost = true;
         Now::Lost
+    }
+
+    /// Notes that places in the texts it knows by now were told of some files. For those of which offsets were not
+    /// certain any more, others than these are not taken from here on.
+    pub fn told(&mut self, files: impl Fn(u32) -> bool) {
+        self.texts.retain(|text| !((text.is_lost || text.known.is_empty()) && files(text.file)));
     }
 
     /// Forgets all files.
@@ -485,6 +512,7 @@ impl TypeIndex {
                 let (record, id) = (code.finder.record(code.finder.own), code.finder.id(name));
                 if id != 0 {
                     code.finder.index.named_in(record, id, NO_FILE, &mut answer.places);
+                    answer.drop_twice();
                 }
             }
             answer
@@ -570,6 +598,8 @@ impl Code<'_> {
     fn answer(&self, meaning: Meaning) -> TypedAnswer {
         let (found, knowledge) = match meaning {
             Meaning::Known(found, true) => (found, Knowledge::Known),
+            // Those that nothing else rules out.
+            Meaning::Known(found, false) => (found, Knowledge::Unknown),
             Meaning::Outside => (Vec::new(), Knowledge::Outside),
             _ => (Vec::new(), Knowledge::Unknown),
         };
@@ -600,8 +630,12 @@ impl Code<'_> {
         // Those of the document come first.
         by_key(&mut places, |place| u64::from(place.file.wrapping_add(1)) << 32 | place.start as u64);
         places.dedup();
+        if knowledge != Knowledge::Known {
+            others.clear();
+        }
         only_once(&mut others);
-        TypedAnswer { knowledge, places, others }
+        let likely = if knowledge == Knowledge::Unknown { places.len() } else { 0 };
+        TypedAnswer { knowledge, places, likely, others }
     }
 
     fn shown(&self, file: u32) -> u32 {

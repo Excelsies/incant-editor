@@ -208,7 +208,10 @@ package and what each language imports by itself, and members through the types 
 
 A name starts as not known. It is known only when each step to it is one of the forms that the reader has a rule for,
 and the text and the index prove it; a form without a rule, or with two readings, leaves it so, and what is not known
-makes the rest of a chain so. A name is said to be another's only when it is known to be. `tests/forms.txt` has the
+makes the rest of a chain so. A name is said to be another's only when it is known to be. A type that no file declares
+is one of a library only when an import, a list of names in `outside.rs` or its package says so; else its file may be
+missing, and what hangs on it is not known. In Groovy a member is never known, as the code that runs decides; `code.rs`
+only notes when what stands before it surely has the member itself. `tests/forms.txt` has the
 forms of the three languages with what each name in them means, and both the declarations and the uses are held to it:
 whoever adds a rule adds its form.
 
@@ -401,8 +404,17 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
 - Only Java, Kotlin and Groovy have an index. What libraries declare is not in it, and neither is what a compiler or a
   plugin adds, except for the getters and setters of Lombok. So a name is not known where a library's type may have it:
   in a class that extends one, a name without a dot that nothing in the project declares nearer.
-- A type that no file declares is taken for one of a library, unless an import names a package of the project for it. So
-  uses of a member may be left out where they go through a type in a file that the index does not have.
+- A type that no file declares is taken for one of a library when an import names it in a package without a file in the
+  index, when every file of the language knows it, as `String`, or when it is one of the common packages of Java and the
+  file imports a package of Java with `.*`. When a file with a type by such a name is missing, nothing tells. Any other
+  type may be in a file that is not there, and its members are not known; neither are those of a type that comes by
+  `import lib.*`.
+- Members in Groovy are never known.
+- What a library or the Java runtime calls by its name shows nowhere: `main`, `writeObject` and others for
+  serialization, and what is found by reflection.
+- Not in the index are methods of Java called `var`, functions of Kotlin called `by`, `catch`, `finally` or `suspend`,
+  methods of Groovy called `trait`, and what is declared with an annotation between its type and `[]`, as in
+  `char[] @Nullable [] a`. `follow` does not lead to them, and their uses get an error.
 - Of several methods with one name, those with as many parameters as the call has arguments are given, whatever types
   these have. When more than one is left, the name is surely one of them.
 - Not known are parameters of lambdas without a type, `it`, what a type parameter stands for, the receivers of `apply`,

@@ -134,7 +134,7 @@ fn ask_both(index: &mut TypeIndex, text: &str, declared: (u32, usize)) -> (Typed
     let mut reader = FamilyReader::new(index, declared.0, declared.1).expect("a declaration");
     while !reader.advance(index, 1000) {}
     let at = text.rfind('a').unwrap();
-    let verdicts = index.judge(&code, NO_FILE, &reader.finish(), std::iter::once(at..at + 1), &mut 1);
+    let (verdicts, _) = index.judge(&code, NO_FILE, &reader.finish(), std::iter::once(at..at + 1), &mut 1);
     (answer, verdicts[0])
 }
 
@@ -147,6 +147,11 @@ fn questions_to_large_projects_do_not_take_long() {
         (
             "types one above the other",
             |i| format!("class T{i} extends T{}{{}}", i.max(1) - 1),
+            "class U{void u(T0 t){t.a();}}",
+        ),
+        (
+            "types that each inherit from one that is missing",
+            |i| format!("class T{i} extends T{} implements Gone{i}{{}}", i.max(1) - 1),
             "class U{void u(T0 t){t.a();}}",
         ),
         ("types below one", |i| format!("class T{i} extends T0{{void a(){{}}}}"), "class U{void u(T0 t){t.a();}}"),

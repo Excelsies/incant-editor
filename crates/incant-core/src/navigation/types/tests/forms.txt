@@ -338,10 +338,10 @@ class U { void g() { def a = new Foo()
 package p
 class Foo { int /*=f*/size
  String getName() { "" } }
-class U { void g(Foo a) { a./*f*/size = 1
- a./*f*/getSize()
- a./*f*/setSize(3)
- a.with { /*f*/size } } }
+class U { void g(Foo a) { a./*f?*/size = 1
+ a./*f?*/getSize()
+ a./*f?*/setSize(3)
+ a.with { /*f?*/size } } }
 ## java fields behind signs
 # p/A.java
 package p; class A { boolean /*=o*/open, /*=q*/quiet; int /*=s*/size, /*=m*/mask, /*=n*/next; void f(int n, boolean a) { if (a || /*o*/open) return; if (a | /*o*/open) return; if (n < 0 || n > /*s*/size) return; n |= /*m*/mask; n = n << /*m*/mask; n = n >> /*m*/mask; n = n >>> /*m*/mask; n = -/*s*/size; a = !/*o*/open; n = a ? /*s*/size : /*m*/mask; n &= ~/*m*/mask; a = n > /*s*/size && n < /*m*/mask; a &= /*o*/open; n = n * /*s*/size % /*m*/mask ^ /*n*/next; } }
@@ -352,10 +352,10 @@ class A { boolean /*=o*/open
  int /*=s*/size
  int /*=m*/mask
  void f(int n, boolean a) {
- if (a || /*o*/open) return
- if (n < 0 || n > /*s*/size) return
- n |= /*m*/mask
- n = a ? /*s*/size : /*m*/mask
+ if (a || /*o?*/open) return
+ if (n < 0 || n > /*s?*/size) return
+ n |= /*m?*/mask
+ n = a ? /*s?*/size : /*m?*/mask
  } }
 ## java comparisons that look like types
 # p/A.java
@@ -466,9 +466,9 @@ class U { void g() { def a = new Foo()
  if (a == null) { a = new Bar() }
  a./*f?*/size()
  def c = new Foo()
- c./*f*/size()
+ c./*f?*/size()
  Foo d = new Foo()
- d./*f*/size()
+ d./*f?*/size()
  boolean e = c == null } }
 ## kt type aliases
 # p/A.kt
@@ -591,7 +591,7 @@ package p; class Foo { int /*=f*/size; } class A { void f(int n) { switch (n) { 
 # p/A.groovy
 package p
 class A { private int /*=x*/size
- int f() { /*x*/size } }
+ int f() { /*x?*/size } }
 # p/B.groovy
 package p
 class B { void f(A a) { a./*x?*/size } }
@@ -918,3 +918,184 @@ package q; import p./*s?*/Made; import p.A.Part; import lib./*-*/Other; class U 
 package p; class Foo { int /*=o*/size; }
 class A { void f() { class Foo { int /*=s*/size; } class Bar { Foo foo; int g() { return this.foo./*s?*/size + foo./*s?*/size; } }
  new Bar().foo./*s?*/size = 1; } }
+## java types behind commas in what a field is given
+# p/S.java
+package p; public class /*=t*/S { static int /*=g*/go() { return 1; } static int MAX; }
+# p/A.java
+package p; class A { Object a = C.<String, /*t*/S, Integer>of(/*t*/S::new, /*t*/S::/*g*/go), b; boolean c = b instanceof C<String, /*t*/S, Integer>, /*=d*/d = b instanceof C<String, /*t*/S>; int e = 1, /*=f*/f = 2; Object g() { /*t*/S.go(); /*d*/d = false; return /*t*/S./*g*/go() + /*f*/f; } }
+# p/B.java
+package p; class B { Object a = C.<@Size(1) String, /*t*/S, Integer>of(1); boolean b = 1 < 2, /*=c*/c = 2 > 1; int d = 3 < 4 ? 1 : 2, /*=e*/e; Object g() { return /*t*/S./*g*/go() + /*c*/c + /*e*/e; } }
+## java types behind commas in what a variable is given
+# p/S.java
+package p; public class /*=t*/S { static int /*=g*/go() { return 1; } }
+# p/A.java
+package p; class A { void f(Object b, int n) { Object a = C.<String, /*t*/S, Integer>of(1); /*t*/S./*g*/go(); boolean c = b instanceof C<String, /*t*/S, Integer>, /*=d*/d = n < 3; /*t*/S./*g*/go(); /*d*/d = true; boolean e = n < 3, h = n > 2; int i = f(n < 3, /*t?*/S > (2)); } }
+## java arguments with types behind commas
+# p/A.java
+package p; class A { void /*=one*/f(boolean a) {} void /*=two*/f(boolean a, boolean b) {} void g(Object o, int a, int b, int c) { /*one*/f(o instanceof java.util.Map<String, Integer>); /*one*/f(o instanceof java.util.Map<String, Integer> m); /*two*/f(a < b, c > 3); } }
+## groovy types in heads and lists
+# p/Shape.groovy
+package p
+class /*=t*/Shape { static int /*=m*/MAX = 1
+ static /*=a*/area() { 1 } }
+# p/U.groovy
+package p
+class U { def f(l) {
+ for (/*t*/Shape s : l) { println s }
+ for (/*t*/Shape s in l) { println s }
+ for (final /*t*/Shape s : l) { }
+ for (List</*t*/Shape> s : l) { }
+ try { g() } catch (/*t*/Shape e) { }
+ def (/*t*/Shape a, int b) = l
+ def (Map<String, /*t*/Shape> c, d) = l
+ /*t*/Shape./*a?*/area()
+ println /*t*/Shape./*m?*/MAX
+ for (/*=v*/v in l) { /*v*/v.x }
+ for (/*=w*/w : l) { /*w*/w.x }
+ try { g() } catch (/*=e*/e) { /*e*/e.x }
+ def (/*=x*/x, /*=y*/y) = l
+ /*x*/x.z + /*y*/y.z } }
+## groovy members in any place
+# p/A.groovy
+package p
+class Foo { int /*=f*/size = 1
+ int /*=g*/count() { 1 } }
+class Bar { int /*=b*/size
+ int /*=c*/count() { 2 } }
+class U { int /*=u*/size = 50
+ def f(Foo a, Bar b, List l, x) {
+ "$a./*f?*/size $x./*f?*/size"
+ "${a./*f?*/size}"
+ l./*f?*/size
+ l*./*f?*/size
+ l./*g?*/count()
+ a.@/*f?*/size
+ a.&/*g?*/count
+ a?./*f?*/size
+ take { /*f?*/size = 9 }./*f?*/size + /*u?*/size
+ a./*g?*/count()
+ new Foo(/*f?*/size: 1)
+ b./*b?^f*/size
+ [1].each { b./*b?~f*/size } } }
+## groovy variables of a script and its methods
+# p/run.groovy
+package p
+def /*=l*/size = 1
+println /*l*/size
+def f() { /*m?*/size + 1 }
+[1].each { /*l*/size + it }
+# p/M.groovy
+package p
+class M { int /*=m*/size }
+## groovy constructors
+# p/A.groovy
+package p
+class /*=t*/Pot { /*=a*/Pot(int a) {}
+ /*=b*/Pot(int a, int b) {} }
+class U { def a = new /*a*/Pot(1)
+ def b = new /*b*/Pot(1, 2) }
+## kt what a package declares behind its name
+# p/A.kt
+package p
+fun /*=a*/area() = 1
+val /*=w*/wide = 1
+fun /*=o*/one(a: Int) = 1
+class /*=t*/Shape
+fun Shape./*=e*/rim() = 1
+fun f() = p./*a*/area() + p./*w*/wide + p./*o?*/one() + p./*o*/one(1) + p./*e?*/rim()
+val g = p./*t*/Shape()
+# q/B.kt
+package q
+import p.*
+fun f() = p./*a*/area() + p./*w*/wide
+## kt a companion that a lambda knows
+# p/A.kt
+package p
+class Foo { companion object { const val /*=m*/MAX = 1
+ fun /*=k*/make() = 1 } }
+object Bar { const val /*=b*/LOW = 1 }
+class U { val /*=u*/MAX = 2
+ fun f() { with(Foo) { /*m*/MAX + /*k*/make() }
+ Foo.run { /*m*/MAX }
+ Foo.apply { /*k*/make() }
+ with(Bar) { /*b*/LOW } } }
+class V { fun f() { with(Foo) { /*m*/MAX + /*k*/make() }
+ Foo.run { /*m*/MAX } } }
+## kt what a value that is not known may have
+# p/A.kt
+package p
+class Foo { fun /*=s*/size() = 1
+ val /*=m*/MAX = 1
+ val /*=l*/Low = 1
+ fun /*=h*/hashCode(a: Int) = 1 }
+fun f(q: Gone) { q.apply { /*s?*/size() + /*m?*/MAX + /*l?*/Low + /*h?*/hashCode(1) } }
+fun g(q: lib.Q) { q.apply { /*-*/MAX + /*-*/Low } }
+## kt a function named as one of every object of Java
+# p/A.kt
+package p
+fun /*=n*/notify(a: String) = 1
+class Foo { fun f() = /*n*/notify("a") }
+class Bar
+fun Bar./*=e*/wait() = 1
+fun g(b: Bar) = b./*e*/wait()
+## java static imports of a type that is missing
+# p/A.java
+package p; public class A { public static int /*=s*/size() { return 1; } public static int /*=m*/MAX; }
+# q/U.java
+package q; import static p.Gone.size; import static p.Gone.MAX; class U { int f() { return /*s?*/size() + /*m?*/MAX; } }
+# q/V.java
+package q; import static p.Gone.*; class V { int f() { return /*s?*/size() + /*m?*/MAX; } }
+## java types of the package that no file declares
+# p/Foo.java
+package p; public class Foo { public int /*=s*/size() { return 1; } }
+# p/U.java
+package p; import java.util.*; class U extends Gone { int f(Big b, List l, String t) { return b./*s?*/size() + new Big()./*s?*/size() + Big.make()./*s?*/size() + b.foo./*s?*/size() + p.Big.make()./*s?*/size() + l./*-*/size() + t./*-*/size() + /*s?*/size(); } }
+# p/V.java
+package p; class V extends Big { public int /*=v*/size() { return 1; } int f(V v) { return v./*v~s*/size(); } }
+# p/W.java
+package p; interface W { int /*=w*/size(); } class X extends Big implements W { } class Y { int /*=y*/size() { return 1; } int f(W w, Y y) { return w./*w~s*/size() + y./*y^s*/size(); } }
+# q/Z.java
+package q; import p.*; import lib.Some; class Z { int f(Big b, Some s, lib.Else e) { return b./*s?*/size() + s./*-*/size() + e./*-*/size(); } }
+## kt types of the package that no file declares
+# p/Foo.kt
+package p
+open class Foo { fun /*=s*/size() = 1 }
+# p/U.kt
+package p
+fun f(b: Big, l: List<Int>) = b./*s?*/size() + Big()./*s?*/size() + Big.make()./*s?*/size() + topFoo()./*s?*/size() + topVal./*s?*/size() + p.Big()./*s?*/size() + l./*-*/size()
+fun Big./*=x*/size() = 1
+fun Foo.g() = /*s?*/size()
+## kt a function that extends any type
+# p/A.kt
+package p
+class Foo
+class Bar { fun /*=b*/size() = 1 }
+fun <T> T./*=e*/size() = 1
+fun f(a: Foo, b: Bar) = a./*e?*/size() + b./*b|e?*/size()
+## kt a receiver that inherits from a library
+# p/A.kt
+package p
+open class Pot : lib.Pan()
+val /*=x*/x = 1
+fun f(p: Pot) = with(p) { /*x?*/x } + /*x*/x
+## kt a function of a companion with other parameters
+# p/A.kt
+package p
+class Foo : lib.Pan() { companion object { fun /*=m*/make(a: Int) = 1 } }
+fun f() = Foo./*m?*/make() + Foo./*m*/make(1)
+## kt a value that is read and set in one go
+# p/A.java
+package p; public class A { public int /*=g*/getSize() { return 1; } public void /*=s*/setSize(int a) { } }
+# p/U.kt
+package p
+fun f(a: A) { a./*g|s*/size += 1; a./*g|s*/size++; a./*s*/size = 1; val b = a./*g*/size }
+## kt what a member or a function that extends its type may give
+# p/A.kt
+package p
+class Foo { val /*=x*/x = 1 }
+class Bar { val /*=y*/x = 1 }
+class Pot { fun /*=m*/make(a: Any) = Foo()
+ fun /*=n*/same(a: Any) = Foo() }
+fun Pot./*=e*/make(a: String) = Bar()
+fun Pot./*=d*/same(a: String) = Foo()
+fun f(p: Pot) = p./*m|e*/make("")./*x|y?*/x + p./*n|d*/same("")./*x*/x

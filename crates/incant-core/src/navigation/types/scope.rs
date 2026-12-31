@@ -3,7 +3,7 @@
 use super::Work;
 use super::read::{
     Body, Function, bare, before_angles, behind, behind_angles, behind_annotation, behind_marks, goes_on,
-    is_annotation, is_keyword, is_word, next_part, opens, path_start, type_at,
+    is_annotation, is_keyword, is_word, may_declare, next_part, opens, path_start, type_at,
 };
 use super::record::Tongue;
 use crate::navigation::SymbolKind;
@@ -187,7 +187,8 @@ impl Scopes<'_> {
                 return Some(found);
             }
         }
-        if in_function && self.tongue == Tongue::Kotlin {
+        // A method of a script does not know the variables of the script.
+        if in_function && (self.tongue == Tongue::Kotlin || (self.tongue == Tongue::Groovy && floor == NONE)) {
             return None;
         }
         let start = if floor == NONE { 0 } else { floor + 1 };
@@ -420,7 +421,19 @@ impl Scopes<'_> {
                 part = next;
             }
         } else {
-            (open + 1..close).find(is_it)?
+            // `def (Foo a, b) = c`
+            let mut part = open + 1;
+            loop {
+                if part >= close {
+                    return None;
+                }
+                let next = next_part(self.w, part, close);
+                let last = if next == close { close - 1 } else { next - 2 };
+                if is_it(&last) {
+                    break last;
+                }
+                part = next;
+            }
         };
         let is_typed = self.tongue == Tongue::Kotlin && self.w.mark(word + 1) == b':';
         Some(Local { word, kind, source: if is_typed { Source::Written(word + 2) } else { Source::Unknown } })
@@ -536,6 +549,7 @@ impl Scopes<'_> {
         if !kotlin && let Some(start) = self.declared_before(before) {
             // `void size(Foo a) throws B {`
             *at = start - 1;
+            *in_function = true;
             return self.list(name, start, w.partner(start).unwrap_or(start));
         }
         let is_accessor = matches!(leads, "get" | "set");
@@ -694,12 +708,14 @@ impl Scopes<'_> {
     fn typed(&self, at: usize, floor: usize, is_list: bool, passed: Passed) -> Option<Source> {
         let (w, groovy, next) = (self.w, self.tongue == Tongue::Groovy, at + 1);
         if groovy && at == floor && at > 1 && matches!(w.text(at - 2), "for" | "catch") {
-            // `for (a in b)`
-            return Some(Source::Unknown);
+            // `for (a in b)`, but `for (Foo a in b)`
+            let is_it = w.is(next, "in") || w.mark(next) == b')' || (w.mark(next) == b':' && !w.is_pair(next, "::"));
+            return is_it.then_some(Source::Unknown);
         }
         let before = at.checked_sub(1).filter(|&before| before >= floor && !w.follows_literal(at))?;
         if w.mark(before) == b',' {
-            return if is_list { self.listed(before, floor) } else { None };
+            let ends = matches!(w.mark(next), b'=' | b',' | b';' | b'[' | b':' | b')' | b'}' | 0) || w.is_first(next);
+            return if is_list && ends { self.listed(before, floor) } else { None };
         }
         let start = self.type_before(at, floor).filter(|_| !(groovy && w.is_first(at)))?;
         let source = match w.text(start) {
@@ -790,13 +806,16 @@ impl Scopes<'_> {
     /// The type at the start of the list of declarations that goes on behind the comma at `comma`.
     fn listed(&self, comma: usize, floor: usize) -> Option<Source> {
         let w = self.w;
-        let mut start = comma;
+        let (mut start, mut is_unclear) = (comma, false);
         while start > floor && self.work.spend(1) {
             match w.mark(start - 1) {
                 b')' | b']' => start = w.partner(start - 1).filter(|&open| open < start)?,
                 b'}' if goes_on(w, start) || w.mark(start) == b',' => start = w.partner(start - 1)?,
                 b';' | b'{' | b'}' | b'(' => break,
-                b'<' if behind_angles(w, start - 1).is_some_and(|end| end > comma) => return None,
+                b'<' => match behind_angles(w, start - 1) {
+                    Some(end) if end > comma => return None,
+                    own => (start, is_unclear) = (start - 1, is_unclear || own.is_none()),
+                },
                 _ if self.tongue == Tongue::Groovy && w.is_first(start) && !goes_on(w, start) => break,
                 _ => start -= 1,
             }
@@ -812,6 +831,7 @@ impl Scopes<'_> {
             && !w.follows_literal(t.next)
             && matches!(w.mark(t.next + 1), b'=' | b',' | b'[')
             && !w.is(start, "when");
-        is_list.then(|| self.sized(comma + 1, start))
+        let is_unsure = is_unclear && !may_declare(w, comma + 1);
+        is_list.then(|| if is_unsure { Source::Unsure } else { self.sized(comma + 1, start) })
     }
 }

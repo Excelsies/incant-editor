@@ -7,8 +7,8 @@ use super::{
 use crate::wire::{Fields, Frame};
 use incant_core::encoding::Encoding;
 use incant_core::navigation::{
-    self, CodeReader, Family, FamilyReader, Found, IndexReader, IndexWriter, Knowledge, MAX_TYPED_FILE, NO_FILE, Now,
-    StoreError, TypeIndex, TypeReader, TypedAnswer, TypedPlace, Use, Verdict, has_types, name_at,
+    self, CodeReader, Family, FamilyReader, Found, HAS_GAPS, IndexReader, IndexWriter, Knowledge, MAX_TYPED_FILE,
+    NO_FILE, Now, StoreError, TypeIndex, TypeReader, TypedAnswer, TypedPlace, Use, Verdict, has_types, name_at,
 };
 use incant_core::sort::by_key;
 use incant_core::syntax::{Highlighter, Language, for_content};
@@ -63,6 +63,8 @@ struct Judging {
     reader: Option<FamilyReader>,
     family: Option<Rc<Family>>,
     verdicts: Vec<Verdict>,
+    /// Whether some of them would be known if no file were missing.
+    has_gaps: bool,
     left: usize,
 }
 
@@ -147,7 +149,7 @@ pub(super) struct Types {
 
 impl Judging {
     fn new(of: Declared) -> Self {
-        Self { of, now: None, reader: None, family: None, verdicts: Vec::new(), left: MAX_STEPS }
+        Self { of, now: None, reader: None, family: None, verdicts: Vec::new(), has_gaps: false, left: MAX_STEPS }
     }
 
     /// Finds out what the declaration is. Nothing when that takes longer.
@@ -192,12 +194,22 @@ impl Judging {
             let mut amount = STEPS.min(self.left);
             let steps = amount;
             let next = uses[self.verdicts.len()..].iter().cloned();
-            self.verdicts.extend(types.index.judge(code, self.of.own, family, next, &mut amount));
+            let (verdicts, has_gaps) = types.index.judge(code, self.of.own, family, next, &mut amount);
+            self.verdicts.extend(verdicts);
+            self.has_gaps |= has_gaps;
             self.left -= steps - amount;
             return self.verdicts.len() == uses.len();
         }
         self.verdicts.resize(uses.len(), Verdict::Possible);
         true
+    }
+
+    /// Ends a reply with whether each use in it is sure, and with what there is to know of the declaration.
+    fn write_end(&self, frame: &mut Frame, sure: impl ExactSizeIterator<Item = bool>) {
+        frame.number(sure.len());
+        sure.for_each(|is_sure| frame.byte(u8::from(is_sure)));
+        let notes = self.family.as_ref().map_or(0, |family| family.notes());
+        frame.byte(notes | if self.has_gaps { HAS_GAPS } else { 0 });
     }
 }
 
@@ -299,14 +311,9 @@ impl Scan {
             write_found(&mut frame, &self.text, place);
         }
         frame.byte(u8::from(more));
-        write_sure(&mut frame, self.kept.iter().map(|kept| kept.1));
+        self.judging.write_end(&mut frame, self.kept.iter().map(|kept| kept.1));
         frame
     }
-}
-
-fn write_sure(frame: &mut Frame, sure: impl ExactSizeIterator<Item = bool>) {
-    frame.number(sure.len());
-    sure.for_each(|is_sure| frame.byte(u8::from(is_sure)));
 }
 
 impl Types {
@@ -577,7 +584,7 @@ impl Follow {
             return Err("no such position".to_owned());
         }
         let name = name_at(text, colors, text.clamp(at)).ok_or("there is no name here")?;
-        let index = &mut types.index;
+        let (index, own) = (&mut types.index, self.own);
         let version = index.version();
         let answer = self.answer.take().filter(|answer| answer.2 == version);
         let (mut answer, from, _) =
@@ -589,7 +596,10 @@ impl Follow {
                 self.answer = Some((answer, next, version));
                 return Ok(None);
             }
+            answer.drop_twice();
         }
+        let shown = answer.places.iter().skip(first).take(MAX_PLACES);
+        index.told(|file| shown.clone().any(|place| file == if place.file == NO_FILE { own } else { place.file }));
         Ok(Some(followed(request, &name, &answer, first)))
     }
 }
@@ -652,7 +662,7 @@ impl Uses {
         frame.byte(1);
         frame.text(family.name());
         write_places(&mut frame, text, places, Some(0));
-        write_sure(&mut frame, kept.iter().take(MAX_PLACES).map(|kept| kept.1));
+        self.judging.write_end(&mut frame, kept.iter().take(MAX_PLACES).map(|kept| kept.1));
         Ok(Some(frame))
     }
 }
@@ -682,4 +692,83 @@ pub(super) fn write_found(frame: &mut Frame, text: &str, place: &Found) {
     frame.byte(place.declares.map_or(255, symbol_number));
     let line = &text[place.around.clone()];
     frame.text(&line[..floor_char_boundary(line, MAX_EXCERPT)]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHELF: &str = "class Shelf { int size() { return 1; } }";
+
+    fn types(files: &[(u32, &str)]) -> Types {
+        let mut types = Types::default();
+        files
+            .iter()
+            .for_each(|&(file, text)| assert!(types.index.give(file, "A.java", for_content("A.java", b""), text)));
+        types
+    }
+
+    fn size_of(text: &str) -> Judging {
+        Judging::new(Declared { file: 0, start: text.find("size").expect("one"), own: NO_FILE })
+    }
+
+    fn whole(judging: &mut Judging, types: &mut Types) -> Rc<Family> {
+        loop {
+            if let Some(family) = judging.family(types, 1).expect("one that is known") {
+                return family;
+            }
+        }
+    }
+
+    /// Nothing of an index is used in the one that comes after it: neither where a declaration is, nor what was found
+    /// out about it, nor places.
+    #[test]
+    fn an_answer_belongs_to_the_index_it_began_with() {
+        let mut types = types(&[(0, SHELF)]);
+        let mut judging = size_of(SHELF);
+        assert!(matches!(judging.family(&mut types, 1), Ok(None)));
+        types.index.forget(5);
+        types.index.give(5, "B.java", for_content("B.java", b""), "class B extends Shelf { int size() { return 2; } }");
+        assert_eq!(judging.family(&mut types, 1).err(), Some(MOVED.to_owned()));
+
+        let mut next = size_of(SHELF);
+        let first = whole(&mut next, &mut types);
+        assert!(Rc::ptr_eq(&first, &whole(&mut size_of(SHELF), &mut types)));
+        types.index.forget(5);
+        let later = whole(&mut size_of(SHELF), &mut types);
+        assert!(!Rc::ptr_eq(&first, &later) && later.version() == types.index.version());
+    }
+
+    #[test]
+    fn places_by_name_are_those_of_one_index() {
+        let member = "class Shelf { int size; }";
+        // As many as are looked at in one step.
+        let large = format!("class B {{ {} }}", "int a;".repeat(DECLARATIONS * 4));
+        let mut types = types(&[(1, member), (2, &large), (3, &large), (4, member)]);
+        let text = "class Use { int f(Object o) { return o.b().size; } }";
+        let doc = Text::new(text);
+        let mut colors = Highlighter::new(for_content("Use.java", b""), &doc);
+        while !colors.advance(&doc, 100) {}
+        let at = (text.find("size").expect("one"), None);
+        let answer = |types: &mut Types, is_changed: bool| {
+            let mut question = Question::follow(NO_FILE, "Use.java", &colors, &doc).expect("a question");
+            let mut has_begun = false;
+            loop {
+                if let Some(frame) = question.step(types, 1, at, &doc, &colors) {
+                    let mut bytes = Vec::new();
+                    frame.expect("places").send(&mut bytes).expect("a place for them");
+                    return (bytes, has_begun);
+                }
+                if matches!(&question, Question::Follow(follow) if follow.answer.is_some()) && is_changed && !has_begun
+                {
+                    types.index.forget(1);
+                    has_begun = true;
+                }
+            }
+        };
+        let (before, _) = answer(&mut types, false);
+        let (found, has_begun) = answer(&mut types, true);
+        assert!(has_begun && found != before);
+        assert_eq!(found, answer(&mut types, false).0);
+    }
 }
