@@ -447,12 +447,14 @@ impl Long {
         }
     }
 
-    /// Puts the tokens from the last place before `range` to its end in `out`.
-    pub(super) fn tokens(&self, lexer: &Lexer, body: &str, range: Range<usize>, out: &mut Vec<Token>) {
+    /// Puts the tokens from the last place before `range` to its end in `out`. Unless the text `is_own`, what is known of
+    /// it behind the place does not hold.
+    pub(super) fn tokens(&self, lexer: &Lexer, body: &str, range: Range<usize>, is_own: bool, out: &mut Vec<Token>) {
         let next = self.kept.places.partition_point(|place| place.at as usize <= range.start);
         let mut sink = Sink::new(Some(out));
         sink.parts.stop = range.end;
-        let mut kept = Kept { places: Vec::new(), searches: self.kept.searches.clone() };
+        let mut kept =
+            Kept { places: Vec::new(), searches: if is_own { self.kept.searches.clone() } else { Vec::new() } };
         sink.parts.kept = Some(&mut kept);
         sink.parts.first = (!self.kept.places.is_empty()).then_some(self.blanks);
         read_from(lexer, body, self.start, next.checked_sub(1).map(|at| &self.kept.places[at]), &mut sink);

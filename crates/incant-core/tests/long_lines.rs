@@ -975,6 +975,27 @@ fn keys_far_along_a_line_put_in_what_they_do_at_its_start() {
             }
         }
     }
+    // In front of what ends code in a line, which is known of the line as it was.
+    for (file, start, piece, end) in [
+        ("a.html", "<script>", "f(\"a\", [b]); ", "</script> x"),
+        ("a.html", "<a b='c'><style>", "a { b: \"c\" } ", "</style> x"),
+        ("a.sql", "do $a$ ", "f('a', b); ", "$a$; x"),
+        ("a.sql", "do $a$ do $b$ ", "f('a', b); ", "$b$ $a$; x"),
+    ] {
+        let line = |count: usize| format!("{start}{}{end}\n", piece.repeat(count));
+        for at in 0..piece.len() + end.len() {
+            for key in ["\"", "'", "("] {
+                let far = typed(file, &line(3_000), start.len() + 2_999 * piece.len() + at, key);
+                assert_eq!(far, typed(file, &line(3), start.len() + 2 * piece.len() + at, key), "{file} {at} {key}");
+            }
+        }
+        // Code has no words of comments.
+        for count in [3, 3_000] {
+            let before = format!("{start}/* row */ {}ro", piece.repeat(count));
+            let (text, colors) = colored(file, &format!("{before}{end}\n"));
+            assert_eq!(complete(&text, &colors, before.len()).names, [], "{file} {start} {count}");
+        }
+    }
     let indented = format!("    {}{{\n", "a ".repeat(30_000));
     assert_eq!(typed("a.js", &indented, indented.len() - 1, "\n"), "\n        ");
     // A line that was not read yet is read as far as that takes no time.

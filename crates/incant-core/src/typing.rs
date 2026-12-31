@@ -137,7 +137,7 @@ impl<'a> Reader<'a> {
         let state = self.highlighter.start(self.line);
         if is_long {
             let near = local.saturating_sub(BEFORE)..local + 1;
-            if !self.highlighter.tokens_in(self.line, &self.probed, near, &mut self.tokens) {
+            if !self.highlighter.tokens_if(self.line, &self.probed, near, &mut self.tokens) {
                 return Place::Unknown;
             }
         } else {
