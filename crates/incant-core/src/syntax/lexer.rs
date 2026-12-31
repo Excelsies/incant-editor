@@ -6,7 +6,7 @@ use super::languages::{Dialect, Grammar, Interpolation, Language, fenced};
 use super::literals::{
     END, LOWEST, NEW_TICKS, POD, SQL_ESCAPED, TICKS, after_character, is_text, next_tick, opens_groovy, slash_escape,
 };
-use super::parts::{LOOK, Near, Parts, ahead, before, near, up_to};
+use super::parts::{LOOK, Look, Near, Parts, ahead, before, near, up_to};
 use super::properties::{PROPERTY, end_property};
 use super::spans::Spans;
 use super::{COLORED, Kind, Token, dollars, elements};
@@ -408,10 +408,10 @@ impl Lexer {
         self.known_word(text).map(|(_, kind, _)| kind)
     }
 
-    /// The same of one that goes to `sink`, which notes whether it may stand for a name.
-    pub(super) fn word_in(&self, text: &str, sink: &mut Sink) -> Option<Kind> {
+    /// The same of `text`, which is in `line` up to `end`, for `sink`, which notes whether it may stand for a name.
+    pub(super) fn word_in(&self, text: &str, line: &[u8], end: usize, sink: &mut Sink) -> Option<Kind> {
         let (_, kind, is_soft) = self.known_word(text)?;
-        sink.is_soft |= is_soft;
+        sink.is_soft |= is_soft || self.language.dialect == Dialect::Script && may_be_member(line, end);
         Some(kind)
     }
 
@@ -799,7 +799,7 @@ impl Lexer {
             }
             sink.add(line, plain, start, Kind::Escape);
             let name = std::str::from_utf8(&line[start..stop]).unwrap_or_default();
-            let word = self.word_in(name, sink);
+            let word = self.word_in(name, line, stop, sink);
             sink.add(line, start, stop, word.or(self.capital(name)).unwrap_or(Kind::Name));
             plain = stop;
         };
@@ -878,7 +878,7 @@ impl Lexer {
             return end;
         }
         if class == Class::Blank {
-            // An indent is passed at once.
+            // All blanks in a row are passed at once.
             return sink.next_mark(line, at + 1, |b| self.classes[b as usize] != Class::Blank);
         }
         if self.language.tagged && line[at..].starts_with(b"?>") {
@@ -1016,14 +1016,10 @@ impl Lexer {
         let name = &text[at..end];
         let after_dot = sink.is_after_dot();
         // A name before a bracket is a call, but not where calls are written without them.
-        let next = next_mark(line, end);
-        let called = self.language.dialect != Dialect::Haskell && next == Some(b'(');
+        let called = self.language.dialect != Dialect::Haskell && is_called(line, end);
         // `x.type` and `map.get` are members, whatever the word means elsewhere.
         let is_member = after_dot || self.language.by_lines && sink.previous.is_some();
-        let word = if is_member { None } else { self.word_in(name, sink) };
-        // Any keyword of a script is a name in `{ delete: 1 }` and may be one in `{ delete() {} }`.
-        let may_be_member = word.is_some() && matches!(next, Some(b':' | b'(' | b'<' | b'?'));
-        sink.is_soft |= may_be_member && self.language.dialect == Dialect::Script;
+        let word = if is_member { None } else { self.word_in(name, line, end, sink) };
         let kind = match word {
             Some(kind) => kind,
             None if called => Kind::Function,
@@ -1208,12 +1204,22 @@ fn nix_escape(line: &[u8], from: usize, at: usize, sink: &mut Sink) -> Option<us
 
 /// Whether a bracket follows the name that ends at `end`.
 pub(super) fn is_called(line: &[u8], end: usize) -> bool {
-    next_mark(line, end) == Some(b'(')
+    first_mark(&ahead(line, end)) == Some(b'(')
 }
 
-/// The first byte from `at` on that is no blank.
-fn next_mark(line: &[u8], at: usize) -> Option<u8> {
-    ahead(line, at).bytes.iter().copied().find(|b| !matches!(b, b' ' | b'\t'))
+/// Whether the keyword of a script that ends at `end` may be a name for what follows, as in `{ delete: 1 }` and
+/// `{ delete() {} }`. Only a mark that is seen settles that it is none: a blank of another kind may be in front of it.
+fn may_be_member(line: &[u8], end: usize) -> bool {
+    let look = ahead(line, end);
+    match first_mark(&look) {
+        Some(mark) => matches!(mark, b':' | b'(' | b'<' | b'?') || !mark.is_ascii_graphic(),
+        None => look.is_cut,
+    }
+}
+
+/// The first byte that is neither a space nor a tab.
+fn first_mark(look: &Look) -> Option<u8> {
+    look.bytes.iter().copied().find(|b| !matches!(b, b' ' | b'\t'))
 }
 
 /// Passes markup up to the next tag that starts code.

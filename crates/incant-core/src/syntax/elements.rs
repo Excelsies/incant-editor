@@ -165,7 +165,7 @@ impl Lexer {
             match self.class(line, at) {
                 Class::Name => {
                     let name = std::str::from_utf8(&line[at..end]).unwrap_or_default();
-                    let word = self.word_in(name, sink);
+                    let word = self.word_in(name, line, end, sink);
                     sink.add(line, at, end, word.or(self.capital(name)).unwrap_or(Kind::Name));
                 }
                 Class::Digit => sink.add(line, at, end, Kind::Number),

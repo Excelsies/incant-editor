@@ -553,6 +553,30 @@ fn the_start_of_sql_shows_what_it_has_in_double_quotes() {
     }
 }
 
+/// Reading a line tells whether a keyword in it may stand for a name, and only a mark that it sees may settle that.
+#[test]
+fn a_keyword_of_a_script_is_a_name_however_far_the_mark_behind_it() {
+    let lines = [
+        ("a = { delete‸: 1 }", 6),
+        ("class A { delete‸(b) { } }", 10),
+        ("class A { delete‸<B>(b) { } }", 10),
+        ("class A { delete‸?(b): C }", 10),
+        ("x = <List<{ delete‸: A }> />", 12),
+        ("x = <List<{ delete‸?: A }> />", 12),
+    ];
+    let long = [" ".repeat(1990), " ".repeat(2010), "\t".repeat(4100)];
+    let gaps =
+        ["", " ", "\t ", "\u{b}", "\u{c}", "\r", " \u{c} \r\t"].into_iter().chain(long.iter().map(String::as_str));
+    for (gap, (line, start)) in gaps.flat_map(|gap| lines.map(|line| (gap, line))) {
+        let source = line.replace('‸', gap);
+        let (doc, highlighter) = open("a.tsx", &source);
+        let found: Vec<_> = uses(doc.text(), &highlighter, "delete").iter().map(|u| u.start).collect();
+        assert_eq!(found, [start], "{line} with {} bytes: {gap:.9?}", gap.len());
+        let closed = scan(&source, for_file("a.tsx"), "delete", 0, usize::MAX);
+        assert_eq!(closed, found_when_open("a.tsx", &source, "delete"), "{line} with {} bytes", gap.len());
+    }
+}
+
 #[test]
 fn a_name_asked_for_in_double_quotes_is_also_found_without_them() {
     let source = "select Total from a;\nselect a.\"total\" from b;\n";
