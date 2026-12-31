@@ -756,9 +756,9 @@ an image is its description and may be empty. A line break in a string is a brea
 are blanks.
 
 A line of code is its string and a list of tokens as in a row. The language is the engine's name for it, or the word in
-the source when the engine does not know it. A host that looks for one, such as `mermaid` for a drawing, compares it in
-any case, as a word that one version does not know can be a name in the next. A row of a table is a list of texts, one
-for each cell; it may have fewer cells than there are columns, and the rest are empty.
+the source when the engine does not know it. A host that looks for one, such as `mermaid` for a drawing, compares it
+without regard to capitals, as a word that one version does not know can be a name in the next. A row of a table is a
+list of texts, one for each cell; it may have fewer cells than there are columns, and the rest are empty.
 
 Nothing in the reply is HTML. Tags and comments of the source are strings with bit 6, and a block of HTML is a paragraph
 of one such string. A host shows them as text or leaves them out, and never hands them to anything that interprets them;

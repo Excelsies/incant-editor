@@ -478,7 +478,7 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
 - Without an index, navigation goes by names, not types: members of the same name in different classes are all offered.
 - A pattern has no lookaround and no references back. `\d` is 0 to 9.
 - `find` with whole words, and `occurrence` after a plain cursor, end a word before a mark that is a character of its
-  own: `cafe` is also found in `cafe` followed by a combining accent, and a Thai letter before its vowel.
+  own: `cafe` is also found in `cafe` followed by a combining accent, and a Thai letter before a mark of its tone.
 - To `complete`, words in a script without blanks between them, such as Chinese and Japanese, are one name up to the
   next mark. Emoji end a name, also where a language allows them in one. `complete` and `put name` may take different
   parts for a name while colors are a guess.
@@ -526,7 +526,7 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
 
 - A character is a letter with its marks, a flag or a joined emoji; Indic conjuncts count as several.
 - Whatever stands behind a zero width joiner belongs to the character before it, also a blank or a comma: the caret
-  passes over both at once, and erasing backward takes them together.
+  passes over both at once, and erasing backward takes them together, but for a letter, which goes alone.
 - Without a layout, up and down keep the column in characters, so a tab or a wide character counts as one, and a row
   holds a part of its line, the first 20,000 bytes for a host that asks for no other and never more than 1 MiB.
 - Rows end after blanks and beside wide characters, not after hyphens or slashes, and not by the rules of Thai or other
