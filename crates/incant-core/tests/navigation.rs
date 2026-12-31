@@ -978,6 +978,8 @@ fn an_outline_shows_kinds_and_depths() {
     let ex = "@a 5\n@b - 1\n@c -> 1\n@d-1\n@e [1]\nwith <<f::8, g::binary-size(f), h::size(i)-unit(8)>> <- j,\n<<k::size(k)>> <- l, {<<m, n::8>>, o} <- p, do: 1\n\
               case q do\n  <<r::8>> <> s -> 1\nend\nfor <<t, u::8>> <- v, do: 1\n";
     let more = more.into_iter().chain([
+        ("a.sql", "select 1 union \"a\" b;\nselect 1 union c;\nunion\nd\ncreate table e (f int);\n", "Type e\n"),
+        ("a.c", "union a { int b; };\n", "Type a\n Member b\n"),
         (
             "a.sh",
             sh,
