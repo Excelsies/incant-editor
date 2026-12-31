@@ -685,7 +685,7 @@ impl<'a> Neighbors<'a> {
                 _ if kind.is_none() => self.is_value(),
                 _ => ends || next == "(" || matches!(next, "as" | "in" | "is" | "else"),
             },
-            "JavaScript" | "TypeScript" => self.shows_a_script_name(word, next, kind, ends),
+            "JavaScript" | "TypeScript" => self.shows_a_script_name(language, word, next, kind, ends),
             // The types may follow in the next line.
             "Java" if word == "permits" && kind.is_none() && (first || self.after_value()) => false,
             "Java" => matches!(word, "record" | "sealed" | "permits" | "with") && !name_follows,
@@ -713,7 +713,7 @@ impl<'a> Neighbors<'a> {
 
     /// Whether a keyword of JavaScript is a method, as in `delete(id) {`, or a member that may be missing. On their line
     /// `if(a) {` and `catch(e) {` look like statements, unless a type or a word such as `static` tells.
-    fn names_a_method(&self, word: &str) -> bool {
+    fn names_a_method(&self, language: &str, word: &str) -> bool {
         let before = self.before(1);
         let is_marked = matches!(
             before,
@@ -724,6 +724,11 @@ impl<'a> Neighbors<'a> {
         let is_noted = self.kind(self.at.wrapping_sub(1)) == Some(Kind::Annotation) || before == ")";
         let starts = matches!(before, "" | "{" | "}" | ";" | "," | "*");
         if word == "function" || !(is_marked || is_noted || starts) {
+            return false;
+        }
+        let is_statement = !is_marked && matches!(word, "catch" | "for" | "if" | "switch" | "while" | "with");
+        // Only a type behind the brackets would tell.
+        if is_statement && language == "JavaScript" {
             return false;
         }
         let mut open = self.at + 1;
@@ -743,7 +748,7 @@ impl<'a> Neighbors<'a> {
         });
         let Some(close) = close else { return is_marked || word == "delete" };
         match self.token(close + 1) {
-            "{" => is_marked || !matches!(word, "catch" | "for" | "if" | "switch" | "while" | "with"),
+            "{" => !is_statement,
             // `return (a): B => c` and `case (a):`
             ":" if word == "new" => false,
             ":" => {
@@ -755,7 +760,7 @@ impl<'a> Neighbors<'a> {
         }
     }
 
-    fn shows_a_script_name(&self, word: &str, next: &str, kind: Option<Kind>, ends: bool) -> bool {
+    fn shows_a_script_name(&self, language: &str, word: &str, next: &str, kind: Option<Kind>, ends: bool) -> bool {
         let first = self.at == 0;
         // `{ delete: f }` and a method named `delete`.
         if next == ":" && !matches!(word, "default" | "case") && (first || matches!(self.before(1), "{" | ",")) {
@@ -786,7 +791,7 @@ impl<'a> Neighbors<'a> {
                 | "type"
         );
         if !soft {
-            return self.names_a_method(word);
+            return matches!(next, "(" | "<" | "?") && self.names_a_method(language, word);
         }
         match next {
             "" => !first && self.before(1) != "}",
