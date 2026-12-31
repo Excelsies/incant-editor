@@ -1250,8 +1250,30 @@ fn a_mark_of_one_of_several_that_are_the_same_is_for_one_text() {
     assert!(marks[0] != marks[1]);
     let one = marks_of(&mut index, "class A { int a; int b; }", &["a;", "b;"]);
     assert!(one[1] == marks[2] && !marks[..2].contains(&one[0]));
-    put(&mut index, 1, "class A { int c; int a; int  a; int b; }");
-    assert_eq!(marks.iter().map(|&mark| index.marked(1, mark).is_some()).collect::<Vec<_>>(), [false, false, true]);
+    // They are gone as well where they stand in the same places.
+    for text in ["class A { int c; int a; int  a; int b; }", "class A { int a; int  a; int b; int c; }"] {
+        put(&mut index, 1, text);
+        let are_there: Vec<_> = marks.iter().map(|&mark| index.marked(1, mark).is_some()).collect();
+        assert_eq!(are_there, [false, false, true], "{text}");
+    }
+}
+
+#[test]
+fn what_a_function_extends_belongs_to_its_mark() {
+    let mut index = TypeIndex::new();
+    let mut give = |text: &str, names: &[&str]| -> Vec<u32> {
+        assert!(index.give(1, "A.kt", for_file("A.kt"), text));
+        let marks = index.marks(1);
+        let at = |name: &&str| text.find(name).expect("a name") as u64;
+        names.iter().map(|name| marks.iter().find(|mark| mark.0 == at(name)).expect("a mark").1).collect()
+    };
+    let names = ["size() = 1", "size() = 2", "size() = 3", "wide"];
+    let own = "fun Int.size() = 1\nfun size() = 2\nfun <T> T.size() = 3\nval Int.wide get() = 4\n";
+    let first = give(own, &names);
+    assert!((1..4).all(|at| !first[..at].contains(&first[at])));
+    assert_eq!(give(&format!("val a = 1\n{own}val b = 2"), &names), first);
+    let other = give("fun String.size() = 1\nval String.wide get() = 4", &[names[0], names[3]]);
+    assert!(other.iter().all(|mark| !first.contains(mark)));
 }
 
 #[test]

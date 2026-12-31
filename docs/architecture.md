@@ -260,8 +260,9 @@ the uses are held to it: whoever adds a rule adds its form.
 fields that its classes hand down, as a type above may be one that nobody gave.
 
 A file in the index has a number for its text. A question about a file whose text has another number puts that text into
-the index first, for good. A declaration goes by a mark, a number made of its name, what it is in and its parameters, so
-a host can ask about it after its file changed. Two that are alike in one file have marks that hold for that text only.
+the index first, for good. A declaration goes by a mark, a number made of its name, what it is in, its parameters and
+the type that it extends in Kotlin, so a host can ask about it after its file changed. Two that are alike in one file
+have marks that hold for that text only.
 
 `store.rs` writes the index as bytes and reads it back, a file at a time, for a host that keeps them between two starts.
 A line in front has the version and a number that `build.rs` makes of all sources of `incant-core`, where files are

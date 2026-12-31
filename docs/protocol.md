@@ -385,10 +385,11 @@ list:
   names that `follow` gives.
 
 A mark holds as long as its declaration does: when the file changes elsewhere, the same mark finds it in the new text.
-It goes by the name, what it is in, and the parameters. When it is gone, was changed itself, or stands next to another
-one just like it in a text that changed, the request gets an error with reason 8, and the host asks for the declaration
-again. A mark of 0, and a file that is not in the index, get an error with reason 0. Marks are for the same engine
-only, like a stored index, and a host does not keep them between two starts of different ones.
+It goes by the name, what it is in, the parameters, and the type that an extension of Kotlin is for. The type of what it
+gives is no part of it: `int size()` that becomes `long size()` keeps its mark. When it is gone, was changed itself, or
+stands next to another one just like it in a text that changed, the request gets an error with reason 8, and the host
+asks for the declaration again. A mark of 0, and a file that is not in the index, get an error with reason 0. Marks are
+for the same engine only, like a stored index, and a host does not keep them between two starts of different ones.
 
 **Between two starts.** A host may store the index, so that it gives only those files anew that changed since. With each
 file it gives a stamp, 8 bytes that mean nothing to the engine, such as the time and size of the file on the disk.

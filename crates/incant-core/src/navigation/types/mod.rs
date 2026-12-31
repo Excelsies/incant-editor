@@ -367,6 +367,9 @@ impl TypeIndex {
                 let mut own = sum.clone();
                 own.add(self.names.text(member.name).as_bytes());
                 own.mix(member.kind as u64 | u64::from(member.params) << 8 | u64::from(member.signature) << 16);
+                if let Some(receiver) = member.receiver {
+                    own.add(self.names.text(receiver).as_bytes());
+                }
                 all.push((u64::from(short(&own)), member.start as u32));
             }
             paths.push(sum);
