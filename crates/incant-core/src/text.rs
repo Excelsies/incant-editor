@@ -480,7 +480,7 @@ impl<'a> Lines<'a> {
             let rest = &self.text.chunks[self.chunk][self.local..];
             let takes = out.len() <= enough;
             if self.text.sizes[self.chunk].breaks > 0
-                && let Some(at) = rest.find('\n')
+                && let Some(at) = next_break(rest.as_bytes())
             {
                 if takes {
                     out.push_str(&rest[..at]);

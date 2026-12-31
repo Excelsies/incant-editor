@@ -877,7 +877,8 @@ impl Lexer {
             return end;
         }
         if class == Class::Blank {
-            return at + 1;
+            // An indent is passed at once.
+            return sink.next_mark(line, at + 1, |b| self.classes[b as usize] != Class::Blank);
         }
         if self.language.tagged && line[at..].starts_with(b"?>") {
             *state = State::default();
