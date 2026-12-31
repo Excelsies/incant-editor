@@ -1253,6 +1253,17 @@ fn a_type_above_that_is_one_of_two_leaves_uses_open() {
     judged(&[twice[0], twice[1], own, ("B.java", &local)], &[Possible, Other]);
 }
 
+#[test]
+fn a_declaration_in_broken_code_is_a_use_of_itself() {
+    let text = "enum B { c o o = class o, l foo = ";
+    let mut index = TypeIndex::new();
+    assert!(index.give(0, "B.java", for_file("B.java"), text));
+    let start = text.find("foo").expect("a name");
+    let family = family_of(&mut index, 0, start, 100);
+    let places = std::iter::once(start..start + 3);
+    assert_eq!(index.judge(&code("B.java", text), 0, &family, places, &mut 1).0, [Meant]);
+}
+
 /// The reader of a file and what follows from its name.
 fn code(name: &str, text: &str) -> CodeReader {
     CodeReader::of(name, for_file(name), text).expect("a file")

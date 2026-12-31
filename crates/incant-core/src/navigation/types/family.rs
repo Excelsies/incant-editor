@@ -472,6 +472,10 @@ impl TypeIndex {
 
 impl Family {
     fn judge(&self, code: &Code, place: Range<usize>) -> Verdict {
+        // Broken code may be read in two ways, and only one of them shows it as declared there.
+        if (code.finder.own, place.start) == (self.slot, self.start) {
+            return Verdict::Meant;
+        }
         match code.meaning_of(place.clone()) {
             Meaning::Known(places, true) => {
                 let own = places.iter().filter(|&place| self.is_it(code, place)).count();
