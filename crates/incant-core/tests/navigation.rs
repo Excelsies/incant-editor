@@ -186,7 +186,8 @@ fn uses_go_by_what_the_language_takes_for_the_same_name() {
     let kotlin = "fun get(i: Int) = 1\nval x: Int get() = 1\n get() = get(1)\n get(): Int { return get(2) }\n";
     let accessors = "class A {\n var a = 1\n  set(v) { }\n var b = 1\n  private set\n var c = 1\n  @B set(v: Int) = f(v)\n  internal inline get() = 1 }";
     let java = "@interface Old {}\n@Old class A { @b.Old @Oldest int old; } // @Old\n";
-    let cases: [(&str, &str, &str, &[usize]); 80] = [
+    let cases: [(&str, &str, &str, &[usize]); 81] = [
+        ("a.html", "<script>\nlet a = 1\n</script><type>x</type>", "type", &[29, 37]),
         ("a.groovy", "class A { def \"b c\"() { 'b c'; b c } }", "b c", &[15]),
         ("a.java", java, "Old", &[11, 19, 36]),
         ("a.java", java, "@Old", &[]),
@@ -551,6 +552,40 @@ fn the_start_of_sql_shows_what_it_has_in_double_quotes() {
             assert_eq!(scan(&source, for_file("a.sql"), "total", 0, usize::MAX).len(), count, "{gap}");
         }
     }
+}
+
+/// Reading a line tells whether a keyword in it may stand for a name, and only a mark that it sees may settle that.
+#[test]
+fn a_keyword_of_a_script_is_a_name_however_far_the_mark_behind_it() {
+    let lines = [
+        ("a = { delete‸: 1 }", 6),
+        ("class A { delete‸(b) { } }", 10),
+        ("class A { delete‸<B>(b) { } }", 10),
+        ("class A { delete‸?(b): C }", 10),
+        ("x = <List<{ delete‸: A }> />", 12),
+        ("x = <List<{ delete‸?: A }> />", 12),
+    ];
+    let long = [" ".repeat(1990), " ".repeat(2010), "\t".repeat(4100)];
+    let gaps =
+        ["", " ", "\t ", "\u{b}", "\u{c}", "\r", " \u{c} \r\t"].into_iter().chain(long.iter().map(String::as_str));
+    for (gap, (line, start)) in gaps.flat_map(|gap| lines.map(|line| (gap, line))) {
+        let source = line.replace('‸', gap);
+        let (doc, highlighter) = open("a.tsx", &source);
+        let found: Vec<_> = uses(doc.text(), &highlighter, "delete").iter().map(|u| u.start).collect();
+        assert_eq!(found, [start], "{line} with {} bytes: {gap:.9?}", gap.len());
+        let closed = scan(&source, for_file("a.tsx"), "delete", 0, usize::MAX);
+        assert_eq!(closed, found_when_open("a.tsx", &source, "delete"), "{line} with {} bytes", gap.len());
+    }
+}
+
+#[test]
+fn a_name_asked_for_in_double_quotes_is_also_found_without_them() {
+    let source = "select Total from a;\nselect a.\"total\" from b;\n";
+    let (doc, highlighter) = open("a.sql", source);
+    let open: Vec<_> = uses(doc.text(), &highlighter, "\"total\"").iter().map(|u| u.start).collect();
+    assert_eq!(open, [7, source.rfind("total").unwrap()]);
+    let closed = scan(source, for_file("a.sql"), "\"total\"", 0, usize::MAX);
+    assert_eq!(closed.iter().map(|f| f.start).collect::<Vec<_>>(), open);
 }
 
 #[test]

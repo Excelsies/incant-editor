@@ -790,6 +790,23 @@ fn elements_have_less_room_in_the_code_of_documents() {
 }
 
 #[test]
+fn a_rule_of_markdown_is_three_or_more_of_one_mark_alone() {
+    for (line, is_rule) in [
+        ("***", true),
+        ("---", true),
+        ("___", true),
+        (" _ _  __ ", true),
+        ("__", false),
+        ("_-_", false),
+        ("___ a", false),
+        ("+++", false),
+    ] {
+        let found = read("a.md", &format!("a\n\n{line}\n"));
+        assert_eq!(found.contains(&format!("Directive {}", line.trim())), is_rule, "{line}: {found:?}");
+    }
+}
+
+#[test]
 fn an_element_before_a_bracket_has_an_end_tag_near() {
     for (blanks, is_element) in [(900, true), (1100, false)] {
         let found = read("a.tsx", &format!("a = <B>(it's{}</B>; c", " ".repeat(blanks)));

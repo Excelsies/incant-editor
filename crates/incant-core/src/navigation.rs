@@ -363,33 +363,49 @@ fn head(text: &Text, line: usize) -> String {
     text.slice(start..text.clamp(text.line_end(line).min(start + MAX_HEAD)))
 }
 
-/// The last place `name` stands at in `text`, be it code or not.
-fn last_of(any_case: bool, text: &str, name: &str) -> Option<usize> {
-    if any_case { in_any_case(text, name, |text, name| text.rfind(name)) } else { text.rfind(name) }
+/// Looks for one name in texts, be it code there or not. In any case both have small letters where ASCII has them:
+/// comparing at every place takes far longer for a long name. The double quotes of one do not count then, as it may
+/// stand without them.
+pub(crate) struct Finder<'a> {
+    name: &'a str,
+    small: String,
+    // The text looked at last, kept so that each line needs no new one.
+    text: String,
 }
 
-/// Whether `name` stands in a text, be it code or not. Looking for the last place takes longer.
-pub fn holds(any_case: bool, text: &str, name: &str) -> bool {
-    if any_case { in_any_case(text, name, |text, name| text.find(name)).is_some() } else { text.contains(name) }
+impl<'a> Finder<'a> {
+    pub(crate) fn new(name: &'a str) -> Self {
+        Self { name, small: bare(name).to_ascii_lowercase(), text: String::new() }
+    }
+
+    pub(crate) fn is_in(&mut self, any_case: bool, text: &str) -> bool {
+        if any_case { lower(&mut self.text, text).contains(&self.small) } else { text.contains(self.name) }
+    }
+
+    /// The last place it stands at. Looking for it takes longer.
+    fn last_in(&mut self, any_case: bool, text: &str) -> Option<usize> {
+        if any_case { lower(&mut self.text, text).rfind(&self.small) } else { text.rfind(self.name) }
+    }
 }
 
-/// Looks for a name in a text, both with small letters where ASCII has them. Comparing at every place takes far longer
-/// for a long name. The double quotes of one do not count, as it may stand without them.
-fn in_any_case(text: &str, name: &str, look: impl Fn(&str, &str) -> Option<usize>) -> Option<usize> {
-    let name = bare(name);
-    if text.len() < name.len() { None } else { look(&text.to_ascii_lowercase(), &name.to_ascii_lowercase()) }
+/// Puts `text` in `out`, with small letters.
+fn lower<'a>(out: &'a mut String, text: &str) -> &'a str {
+    out.clear();
+    out.push_str(text);
+    out.make_ascii_lowercase();
+    out
 }
 
 /// Every place `name` stands in code, in order. In SQL it may have its double quotes.
 pub fn uses(text: &Text, highlighter: &Highlighter, name: &str) -> Vec<Use> {
     let (mut found, mut line, mut tokens) = (Vec::new(), String::new(), Vec::new());
-    let mut lines = text.lines_from(0);
+    let (mut lines, mut finder) = (text.lines_from(0), Finder::new(name));
     let mut start = 0;
     for number in 0..text.line_count() {
         lines.next_into(&mut line);
         let language = highlighter.language_of(number, &line);
         // Most lines do not hold the name, and looking for it costs less than reading tokens.
-        if holds(names_ignore_case(language), &line, name) {
+        if finder.is_in(names_ignore_case(language), &line) {
             names_of(highlighter, number, &line, &mut tokens);
             settle(language, &line, &mut tokens, || highlighter.has_quoted_names(text));
             let name = Name::asked(language, name);

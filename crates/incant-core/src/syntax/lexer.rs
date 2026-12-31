@@ -6,7 +6,7 @@ use super::languages::{Dialect, Grammar, Interpolation, Language, fenced};
 use super::literals::{
     END, LOWEST, NEW_TICKS, POD, SQL_ESCAPED, TICKS, is_text, next_tick, opens_groovy, slash_escape,
 };
-use super::parts::{LOOK, Near, Parts, ahead, before, near, up_to};
+use super::parts::{LOOK, Look, Near, Parts, ahead, before, near, up_to};
 use super::properties::{PROPERTY, end_property};
 use super::spans::Spans;
 use super::{COLORED, Kind, Token, dollars, elements};
@@ -285,7 +285,7 @@ pub(super) struct Sink<'a> {
     pub(super) parts: Parts<'a>,
     pub(super) near: Near,
     /// Whether a keyword was read that may stand for a name.
-    pub(super) is_soft: bool,
+    pub(super) has_soft: bool,
 }
 
 impl<'a> Sink<'a> {
@@ -300,7 +300,7 @@ impl<'a> Sink<'a> {
             spans: Spans::default(),
             parts: Parts::default(),
             near: Near::default(),
-            is_soft: false,
+            has_soft: false,
         }
     }
 
@@ -345,11 +345,11 @@ impl Lexer {
         language.dialect.opens().iter().for_each(|&b| opens[b as usize] = true);
         let lists =
             [(language.keywords, Kind::Keyword), (language.types, Kind::Type), (language.constants, Kind::Constant)];
-        let count = lists.iter().map(|(list, _)| list.split_whitespace().count()).sum();
+        let count = lists.iter().map(|(list, _)| list.split_ascii_whitespace().count()).sum();
         let mut words = Vec::with_capacity(count);
         let mut slots = vec![0u16; (count * 2).next_power_of_two()];
         for (list, kind) in lists {
-            for text in list.split_whitespace() {
+            for text in list.split_ascii_whitespace() {
                 let mut at = slot_of(text.as_bytes()) & (slots.len() - 1);
                 while slots[at] != 0 {
                     at = (at + 1) & (slots.len() - 1);
@@ -383,7 +383,7 @@ impl Lexer {
         out.clear();
         let mut sink = Sink::new(Some(out));
         let next = self.read_document(line, state, &mut sink);
-        (next, sink.is_soft)
+        (next, sink.has_soft)
     }
 
     /// Only how the next line starts.
@@ -391,14 +391,15 @@ impl Lexer {
         self.read_document(line, state, &mut Sink::new(None))
     }
 
-    /// How the next line starts, by the start of a line that is very long; its tokens go into `out`.
-    pub(crate) fn follow(&self, line: &str, state: State, out: Option<&mut Vec<Token>>) -> State {
+    /// How the next line starts, by the start of a line that is very long, and whether a keyword in it may stand for a
+    /// name; its tokens go into `out`.
+    pub(crate) fn follow(&self, line: &str, state: State, out: Option<&mut Vec<Token>>) -> (State, bool) {
         let start = &line[..floor_char_boundary(line, COLORED)];
         match out {
-            None => self.skim(start, state),
+            None => (self.skim(start, state), false),
             Some(out) => {
-                let next = self.line(line, state, out);
-                if start.len() < line.len() { self.skim(start, state) } else { next }
+                let (next, has_soft) = self.line_with_words(line, state, out);
+                (if start.len() < line.len() { self.skim(start, state) } else { next }, has_soft)
             }
         }
     }
@@ -407,10 +408,10 @@ impl Lexer {
         self.known_word(text).map(|(_, kind, _)| kind)
     }
 
-    /// The same of one that goes to `sink`, which notes whether it may stand for a name.
-    pub(super) fn word_in(&self, text: &str, sink: &mut Sink) -> Option<Kind> {
+    /// The same of `text`, which is in `line` up to `end`, for `sink`, which notes whether it may stand for a name.
+    pub(super) fn word_in(&self, text: &str, line: &[u8], end: usize, sink: &mut Sink) -> Option<Kind> {
         let (_, kind, is_soft) = self.known_word(text)?;
-        sink.is_soft |= is_soft;
+        sink.has_soft |= is_soft || self.language.dialect == Dialect::Script && may_be_member(line, end);
         Some(kind)
     }
 
@@ -496,10 +497,16 @@ impl Lexer {
                     state.set(NEW_TICKS.1 + 1);
                     self.in_ticks(text, at, state, sink)
                 }
-                Some((tag, value)) if state.code().is_none() && !leads_code(tag) && tag != TICKS => {
+                Some((tag, value)) if !leads_code(tag) && tag != TICKS && state.code().is_none() => {
                     self.in_open(line, at, tag, value, state, sink)
                 }
-                _ => self.in_code(text, at, state, sink),
+                top => {
+                    let what = top.filter(|frame| frame.0 == dollars::EXPECTED).map(|frame| frame.1);
+                    match what.and_then(|what| self.expect(text, at, what, state, sink)) {
+                        Some(end) => end,
+                        None => self.in_code(text, at, state, sink),
+                    }
+                }
             };
         }
         at
@@ -798,7 +805,7 @@ impl Lexer {
             }
             sink.add(line, plain, start, Kind::Escape);
             let name = std::str::from_utf8(&line[start..stop]).unwrap_or_default();
-            let word = self.word_in(name, sink);
+            let word = self.word_in(name, line, stop, sink);
             sink.add(line, start, stop, word.or(self.capital(name)).unwrap_or(Kind::Name));
             plain = stop;
         };
@@ -877,23 +884,21 @@ impl Lexer {
             return end;
         }
         if class == Class::Blank {
-            return at + 1;
+            // All blanks in a row are passed at once.
+            return sink.next_mark(line, at + 1, |b| self.classes[b as usize] != Class::Blank);
         }
         if self.language.tagged && line[at..].starts_with(b"?>") {
             *state = State::default();
             sink.add(line, at, at + 2, Kind::Directive);
             return at + 2;
         }
-        if self.language.dialect == Dialect::Sql
-            && dollars::is_near(line, at, state)
-            && let Some(end) = self.dollar(text, at, state, sink)
-        {
-            return end;
-        }
-        if self.opens[byte as usize]
-            && let Some(end) = self.opening(line, at, state, sink)
-        {
-            return end;
+        if self.opens[byte as usize] {
+            if byte == b'$' && self.language.dialect == Dialect::Sql {
+                return self.at_dollar(text, at, false, state, sink);
+            }
+            if let Some(end) = self.opening(line, at, state, sink) {
+                return end;
+            }
         }
         if self.language.grammar == Grammar::Style
             && let Some(end) = self.style(line, at, sink)
@@ -998,8 +1003,8 @@ impl Lexer {
     fn name(&self, text: &str, at: usize, state: &mut State, sink: &mut Sink) -> usize {
         let line = text.as_bytes();
         let mut end = self.name_end(line, at);
-        if line[end - 1] == b'$' && self.language.dialect == Dialect::Sql {
-            end = dollars::name_end(line, end, state);
+        if self.language.dialect == Dialect::Sql && (end - at == 2 || line[end - 1] == b'$') {
+            end = self.name_before_dollars(line, at, end, state, sink);
         }
         if !matches!(self.language.dialect, Dialect::None | Dialect::Sql)
             && let Some(end) = self.literal_after(line, at, &mut end, state, sink)
@@ -1014,14 +1019,10 @@ impl Lexer {
         let name = &text[at..end];
         let after_dot = sink.is_after_dot();
         // A name before a bracket is a call, but not where calls are written without them.
-        let next = next_mark(line, end);
-        let called = self.language.dialect != Dialect::Haskell && next == Some(b'(');
+        let called = self.language.dialect != Dialect::Haskell && is_called(line, end);
         // `x.type` and `map.get` are members, whatever the word means elsewhere.
         let is_member = after_dot || self.language.by_lines && sink.previous.is_some();
-        let word = if is_member { None } else { self.word_in(name, sink) };
-        // Any keyword of a script is a name in `{ delete: 1 }` and may be one in `{ delete() {} }`.
-        let may_be_member = word.is_some() && matches!(next, Some(b':' | b'(' | b'<' | b'?'));
-        sink.is_soft |= may_be_member && self.language.dialect == Dialect::Script;
+        let word = if is_member { None } else { self.word_in(name, line, end, sink) };
         let kind = match word {
             Some(kind) => kind,
             None if called => Kind::Function,
@@ -1085,15 +1086,21 @@ impl Lexer {
         let calculates = matches!(self.language.dialect, Dialect::Batch | Dialect::PowerShell | Dialect::Terraform);
         let mut end = at + 1;
         while end < line.len() {
-            let (byte, next) = (line[end], self.class(line, end + 1));
-            let sign = matches!(byte, b'+' | b'-') && matches!(line[end - 1], b'e' | b'E') && next == Class::Digit;
-            let hex = line[at..].starts_with(b"0x") || line[at..].starts_with(b"0X");
-            let joined = matches!(byte, b'.' | b'\'') && next == Class::Digit;
-            // A dash may be part of a name, but `10-5` calculates.
-            let inside = matches!(self.classes[byte as usize], Class::Digit | Class::Name)
-                && !matches!(byte, b'$' | 0x80..)
-                && !(byte == b'-' && calculates);
-            if !(inside || joined || (sign && !hex)) {
+            let byte = line[end];
+            let goes_on = match self.classes[byte as usize] {
+                Class::Digit => true,
+                // A dash may be part of a name, but `10-5` calculates.
+                Class::Name if !(matches!(byte, b'$' | 0x80..) || byte == b'-' && calculates) => true,
+                _ if self.class(line, end + 1) != Class::Digit => false,
+                _ => match byte {
+                    b'.' | b'\'' => true,
+                    b'+' | b'-' => {
+                        matches!(line[end - 1], b'e' | b'E') && !matches!(line[at..], [b'0', b'x' | b'X', ..])
+                    }
+                    _ => false,
+                },
+            };
+            if !goes_on {
                 break;
             }
             end += 1;
@@ -1200,12 +1207,22 @@ fn nix_escape(line: &[u8], from: usize, at: usize, sink: &mut Sink) -> Option<us
 
 /// Whether a bracket follows the name that ends at `end`.
 pub(super) fn is_called(line: &[u8], end: usize) -> bool {
-    next_mark(line, end) == Some(b'(')
+    first_mark(&ahead(line, end)) == Some(b'(')
 }
 
-/// The first byte from `at` on that is no blank.
-fn next_mark(line: &[u8], at: usize) -> Option<u8> {
-    ahead(line, at).bytes.iter().copied().find(|b| !matches!(b, b' ' | b'\t'))
+/// Whether the keyword of a script that ends at `end` may be a name for what follows, as in `{ delete: 1 }` and
+/// `{ delete() {} }`. Only a mark that is seen settles that it is none: a blank of another kind may be in front of it.
+fn may_be_member(line: &[u8], end: usize) -> bool {
+    let look = ahead(line, end);
+    match first_mark(&look) {
+        Some(mark) => matches!(mark, b':' | b'(' | b'<' | b'?') || !mark.is_ascii_graphic(),
+        None => look.is_cut,
+    }
+}
+
+/// The first byte that is neither a space nor a tab.
+fn first_mark(look: &Look) -> Option<u8> {
+    look.bytes.iter().copied().find(|b| !matches!(b, b' ' | b'\t'))
 }
 
 /// Passes markup up to the next tag that starts code.

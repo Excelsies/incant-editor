@@ -3,7 +3,7 @@
 
 use crate::document::{Document, Form, LineEdit, OpenError, StateId, as_text};
 use crate::encoding::{Decoder, Encoder, Encoding, UTF_8, by_bytes, by_name, of_unicode};
-use crate::navigation::{holds, may_ignore_case};
+use crate::navigation::{Finder, may_ignore_case};
 use crate::syntax::for_content;
 use crate::text::{Text, floor_char_boundary};
 use std::borrow::Cow;
@@ -49,7 +49,7 @@ pub fn text_of<'a>(
     let is_nowhere = |name: &&str| {
         let is_plain = || name.is_ascii() && !has_zero;
         let ignores_case = || may_ignore_case(for_content(file, content));
-        name.is_empty() || (is_plain() && !holds(ignores_case(), &String::from_utf8_lossy(content), name))
+        name.is_empty() || (is_plain() && !Finder::new(name).is_in(ignores_case(), &String::from_utf8_lossy(content)))
     };
     match std::str::from_utf8(content) {
         Ok(text) if !has_zero => Ok(text.strip_prefix('\u{FEFF}').unwrap_or(text).into()),

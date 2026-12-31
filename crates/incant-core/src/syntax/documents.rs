@@ -4,8 +4,9 @@
 use super::Kind;
 use super::languages::{Grammar, Language, for_fence};
 use super::lexer::{Class, Inner, JOINED_QUOTES, Lexer, Sink, State};
-use super::parts::{Items, LOOK, ahead, back, before, gap_end, up_to};
+use super::parts::{Items, LOOK, Look, ahead, back, before, gap_end, up_to};
 use super::spans::{self, End};
+use crate::text::find_byte;
 
 // Frame tags, below those of the code lexer.
 const TAG: u8 = 252; // inside `<...>`; value: what follows it
@@ -61,17 +62,15 @@ pub(super) fn after_character(line: &[u8], at: usize) -> usize {
     at + 1 + line[at + 1..].iter().take_while(|&&b| b & 0xC0 == 0x80).count()
 }
 
+/// Where `mark`, which starts with no letter, is first behind `from`, in any case.
 fn find(line: &[u8], from: usize, mark: &[u8]) -> Option<usize> {
-    let is_there = |at: &usize| line[*at..].get(..mark.len()).is_some_and(|w| w.eq_ignore_ascii_case(mark));
     let mut at = from;
-    // Most bytes are none of the mark's first one, which is no letter, and are passed many at once.
-    while let Some(block) = line[at..].chunks(256).position(|block| block.contains(&mark[0])) {
-        at += block * 256;
-        let end = line.len().min(at + 256);
-        if let Some(found) = (at..end).find(is_there) {
-            return Some(found);
+    while let Some(length) = find_byte(&line[at..], mark[0]) {
+        at += length;
+        if line[at..].get(..mark.len()).is_some_and(|word| word.eq_ignore_ascii_case(mark)) {
+            return Some(at);
         }
-        at = end;
+        at += 1;
     }
     None
 }
@@ -372,8 +371,7 @@ impl Lexer {
     /// Reads one piece of Markdown text: emphasis, code, a link or a run of plain characters.
     fn inline(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> usize {
         let byte = line[at];
-        let look = up_to(line, at + NEAR_IN_TEXT);
-        let near = look.bytes;
+        let look = || up_to(line, at + NEAR_IN_TEXT);
         let run = match byte {
             b'`' | b'*' | b'_' | b'~' => line[at..].iter().take_while(|&&b| b == byte).count(),
             _ => 1,
@@ -390,12 +388,13 @@ impl Lexer {
                 }
             }
             b'`' => {
+                let Look { bytes: near, is_cut } = look();
                 let mut from = at + run;
                 while let Some(next) =
                     near.get(from..).unwrap_or_default().iter().position(|&b| b == b'`').map(|i| from + i)
                 {
                     let close = near[next..].iter().take_while(|&&b| b == b'`').count();
-                    if close == run && (next + close < near.len() || !look.is_cut) {
+                    if close == run && (next + close < near.len() || !is_cut) {
                         return add(at, next + close, Kind::String);
                     }
                     from = next + close;
@@ -406,7 +405,7 @@ impl Lexer {
                 let inside = byte == b'_' && at > 0 && self.classes[line[at - 1] as usize] == Class::Name;
                 let mark = &line[at..at + run];
                 let opens = !inside && run <= 3 && !is_blank(line, at + run);
-                let close = opens.then(|| find(near, at + run, mark)).flatten();
+                let close = opens.then(|| find(look().bytes, at + run, mark)).flatten();
                 if let Some(end) = close.filter(|&end| !is_blank(line, end - 1) && end > at + run) {
                     let kind = match (byte, run) {
                         (b'~', 1) => return at + run,
@@ -424,6 +423,7 @@ impl Lexer {
                     return end;
                 }
                 let tag = line.get(at + 1).is_some_and(|b| b.is_ascii_alphabetic() || *b == b'/');
+                let near = look().bytes;
                 // At the next `<` another tag starts.
                 let end = || (1..near.len() - at).find(|&i| matches!(near[at + i], b'<' | b'>'));
                 if tag && let Some(end) = end().filter(|end| near[at + end] == b'>') {
@@ -434,6 +434,7 @@ impl Lexer {
                 }
             }
             b'[' => {
+                let near = look().bytes;
                 if let Some(close) = closing(near, at, b'[', b']') {
                     let target = match line.get(close + 1) {
                         Some(b'(') => closing(near, close + 1, b'(', b')'),
@@ -458,9 +459,10 @@ impl Lexer {
             }
             _ => {}
         }
-        // On to the next character that may start something; a word is passed as a whole.
+        // On to the next character that may start something; a word is passed as a whole, with the blanks behind it.
         let end = self.name_end(line, at);
-        if end > at { end } else { after_character(line, at) }
+        let end = if end > at { end } else { after_character(line, at) };
+        sink.next_mark(line, end, |b| !is_blank_byte(b))
     }
 
     /// Passes a mark that nothing on its line closes, or all of the line when a line below does.
@@ -489,7 +491,8 @@ impl Lexer {
             }
             state.pop();
         }
-        if state.top().is_none() && line.len() <= LOOK && matches!(line.trim_ascii_end(), b"---" | b"...") {
+        let may_part = state.top().is_none() && line.len() <= LOOK && matches!(line, [b'-' | b'.', ..]);
+        if may_part && matches!(line.trim_ascii_end(), b"---" | b"...") {
             sink.add(line, 0, 3, Kind::Directive);
             return state;
         }
@@ -510,8 +513,8 @@ impl Lexer {
                 continue;
             }
             let byte = line[at];
-            if matches!(byte, b' ' | b'\t' | b'\r') {
-                at += 1;
+            if is_blank_byte(byte) {
+                at = sink.next_mark(line, at + 1, |b| !is_blank_byte(b));
                 continue;
             }
             let text_above = goes_on.take().filter(|_| sink.previous.is_none());
@@ -577,7 +580,7 @@ impl Lexer {
                         Kind::String
                     } else if self.word(word).is_some() {
                         Kind::Constant
-                    } else if word.parse::<f64>().is_ok() && word.bytes().any(|b| b.is_ascii_digit()) {
+                    } else if word.bytes().any(|b| b.is_ascii_digit()) && word.parse::<f64>().is_ok() {
                         Kind::Number
                     } else {
                         Kind::String
@@ -683,8 +686,14 @@ fn raw_text(line: &[u8], mut at: usize, element: usize, state: &mut State, sink:
 fn plain_end(line: &[u8], at: usize, inside: bool) -> usize {
     // Where the last character ends that is no blank.
     let (mut end, mut last) = (at, at);
-    while end < line.len() && end - last < LOOK {
-        let stops = match line[end] {
+    while end - last < LOOK
+        && let Some(&byte) = line.get(end)
+    {
+        let stops = match byte {
+            b' ' | b'\t' | b'\r' | b'\n' | 0x0C => {
+                end += 1;
+                continue;
+            }
             b':' => is_blank(line, end + 1) && end > at,
             b'#' => end > at && is_blank(line, end - 1),
             b',' | b'[' | b']' | b'{' | b'}' => inside && end > at,
@@ -694,7 +703,7 @@ fn plain_end(line: &[u8], at: usize, inside: bool) -> usize {
             break;
         }
         end += 1;
-        last = if line[end - 1].is_ascii_whitespace() { last } else { end };
+        last = end;
     }
     last.max(at + 1)
 }
@@ -715,11 +724,11 @@ pub(super) fn list_mark(line: &[u8], at: usize) -> Option<usize> {
 /// Three or more of one mark and nothing else.
 pub(super) fn is_rule(line: &[u8]) -> bool {
     let mark = line.first().copied().unwrap_or(0);
-    if line.len() > LOOK {
+    if line.len() > LOOK || !matches!(mark, b'-' | b'*' | b'_') {
         return false;
     }
     let marks = line.iter().filter(|&&b| b == mark).count();
-    matches!(mark, b'-' | b'*' | b'_') && marks >= 3 && line.iter().all(|&b| b == mark || b.is_ascii_whitespace())
+    marks >= 3 && line.iter().all(|&b| b == mark || b.is_ascii_whitespace())
 }
 
 /// The length of a mark that opens a code block, and its value for the frame.

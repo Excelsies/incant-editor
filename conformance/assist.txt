@@ -773,6 +773,20 @@ if a==b (
 2-3 block
 4-5 block
 
+=== a.xml an element that ends itself folds alone
+: folds
+<a>
+  <b/>
+  c
+  </b>
+  <d
+    e="f"
+  />
+</a>
+---
+0-6 block
+4-5 block
+
 === a.js one import is no group
 : folds
 import a;
