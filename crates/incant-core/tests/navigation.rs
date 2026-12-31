@@ -978,6 +978,8 @@ fn an_outline_shows_kinds_and_depths() {
     let ex = "@a 5\n@b - 1\n@c -> 1\n@d-1\n@e [1]\nwith <<f::8, g::binary-size(f), h::size(i)-unit(8)>> <- j,\n<<k::size(k)>> <- l, {<<m, n::8>>, o} <- p, do: 1\n\
               case q do\n  <<r::8>> <> s -> 1\nend\nfor <<t, u::8>> <- v, do: 1\n";
     let more = more.into_iter().chain([
+        ("a.sql", "select 1 union \"a\" b;\nselect 1 union c;\nunion\nd\ncreate table e (f int);\n", "Type e\n"),
+        ("a.c", "union a { int b; };\n", "Type a\n Member b\n"),
         (
             "a.sh",
             sh,
@@ -1515,6 +1517,38 @@ fn many_parameters_behind_a_function_are_in_order() {
     for name in ["foo", "b", "p0", "p99"] {
         let found = scan(&source, for_file("a.js"), name, 0, usize::MAX);
         assert_eq!(found, found_when_open("a.js", &source, name));
+    }
+}
+
+/// A `>` at the start of a line is a mark only as often as there are quotes around the code; behind that it compares.
+#[test]
+fn a_mark_that_compares_is_no_quote() {
+    let read = |file: &str, before: &str, line: &str, name: &str| {
+        let source = format!("{before}{line}\n");
+        let (doc, colors) = open(file, &source);
+        let own = source.len() - line.len() - 1;
+        let found: Vec<_> = uses(doc.text(), &colors, name).iter().map(|found| found.start - own).collect();
+        let scanned = scan(&source, for_file(file), name, 0, usize::MAX);
+        assert_eq!(scanned.iter().map(|found| found.start - own).collect::<Vec<_>>(), found, "{source:?}");
+        let (mut tokens, number) = (Vec::new(), doc.text().line_count() - 2);
+        colors.colors(number, &doc.text().line(number), &mut tokens);
+        let start = own - doc.text().line_start(number);
+        let tokens = tokens.iter().filter(|token| token.start as usize >= start);
+        (found, tokens.map(|token| (token.start as usize - start, token.kind)).collect::<Vec<_>>())
+    };
+    for (word, name, line) in [("kt", "companion", "companion "), ("py", "match", "match x:")] {
+        for compares in [">", "> ", "> >"] {
+            let line = format!("{compares}{line}");
+            let expected = read(&format!("a.{word}"), "", &line, name);
+            assert_eq!(expected.0, [compares.len()], "{line}");
+            for (fence, marks) in [("```", ""), ("> ```", "> "), ("> - > ~~~", "> > "), (">> ```", ">>")] {
+                let before = format!("{fence}{word}\n{marks}");
+                assert_eq!(read("a.md", &before, &line, name), expected, "{line} behind {before:?}");
+            }
+            // Of more than two quotes it is not known how many there are.
+            let (found, _) = read("a.md", &format!("> > > ```{word}\n> > > "), &line, name);
+            assert_eq!(found, [], "{line}");
+        }
     }
 }
 

@@ -2,7 +2,7 @@
 //! would color the rest of a file as a string, so where a mark may mean two things, it opens nothing.
 
 use super::Kind;
-use super::documents::{RAW_TEXT, blanks, is_blank_byte as is_blank};
+use super::documents::{RAW_TEXT, after_character, blanks, is_blank_byte as is_blank};
 use super::dollars;
 use super::elements::LAST_PAIR;
 use super::languages::{Dialect, Interpolation};
@@ -84,11 +84,6 @@ fn closing(open: u8) -> u8 {
 
 fn delimiter(byte: u8) -> Option<u8> {
     DELIMITERS.iter().position(|&b| b == byte).map(|i| i as u8)
-}
-
-/// The end of the character at `at`.
-pub(super) fn after_character(line: &[u8], at: usize) -> usize {
-    at + 1 + line[at + 1..].iter().take_while(|&&b| b & 0xC0 == 0x80).count()
 }
 
 fn find(line: &[u8], from: usize, mark: &[u8]) -> Option<usize> {
