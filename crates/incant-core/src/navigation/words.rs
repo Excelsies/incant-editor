@@ -117,12 +117,15 @@ impl Words {
     fn add(&mut self, t: Token) {
         // A name in a string, as in `"$name"`, never declares.
         let skipped = std::mem::replace(&mut self.in_string, false);
+        if matches!(t.kind, Kind::Comment | Kind::String | Kind::Escape | Kind::Number) {
+            self.literal |= matches!(t.kind, Kind::String | Kind::Number);
+            return;
+        }
         let bytes = &self.all.as_bytes()[self.start + t.start as usize..self.start + t.end as usize];
         let tag = t.kind == Kind::Directive && (bytes.starts_with(b"<?") || bytes == b"?>");
         let in_text = self.in_text;
         self.in_text |= t.kind == Kind::Directive && leads_text(bytes);
-        self.literal |= matches!(t.kind, Kind::String | Kind::Number);
-        if skipped || in_text || tag || matches!(t.kind, Kind::Comment | Kind::String | Kind::Escape | Kind::Number) {
+        if skipped || in_text || tag {
             return;
         }
         if t.kind == Kind::Punctuation && bytes == b"$" {

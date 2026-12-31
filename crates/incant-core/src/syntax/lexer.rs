@@ -497,7 +497,7 @@ impl Lexer {
                     state.set(NEW_TICKS.1 + 1);
                     self.in_ticks(text, at, state, sink)
                 }
-                Some((tag, value)) if state.code().is_none() && !leads_code(tag) && tag != TICKS => {
+                Some((tag, value)) if !leads_code(tag) && tag != TICKS && state.code().is_none() => {
                     self.in_open(line, at, tag, value, state, sink)
                 }
                 _ => self.in_code(text, at, state, sink),
