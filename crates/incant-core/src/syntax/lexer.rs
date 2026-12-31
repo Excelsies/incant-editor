@@ -624,6 +624,9 @@ impl Lexer {
                 if sink.parts.is_due(at) {
                     return at;
                 }
+            } else if raw && rest[0] == b'\\' && self.language.name == "Python" {
+                // It keeps a quote behind it from ending the string, and both are text.
+                at = (at + 2).min(line.len());
             } else if rest.starts_with(close)
                 && rest[close.len()..].iter().take(hashes).filter(|&&b| b == b'#').count() == hashes
             {

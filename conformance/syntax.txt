@@ -373,6 +373,20 @@ Name b
 Name c
 Comment # d
 
+=== a.py a backslash in a raw string takes the quote with it, and both are text
+a = r'\'(b)' + rf"\"{c}\\" + d; e = r'''\''' \
+f'''
+---
+Name a
+String r'\'(b)'
+String rf"\"
+Name c
+String \\"
+Name d
+Name e
+String r'''\''' \
+String f'''
+
 === a.py shell comments need a blank before them
 f()# c
 ---

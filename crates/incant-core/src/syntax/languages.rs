@@ -981,7 +981,7 @@ static LANGUAGES: &[Language] = &[
     Language {
         name: "Mermaid",
         by_lines: true,
-        extensions: "mmd",
+        extensions: "mmd mermaid",
         line_comments: &["%%"],
         quotes: &[quote("\"")],
         keywords: "accDescr accTitle activate actor alt and autonumber axisFormat box branch break checkout class \
@@ -995,7 +995,7 @@ static LANGUAGES: &[Language] = &[
         name: "PlantUML",
         by_lines: true,
         annotations: true,
-        extensions: "puml plantuml iuml",
+        extensions: "puml plantuml iuml pu wsd",
         line_comments: &["'"],
         block_comment: Some(&Comment { open: "/'", close: "'/", nests: false }),
         quotes: &[quote("\"")],
