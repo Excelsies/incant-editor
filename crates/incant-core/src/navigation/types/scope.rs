@@ -263,6 +263,7 @@ impl Scopes<'_> {
             let follows = |at: usize| is_word(w, at) || matches!(w.mark(at), b'?' | b'>' | b';');
             let is_due = |at: usize| matches!(w.mark(behind(w, at + 1)), b'{' | b':' | b'=');
             is_member
+                && tongue == Tongue::Kotlin
                 && matches!(w.text(at), "get" | "set")
                 && w.mark(at + 1) == b'('
                 && (w.is_first(at) || (at > 0 && follows(at - 1) && is_due(at)))

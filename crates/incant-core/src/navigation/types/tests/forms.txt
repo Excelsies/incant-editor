@@ -1544,3 +1544,17 @@ var g = 1
  set(/*=u*/next) = println(/*u*/next)
 val h = /*o*/next
 val /*=o*/next = 2
+## java methods that are called set
+# p/A.java
+package p;
+class /*=a*/A { int /*=n*/next;
+  public /*a*/A set(int index, /*a*/A /*=o*/one) { return /*o*/one; }
+  A
+  set(/*a*/A /*=t*/two, /*a*/A one) { return /*t*/two; }
+  int b = /*n*/next; }
+# p/B.groovy
+package p
+class /*=b*/B { int next
+  /*b*/B set(int index, /*b*/B /*=p*/one) { /*p*/one }
+  static def set(/*b*/B /*=u*/two, /*b*/B one) { /*u*/two }
+  def b = /*b*/B }
