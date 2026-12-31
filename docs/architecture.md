@@ -481,7 +481,8 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
   own: `cafe` is also found in `cafe` followed by a combining accent, and a Thai letter before a mark of its tone.
 - To `complete`, words in a script without blanks between them, such as Chinese and Japanese, are one name up to the
   next mark. Emoji end a name, also where a language allows them in one. `complete` and `put name` may take different
-  parts for a name while colors are a guess.
+  parts for a name while colors are a guess. A name with a mark in front or a blank in it that goes on behind the first
+  MiB of its line, or behind byte 100,000 of another line, may be offered cut there.
 
 ### Types
 

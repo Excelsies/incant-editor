@@ -223,6 +223,9 @@ type of a schema, operations, parts and services in WSDL, parts of Maven, `x:Nam
   and a line of text, and no `---` or `...` ends that, all of it is read as front matter.
 - Of the lines of a code block in one or two quotes, only as many `>` are marks of quotes, so `> >a` in one quote
   compares. In more quotes than two, every `>` at the start of a line is a mark.
+- What has to stand first in its line is not known in a code block in a quote, so `> #include` has no keyword there, and
+  Mermaid, PlantUML and Gherkin have none at all.
+- The signs in front of a code block are counted up to 31: one of more ends at 31 or more of the same.
 - Words of running text are no names, whatever color they have: `follow` and `uses` find those of code blocks only. For
   `complete`, `_` around a word with a color is no part of it, unless the part to complete starts with one.
 - The rendered view of Markdown differs from CommonMark and GitHub in these ways: math and emoji names stay text, and
