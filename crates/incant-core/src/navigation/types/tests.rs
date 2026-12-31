@@ -665,7 +665,7 @@ fn what_uses_lombok_goes_by_the_words_of_a_file() {
         "class A { int size; { import lombok.*; } }",
         "class A { int size; } // import lombok.Data;",
         "class A { int size; String a = \"import lombok.Data;\"; }",
-        "class A { int size; Object lombok; int b() { return lombok.Data.a; } }",
+        "class A { int size; Object lombok; int b() { lombok.Data a; } }",
     ];
     let has_made = ways.map(|text| {
         let mut index = TypeIndex::new();
