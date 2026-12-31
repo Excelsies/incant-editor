@@ -50,7 +50,9 @@ The changes of a session with a note between the lines, and a merge request side
 ## What it does
 
 - **Colors** for 46 languages and file formats, from C, C++, Rust, Go, Java and TypeScript to Markdown, YAML and SQL.
-- **Finding code:** where a name is declared, all its uses in a file or a project, and an outline of a file.
+- **Finding code:** where a name is declared, all its uses in a file or a project, and an outline of a file, also of the
+  named elements and headings of XML and HTML. In these two, also what refers to an `id` and to other names in
+  attributes, within the file.
 - **Editing** with several cursors, also one after another at the places that hold the same text: undo and redo,
   partners for brackets and quotes, indentation, moving, copying and commenting lines, and folding.
 - **Completion** with the names of the document, nearest first.

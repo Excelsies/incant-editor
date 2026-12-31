@@ -1,20 +1,23 @@
 //! Where a name is declared and where it is used in one file. It goes by names and scopes, not by types: members of
 //! the same name in different classes are all found.
 
+pub(crate) mod markup;
 mod reader;
 mod reserved;
 mod scan;
+mod values;
 mod words;
 
 pub use reader::OutlineReader;
 pub use scan::{Found, scan};
+pub use values::{Reference, ReferenceReader};
 
 use crate::syntax::{Grammar, Highlighter, Kind, Language, Shape};
 use crate::text::Text;
 use reader::{Scope, ScopeKind};
 pub(crate) use reserved::{Role, is_reserved};
 use std::ops::Range;
-pub(crate) use words::{name_in, tokens_in, tokens_of};
+pub(crate) use words::{name_in, names_of, names_of_part, tokens_in, tokens_of};
 
 /// Bytes of a line that show whether it is in a quote of Markdown.
 const MAX_HEAD: usize = 1000;
@@ -87,6 +90,10 @@ impl Outline {
     /// The declarations the name at `word` may refer to, as indexes into [`Self::symbols`]: the nearest one around it,
     /// or every member of that name after a dot. Empty when this file does not declare it.
     pub fn definitions(&self, text: &Text, word: &Range<usize>) -> Vec<usize> {
+        // Scripts and style sheets in markup declare nothing.
+        if self.language.shape == Shape::Elements {
+            return Vec::new();
+        }
         let name = text.slice(word.clone());
         let (owner_start, owner) = owner_before(text, word.start, self.language).unzip();
         let hash = hash(&name);
@@ -275,7 +282,7 @@ pub fn name_at(text: &Text, highlighter: &Highlighter, at: usize) -> Option<Rang
     let start = text.line_start(line);
     let mut tokens = Vec::new();
     let content = text.line(line);
-    tokens_of(highlighter, line, &content, &mut tokens);
+    names_of(highlighter, line, &content, &mut tokens);
     let local = at - start;
     let language = highlighter.language_of(line, &content);
     let mark = content.as_bytes().get(local);
@@ -341,7 +348,7 @@ pub fn uses(text: &Text, highlighter: &Highlighter, name: &str) -> Vec<Use> {
         let language = highlighter.language_of(number, &line);
         // Most lines do not hold the name, and looking for it costs less than reading tokens.
         if holds(names_ignore_case(language), &line, name) {
-            tokens_of(highlighter, number, &line, &mut tokens);
+            names_of(highlighter, number, &line, &mut tokens);
             let names = tokens.iter().filter_map(|t| name_in(language, &line, t));
             let same = names.filter(|at| is_same(language, &line[at.clone()], name));
             found.extend(same.map(|at| Use { start: start + at.start, end: start + at.end, line: number }));

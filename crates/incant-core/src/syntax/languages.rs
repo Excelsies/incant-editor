@@ -122,6 +122,8 @@ pub enum Shape {
     Equations,
     /// `:size` at the start of a line, and `set size=1`.
     Labels,
+    /// `<a id="size">`: an attribute of an element.
+    Elements,
 }
 
 /// How the lines of a language are read.
@@ -286,6 +288,7 @@ const MARKUP: Language = Language {
     block_comment: Some(&TAGS),
     quotes: &[literal("\""), literal("'"), Quote { open: "<![CDATA[", close: "]]>", ..literal("") }],
     name_marks: "-:.",
+    shape: Shape::Elements,
     ..BASE
 };
 

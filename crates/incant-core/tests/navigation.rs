@@ -768,6 +768,236 @@ fn small_steps_give_the_same_outline() {
     }
 }
 
+/// The outline of a text, with its names as they stand there.
+fn outline_of(file: &str, source: &str) -> String {
+    let (doc, highlighter) = open(file, source);
+    shown(&Outline::read(doc.text(), &highlighter), source)
+}
+
+#[test]
+fn elements_are_listed_by_what_names_them() {
+    let cases = [
+        // Of several names an element has one, and what is inside of a listed one is deeper.
+        ("a.html", "<div id=a name=b><p><i id='c'></i></div><p name=d id=e>", "Variable a\n Variable c\nVariable e\n"),
+        ("a.xml", "<a id='b' name='c'><d name=\"e f\"/></a><g ID=' h '/>", "Variable b\n Variable e f\nVariable h\n"),
+        ("a.xsd", "<xs:element id='a' name='b'/><element name='c' id='d'/>", "Variable b\nVariable c\n"),
+        // What stands in the file is the name.
+        ("a.xml", "<a id='b&amp;c'/><a id=''/><a id=' '/><a id/><a/>", "Variable b&amp;c\n"),
+        (
+            "a.xml",
+            "<a\n  id = 'b'\n  c='d'>\n<e id=\n'f'/>\n<g id='hh\ni'/><g id='\ni'/><j id='k'/></a>",
+            "Variable b\n Variable k\n",
+        ),
+        (
+            "a.xml",
+            "<li id='a' xml:id='b'><li id='c'/></li><p id='d'><p id='e'/></p>",
+            "Variable a\n Variable c\nVariable d\n Variable e\n",
+        ),
+        // Case matters in XML only.
+        ("a.html", "<P ID=a><P Id=B></p><DIV id=c></Div><p id=d>", "Variable a\nVariable B\nVariable c\nVariable d\n"),
+        ("a.xml", "<p id='a'><P id='b'></P></P></p><p id='c'/>", "Variable a\n Variable b\nVariable c\n"),
+        // None of these is an element.
+        (
+            "a.xml",
+            "<?a id='b'?><!DOCTYPE a [<!ENTITY c name='d'>]><!-- <a id='e'> --><![CDATA[<a id='f'>]]><a b=\"<c id='g'>\"/>",
+            "",
+        ),
+        (
+            "a.html",
+            "<script>a.id='b';\nd='<p id=\"c\">';</script><style>a{}</style><script id=e></script>",
+            "Variable e\n",
+        ),
+        ("a.html", "<meta name='a'><param name='b'><meta id='c'>", ""),
+        (
+            "a.xsl",
+            "<x:call-template name='a'><x:with-param name='b'/></x:call-template><include name='c'/><exclude name='d'/>",
+            "",
+        ),
+        // What stands in these is text.
+        (
+            "a.html",
+            "<title><b id=a></title><TEXTAREA id=b><b id=c>&lt;<!-- --></b></textarea><b id=d></b><iframe><b id=e></iframe>",
+            "Variable b\nVariable d\n",
+        ),
+        ("a.html", "<svg id=a><title><b id=b></title></svg><title/><b id=c>", "Variable a\n Variable b\nVariable c\n"),
+        ("a.xml", "<title><b id='a'/></title>", "Variable a\n"),
+        // Resources of Android have their kind in front of their name.
+        (
+            "a.xml",
+            "<a id='@+id/b'/><a id='@c.d:e_1/b'/><a id='@/b'/><a id='@f-g/b'/>",
+            "Variable b\nVariable b\nVariable @/b\nVariable @f-g/b\n",
+        ),
+        ("a.html", "<a id='@+id/b'></a>", "Variable @+id/b\n"),
+        ("a.vue", "<a :id='b' v-bind:id='c' @name='d' [id]='e' data-id='f'/>", ""),
+        // Kinds.
+        (
+            "a.xml",
+            "<x:complexType name='a'/><target name='b'/><x:attribute name='c'/><include name='d'/><param name='e'/>",
+            "Type a\nFunction b\nMember c\nVariable e\n",
+        ),
+    ];
+    for (file, source, expected) in cases {
+        assert_eq!(outline_of(file, source), expected, "{file}: {source}");
+    }
+}
+
+#[test]
+fn elements_without_an_end_tag_do_not_go_deeper() {
+    let cases = [
+        ("<ul id=a><li id=b>x<li id=c><ul><li id=d><li id=e></ul><li id=f></ul><p id=g>", "a, b, c,  d,  e, f,g"),
+        ("<p id=a><p id=b><b><p id=c><div id=d><p id=e></div><td><p id=f><table><td><p id=g>", "a,b,c,d, e,f,g"),
+        ("<br id=a><img id=b><input id=c><hr id=d/><p id=e>", "a,b,c,d,e"),
+        (
+            "<table id=a><tr id=b><td id=c><td id=d><tr id=e><th id=f><table><tr id=g></table><tr id=h></table><p id=i>",
+            "a, b,  c,  d, e,  f,   g, h,i",
+        ),
+        ("<table><thead id=a><tr id=b><tbody id=c><tr id=d></table><p id=e>", "a, b,c, d,e"),
+        ("<dl><dt id=a><dd id=b><dt id=c></dl><p id=d>", "a,b,c,d"),
+        (
+            "<select id=a><option id=b><option id=c><optgroup id=d><option id=e><optgroup id=f></select>",
+            "a, b, c, d,  e, f",
+        ),
+        // Without a start, and closed by what is around.
+        ("</div></p><p id=a></div></b><b id=b></p><p id=c>", "a, b,c"),
+        ("<div id=a><i id=b><i><div></div></div><p id=c></i><p id=d>", "a, b,c,d"),
+        ("<x-a id=a><x-a id=b></x-a></x-a><x-a id=c /><x-b id=d>", "a, b,c,d"),
+        ("<h1 id=a><h2 id=b></h2><p id=c><h1 id=d><b id=e><h2 id=f>", "a,b,c,d, e,  f"),
+        ("<p id=a><li id=b></li><p id=c><dt id=d></dt><p id=e><dd id=f>", "a,b,c,d,e,f"),
+        ("<p id=a><button id=b><p id=c></button><i id=d></p><p id=e>", "a, b,  c, d,e"),
+        ("<wbr id=a><p id=b>", "a,b"),
+        ("<table id=a><colgroup id=b><tr id=c><td id=d></table>", "a, b, c,  d"),
+        ("<ruby id=a><rt id=b><rp id=c><rt id=d></ruby><rp id=e><i id=f>", "a, b, c, d,e, f"),
+        ("<b id=a / ><i id=c>", "a, c"),
+    ];
+    for (source, expected) in cases {
+        let (doc, highlighter) = open("a.html", source);
+        let outline = Outline::read(doc.text(), &highlighter);
+        let line = |s: &Symbol| " ".repeat(s.depth) + &source[s.start..s.end];
+        let found: Vec<_> = outline.symbols().iter().map(line).collect();
+        // An empty attribute without quotes takes the slash in.
+        let expected: Vec<_> = expected.split(',').collect();
+        assert_eq!(found.iter().map(|name| name.trim_end_matches('/')).collect::<Vec<_>>(), expected, "{source}");
+    }
+}
+
+#[test]
+fn headings_are_listed_by_their_text() {
+    let cases = [
+        ("a.html", "<h1>A b</h1><H2 class=c> C\n d </H2><h3></h3><h4>&nbsp;</h4><h7>e</h7>", "Module A b\nModule C\n"),
+        (
+            "a.html",
+            "<h1><a name=a></a><b><!-- <x> --> T <i>u</i> v</b> <!-- w --></h1>w",
+            "Variable a\nModule T <i>u</i> v\n",
+        ),
+        (
+            "a.html",
+            "<div id=a><h2 id=b>&nbsp;T&nbsp;\n</h2><p id=c></div>",
+            "Variable a\n Variable b\n  Module T\n Variable c\n",
+        ),
+        ("a.html", "<div><h1>A</div>b<h1>C<h2>D</h2>", "Module A\nModule C\nModule D\n"),
+        (
+            "a.html",
+            "<h1><script>let a = 1 > 2;</script>B</h1><h1><!-- c --></h1><h1>D --></h1>",
+            "Module B\nModule D -->\n",
+        ),
+        ("a.xml", "<h1>a</h1><key>b</key><id>c</id>", ""),
+        ("a.html", "<h2><a href='#x'>T</a> u</h2><h2><a>V</a></h2>", "Module T</a> u\nModule V\n"),
+        // One that has no end yet.
+        ("a.html", "<h1>A</h1><h2>B <i>c", "Module A\nModule B <i>c\n"),
+        ("a.html", "<h1>A <b\n", "Module A\n"),
+        ("a.html", "<h1>A</h1 <b>c", "Module A\n"),
+        ("a.html", "<h1><script>a", ""),
+        // The end of a heading ends one of any level.
+        ("a.html", "<h2>A</h1>x<h1>B</h3>y</h1></h2><h4>D</H4>", "Module A\nModule B\nModule D\n"),
+        (
+            "pom.xml",
+            "<project><artifactId>app</artifactId><dependency>\n<artifactId>\n lib </artifactId></dependency><profile>\
+             <id>ci</id></profile><execution><id>x</id></execution><repository><id>r</id></repository></project>",
+            "Module app\nModule lib\nModule ci\nModule x\n",
+        ),
+    ];
+    for (file, source, expected) in cases {
+        assert_eq!(outline_of(file, source), expected, "{file}: {source}");
+    }
+}
+
+/// What a value holds, and what an attribute is called, is no name of the code on the page.
+#[test]
+fn a_new_name_in_the_code_of_a_page_leaves_its_elements_alone() {
+    let source = |name: &str| {
+        format!(
+            "<!DOCTYPE content><meta content='content' name=content>\n<p id='content'\ncontent='1'></p content>\n\
+             <a href='#content' content></a><style>[{name}] {{ {name}: 0 }}</style>\n\
+             <script>a.{name} = {name};\nb.{name}; '<i content=1>';</script><i content for=content>"
+        )
+    };
+    let html = source("content");
+    let (doc, highlighter) = open("a.html", &html);
+    let found = scan(&html, for_file("a.html"), "content", 0, usize::MAX);
+    assert_eq!(found, found_when_open("a.html", &html, "content"));
+    let mut text = html.clone();
+    found.iter().rev().for_each(|place| text.replace_range(place.start..place.end, "new"));
+    assert_eq!(text, source("new"));
+    for at in 0..html.len() {
+        let name = name_at(doc.text(), &highlighter, at).filter(|name| &html[name.clone()] == "content");
+        assert!(name.is_none_or(|name| found.iter().any(|place| place.start == name.start)), "{at}");
+    }
+    let xml = "<?a content='1'?><a content='content' id='content'\ncontent='1'/><b ref='content'/>";
+    assert_eq!(scan(xml, for_file("a.xml"), "content", 0, usize::MAX), []);
+    let (doc, highlighter) = open("a.xml", xml);
+    assert!((0..xml.len()).all(|at| name_at(doc.text(), &highlighter, at).is_none()));
+}
+
+/// Whatever stands in markup, a file that is not open has the uses of one that is, and small steps give the outline of
+/// large ones.
+#[test]
+fn random_markup_is_read_in_one_way() {
+    #[rustfmt::skip]
+    let pieces = [
+        "<p", "<a", "<h1", "<li", "<b", "<td", "<i", "<div", "</p", "</a", "</h1", "</li>", "</div>", "</b>", "<table>",
+        "</table>", "<script", "</script", "<style>", "</style>", ">", ">", ">", "/>", "=", " id=", " name=", " ID=", " href=", " ref=", " for=", " type=", " a:b=", "\"a\"",
+        "'b'", "a", "\"#a\"", "'#b'", "\"a b\"", "'x:a, b '", "\"@id/a\"", "'url(#a) url(#b)'", "\"", "'", "\n", "\r\n",
+        " ", "a", "b", "&nbsp;", "<!--", "-->", "<![CDATA[", "]]>", "<?a ", "?>", "<!a ", "let a = '<b>';", "{", "}", "é",
+    ];
+    let mut random = 7u64;
+    let mut below = |limit: usize| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        (random % limit as u64) as usize
+    };
+    let (mut declared, mut used) = (0, 0);
+    for round in 0..3000 {
+        let mut source = String::new();
+        for _ in 0..below(40) {
+            // A whole tag, or anything.
+            let (tag, attribute, value) = (pieces[below(8)], pieces[25 + below(7)], pieces[33 + below(11)]);
+            match below(3) {
+                0 => source.push_str(pieces[below(pieces.len())]),
+                _ => source.extend([tag, attribute, value, ">"]),
+            }
+        }
+        let file = ["a.html", "a.xml"][round % 2];
+        let (doc, highlighter) = open(file, &source);
+        let whole = Outline::read(doc.text(), &highlighter);
+        let mut reader = OutlineReader::new(doc.text(), &highlighter);
+        while !reader.advance(doc.text(), &highlighter, 1) {}
+        assert_eq!(reader.finish().symbols(), whole.symbols(), "{file}: {source:?}");
+        assert!(whole.symbols().is_sorted_by_key(|s| s.start), "{file}: {source:?}");
+        declared += whole.symbols().len();
+        for name in ["a", "b", "a b", "id"] {
+            let found = scan(&source, for_file(file), name, 0, usize::MAX);
+            assert_eq!(found, found_when_open(file, &source, name), "{name:?} in {file}: {source:?}");
+            used += found.len();
+            for place in found {
+                let word = place.start..place.end;
+                assert_eq!(name_at(doc.text(), &highlighter, place.start), Some(word), "{file}: {source:?}");
+            }
+        }
+    }
+    assert!(declared > 5_000 && used > 100, "{declared} declared, {used} used");
+}
+
 /// Twice the input may take about twice the time; a walk to the end for each declaration takes four times.
 #[test]
 fn time_grows_with_the_input_and_not_with_its_square() {
@@ -861,6 +1091,22 @@ fn time_grows_with_the_input_and_not_with_its_square() {
         ("a.cs", "@string "),
         ("a.kt", "fun (A)."),
         ("a.kt", "class A { set(a) {"),
+        ("a.html", "<p id=a>"),
+        ("a.html", "<b id=a>\n"),
+        ("a.html", "<table><td><p id=a>"),
+        ("a.html", "<ul><li>"),
+        ("a.html", "</b><i>"),
+        ("a.html", "<h1>a "),
+        ("a.html", "<h1>a<!-- "),
+        ("a.html", "<p for='a a' "),
+        ("a.html", "<h1>&nbsp;a&nbsp;</b>"),
+        ("a.html", "<script></script id=a>"),
+        ("a.xml", "<a id='a'/>"),
+        ("a.xml", "<a id='a' "),
+        ("a.xml", " a='url(#"),
+        ("a.xml", "url(#a) "),
+        ("a.xml", "<a:a"),
+        ("a.xml", "<artifactId>a"),
     ];
     for (file, piece) in pieces {
         let read = |(doc, highlighter): &mut (Document, Highlighter)| drop(Outline::read(doc.text(), highlighter));
@@ -868,6 +1114,17 @@ fn time_grows_with_the_input_and_not_with_its_square() {
         let look = |source: &mut String| drop(scan(source, for_file(file), "a", 0, usize::MAX));
         clock::grows(&format!("{file}: a in {piece:?}"), 16_000, |n| piece.repeat(n), look);
     }
+}
+
+#[test]
+fn many_elements_of_different_names_do_not_take_long() {
+    let ready = |n: usize| {
+        let names: String = (0..n).map(|i| format!("<a{i}>")).collect();
+        open("a.xml", &(names + &"<b><c></b>".repeat(n)))
+    };
+    clock::grows("elements in many others", 8_000, ready, |(doc, highlighter)| {
+        drop(Outline::read(doc.text(), highlighter));
+    });
 }
 
 #[test]

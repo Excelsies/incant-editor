@@ -1132,3 +1132,17 @@ abstract class ⟦1⟧A {
     X
   { ⟦?6⟧n = 3 }
 }
+
+=== a.html names in scripts, apart from values
+<style>
+#main { color: red } .main { top: 0 }
+</style>
+<main id="main" class="main"><a name="last"></a></main>
+<script>
+let ⟦?⟧size = ⟦?⟧main; f(⟦?⟧last);
+</script><p id="size">
+
+=== b.html decorators and private names in the script of a page
+<p id="old" size="1"><script>
+@⟦?⟧old(1) class ⟦?⟧A { #⟦?⟧size = 1; ⟦?⟧old() { return this.#⟦?⟧size } }
+</script>

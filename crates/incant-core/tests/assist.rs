@@ -1055,6 +1055,37 @@ fn documents_of(language: &'static Language) -> Vec<(&'static Language, String, 
     all
 }
 
+/// In the tag of an element attributes are offered, in a value the words of strings, and in the code of a page neither.
+#[test]
+fn attributes_are_offered_in_tags_only() {
+    let page = "<p row-kind=1 id='row-1' title='rows'></p><b id='row two'></b>\n";
+    let cases = [
+        ("a.html", "<i ro", ">", &["row-kind"][..], "ro"),
+        ("a.html", "<i\nro", ">", &["row-kind"], "ro"),
+        ("a.html", "<i a='b' ro", ">", &["row-kind"], "ro"),
+        ("a.html", "<i row-own=1 ro", ">", &["row-own", "row-kind"], "ro"),
+        ("a.html", "<i for='ro", "'>", &["row", "rows"], "ro"),
+        ("a.html", "<i headers='a ro", "'>", &["row", "rows"], "ro"),
+        ("a.html", "<i for='row-", "'>", &["row", "two", "rows"], ""),
+        ("a.html", "<i for=ro", ">", &["row", "rows"], "ro"),
+        ("a.html", "<i for=", ">", &[], ""),
+        ("a.html", "<i name='row tw", "'>", &["two"], "tw"),
+        ("a.html", "<script>ro", "</script>", &[], "ro"),
+        ("a.html", "<style>ro", "</style>", &[], "ro"),
+        ("a.xml", "<i ro", ">", &["row-kind"], "ro"),
+        ("a.xml", "<i ref='row-", "'>", &["row", "two", "rows"], ""),
+    ];
+    for (file, before, after, expected, part) in cases {
+        let source = format!("{page}{before}{after}");
+        let text = Text::new(&source);
+        let mut colors = Highlighter::new(for_file(file), &text);
+        colors.advance(&text, usize::MAX);
+        let found = complete(&text, &colors, page.len() + before.len());
+        let names: Vec<_> = found.names.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!((&source[found.part], &names[..]), (part, expected), "{file}: {before}");
+    }
+}
+
 /// Names that start with a mark in any language, found by trying all marks.
 #[test]
 fn a_completion_does_not_repeat_the_mark_of_a_name() {

@@ -4,8 +4,8 @@
 use incant_core::brackets::{Partner, bracket_at};
 use incant_core::complete::complete;
 use incant_core::folds::folds;
-use incant_core::navigation::{Found, Outline, name_at, scan, uses};
-use incant_core::syntax::{Highlighter, LONG_LINE, Language, languages};
+use incant_core::navigation::{Found, Outline, ReferenceReader, name_at, scan, uses};
+use incant_core::syntax::{Grammar, Highlighter, LONG_LINE, Language, languages};
 use incant_core::text::Text;
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,6 +26,23 @@ const OWN: [(&str, &str); 7] = [
     ("PHP", "get set"),
     ("Swift", "get set"),
 ];
+/// What leads to names in values.
+const MARKUP: [&str; 14] = [
+    "<p id=\"a\">",
+    "<a href=\"#a\" ",
+    "<p ",
+    "</p>",
+    " id=",
+    " for='a b'",
+    " x=\"a\"",
+    " style='url(#a)'",
+    "<style>",
+    "#a{",
+    "<script>",
+    "document.getElementById(\"a\")",
+    "</script>",
+    "<h1>",
+];
 /// A name, a type, a number, and characters of 2, 3 and 4 bytes.
 const OTHERS: [&str; 7] = ["a", "B", "it", "1", "é", "—", "😀"];
 
@@ -44,6 +61,9 @@ fn pieces(language: &Language) -> Pieces {
     let mut leading: Vec<&str> = LEADING.split_whitespace().filter(has).chain(own).collect();
     if language.directives {
         leading.push("#error a");
+    }
+    if language.grammar == Grammar::Markup {
+        leading.extend(MARKUP);
     }
     let quotes = language.quotes.iter().flat_map(|quote| [quote.open, quote.close]);
     let comment = language.block_comment.iter().flat_map(|comment| [comment.open, comment.close]);
@@ -112,6 +132,8 @@ fn check(language: &'static Language, source: &str, from: usize, scans: bool) {
     for fold in folds(&text, &highlighter) {
         assert!(fold.first < fold.last && fold.last < text.line_count(), "{fold:?}");
     }
+    let mut references = ReferenceReader::new(&highlighter);
+    while !references.advance(&text, &highlighter, 1) {}
     let mut known = Vec::new();
     for at in (from..=source.len()).filter(|&at| source.is_char_boundary(at)) {
         if let Some((from, partner)) = bracket_at(&text, &highlighter, at) {
@@ -120,6 +142,15 @@ fn check(language: &'static Language, source: &str, from: usize, scans: bool) {
         }
         let completion = complete(&text, &highlighter, at);
         assert!(completion.part.end == at && source.get(completion.part.clone()).is_some(), "{:?}", completion.part);
+        let declared = references.find(&text, at, false);
+        assert!(declared.is_none() || language.grammar == Grammar::Markup);
+        if let Some(places) = references.find(&text, at, true) {
+            let own = references.name_at(at).expect("the name of the places");
+            assert!(places.iter().all(|place| source[place.start..place.end] == source[own.clone()]), "{places:?}");
+            assert!(places.iter().any(|place| (place.start..place.end) == own), "{places:?}");
+            let places = places.into_iter().filter(|place| place.declares.is_some());
+            assert_eq!(declared, Some(places.collect()));
+        }
         let Some(name) = name_at(&text, &highlighter, at) else { continue };
         assert!(is_inside(&name), "{name:?}");
         if known.contains(&name) {

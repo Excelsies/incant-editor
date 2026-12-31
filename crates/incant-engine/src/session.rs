@@ -18,7 +18,9 @@ use incant_core::format::has_formatter;
 use incant_core::lines::LineAction;
 use incant_core::marks::Mark;
 use incant_core::motion::{Motion, Pick};
-use incant_core::navigation::{self, Outline, OutlineReader, Symbol, SymbolKind, name_at, uses};
+use incant_core::navigation::{
+    self, Outline, OutlineReader, Reference, ReferenceReader, Symbol, SymbolKind, name_at, uses,
+};
 use incant_core::opening::{Opening, Reloading};
 use incant_core::replace::{ReplaceError, Search};
 use incant_core::search::Finding;
@@ -33,9 +35,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 /// Every operation there is.
-const OPERATIONS: [u8; 54] = [
+const OPERATIONS: [u8; 55] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32,
-    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
+    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 62,
 ];
 /// Bytes of a row for a host that does not say which part of a line it wants, the most of any row, and after how many in
 /// one reply each row has no more than the first.
@@ -60,6 +62,7 @@ const MAX_OUTLINE: usize = 32 * 1024 * 1024;
 const BROKEN: &str = "the engine failed on this document; it can only be rescued or closed";
 const OTHER_BROKEN: &str = "the engine failed on the other document; it can only be rescued or closed";
 const CHANGED: &str = "the text changed";
+const NO_NAME: &str = "there is no name here";
 const REPLACED: &str = "a later request took its place";
 const CLOSED: &str = "the document was closed";
 /// What a host may want to tell apart, numbered from 1; every other error is a 0.
@@ -141,6 +144,7 @@ struct Job {
     request: usize,
     want: Want,
     reader: Option<OutlineReader>,
+    references: Option<ReferenceReader>,
 }
 
 /// Where the places of a reply start, when the host says it. Such a reply says whether there are more behind them.
@@ -150,6 +154,8 @@ enum Want {
     Outline(From),
     Follow(usize, From),
     Uses(usize, From),
+    /// The position, and whether only declarations are wanted.
+    References(usize, bool, From),
     Find(Box<Seek>),
 }
 
@@ -394,11 +400,12 @@ impl Session {
             let open = self.documents.get_mut(&number).ok_or("no such document")?;
             return open.find(request, fields);
         }
-        if matches!(operation, 10..=12) {
+        if matches!(operation, 10..=12 | 62) {
             let open = self.documents.get_mut(&number).ok_or("no such document")?;
             let want = match operation {
                 10 => Want::Follow(fields.number()?, from(fields)?),
                 11 => Want::Uses(fields.number()?, from(fields)?),
+                62 => Want::References(fields.number()?, fields.byte()? == 0, from(fields)?),
                 _ => Want::Outline(from(fields)?),
             };
             return open.begin(request, want).map(|()| None);
@@ -1426,7 +1433,7 @@ impl Open {
             self.can_outline()?;
         }
         self.replace_job(&want);
-        self.jobs.push(Job { request, want, reader: None });
+        self.jobs.push(Job { request, want, reader: None, references: None });
         Ok(())
     }
 
@@ -1451,7 +1458,7 @@ impl Open {
         match want {
             Want::Find(seek) if done => Ok(Some(seek.answer(request, self.doc.text()))),
             want => {
-                self.jobs.push(Job { request, want, reader: None });
+                self.jobs.push(Job { request, want, reader: None, references: None });
                 Ok(None)
             }
         }
@@ -1473,7 +1480,12 @@ impl Open {
             return None;
         }
         let job = self.jobs.first_mut()?;
-        if !matches!(job.want, Want::Uses(..)) {
+        if let Want::References(..) = job.want {
+            let reader = job.references.get_or_insert_with(|| ReferenceReader::new(&self.highlighter));
+            if !reader.advance(text, &self.highlighter, SLICE) {
+                return None;
+            }
+        } else if !matches!(job.want, Want::Uses(..)) {
             let reader = job.reader.get_or_insert_with(|| OutlineReader::new(text, &self.highlighter));
             if !reader.advance(text, &self.highlighter, SLICE) {
                 return None;
@@ -1485,6 +1497,9 @@ impl Open {
         let reply = match job.want {
             Want::Outline(from) => Ok(self.whole_outline(job.request, from, outline.as_ref())),
             Want::Follow(at, from) | Want::Uses(at, from) => self.places(job.request, at, from, outline.as_ref()),
+            Want::References(at, declares, from) => {
+                self.references(job.request, at, declares, from, job.references.as_ref())
+            }
             // Answered above.
             Want::Find(_) => return None,
         };
@@ -1496,7 +1511,7 @@ impl Open {
         if at > text.len() {
             return Err("no such position".to_owned());
         }
-        let name = name_at(text, &self.highlighter, text.clamp(at)).ok_or("there is no name here")?;
+        let name = name_at(text, &self.highlighter, text.clamp(at)).ok_or(NO_NAME)?;
         let mut found = Vec::new();
         if let Some(outline) = outline {
             found.extend(outline.definitions(text, &name).into_iter().map(|i| outline.symbols()[i].clone()));
@@ -1514,6 +1529,32 @@ impl Open {
         frame.byte(1);
         frame.text(&name);
         self.write_places(&mut frame, found.into_iter().map(|u| (u.start, u.end, u.line, 0, 255)).collect(), from);
+        Ok(frame)
+    }
+
+    /// The declarations of a name in the value of an attribute, or all places that name the same.
+    fn references(
+        &self,
+        request: usize,
+        at: usize,
+        declares: bool,
+        from: From,
+        reader: Option<&ReferenceReader>,
+    ) -> Result<Frame, String> {
+        let text = self.doc.text();
+        if at > text.len() {
+            return Err("no such position".to_owned());
+        }
+        let at = text.clamp(at);
+        let reader = reader.ok_or(NO_NAME)?;
+        let found = reader.find(text, at, !declares).ok_or(NO_NAME)?;
+        let mut frame = Frame::new(request, 3);
+        frame.byte(u8::from(!declares));
+        frame.text(&text.slice(reader.name_at(at).ok_or(NO_NAME)?));
+        // Finding the line of each takes time, so only as many as a reply holds, and one that says there are more.
+        let wanted = found.iter().filter(|place| place.start >= from.unwrap_or(0)).take(MAX_PLACES + 1);
+        let place = |r: &Reference| (r.start, r.end, text.line_of(r.start), 0, r.declares.map_or(255, symbol_number));
+        self.write_places(&mut frame, wanted.map(place).collect(), from);
         Ok(frame)
     }
 

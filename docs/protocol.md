@@ -81,6 +81,7 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 53 encodings | | encodings |
 | 54 reload in parts | length of the file in bytes, its first part | done, or rows |
 | 55 end reload | | done |
+| 62 references | position, what `u8` (0 the declaration, 1 all places), first place or nothing | places |
 
 ### Opening, viewing and saving
 
@@ -99,11 +100,27 @@ holds until the next `view`. In a reply with 8 MiB of text, further rows have 20
 host writes the content and sends `saved`; edits made meanwhile stay unsaved.
 
 `follow` answers with the declarations of the name at the position, or with its uses when it is a declaration itself or
-is declared elsewhere. Uses are places in code: a name in a comment or in the text of a string is none, and neither is
-a word in the text of Markdown, or one in code that has no colors, or those of a string, by the
-[limits](languages.md#all-languages). Where code in strings is nested too deep to be read, words in quotes are among
-them as well, so a host that renames shows the list before it changes anything. `find` gives the other places of the
-name. `outline` gives every declaration but parameters and imports.
+is declared elsewhere. Uses are places in code: a name in a comment or in the text of a string is none, and neither is a
+value or the name of an attribute in HTML and XML, a word in the text of Markdown, or one in code that has no colors, or
+those of a string, by the [limits](languages.md#all-languages). Where code in strings is nested too deep to be read,
+words in quotes are among them as well, so a host that renames shows the list before it changes anything. `find` gives
+the other places of the name. `outline` gives every declaration but parameters and imports. In HTML and XML these are
+the elements that have a name, and headings: a heading has the kind of a module, an element that of a variable unless
+its own name says more.
+
+`references` is for the names that `follow` leaves out: those in the values of attributes in HTML and XML, such as an
+`id` and what refers to it. It answers with the places in the document that name the same thing as the value at the
+position, and with 0 with those only that declare it: none when it is declared in another file, and several when the
+file declares it several times. The error `there is no name here` also comes where the engine cannot tell what a value
+names. With 1 it comes besides when the text of the name stands where something may use it in a way the engine does not
+know, such as an attribute it has no rule for. So where 0 answers and 1 does not, there may be other uses, and a host
+can say this to the user; pages of Vue, Angular's reactive forms, Thymeleaf and htmx are often of that kind. These names
+hold within one file: a host does not `scan` a project for them, and to rename one it gives the places of 1 to
+`change places`. A new name of letters, digits, `-` and `_` that does not start with a digit then has exactly the places
+of the old one, unless its text stood in the file already, for which a host looks with `find`. Some uses are not among
+the places and stay as they are, in the file and in others: `$("#total")`, `querySelector("#total")`, `page.html#total`
+and the rest of what [HTML and XML](languages.md#names-in-values) lists. So a host that renames warns of them, and
+offers to `find` the old name.
 
 ### Files of any kind, size and encoding
 
@@ -213,20 +230,20 @@ read them.
 
 A host reads replies while it sends: the engine takes no more requests while an answer waits to be read.
 
-Answers come in the order of the requests, except those of `follow`, `uses`, `outline` and `find`: the first three need
-the whole file read, and a search may take long. Both are done in slices while other requests are answered, so a host
-tells answers apart by their numbers. An edit of the document ends them with the error `the text changed`, and a later
-request of the same kind with `a later request took its place`. A `find` that is done within about 10 ms, as most are,
-is answered in its turn.
+Answers come in the order of the requests, except those of `follow`, `uses`, `outline`, `references` and `find`: the
+first four need the whole file read, and a search may take long. Both are done in slices while other requests are
+answered, so a host tells answers apart by their numbers. An edit of the document ends them with the error `the text
+changed`, and a later request of the same kind with `a later request took its place`. A `find` that is done within about
+10 ms, as most are, is answered in its turn.
 
 A position inside a code point or a line break counts as the one before it. One between the code points of a character,
 such as a letter and its accent, is taken as it is; from there, a step leads to the edge of that character. One past the
-end of the text counts as the end, but `follow`, `uses`, `bracket` and `complete` refuse it.
+end of the text counts as the end, but `follow`, `uses`, `references`, `bracket` and `complete` refuse it.
 
-A reply holds at most 10,000 places, in order. `follow`, `uses`, `outline` and `scan` may end with the first place that
-a host wants: then the reply holds only places that start there or behind it, and says whether there are more. A host
-that has to have all of them, as for renaming, sends 0, and while there are more asks again from one past the start of
-the last place, before anything else changes the document.
+A reply holds at most 10,000 places, in order. `follow`, `uses`, `outline`, `references` and `scan` may end with the
+first place that a host wants: then the reply holds only places that start there or behind it, and says whether there
+are more. A host that has to have all of them, as for renaming, sends 0, and while there are more asks again from one
+past the start of the last place, before anything else changes the document.
 
 `open` takes a file of up to 256 MiB and `open in parts` one of up to 1 GiB, also counted as UTF-8, and no edit makes a
 document larger than what the way it was opened allows. One request adds at most 64 MiB, over all cursors, less what it
@@ -234,8 +251,8 @@ takes away; what does not fit is refused, and so is text with a zero byte. `repl
 refused when there is more than 512 MiB of text between them. `reload` takes files of the same size as `open` and
 `reload in parts` as `open in parts`, and `undo` and `redo` bring back every text in the history whatever its size; the
 history takes 8 MiB, and besides that only its last step. What was undone keeps the text it had put in until the next
-edit, so it and the document take no more than the document and the history did before. `follow` and `outline` refuse a
-file over 32 MiB.
+edit, so it and the document take no more than the document and the history did before. `follow`, `outline` and
+`references` refuse a file over 32 MiB.
 
 ### Searching a project
 
@@ -294,13 +311,13 @@ nearest first and 50 at most, each with what it is at its nearest place. The nam
 but one that is the same elsewhere does. With nothing before the position all names fit, and in a number or behind a
 name of more than 1,000 bytes none do. A name is made of letters, marks, digits and `_`, and of what else the language
 has in one, such as `$` or `-`; a dash or a quotation mark ends it. Words of comments, strings and running text, in
-Markdown also those of headings, links and emphasis, are given only when the position is in one. Case matters. The
-search looks at most 1 MiB each way and ends sooner when about 10 ms are up, so far names may be missing. Keywords are
-not names, and neither are words such as `null` and Java's `int`, which the language keeps for itself. Behind a dot,
-`->` or `::` such a word is given when a member may be called by it and stands in the document, as `true` in
-`{ true: 1 }`. An application that offers the others has a list of its own. `put name` takes the chosen one: at every
-cursor it replaces the part of a name before it, if `complete` would give one, and what is selected, as one undo step.
-What stands behind a cursor stays.
+Markdown also those of headings, links and emphasis, are given only when the position is in one, and attributes of HTML
+and XML only in a tag. Case matters. The search looks at most 1 MiB each way and ends sooner when about 10 ms are up, so
+far names may be missing. Keywords are not names, and neither are words such as `null` and Java's `int`, which the
+language keeps for itself. Behind a dot, `->` or `::` such a word is given when a member may be called by it and stands
+in the document, as `true` in `{ true: 1 }`. An application that offers the others has a list of its own. `put name`
+takes the chosen one: at every cursor it replaces the part of a name before it, if `complete` would give one, and what
+is selected, as one undo step. What stands behind a cursor stays.
 
 `bracket` is meant for every move of the caret: it finds the bracket at the position, else the one just before it, and
 its partner, looking no further than about 32 KiB of colored lines. `folds` reads the whole text, so a host asks some

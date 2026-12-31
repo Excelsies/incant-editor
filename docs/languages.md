@@ -29,7 +29,7 @@ described in the [architecture](architecture.md#syntax).
   what looks like one counts as one: `get() { ... }` and `set(value) { ... }` at the start of a line in Kotlin,
   `get { ... }` in Swift and PHP, and `get` at the end of a line in both. The other way round, `get()` and `set(value)` in
   Kotlin count as uses when the `=` or the brace behind them is in the next line.
-- Markup, build files, Nix and formats for data have no outline.
+- Makefiles, Dockerfiles, CMake, Meson, Nix, JSON, YAML, TOML, INI files, Markdown and diffs have no outline.
 - A regular expression is colored when it ends within 2,000 bytes.
 
 ## Batch
@@ -109,6 +109,73 @@ described in the [architecture](architecture.md#syntax).
 ## Java
 
 - `var` is a keyword everywhere, so `int var = 1` declares nothing.
+## HTML and XML
+
+- An element is listed by its `id` or else its `name`, or `xml:id`; in XML also by `Id`, `ID`, `x:Name`, `x:Key`,
+  `fx:id`, `wsu:Id`, `rdf:ID`, `android:id` and `android:name`, a template of XSLT without a name by what it matches,
+  and the parts of a schema by `name` even when they have an `id`. `meta` and `param` in HTML are not, nor is `name` of
+  `call-template`, `with-param`, `include` and `exclude` in XML. Headings of HTML are listed by their text, besides an
+  `id` that they have, and so are `artifactId` and the `id` of a profile and an execution in Maven. Of a text over
+  several lines, only the first one is the name.
+- The name is what stands in the file: `a&amp;b` is not `a&b`. It has to stand on one line with its attribute. Blanks
+  around it are left out. The name of a heading goes from its first text to its last and holds the tags between them,
+  as in `Total</b> of <i>all`.
+- Attributes and their values are no names to `follow`, `uses`, `scan` and `complete`, so `const total` in the script of
+  a page has nothing to do with `id="total"` or `size="3"`. Who renames a property that is an attribute somewhere looks
+  for that with `find`. `complete` offers attributes in a tag, and words in a value as in any string. The words in
+  `<!DOCTYPE ...>` and `<?...?>`, such as the class in `<?import a.b.Card?>`, are no names either.
+- Scripts and style sheets in HTML declare nothing: `follow` gives the uses of a name there.
+- An element of HTML that needs no end tag, such as `<li>` and `<p>`, ends where the next one starts.
+
+### Names in values
+
+`references` finds these names and what refers to them. Two values are one name only when both name the same kind of
+thing.
+
+- HTML: an element by `id` or `<a name>`, with `for`, `headers`, `list`, `form`, `itemref`, `popovertarget`,
+  `commandfor`, `contextmenu`, the `aria-` attributes that take ids, `href="#total"`, `xlink:href`, `data-target`,
+  `data-parent` and these with `data-bs-`, `url(#total)` in `style`, `fill` and the like, `#total` in the rules of a
+  `<style>`, and `document.getElementById("total")` in a `<script>` and in attributes such as `onclick`, also with
+  `this.`, `window.` or `self.` in front, and in attributes without `document`. A map with `usemap` is apart from these.
+- Any XML: an element by `id`, `xml:id`, `Id`, `ID` or `wsu:Id`, with `idref`, `idrefs`, `refid`, `linkend`,
+  `linkends`, `URI="#total"`, and `href`, `aria-` and `url()` as in HTML. When several elements of the file have the
+  same `id`, it is no name, as nothing says what each of them is; Ant and Spring are known.
+- Schemas (XSD) and services (WSDL 1.1): types, elements, attributes, groups, attribute groups, keys, messages, port
+  types and bindings, each kind and namespace apart, by the namespaces that the prefixes stand for. The types of
+  the schema language are no names, whatever their prefix, and neither is what has a prefix that nothing declares.
+- XSLT: named templates, modes and sets of attributes. Spring: beans, by `id`, `name` and `alias`, with `ref`, `parent`,
+  `factory-bean`, `depends-on` and all that ends in `-ref`. Ant: targets, and what has an `id`, with `refid` and all that
+  ends in `pathref`. A file is one of Ant or Spring by its outermost element.
+- Android: `@id/total` and all other resources, each kind apart, where the prefix `android` stands for its namespace.
+  Those of Android itself and of other packages are no names.
+
+A name whose text also stands in the value of an attribute that is not known, or in one that a template makes, has no
+places but its declarations, as that may be a use: all of the value or any part of it that is not in the middle of a
+word or behind a dot. Such are `data-toggle="#total"`, `hx-target`, `v-model="total.sum"` and `:id="total"` in HTML, and
+`resultMap="total"`, `sourceRef`, `validator` and `begin="total.click"` in XML. In XML the script of a file counts as
+such a value, also behind dots, and so do `#total` and `[id=total]` in its style sheet. An attribute that is known
+counts too when its value is not of the usual form, as `idrefs="a,total"`, `URI="#xpointer(id('total'))"`,
+`filter="ns:total"` or `data-target="[id=total]"`. What is known to name something else does not count, except behind
+`#`, as in `action="#total"`, unless that is a color: `class`, `name`, `title`, `value` and the like in HTML and SVG,
+the attributes that schemas, services, XSLT and Spring have themselves, texts, files and properties in Ant, and what
+does not start with `@` in the files of Android. The `value` of a property may still name a bean or a target, and
+expressions such as `#{total.size}` in Spring, `${toString:total}` in Ant and `@{total.text}` in Android name what they
+start with, so all of these count.
+
+Other uses in the file are not found, and stay as they are when a host renames:
+
+- in the scripts and style sheets of HTML, and in attributes such as `onclick`: `$("#total")`, `show("total")`,
+  `querySelector("#total")`, `[id=total]`, `window.total`, `frame.document.getElementById("total")`, a name that is put
+  together or has an escape in it
+- `page.html#total`, `#a%20b` for the `id` `a b`, `javascript:show('total')`, a name with an entity in it, such as
+  `&#116;otal`, one that is the text of an element, and one in an expression of XPath
+- all in comments, conditional ones too, in `<![CDATA[...]]>` outside of scripts and style sheets, and the elements in a
+  `<script type="text/template">`
+
+What others use only in such ways is in the outline, but is no name to `references`: fields of forms and frames by their
+`name`, properties of Ant, variables, parameters and keys of XSLT and `<xsl:mode name="total">`, elements inside of a
+type of a schema, operations, parts and services in WSDL, parts of Maven, `x:Name`, `x:Key` and `fx:id`, `property` and
+`column` of Hibernate, and the resources that Android has in files with `<resources>`.
 
 ## JavaScript and TypeScript
 

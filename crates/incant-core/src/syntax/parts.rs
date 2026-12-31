@@ -312,6 +312,13 @@ impl Long {
         }
     }
 
+    /// The last place up to `at`, and how the document is read there.
+    pub(super) fn place_before(&self, at: usize) -> Option<(usize, State)> {
+        let next = self.places.partition_point(|place| place.at as usize <= at);
+        let place = &self.places[next.checked_sub(1)?];
+        Some((place.at as usize, place.around.unwrap_or(place.state)))
+    }
+
     /// Puts the tokens from the last place before `range` to its end in `out`.
     pub(super) fn tokens(&self, lexer: &Lexer, body: &str, range: Range<usize>, out: &mut Vec<Token>) {
         let next = self.places.partition_point(|place| place.at as usize <= range.start);

@@ -434,6 +434,44 @@ fn a_file_of_ascii_alone_is_in_the_encoding_that_it_names() {
     }
 }
 
+/// Places count in the text, whatever bytes the file has for it.
+#[test]
+fn names_in_values_are_found_in_the_encoding_that_a_page_names() {
+    let mut host = Host::start();
+    let page = |charset: &str| format!("<meta charset={charset}>\n<i id='Имя'><a href='#Имя'>\n");
+    let xml = "<?xml version='1.0' encoding='koi8-r'?>\n<a id='Имя'/><b idref='Имя'/>\n".to_owned();
+    // Those of Cyrillic in both encodings.
+    let bytes_in = |text: &str, letters: [u8; 3]| -> Vec<u8> {
+        text.chars().map(|c| "Имя".chars().position(|own| own == c).map_or(c as u32 as u8, |at| letters[at])).collect()
+    };
+    let (windows, koi) = ([0xC8, 0xEC, 0xFF], [0xE9, 0xCD, 0xD1]);
+    let files = [
+        ("a.html", page("windows-1251"), "windows-1251", windows),
+        ("a.html", page("koi8-r"), "KOI8-R", koi),
+        ("a.xml", xml, "KOI8-R", koi),
+    ];
+    for (document, (name, text, encoding, letters)) in files.into_iter().enumerate() {
+        let file = bytes_in(&text, letters);
+        assert_eq!(host.open(document, name, "", &file, 7).2, encoding);
+        let places: Vec<_> = text.match_indices("Имя").map(|(at, _)| at).collect();
+        for &at in &places {
+            let (kind, reply) = host.ask(62, document, &[&number(at)[..], &[1]].concat());
+            assert_eq!(kind, 3, "{name} in {encoding}");
+            let mut fields = Fields(&reply);
+            assert_eq!((fields.byte(), fields.text(), fields.number()), (1, "Имя", 2));
+            for &place in &places {
+                assert_eq!((fields.number(), fields.number()), (place, place + "Имя".len()));
+                // Both are in the second line, and only the first one declares it.
+                let (line, _, kind) = (fields.number(), fields.number(), fields.byte());
+                assert_eq!((line, kind == 255), (1, place != places[0]));
+                fields.text();
+            }
+        }
+        // A new name goes to both, and into the file in its encoding.
+        assert_eq!(host.save(document, 0).1, file);
+    }
+}
+
 /// Another program may write a file of ASCII anew in UTF-8, whatever its first line goes on to say.
 #[test]
 fn a_reload_finds_the_encoding_that_no_letter_has_shown() {

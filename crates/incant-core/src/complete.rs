@@ -1,7 +1,8 @@
 //! Names of the document that start like the one at the cursor, and putting one of them there.
 
 use crate::document::{Document, Kind as Step, LineEdit, is_word, outgrows};
-use crate::navigation::{Role, is_name, is_reserved, name_in, tokens_in, tokens_of};
+use crate::navigation::markup::is_at_attribute;
+use crate::navigation::{Role, is_name, is_reserved, name_in, names_of, names_of_part, tokens_in, tokens_of};
 use crate::syntax::{COLORED, Grammar, Highlighter, Kind, Language, Token};
 use crate::text::{MAX_CHAR, Text, ceil_char_boundary, floor_char_boundary};
 use crate::typing::is_in_words;
@@ -126,7 +127,7 @@ impl Line {
         if self.text.len() <= MAX_LINE {
             if is_new {
                 self.part = 0..self.text.len();
-                tokens_of(highlighter, number, &self.text, &mut self.tokens);
+                names_of(highlighter, number, &self.text, &mut self.tokens);
             }
         } else if is_new || local > self.part.end {
             // No word is cut.
@@ -134,7 +135,7 @@ impl Line {
             let end = floor_char_boundary(&self.text, local + MAX_LINE / 2);
             let start = start + if start == 0 { 0 } else { self.text[start..].find(|c| !is_in_name(c)).unwrap_or(0) };
             self.part = start..end.max(start);
-            tokens_in(highlighter, number, &self.text, self.part.clone(), &mut self.tokens);
+            names_of_part(highlighter, number, &self.text, self.part.clone(), &mut self.tokens);
         }
     }
 
@@ -236,6 +237,8 @@ struct Search<'a> {
     words: bool,
     // Whether what belongs to something is looked for, as behind a dot.
     members: bool,
+    // Whether the names of attributes count as well.
+    attributes: bool,
     found: HashMap<String, Found>,
     // Names as far away as this are not among the nearest.
     limit: usize,
@@ -341,7 +344,8 @@ impl Search<'_> {
             return;
         }
         let mut tokens = std::mem::take(&mut self.tokens);
-        tokens_of(self.highlighter, number, line, &mut tokens);
+        let read = if self.attributes { tokens_of } else { names_of };
+        read(self.highlighter, number, line, &mut tokens);
         let language = self.highlighter.language_of(number, line);
         self.take_all(language, line, 0..line.len(), start, &tokens, self.highlighter.is_text(number, line));
         self.tokens = tokens;
@@ -434,19 +438,25 @@ pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion
     line.go_to(text, highlighter, at);
     let Some(from) = line.part(text, at) else { return Completion { part: at..at, names: Vec::new() } };
     let before = text.slice(text.clamp(from.saturating_sub(MAX_LEAD)).max(line.start)..from);
+    let words = is_in_words(text, highlighter, at);
+    let own = text.line_of(at);
+    let attributes = !words && is_at_attribute(highlighter, own, &line.text, from - line.start);
+    if attributes {
+        tokens_in(highlighter, own, &line.text, line.part.clone(), &mut line.tokens);
+    }
     let mut search = Search {
         highlighter,
         at,
         part: text.slice(from..at),
         members: [".", "->", "::"].iter().any(|mark| before.trim_ascii_end().ends_with(mark)),
         before,
-        words: is_in_words(text, highlighter, at),
+        words,
+        attributes,
         found: HashMap::new(),
         limit: usize::MAX,
         tokens: Vec::new(),
         steps: 0,
     };
-    let own = text.line_of(at);
     if let Some(language) = line.language {
         search.take_all(language, &line.text, line.part.clone(), line.start, &line.tokens, line.is_text);
     }

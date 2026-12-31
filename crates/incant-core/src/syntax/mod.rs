@@ -337,6 +337,15 @@ impl Highlighter {
         self.is_known(line) || body.len() > LONG_LINE && line < self.known
     }
 
+    /// Where reading of the line starts for a token at `at`, and the language there. `body` is the text of the line.
+    pub(crate) fn place_before(&self, line: usize, body: &str, at: usize) -> (usize, &'static Language) {
+        let start = self.whole_start(line);
+        let known = self.long.binary_search_by_key(&line, |long| long.line).ok().map(|at| &self.long[at]);
+        let known = known.filter(|long| body.len() > LONG_LINE && long.start == start);
+        let (at, state) = known.and_then(|long| long.place_before(at)).unwrap_or((0, self.start(line)));
+        (at, self.lexer.language_of(body, state))
+    }
+
     /// Reads the last line whose start is known to its end when it is a long one and not below `line`, by `left` bytes
     /// at most, which are taken from it.
     pub fn finish_line(&mut self, text: &Text, line: usize, left: &mut usize) {

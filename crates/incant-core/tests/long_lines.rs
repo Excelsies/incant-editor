@@ -4,6 +4,7 @@ use incant_core::brackets::{Partner, REACH, bracket_at};
 use incant_core::complete::complete;
 use incant_core::document::{Document, Selection, Unit};
 use incant_core::lines::LineAction;
+use incant_core::navigation::{Outline, ReferenceReader, name_at, scan, uses};
 use incant_core::syntax::{COLORED, Highlighter, Kind, Language, Lexer, State, Token, for_file, languages};
 use incant_core::text::{Text, floor_char_boundary};
 use std::ops::Range;
@@ -904,4 +905,85 @@ fn names_around_a_place_far_along_a_line_are_given() {
     assert!(line[from + 50_000..].starts_with("_farthest"), "{}", &line[from + 49_990..from + 50_010]);
     let names: Vec<_> = complete(&text, &colors, from).names.into_iter().map(|(name, _)| name).collect();
     assert_eq!(names, ["zz_farthest"]);
+}
+
+/// Whether a place is in a tag or in a script shows far in front of it.
+#[test]
+fn attributes_far_along_a_line_are_given_in_tags_only() {
+    let page = "<p row-kind=1 id='row-1'></p>";
+    let script = |piece: &str| format!("{page}<script>row.rowItem = 1; {}ro", piece.repeat(200_000 / piece.len()));
+    let cases = [
+        (format!("{page}{}<i row-own=1 ro", "<b>x</b>".repeat(20_000)), ">", &["row-own"][..]),
+        (format!("{page}{}<i for='ro", "<b id='rows'>x</b>".repeat(10_000)), "'>", &["rows"]),
+        (format!("{page}<i {}ro", "row-own=1 ".repeat(20_000)), ">", &["row-own"]),
+        (format!("{page}<i {}ro", "x='rows' ".repeat(20_000)), ">", &[]),
+        (script("x = 1; "), "</script>", &[]),
+        (script("x.rowItem = 1; "), "</script>", &["rowItem"]),
+        (script("x < 1 > y; ({ rowItem: 1 }); "), "</script>", &["rowItem"]),
+        (format!("{page}<i {}><script>x.rowItem = ro", "row-own=1 ".repeat(20_000)), "</script>", &["rowItem"]),
+        (format!("{page}<script>{}ro", "x = 1; ".repeat(3_000)), "</script>", &[]),
+        // What is read of the line starts in the blanks, behind the tag.
+        (
+            format!(
+                "{page}<i {}><script>{}x.rowItem = 1; {}ro",
+                "row-own=1 ".repeat(20_000),
+                " ".repeat(2_000),
+                "x = 1; ".repeat(7_000)
+            ),
+            "</script>",
+            &["rowItem"],
+        ),
+    ];
+    for (before, after, expected) in cases {
+        let (text, colors) = colored("a.html", &format!("{before}{after}\n"));
+        let found = complete(&text, &colors, before.len());
+        let names: Vec<_> = found.names.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, expected, "{} .. {}", &before[..60], &before[before.len() - 40..]);
+        assert_eq!(found.part, before.len() - 2..before.len());
+    }
+}
+
+/// The names of a page on one line of more than 1 MiB are those of the same page on many lines.
+#[test]
+fn a_page_on_one_line_has_its_names() {
+    let piece = |n: usize| {
+        format!(
+            "<p id=\"a{n}\" x='b'>a{n}</p>\n<a href='#a{n}'\nfor=x>a</a>\n<label for=a{n}><style>#a{n} {{ top: 0 }}</style>\
+             <script>let c{n} = document.getElementById('a{n}'); let d = new a{n}();</script>\n<h2>a{n}</h2>\n"
+        )
+    };
+    let lines: String = (0..6_000).map(piece).collect();
+    let line = lines.replace('\n', " ");
+    assert!(line.len() > COLORED + 100_000);
+    let read = |source: &str| {
+        let (text, colors) = colored("a.html", source);
+        let mut reader = ReferenceReader::new(&colors);
+        while !reader.advance(&text, &colors, 100) {}
+        (Outline::read(&text, &colors), reader, text, colors)
+    };
+    let (outline, reader, text, colors) = read(&line);
+    let (other_outline, other_reader, other_text, other_colors) = read(&lines);
+    let symbols = |outline: &Outline| {
+        outline.symbols().iter().map(|symbol| (symbol.start, symbol.end, symbol.kind)).collect::<Vec<_>>()
+    };
+    assert_eq!(symbols(&outline).len(), 12_000);
+    assert_eq!(symbols(&outline), symbols(&other_outline));
+    for n in [0, 1, 2_999, 5_999] {
+        let at = line.find(&format!("\"a{n}\"")).unwrap() + 1;
+        for all in [false, true] {
+            let found = reader.find(&text, at, all).unwrap();
+            assert_eq!(found.len(), if all { 5 } else { 1 }, "{n}");
+            assert_eq!(Some(found), other_reader.find(&other_text, at, all));
+        }
+        assert_eq!(name_at(&text, &colors, at), None);
+        let (own, script) = (format!("a{n}"), format!("c{n}"));
+        for (name, count) in [(&own, 1), (&script, 1)] {
+            let found: Vec<_> = uses(&text, &colors, name).iter().map(|place| place.start).collect();
+            assert_eq!(found.len(), count, "{name}");
+            assert_eq!(found, uses(&other_text, &other_colors, name).iter().map(|p| p.start).collect::<Vec<_>>());
+            let scanned = scan(&line, for_file("a.html"), name, 0, usize::MAX);
+            assert!(scanned.iter().all(|place| place.declares.is_none()));
+            assert_eq!(found, scanned.iter().map(|place| place.start).collect::<Vec<_>>());
+        }
+    }
 }

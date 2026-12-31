@@ -1,6 +1,6 @@
 //! The words of a file as the outline reads them: names, keywords and marks, with each bracket joined to its partner.
 
-use super::{has_annotations, is_name};
+use super::{has_annotations, is_name, markup};
 use crate::syntax::{Grammar, Highlighter, Kind, Language, Lexer, State, Token};
 use crate::text::{Text, floor_char_boundary};
 use std::ops::Range;
@@ -98,6 +98,7 @@ impl Words {
             self.start = self.all.len();
             lines.next_into(&mut self.line);
             highlighter.tokens(self.next_line, &self.line, &mut self.tokens);
+            markup::show_names(highlighter.language(), &self.line, &mut self.tokens);
             self.all.push_str(&self.line);
             self.all.push_str(match lines.offset() - self.all.len() {
                 0 => "",
@@ -361,11 +362,36 @@ pub(crate) fn name_in(language: &Language, line: &str, t: &Token) -> Option<Rang
     (!is_word).then_some(start + 1..end)
 }
 
+/// What [`tokens_of`] gives without the attributes of elements.
+pub(crate) fn names_of(highlighter: &Highlighter, number: usize, line: &str, tokens: &mut Vec<Token>) {
+    names_of_part(highlighter, number, line, 0..usize::MAX, tokens);
+}
+
+/// The same of what [`tokens_in`] gives.
+pub(crate) fn names_of_part(
+    highlighter: &Highlighter,
+    number: usize,
+    line: &str,
+    part: Range<usize>,
+    tokens: &mut Vec<Token>,
+) {
+    let document = highlighter.language();
+    if document.grammar != Grammar::Markup {
+        return tokens_in(highlighter, number, line, part, tokens);
+    }
+    // Whether the part starts in a tag or in a script shows from the place where the lexer goes on.
+    let (from, language) = highlighter.place_before(number, line, part.start);
+    tokens_in(highlighter, number, line, from..part.end, tokens);
+    markup::hide_attributes(document, language, line, tokens);
+    tokens.drain(..tokens.partition_point(|token| token.end as usize <= part.start));
+}
+
 /// The same of a line that is read by itself. Gives how the next one starts.
 pub(super) fn follow(lexer: &Lexer, line: &str, state: State, tokens: &mut Vec<Token>) -> State {
     let next = lexer.follow(line, state, Some(tokens));
     let code = behind_quotes(lexer.language(), line, tokens);
     soften_all(lexer.language_of(line, state).name, lexer.is_text(line, state), line, code);
+    markup::hide_attributes(lexer.language(), lexer.language_of(line, state), line, tokens);
     next
 }
 

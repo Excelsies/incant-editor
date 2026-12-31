@@ -75,13 +75,27 @@ const PIECES: &[&str] = &[
     "set /", "set /é=", "if /", "if /日 ", "set /a ", "%~", "%%~", "!",
     "$", "€", "😀", "<?xml version='1.0'?>", "<html>", "# coding: koi8-r\n",
     "<meta charset=shift_jis>",
+    "<p id=foo>", "<h1>foo</h1>", " id='foo'", "<a href=\"#foo\">", " for=\"a foo\"", "url(#foo)", "<script>", "</script>",
+    "<li><td>", "</p>", "@id/foo", "<label for=foo>", "<style>#foo {", "getElementById('foo')", "<target name=\"foo\" depends='foo'>",
+    "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'>", "<x:element name='foo' type='foo'/>", "\n<p id='foo\n",
     "\n```bat\nset Foo=", "\n```ps1\nFoo ", "\n> ```ps1\n> Foo ", "\n```js\nthis.#",
+];
+/// Names in values, and what they stand in.
+#[rustfmt::skip]
+const MARKUP: &[&str] = &[
+    "<p id=foo>\n", "<b id=\"a\" name='foo'>", "<a href=\"#foo\">foo</a>\n", "<label for='foo'>", "<i aria-owns=\"a foo\n foo\">\n", "<img usemap=#foo>",
+    "<style>#foo { fill: url(#foo) }</style>\n", "<script>foo = document.getElementById('foo');\n</script>", "<i onclick=\"getElementById('foo')\">", "<!-- <p id=foo> -->",
+    "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'>\n", "<x:element name='foo' type=\"foo\" ref='x:foo'/>\n", "<x:complexType name='foo'/>",
+    "<project default='foo'>\n", "<target name=\"foo\" depends='a, foo'/>\n", "<beans>", "<bean id='foo' parent=\"foo\" depends-on='foo a'/>\n", "<a refid='foo'/>", "<b x='foo, a'/>", "<i data-x=\"#a\">",
+    "<a xmlns:android='http://schemas.android.com/apk/res/android' android:id='@+id/foo' b='@id/foo'/>\n", "</p>", "</project>", "\n", "<", ">", "\"", "'",
 ];
 #[rustfmt::skip]
 const PATTERNS: &[&str] = &[
     "a*", "(a|b)*c", "\\b", "^", "$", "\\n", "(?:a?){5}", "[^a-z]+", "(\\w+)\\s(\\w+)", "", "x{2,3}?", "\\s*$",
     "(?<x>\\w)(?<y>.)?", "(|a)+", "(a*)*", "é|\\u00e9", "[\\]-a]", "^\\s*\\n", "((a)|(b))+?", "\\B.", "[İß]", "(",
 ];
+/// How many pieces of markup are of one page.
+const PAGE: usize = 10;
 const KEYS: &[&str] = &["(", ")", "[", "]", "{", "}", "\"", "'", "`", "\n", "a", "é", ":"];
 /// Every operation but open and close; what edits stands more than once.
 #[rustfmt::skip]
@@ -89,10 +103,10 @@ const ASKED: &[u8] = &[
     3, 4, 4, 5, 5, 6, 7, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 22, 23, 24, 25, 26, 27, 27,
     27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 41, 41, 42,
     43, 43, 39, 39, 40, 40, 44, 44, 45, 46, 46, 46, 47, 47, 48, 51, 51, 52, 52, 53,
-    54, 54, 50, 50, 50, 50, 55,
+    54, 54, 50, 50, 50, 50, 55, 62, 62, 62, 62,
 ];
 /// Those that change nothing. Some are sent before others are done, so that they wait or go by guessed colors.
-const READING: &[u8] = &[3, 3, 10, 10, 11, 11, 12, 12, 17, 18, 18, 18, 24, 25, 26, 32, 33, 34, 35, 39, 39, 47];
+const READING: &[u8] = &[3, 3, 10, 10, 11, 11, 12, 12, 17, 18, 18, 18, 24, 25, 26, 32, 33, 34, 35, 39, 39, 47, 62];
 
 struct Random(u64);
 
@@ -222,7 +236,13 @@ impl Sources {
             let (title, body) = case.split_once('\n').unwrap();
             let name = title.split(' ').next().filter(|word| word.contains('.')).unwrap_or("a.md");
             let source = body.split("\n---\n").next().unwrap().split("\n-->\n").next().unwrap();
-            let source = source.replace('␍', "\r").replace('␊', "\n");
+            let mut source = source.replace('␍', "\r").replace('␊', "\n");
+            // Without the numbers of names.
+            while let Some((before, (_, after))) =
+                source.split_once('⟦').and_then(|s| Some((s.0, s.1.split_once('⟧')?)))
+            {
+                source = [before, after].concat();
+            }
             if file == "format.txt" {
                 // Without the marks of cursors.
                 self.layouts.push((name.to_owned(), source.replace(['|', '^'], "")));
@@ -399,6 +419,18 @@ impl Round {
                 let (name, text) = random.of(&sources.files);
                 let name = if random.one_in(2) { name.clone() } else { random.name() };
                 (name, random.part(text, LARGE).to_owned())
+            }
+            4 => {
+                let name = random.of(&["x.html", "x.xml", "x.svg", "x.vue"]).to_string();
+                let count = 1 + random.below(12);
+                // The first ones are of one page, where nothing else may mean a name.
+                let is_page = random.one_in(2);
+                let text = (0..count).map(|_| match random.below(4) {
+                    _ if is_page => random.of::<&str>(&MARKUP[..PAGE]).to_string(),
+                    0 => random.mixture(sources),
+                    _ => random.of::<&str>(MARKUP).to_string(),
+                });
+                (name, text.collect())
             }
             _ => {
                 let count = random.below(12);
@@ -702,6 +734,10 @@ impl Round {
             4 if reply.kind != 0 => self.check_sides(&fields)?,
             46 if reply.kind != 0 && Self::has_too_many(&fields) => return Err("a list was too long".to_owned()),
             10..=12 if reply.kind != 0 && !odd && !ends_early => self.check_places(operation, &fields, &reply)?,
+            62 if reply.kind != 0 && !odd && !ends_early => {
+                self.check_places(operation, &fields, &reply)?;
+                self.check_references(&before.0, &fields)?;
+            }
             20 if !odd && !ends_early => {
                 self.check_places(operation, &fields, &reply)?;
                 self.check_scan(&fields, &reply)?;
@@ -825,6 +861,65 @@ impl Round {
         if other == *reply { Ok(()) } else { Err(format!("in UTF-16 it is {:?}", other.fields.escape_ascii())) }
     }
 
+    /// All places of a name in values have it and say the same, and so they do with a new name. Where only its
+    /// declarations are told, others may be missing.
+    fn check_references(&mut self, before: &str, fields: &[u8]) -> Result<(), String> {
+        let own = EDITED[self.own];
+        let ask = |round: &mut Self, at: usize| -> Result<_, String> {
+            let reply = round.ask(62, own, &[&number(at)[..], &[1]].concat())?;
+            let mut said = Fields(&reply.fields);
+            if reply.kind != 3 || said.byte()? != 1 {
+                return Err(format!("the name at {at} is lost: {}", reply.fields.escape_ascii()));
+            }
+            let (name, count) = (said.text()?.to_owned(), said.number()?);
+            let mut places = Vec::new();
+            for _ in 0..count {
+                places.push((said.number()?, said.number()?));
+                // Line, depth, kind and the text of the line.
+                said.number()?;
+                said.number()?;
+                said.byte()?;
+                said.text()?;
+            }
+            Ok((name, places))
+        };
+        let at = Fields(fields).number()?;
+        if fields.get(4) == Some(&0) {
+            let reply = self.ask(62, own, &[&number(at)[..], &[1]].concat())?;
+            if reply.kind == 0 && reply.fields.starts_with(&text(NO_NAME)) {
+                return Ok(());
+            }
+        }
+        let (name, places) = ask(self, at)?;
+        let wrong = places.iter().find(|place| before.get(place.0..place.1) != Some(&name));
+        if name.is_empty() || places.is_empty() || wrong.is_some() || places.windows(2).any(|p| p[0].1 >= p[1].0) {
+            return Err(format!("{name:?} is not at {places:?}"));
+        }
+        let from = self.random.of(&places).0;
+        if ask(self, from)? != (name.clone(), places.clone()) {
+            return Err(format!("{name:?} has other places from {from}"));
+        }
+        if places.len() == MAX_PLACES || before.contains("zq") {
+            return Ok(());
+        }
+        let starts: Vec<_> = places.iter().flat_map(|place| number(place.0)).collect();
+        self.ask(41, own, &[&text(&name)[..], &text("zq"), &number(places.len()), &starts].concat())?;
+        let after = self.text();
+        self.edited[self.own].history += (before.len() + after.len()) * 64;
+        self.coming[self.own].iter_mut().for_each(|again| again.quiet = false);
+        let moved = |(i, place): (usize, &(usize, usize))| {
+            let start = place.0 + 2 * i - name.len() * i;
+            (start, start + 2)
+        };
+        let wanted: Vec<_> = places.iter().enumerate().map(moved).collect();
+        let found = ask(self, wanted[0].0)?;
+        if found != ("zq".to_owned(), wanted) || after.replace("zq", &name) != before {
+            return Err(format!("{name:?} at {places:?} got a new name, which is at {:?}: {after:?}", found.1));
+        }
+        self.ask(8, own, &[])?;
+        if self.text() != before { Err("undo does not take the name away".to_owned()) } else { Ok(()) }
+    }
+
     /// The places from one on are those of all of them that start there or behind it.
     fn check_places(&mut self, operation: u8, fields: &[u8], reply: &Reply) -> Result<(), String> {
         let needed = fields.len().checked_sub(4).filter(|&length| Self::has_all_it_needs(operation, &fields[..length]));
@@ -915,6 +1010,7 @@ impl Round {
             3 => 8,
             4 | 33 => 4 + 8 * count(0),
             10 | 11 => 4,
+            62 => 5,
             12 => 0,
             16 => 6,
             24 => 8,
@@ -993,6 +1089,16 @@ impl Round {
                 if operation != 12 {
                     out.extend(number(random.below(past)));
                 }
+                if random.one_in(2) {
+                    out.extend(number(random.below(past)));
+                }
+            }
+            62 => {
+                // Most other places have no name.
+                let is_value = |&at: &usize| current[..at].ends_with(['=', '"', '\'', '#']);
+                let words: Vec<_> = current.match_indices("foo").map(|(at, _)| at).filter(is_value).collect();
+                let at = if words.is_empty() || random.one_in(4) { random.below(past) } else { *random.of(&words) };
+                out = [&number(at)[..], &[*random.of(&[0, 0, 0, 1, 1, 1, 2])]].concat();
                 if random.one_in(2) {
                     out.extend(number(random.below(past)));
                 }

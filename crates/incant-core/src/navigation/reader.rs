@@ -3,7 +3,10 @@
 mod bodies;
 mod groovy;
 mod kotlin;
+mod markup;
 mod unnamed;
+
+pub(super) use markup::{TEXT, is_code, kind_of};
 
 use super::reserved::{Role, is_reserved};
 use super::words::Words;
@@ -126,6 +129,7 @@ pub struct OutlineReader {
     group: Option<(SymbolKind, u32, usize)>,
     // In SQL, whether statements declare names, between `declare` and `begin` in code between dollar quotes.
     declaring: bool,
+    elements: markup::Elements,
     indent: u32,
     line: usize,
 }
@@ -188,6 +192,7 @@ impl OutlineReader {
             known: HashSet::new(),
             group: None,
             declaring: false,
+            elements: markup::Elements::default(),
             indent: 0,
             line: 0,
         }
@@ -225,6 +230,11 @@ impl OutlineReader {
         let stop = self.at.saturating_add(amount).min(self.words.len());
         while self.at < stop {
             let at = self.at;
+            if self.language.shape == Shape::Elements {
+                self.markup(at);
+                self.at += 1;
+                continue;
+            }
             if self.words.is_first(at) {
                 if !self.indented {
                     self.new_line(at);
@@ -237,6 +247,9 @@ impl OutlineReader {
             self.at += 1;
         }
         let done = stop == self.words.len();
+        if done && self.language.shape == Shape::Elements {
+            self.end_markup();
+        }
         if done && !self.sorted {
             self.symbols.sort_by_key(|s| s.start);
             self.symbols.dedup_by_key(|s| s.start);
