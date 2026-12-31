@@ -3,9 +3,9 @@
 
 use crate::brackets::{is_bracket, opens, partner_of};
 use crate::markdown::blocks::{HtmlEnd, front_matter, html_start, is_definition, is_footnote};
+use crate::sort::by_key;
 use crate::syntax::{Grammar, Highlighter, Kind, Shape, State, Token, is_columns};
 use crate::text::Text;
-use std::cmp::Reverse;
 
 /// Brackets and elements open at once; deeper ones do not fold.
 const MAX_OPEN: usize = 10_000;
@@ -380,7 +380,7 @@ impl Reader {
         }
         // Of those that start on one line the longest stays; one that would leave the one around it is cut there.
         let mut folds = self.folds;
-        folds.sort_unstable_by_key(|f| (f.first, Reverse(f.last)));
+        by_key(&mut folds, |f| (f.first as u64) << 32 | u64::from(!(f.last as u32)));
         folds.dedup_by_key(|f| f.first);
         let mut around: Vec<usize> = Vec::new();
         folds.retain_mut(|fold| {

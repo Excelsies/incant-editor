@@ -197,26 +197,40 @@ package, imports, types with what they inherit from, and members with their kind
 number of their parameters and where they stand. A member without a written type keeps what its value begins with, as
 `Shelf` of `val a = Shelf(1)`. `record.rs` packs this into one array of 32-bit numbers for a file, and `names.rs` holds
 each name once and counts how many files use it. So a file is replaced or taken away without looking at others, and
-nothing is looked up when it is put in: what a name means is found when somebody asks. Another language needs a way to
-read its files into the same records.
+nothing is looked up when it is put in: what a name means is found when somebody asks. `tops.rs` tells which files
+declare a name for all of a package. Another language needs a way to read its files into the same records.
 
 A question reads the file it is about, puts what that declares into the index for as long as it takes, and goes from the
 name backward. `scope.rs` finds locals and parameters by walking out of the brackets around a name. `code.rs` tells the
 type of an expression: a local by its type or its value, a call by what the method gives back, a chain from its first
 name on. `find.rs` finds a type by its written name the way the languages do, through the types around it, imports, the
-package and what each language imports by itself, and members through the types above. Every step may end in "not known",
-and one that is not known makes the rest so: a parameter of a lambda, a type parameter, two types of the same name in
-one package that differ. `outside.rs` has the members of the runtime's types that most code uses, such as those of
-`Object`, as a type above may be one that nobody gave.
+package and what each language imports by itself, and members through the types above.
+
+A name starts as not known. It is known only when each step to it is one of the forms that the reader has a rule for,
+and the text and the index prove it; a form without a rule, or with two readings, leaves it so, and what is not known
+makes the rest of a chain so. A name is said to be another's only when it is known to be. `tests/forms.txt` has the
+forms of the three languages with what each name in them means, and both the declarations and the uses are held to it:
+whoever adds a rule adds its form.
+
+`outside.rs` has the members of the runtime's types that most code uses, such as those of `Object`, and the names of the
+fields that its classes hand down, as a type above may be one that nobody gave.
+
+A file in the index has a number for its text. A question about a file whose text has another number puts that text into
+the index first, for good. Declarations keep a number for their name, what they are in and their parameters, by which
+one that a host knows from an earlier text is found in the later ones since the file was given.
 
 `store.rs` writes the index as bytes and reads it back, a file at a time, for a host that keeps them between two starts.
-A line in front has the version and a number that `build.rs` makes of all sources of `incant-core`, so any change of how
-files are read makes older bytes unfit, without anybody having to think of it. A sum shows damage. Bytes with a sum that
-fits are not trusted either: each number in them is held to what is there, and memory is taken for what came, not for
-what is said to come.
+A line in front has the version and a number that `build.rs` makes of all sources of `incant-core`, where files are
+decoded and read, so any change of either makes older bytes unfit, without anybody having to think of it. A sum shows
+damage. Bytes with a sum that fits are not trusted either: each number in them is held to what is there, and memory is
+taken for what came, not for what is said to come.
 
-For the uses of a declaration, `family.rs` collects the types above and below its own once, and then compares what each
-use means: the declaration itself, one that may stand in for it when the code runs, or another one.
+For the uses of a declaration, `family.rs` collects the types above its own, and all below those of them that declare
+the same member, once, and then compares what each use means: the declaration itself, one that may stand in for it when
+the code runs, or another one.
+
+Questions and changes of the index have turns, by which they are worked on one after another. So the index is the same
+until a question is answered, and a question sees what came before it.
 
 ## Memory
 
@@ -233,11 +247,13 @@ A reload or `replace all` with very many selections takes much more for a moment
 MiB with 100,000 of them when all of its lines change. A third to almost half of that is for keeping text from elsewhere
 out of what is selected.
 
-The index of types takes 16 bytes for each member, 24 for a type, 8 for an import, about 100 for a file, and for each
+The index of types takes 20 bytes for each member, 24 for a type, 8 for an import, about 100 for a file, and for each
 different name its own length and about 16. For a project of 20,600 files with 112 MiB of code, which declare 27,000
-types and 352,000 members with 177,000 names, that is 17 MiB, and 1 MiB more after all files were given again. A file is
-read from its text without a copy of it as a document; one of 32 MiB takes up to seven times its size meanwhile. The
-index of that project is stored in 13 MB. An engine without an index keeps nothing for it.
+types and 352,000 members with 177,000 names, that is 19 MiB, and 1 MiB more after all files were given again. A file is
+read from its text without a copy of it as a document. Of ordinary code that takes 8 times its size meanwhile, and of
+nothing but marks and names of one letter up to 30 times, which is 60 MiB for the largest file that the index takes.
+Files that wait to be read take up to 32 MiB; with more, the engine reads some before it takes the next request. The
+index of that project is stored in 15 MB. An engine without an index keeps nothing for it.
 
 Compiled patterns, matches and folds are not kept either. A regular expression takes a few KiB while it runs and about 1
 MiB at its limits, plus a copy of the file when it matches line breaks. A replacement keeps the text from its first
@@ -383,18 +399,24 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
 ### Types
 
 - Only Java, Kotlin and Groovy have an index. What libraries declare is not in it, and neither is what a compiler or a
-  plugin adds, except for the getters and setters of Lombok.
+  plugin adds, except for the getters and setters of Lombok. So a name is not known where a library's type may have it:
+  in a class that extends one, a name without a dot that nothing in the project declares nearer.
+- A type that no file declares is taken for one of a library, unless an import names a package of the project for it. So
+  uses of a member may be left out where they go through a type in a file that the index does not have.
 - Of several methods with one name, those with as many parameters as the call has arguments are given, whatever types
-  these have. When a type and one above it have such methods with different types of parameters, only those of the
-  nearer type are given. This is the one known way in which a place that is said to be sure can be wrong, in about 1 of
-  10,000 calls.
+  these have. When more than one is left, the name is surely one of them.
 - Not known are parameters of lambdas without a type, `it`, what a type parameter stands for, the receivers of `apply`,
-  `with` and `run`, what a check with `is` or `!= null` tells, and values without a type in Groovy, unless they are
-  assigned something plain where they are declared. What a call of such a value gives is not known either.
+  `with` and `run`, what a check with `is` or `!= null` tells, the names of arguments in `f(size = 1)`, and values
+  without a type in Groovy, unless they are assigned something plain where they are declared and nothing later. What a
+  call of such a value gives is not known either.
 - `getSize` leads to the field `size` that Lombok makes it for, but the uses of that field are only those by its name.
+- The uses of a type leave out those by a name that an import gives it.
 - Types declared in a function are known in their own file only.
-- A question looks at no more than 200,000 things for one name, up to 50 ms, and at 20 million for all uses in one file.
-  What is not told by then is not known. A chain has at most 100,000 names, and a name at most 1,000 bytes.
+- The index takes no file of 2 MiB or more.
+- A question does at most 200,000 steps for one name, and 20 million for all uses in one file. What is not told by then
+  is not known. One name is asked about in one go: ordinary ones take well below a millisecond, and the worst made-up
+  code, with 20,000 lambdas in each other, up to 0.3 s. So does what a file near 2 MiB declares, when a question puts it
+  into the index: up to 0.25 s. A chain has at most 100,000 names, and a name at most 1,000 bytes.
 - A name that is declared very often is looked for by going through all files, up to 10,000 places for each reply.
 
 ### Text and caret

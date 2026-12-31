@@ -2,6 +2,7 @@
 
 use super::{Decoder, Encoding, Next, UTF_8};
 use crate::files::before_end_signs;
+use crate::sort::by_key;
 use std::borrow::Cow;
 
 /// How many a host is told of.
@@ -234,7 +235,8 @@ pub fn likely(sample: &[u8], is_whole: bool) -> Vec<Encoding> {
             found.push((encoding, text, score));
         }
     }
-    found.sort_by_key(|&(.., score)| -score);
+    // The highest score comes first.
+    by_key(&mut found, |&(.., score)| !(score as u64 ^ 1 << 63));
     found.truncate(MOST);
     found.into_iter().map(|(encoding, ..)| encoding).collect()
 }

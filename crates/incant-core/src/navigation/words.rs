@@ -182,6 +182,11 @@ impl Words {
         if at < self.list.len() { &self.all[self.start(at)..self.end(at)] } else { "" }
     }
 
+    /// The text up to the end of the last line that was read.
+    pub(super) fn text_so_far(&self) -> &str {
+        &self.all
+    }
+
     pub(super) fn slice(&self, range: Range<usize>) -> &str {
         &self.all[range]
     }
@@ -466,6 +471,10 @@ impl<'a> Neighbors<'a> {
                     !(leads || (first && kind.is_none())) && kind != Some(Kind::Annotation)
                 }
                 "out" | "where" => !name_follows || matches!(next, "as" | "in" | "is" | "else"),
+                "constructor" | "init" | "internal" | "override" | "private" | "protected" | "public" => {
+                    let before = self.tokens[..self.at].iter().rposition(|t| t.kind != Kind::Comment);
+                    matches!(before.map_or("", |at| self.token(at)), "." | "fun" | "val" | "var")
+                }
                 _ => false,
             },
             "JavaScript" | "TypeScript" => self.shows_a_script_name(word, next, kind, ends),

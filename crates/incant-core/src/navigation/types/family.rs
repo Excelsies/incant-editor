@@ -1,13 +1,13 @@
 //! Tells which uses of a name mean one declaration. A call goes to the method of the type that is there when it runs, so
-//! one through a type above or below may do so as well.
+//! one through a type above or below may do so as well, and all that declare the method anew belong together.
 
 use super::code::{Code, Meaning, Place};
 use super::find::{Finder, Named, Ty, other_names};
-use super::record::{ANY_COUNT, Member, MemberKind, Tongue, TypeKind};
-use super::{CodeReader, TypeIndex, WORK, Work, tongue_of};
+use super::names::Name;
+use super::record::{ANY_COUNT, Member, MemberKind, Tongue, TypeKind, is_same};
+use super::{CodeReader, Map, TypeIndex, WORK, Work, last_name, tongue_of};
+use crate::sort::sort;
 use crate::syntax::Language;
-use std::collections::{HashMap, HashSet};
-use std::hash::{BuildHasher, RandomState};
 use std::ops::Range;
 
 /// Whether a use of a name means a declaration.
@@ -20,14 +20,13 @@ pub enum Verdict {
     Other,
 }
 
-type Key = (u32, usize);
-
 /// What a declaration is, as far as it tells which uses mean it.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum What {
     Type,
-    /// A member that a type below may declare anew.
-    Virtual,
+    /// A member that other types may declare anew.
+    Virtual(Member),
+    Constructor,
     Extension,
     /// One that a use means by itself, or not at all.
     Plain,
@@ -40,11 +39,14 @@ pub struct Family {
     names: Vec<String>,
     tongue: Tongue,
     what: What,
-    params: u8,
-    owner: Key,
-    near: HashSet<Key>,
+    /// The slot of its file, and the type it is in or that it is.
+    owner: u64,
+    slot: u32,
+    near: Map,
     // Whether types that are not in the project may lead to it.
     is_open: bool,
+    // Whether all that its type inherits from is known.
+    is_known: bool,
     version: u64,
 }
 
@@ -75,13 +77,22 @@ impl Family {
     pub fn is_of(&self, file: u32, start: usize) -> bool {
         (self.file, self.start) == (file, start)
     }
+
+    /// Whether a member may be the same one in another type.
+    fn is_like(&self, tongue: Tongue, member: &Member, owner: TypeKind) -> bool {
+        let What::Virtual(own) = &self.what else { return false };
+        let is_counted = |m: &Member| m.kind == MemberKind::Method && m.params != ANY_COUNT;
+        is_virtual(member, tongue, owner)
+            && !(is_counted(own) && is_counted(member) && own.params != member.params)
+            && (member.kind != own.kind || is_same((self.tongue, own), (tongue, member)) != Some(false))
+    }
 }
 
 enum Step {
-    /// Reading what the types of files are said to inherit from, from this one on.
-    Files(u32),
-    Down,
-    Up,
+    /// Reading what the types of files are said to inherit from, from this slot on.
+    Files(usize),
+    /// Looking at types above and below, until there are no more.
+    Types,
     Done,
 }
 
@@ -89,15 +100,21 @@ enum Step {
 pub struct FamilyReader {
     family: Family,
     step: Step,
-    hasher: RandomState,
-    // Types by the last name of what they inherit from, as it is written.
-    written: Vec<(u64, u32, u32)>,
+    /// The numbers that the names of the declaration have.
+    names: Vec<Name>,
+    // Types that inherit from something, and by the last name of that their places here.
+    types: Vec<Ty>,
+    written: Vec<(u64, u32)>,
     // Those of `written` that are looked at now, and the names for which all are.
-    looked: std::ops::Range<usize>,
-    known: HashSet<u64>,
-    below: HashMap<(u32, usize), Vec<Ty>>,
-    left: Vec<Ty>,
-    found: Vec<Ty>,
+    looked: Range<usize>,
+    known: Map,
+    // For a type the last one found right below it, by its place in `links` from 1; each has the one before it.
+    below: Map,
+    links: Vec<(Ty, u32)>,
+    // Those whose types above are to be found, and those whose types below are.
+    up: Vec<Ty>,
+    down: Vec<Ty>,
+    has_gone_down: Map,
     waits: Option<Ty>,
 }
 
@@ -115,18 +132,21 @@ fn is_virtual(member: &Member, tongue: Tongue, owner: TypeKind) -> bool {
         }
 }
 
-fn last_name(path: &str) -> &str {
-    path.rsplit('.').next().unwrap_or(path)
-}
-
 fn ty(file: u32, at: usize) -> Ty {
     Ty { file, at, is_shared: false }
 }
 
+/// A type by where its name starts, which stays the same when types in functions are known as well.
+fn key(finder: &Finder, own: Ty) -> u64 {
+    ty(own.file, finder.type_of(own).start).key()
+}
+
 impl FamilyReader {
     /// For what is declared at the offset `start` of a file; `None` when the index knows of nothing there.
-    pub fn new(index: &TypeIndex, file: u32, start: usize) -> Option<Self> {
-        let record = index.files.get(&file)?;
+    pub fn new(index: &mut TypeIndex, file: u32, start: usize) -> Option<Self> {
+        index.take_back();
+        let slot = index.slot_of(file)?;
+        let record = &index.files[slot as usize].1;
         let text = |name| index.names.text(name).to_owned();
         let named = |t: super::record::Type| t.start == start && t.kind != TypeKind::File && t.name != 0;
         let mut family = Family {
@@ -135,74 +155,76 @@ impl FamilyReader {
             names: Vec::new(),
             tongue: record.tongue(),
             what: What::Type,
-            params: ANY_COUNT,
-            owner: (file, start),
-            near: HashSet::new(),
+            owner: ty(slot, start).key(),
+            slot,
+            near: Map::new(),
             is_open: false,
+            is_known: true,
             version: index.version,
         };
         let mut left = Vec::new();
         if let Some(at) = record.types().position(named) {
             family.names.push(text(record.type_at(at).name));
         } else {
-            let at = (0..record.member_count()).find(|&at| record.member(at).start == start)?;
+            let at = (0..record.member_count()).find(|&at| record.start_of(at) == start)?;
             let (member, owner) = (record.member(at), record.owner_of(at));
             let (t, name) = (record.type_at(owner), text(member.name));
-            family.owner = (file, t.start);
+            family.owner = ty(slot, t.start).key();
             family.what = match member.receiver {
                 Some(_) => What::Extension,
-                None if is_virtual(&member, record.tongue(), t.kind) => What::Virtual,
+                None if is_virtual(&member, record.tongue(), t.kind) => What::Virtual(member),
+                None if member.kind == MemberKind::Constructor => What::Constructor,
                 None => What::Plain,
             };
-            if member.kind == MemberKind::Method {
-                family.params = member.params;
-            }
             let is_common = matches!(&name[..], "equals" | "hashCode" | "toString" | "clone" | "finalize");
-            family.is_open = is_common || family.what == What::Extension;
-            family.names.extend(other_names(record.tongue(), &name, &member));
+            family.is_open = is_common || matches!(family.what, What::Extension);
+            family.names = other_names(record.tongue(), &name, &member);
             family.names.insert(0, name);
-            left.push(ty(file, owner));
+            left.push(ty(slot, owner));
         }
-        let is_done = family.what != What::Virtual;
+        let is_done = !matches!(family.what, What::Virtual(_));
         if !is_done {
-            family.near.insert(family.owner);
+            family.near.insert((family.owner, 0), 0);
         }
+        let names = family.names.iter().map(|name| index.names.find(name)).filter(|&name| name != 0).collect();
         Some(Self {
             family,
             step: if is_done { Step::Done } else { Step::Files(0) },
-            hasher: RandomState::new(),
+            names,
+            types: Vec::new(),
             written: Vec::new(),
             looked: 0..0,
-            known: HashSet::new(),
-            below: HashMap::new(),
-            left,
-            found: Vec::new(),
+            known: Map::new(),
+            below: Map::new(),
+            links: Vec::new(),
+            up: left.clone(),
+            down: left,
+            has_gone_down: Map::new(),
             waits: None,
         })
     }
 
-    pub fn version(&self) -> u64 {
-        self.family.version
-    }
-
     /// Looks at about `amount` types more; true when all is known. The index must be the same one, without a change.
-    pub fn advance(&mut self, index: &TypeIndex, amount: usize) -> bool {
+    pub fn advance(&mut self, index: &mut TypeIndex, amount: usize) -> bool {
+        index.take_back();
+        index.settle();
         let work = Work::new(WORK);
-        let finder = Finder::new(index, self.family.file, &work);
+        let finder = Finder::loose(index, self.family.slot, &work);
         let mut left = amount;
         while left > 0 {
-            left -= 1;
+            work.renew(WORK);
             match self.step {
-                Step::Files(from) => left = left.saturating_sub(self.read(index, from)),
-                Step::Down => self.go_down(&finder),
-                Step::Up => self.go_up(&finder),
+                Step::Files(from) => {
+                    work.spend(self.read(index, from));
+                }
+                Step::Types => self.look(&finder),
                 Step::Done => return true,
             }
+            // What was looked at last is not known then.
             if work.is_done() {
-                // What was looked at last is not known.
-                self.family.is_open = true;
-                return false;
+                (self.family.is_open, self.family.is_known) = (true, false);
             }
+            left = left.saturating_sub(1 + WORK - work.left());
         }
         false
     }
@@ -211,95 +233,102 @@ impl FamilyReader {
         self.family
     }
 
-    fn hash(&self, name: &str) -> u64 {
-        self.hasher.hash_one(name)
-    }
-
-    /// Notes the names that the types of the next file inherit from; gives how many there are.
-    fn read(&mut self, index: &TypeIndex, from: u32) -> usize {
-        let Some((&file, record)) = index.files.range(from..).next() else {
-            self.written.sort_unstable();
-            self.step = Step::Down;
+    /// Notes the names that the types of the file in a slot inherit from; gives how many there are.
+    fn read(&mut self, index: &TypeIndex, slot: usize) -> usize {
+        let Some((_, record)) = index.files.get(slot) else {
+            sort(&mut self.written);
+            self.step = Step::Types;
             return 0;
         };
-        let count = self.written.len();
+        self.step = Step::Files(slot + 1);
+        let count = self.types.len();
+        let renamed = record.imports().filter(|i| i.name != i.alias && i.name != 0);
+        let mut renamed: Vec<_> = renamed.map(|i| (u64::from(i.alias), i.name)).collect();
+        sort(&mut renamed);
         for at in 0..record.type_count() {
             for (name, _) in record.supers(at) {
                 let path = index.names.text(name);
-                let mut last = self.hash(last_name(path));
-                if !path.contains('.')
-                    && let Some(import) = record.imports().find(|i| i.alias == name && i.name != name && i.name != 0)
-                {
-                    last = self.hash(index.names.text(import.name));
+                let last = renamed
+                    .binary_search_by_key(&u64::from(name), |import| import.0)
+                    .map_or_else(|_| index.names.find(last_name(path)), |at| renamed[at].1);
+                if last != 0 {
+                    self.written.push((u64::from(last), self.types.len() as u32));
+                    self.types.push(ty(slot as u32, at));
                 }
-                self.written.push((last, file, at as u32));
             }
         }
-        self.step = file.checked_add(1).map_or(Step::Files(u32::MAX), Step::Files);
-        if file == u32::MAX {
-            self.written.sort_unstable();
-            self.step = Step::Down;
-        }
-        self.written.len() - count + record.type_count()
+        self.types.len() - count + record.type_count()
     }
 
-    fn go_down(&mut self, finder: &Finder) {
+    /// One more of the types that belong together, whose own types above are to be found.
+    fn add(&mut self, finder: &Finder, own: Ty) -> bool {
+        let is_new = self.family.near.insert((key(finder, own), 0), 0).is_none();
+        if is_new {
+            self.up.push(own);
+        }
+        is_new
+    }
+
+    /// Whether a type declares the member itself.
+    fn declares(&self, finder: &Finder, own: Ty) -> bool {
+        let (record, kind) = (finder.record(own.file), finder.type_of(own).kind);
+        let named = |&name: &Name| record.named(own.at, name);
+        let mut all = self.names.iter().flat_map(named).filter(|_| finder.work.spend(1));
+        all.any(|at| self.family.is_like(record.tongue(), &record.member(at), kind))
+    }
+
+    fn look(&mut self, finder: &Finder) {
         if let Some(at) = self.looked.next() {
-            let (_, file, own) = self.written[at];
-            let own = ty(file, own as usize);
-            for (named, ..) in finder.supers(own) {
+            let own = self.types[self.written[at].1 as usize];
+            for (named, _) in finder.supers(own) {
                 if let Named::Type(above) = named {
-                    let all = finder.twins(above).into_iter();
-                    all.for_each(|above| self.below.entry((above.file, above.at)).or_default().push(own));
-                }
-            }
-            return;
-        }
-        if let Some(own) = self.waits.take() {
-            for below in self.below.remove(&(own.file, own.at)).unwrap_or_default() {
-                if self.family.near.insert(key(finder, below)) {
-                    self.left.push(below);
-                }
-            }
-            return;
-        }
-        let Some(own) = self.left.pop() else {
-            // From all of them up again.
-            self.left = std::mem::take(&mut self.found);
-            self.step = Step::Up;
-            return;
-        };
-        self.waits = Some(own);
-        self.found.push(own);
-        let last = self.hash(finder.text(finder.type_of(own).name));
-        if self.known.insert(last) {
-            let start = self.written.partition_point(|w| w.0 < last);
-            self.looked = start..self.written.partition_point(|w| w.0 <= last);
-        }
-    }
-
-    fn go_up(&mut self, finder: &Finder) {
-        let Some(own) = self.left.pop() else {
-            self.step = Step::Done;
-            return;
-        };
-        for (named, ..) in finder.supers(own) {
-            match named {
-                Named::Type(above) => {
                     for above in finder.twins(above) {
-                        if self.family.near.insert(key(finder, above)) {
-                            self.left.push(above);
-                        }
+                        let last = self.below.entry((above.key(), 0)).or_insert(0);
+                        self.links.push((own, *last));
+                        *last = self.links.len() as u32;
                     }
                 }
-                Named::Outside | Named::Unknown => self.family.is_open = true,
             }
+        } else if let Some(own) = self.waits.take() {
+            let mut next = self.below.remove(&(own.key(), 0)).unwrap_or(0);
+            while next != 0 && finder.work.spend(1) {
+                let (below, before) = self.links[next as usize - 1];
+                self.add(finder, below);
+                self.down.push(below);
+                next = before;
+            }
+        } else if let Some(own) = self.down.pop() {
+            if self.has_gone_down.insert((own.key(), 0), 0).is_some() {
+                return;
+            }
+            // What inherits from an alias does so from the type behind it.
+            self.waits = match finder.real(Named::Type(own)) {
+                Named::Type(own) => Some(own),
+                _ => None,
+            };
+            let last = u64::from(finder.type_of(own).name);
+            if last != 0 && self.known.insert((last, 0), 0).is_none() {
+                let start = self.written.partition_point(|w| w.0 < last);
+                self.looked = start..self.written.partition_point(|w| w.0 <= last);
+            }
+        } else if let Some(own) = self.up.pop() {
+            for (named, _) in finder.supers(own) {
+                let Named::Type(above) = named else {
+                    self.family.is_open = true;
+                    self.family.is_known &= named == Named::Outside;
+                    continue;
+                };
+                for above in finder.twins(above) {
+                    // Those next to it declare the same member anew when one above both has it.
+                    if self.add(finder, above) && self.declares(finder, above) {
+                        self.down.push(above);
+                    }
+                }
+            }
+        } else {
+            self.step = Step::Done;
         }
     }
-}
-
-fn key(finder: &Finder, ty: Ty) -> Key {
-    (ty.file, finder.type_of(ty).start)
 }
 
 impl TypeIndex {
@@ -314,8 +343,10 @@ impl TypeIndex {
         places: impl Iterator<Item = Range<usize>>,
         amount: &mut usize,
     ) -> Vec<Verdict> {
-        // It starts with putting in what the file declares, for which some uses have to be told apart as well.
-        *amount = amount.saturating_sub(code.reader.draft.members.len()).max(*amount / 2);
+        if self.lent.as_ref().is_none_or(|lent| lent.reader != code.number) {
+            // It starts with putting in what the file declares, for which some uses have to be told apart as well.
+            *amount = amount.saturating_sub(code.reader.draft.member_count()).max(*amount / 2);
+        }
         self.with(code, file, |code| {
             let mut verdicts = Vec::new();
             for place in places {
@@ -333,13 +364,14 @@ impl TypeIndex {
 
 impl Family {
     fn judge(&self, code: &Code, place: Range<usize>) -> Verdict {
-        match code.meaning_of(place) {
+        match code.meaning_of(place.clone()) {
             Meaning::Known(places, true) => {
                 let own = places.iter().filter(|&place| self.is_it(code, place)).count();
                 if own > 0 {
                     return if own == places.len() { Verdict::Meant } else { Verdict::Possible };
                 }
-                if places.iter().any(|place| self.may_be(code, place)) { Verdict::Possible } else { Verdict::Other }
+                let may_be = places.iter().any(|own| self.may_be(code, own, &place));
+                if may_be { Verdict::Possible } else { Verdict::Other }
             }
             Meaning::Outside if !self.is_open => Verdict::Other,
             _ => Verdict::Possible,
@@ -348,33 +380,43 @@ impl Family {
 
     fn is_it(&self, code: &Code, place: &Place) -> bool {
         match *place {
-            Place::Type(ty) => self.what == What::Type && key(&code.finder, ty) == (self.file, self.start),
-            Place::Member(ty, member) => {
-                let start = code.finder.record(ty.file).member(member).start;
-                self.what != What::Type && self.is_of(ty.file, start)
+            Place::Type(own) => matches!(self.what, What::Type) && key(&code.finder, own) == self.owner,
+            Place::Member(own, member) => {
+                let record = code.finder.record(own.file);
+                match self.what {
+                    // What makes one of a type goes by its name.
+                    What::Type => {
+                        record.member(member).kind == MemberKind::Constructor && key(&code.finder, own) == self.owner
+                    }
+                    _ => (own.file, record.start_of(member)) == (self.slot, self.start),
+                }
             }
             Place::Local(_) => false,
         }
     }
 
-    /// Whether a member of another type may be this one when the code runs.
-    fn may_be(&self, code: &Code, place: &Place) -> bool {
-        let Place::Member(ty, member) = *place else { return false };
+    /// Whether what is found may be this one when the code runs, though it is another declaration.
+    fn may_be(&self, code: &Code, own: &Place, place: &Range<usize>) -> bool {
         let finder = &code.finder;
-        let (record, owner) = (finder.record(ty.file), finder.type_of(ty));
-        let member = record.member(member);
-        if self.what != What::Virtual || !is_virtual(&member, record.tongue(), owner.kind) {
+        let (own, member) = match *own {
+            Place::Member(own, member) => (own, member),
+            // No constructor that is known takes the arguments.
+            Place::Type(own) => {
+                let is_made = || code.w.position(place.start).is_some_and(|word| code.is_made(word));
+                return matches!(self.what, What::Constructor) && key(finder, own) == self.owner && is_made();
+            }
+            Place::Local(_) => return false,
+        };
+        let (record, owner) = (finder.record(own.file), finder.type_of(own));
+        if !self.is_like(record.tongue(), &record.member(member), owner.kind) {
             return false;
         }
-        let is_counted = member.kind == MemberKind::Method && member.params != ANY_COUNT && self.params != ANY_COUNT;
-        if is_counted && member.params != self.params {
-            return false;
-        }
-        if !owner.is_local {
-            return self.near.contains(&key(finder, ty));
+        let is_near = |own: Ty| self.near.contains_key(&(key(finder, own), 0));
+        if !self.is_known || !owner.is_local {
+            return !self.is_known || is_near(own);
         }
         // Types in functions are only known here.
-        let line = finder.line(ty);
-        !line.is_known || line.types.iter().any(|&ty| key(finder, ty) == self.owner)
+        let line = finder.line(own);
+        !line.is_known || line.types.iter().any(|&own| is_near(own))
     }
 }

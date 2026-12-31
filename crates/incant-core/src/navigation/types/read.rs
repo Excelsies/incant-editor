@@ -16,11 +16,31 @@ const NONE: usize = usize::MAX;
 /// Stands for the type that an argument such as `Foo.class` names.
 pub(super) const BY_CLASS: &str = "<class>";
 
+/// What the number for the types of parameters starts with.
+const NO_PARAMS: u32 = 0x811C_9DC5;
+
+/// The number for one more parameter, of the type with this last name.
+fn with_param(hash: u32, name: &str, arrays: u8) -> u32 {
+    let bytes = name.bytes().chain([b',', arrays]);
+    bytes.fold(hash, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193))
+}
+
+/// The first bit is not kept, and 0 has a meaning of its own.
+fn kept(hash: u32) -> u32 {
+    (hash & (u32::MAX >> 1)).max(1)
+}
+
+/// The number for one parameter of a type that is no array.
+pub(super) fn one_param(name: &str) -> u32 {
+    kept(with_param(NO_PARAMS, name, 0))
+}
+
 /// A type as it stands at a word.
 pub(super) struct TypeAt<'w> {
     /// Its path without what is in angle brackets; empty for a type of a function.
     pub(super) path: Cow<'w, str>,
-    pub(super) is_array: bool,
+    /// How often it is an array.
+    pub(super) arrays: u8,
     /// The word behind it.
     pub(super) next: usize,
 }
@@ -60,26 +80,54 @@ pub(super) fn behind(w: &Words, at: usize) -> usize {
     w.partner(at).filter(|&end| end > at).map_or(at + 1, |end| end + 1)
 }
 
-/// The word behind `<...>`; nothing when that is no list of types.
+/// The word behind `<...>`; nothing when that is no list of types, as in `a < b && c > d`.
 pub(super) fn behind_angles(w: &Words, at: usize) -> Option<usize> {
     let (mut depth, mut i) = (0usize, at);
-    while i < (at + MAX_ANGLES).min(w.len()) {
+    // Whether a type is due, and whether one before it has limits: `T extends A & B`.
+    let (mut is_due, mut has_limits) = (true, false);
+    // `class Foo<T : A>`, `fun <T : A> size()`, but not `a ? b < c : d > e`.
+    let declares = |before: usize| {
+        let word = at.checked_sub(before).map_or("", |word| w.text(word));
+        matches!(word, "fun" | "val" | "var" | "class" | "interface" | "typealias")
+    };
+    while i < (at + MAX_ANGLES).min(w.len()) && (i == at || !w.follows_literal(i)) {
+        let before = if i > at { w.mark(i - 1) } else { 0 };
+        let opens = matches!(before, b'<' | b',');
         match w.mark(i) {
-            b'<' => depth += 1,
-            b'>' if i > at && w.is_pair(i - 1, "->") => {}
-            b'>' => {
+            b'<' if i == at || !is_due => (depth, is_due) = (depth + 1, true),
+            b'>' if before == b'-' && w.touch(i - 1) => is_due = true,
+            b'>' if !is_due || before == b'<' || before == b'*' => {
                 depth -= 1;
                 if depth == 0 {
                     return Some(i + 1);
                 }
+                is_due = false;
             }
-            b'(' | b'[' => {
-                i = behind(w, i);
+            b',' if !is_due => (is_due, has_limits) = (true, false),
+            b'.' if !is_due && !w.is_pair(i, "..") => is_due = true,
+            b'?' if opens || (!is_due && w.touch(i - 1)) => is_due = false,
+            b'*' if opens => is_due = false,
+            b':' if !is_due && !w.is_pair(i, "::") && (declares(1) || declares(2)) => {
+                (is_due, has_limits) = (true, true)
+            }
+            b'&' if !is_due && !w.is_pair(i, "&&") && (has_limits || w.is(i + 1, "Any")) => is_due = true,
+            b'-' if !is_due && w.is_pair(i, "->") => {}
+            b'[' if !is_due && w.mark(i + 1) == b']' => i += 1,
+            b'(' => {
+                // `(A) -> B`, `(A)?`, or what an annotation says.
+                let next = behind(w, i);
+                let is_type = matches!(w.mark(next), b'-' | b'>' | b',' | b'?' | b'.') && (is_due || before == b'.');
+                if !is_type && w.kind(i - 1) != Some(Kind::Annotation) {
+                    return None;
+                }
+                is_due &= !is_type;
+                i = next;
                 continue;
             }
-            b',' | b'.' | b'?' | b'&' | b'*' | b'-' | b':' | b'!' => {}
-            0 => {}
-            mark if mark.is_ascii_alphabetic() || mark == b'_' => {}
+            _ if w.kind(i) == Some(Kind::Annotation) => {}
+            _ if matches!(w.text(i), "extends" | "super") && !is_due => (is_due, has_limits) = (true, true),
+            _ if matches!(w.text(i), "in" | "out" | "suspend" | "reified") && is_due => {}
+            _ if is_due && is_word(w, i) => is_due = false,
             _ => return None,
         }
         i += 1;
@@ -95,9 +143,10 @@ pub(super) fn before_angles(w: &Words, at: usize) -> Option<usize> {
             b'>' if i > 0 && w.is_pair(i - 1, "->") => {}
             b'>' => depth += 1,
             b'<' => {
-                depth -= 1;
+                // It may be the end of an arrow.
+                depth = depth.checked_sub(1)?;
                 if depth == 0 {
-                    return Some(i);
+                    return Some(i).filter(|&open| behind_angles(w, open) == Some(at + 1));
                 }
             }
             b')' | b']' => i = w.partner(i).filter(|&open| open < i)?,
@@ -107,6 +156,18 @@ pub(super) fn before_angles(w: &Words, at: usize) -> Option<usize> {
         i = i.checked_sub(1)?;
     }
     None
+}
+
+/// The first word of the path that goes on up to the name at `at`: `a` of `a.b.c`.
+pub(super) fn path_start(w: &Words, at: usize) -> usize {
+    let mut first = at;
+    for _ in 0..MAX_PATH {
+        if first < 2 || w.mark(first - 1) != b'.' || !is_word(w, first - 2) || w.follows_literal(first - 1) {
+            break;
+        }
+        first -= 2;
+    }
+    first
 }
 
 /// The word behind an annotation and what is in its brackets.
@@ -159,13 +220,9 @@ fn type_in<'w>(w: &'w Words, at: usize, tongue: Tongue, depth: usize) -> Option<
         // `(A, B) -> C`, or a type in brackets.
         if !w.is_pair(next, "->") {
             let inner = type_in(w, i + 1, tongue, depth + 1).filter(|t| t.next + 1 == behind(w, i));
-            return Some(TypeAt { path: inner.map_or(Cow::Borrowed(""), |t| t.path), is_array: false, next });
+            return Some(TypeAt { path: inner.map_or(Cow::Borrowed(""), |t| t.path), arrays: 0, next });
         }
-        return Some(TypeAt {
-            path: Cow::Borrowed(""),
-            is_array: false,
-            next: behind_result(w, next + 2, tongue, depth),
-        });
+        return Some(TypeAt { path: Cow::Borrowed(""), arrays: 0, next: behind_result(w, next + 2, tongue, depth) });
     }
     if !is_word(w, i) || is_behind_literal(w, i) {
         return None;
@@ -193,7 +250,7 @@ fn type_in<'w>(w: &'w Words, at: usize, tongue: Tongue, depth: usize) -> Option<
     }
     let path = whole.map_or_else(|| Cow::Borrowed(w.slice(w.start(first)..w.end(last))), Cow::Owned);
     let path = if path.contains('`') { Cow::Owned(path.replace('`', "")) } else { path };
-    let mut is_array = false;
+    let mut arrays = 0_u8;
     if kotlin {
         while w.mark(next) == b'?' && w.touch(next - 1) && !matches!(w.mark(next + 1), b'.' | b':') {
             next += 1;
@@ -201,20 +258,20 @@ fn type_in<'w>(w: &'w Words, at: usize, tongue: Tongue, depth: usize) -> Option<
         // `Foo.() -> Bar`
         if w.mark(next) == b'.' && w.mark(next + 1) == b'(' && w.is_pair(behind(w, next + 1), "->") {
             let end = behind_result(w, behind(w, next + 1) + 2, tongue, depth);
-            return Some(TypeAt { path: Cow::Borrowed(""), is_array, next: end });
+            return Some(TypeAt { path: Cow::Borrowed(""), arrays, next: end });
         }
     } else {
         while is_annotation(w, next) && w.mark(behind_annotation(w, next)) == b'[' {
             next = behind_annotation(w, next);
         }
         while w.mark(next) == b'[' && w.mark(next + 1) == b']' && !w.follows_literal(next + 1) {
-            (next, is_array) = (next + 2, true);
+            (next, arrays) = (next + 2, arrays.saturating_add(1));
         }
         if is_dots(w, next) {
-            (next, is_array) = (next + 3, true);
+            (next, arrays) = (next + 3, arrays.saturating_add(1));
         }
     }
-    Some(TypeAt { path, is_array, next })
+    Some(TypeAt { path, arrays, next })
 }
 
 /// The word behind what a type of a function gives, which may be such a type again.
@@ -229,7 +286,7 @@ fn behind_result(w: &Words, mut at: usize, tongue: Tongue, depth: usize) -> usiz
 }
 
 /// How many parameters or arguments there are in the brackets at `open`.
-pub(super) fn count(w: &Words, open: usize, declares: bool) -> u8 {
+pub(super) fn count(w: &Words, open: usize, declares: bool, tongue: Tongue) -> u8 {
     let Some(close) = w.partner(open).filter(|&close| close > open) else { return ANY_COUNT };
     if close == open + 1 {
         return u8::from(w.follows_literal(close));
@@ -241,10 +298,15 @@ pub(super) fn count(w: &Words, open: usize, declares: bool) -> u8 {
                 i = behind(w, i);
                 continue;
             }
-            // `a < b, c > d` is no list of types, but `new Map<A, B>()` holds one.
-            b'<' if is_word(w, i.wrapping_sub(1)) => {
+            // `a < b, c > (d)` is no list of types but in Kotlin, and `new Map<A, B>()` holds one.
+            b'<' => {
+                let is_built = |at: usize| at > 0 && w.is(path_start(w, at - 1).wrapping_sub(1), "new");
                 if let Some(end) = behind_angles(w, i)
-                    && (declares || matches!(w.mark(end), b'(' | b')' | b',' | b'.' | b'{' | b'[' | b':'))
+                    && (declares
+                        || is_built(i)
+                        || w.mark(i - 1) == b'.'
+                        || w.is_pair(end, "::")
+                        || (tongue == Tongue::Kotlin && matches!(w.mark(end), b'(' | b'{')))
                 {
                     i = end;
                     continue;
@@ -283,7 +345,7 @@ struct Open {
     is_closed: bool,
 }
 
-/// The body of a type.
+/// The body of a type, which is empty at the end of its head when it has none.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Body {
     pub(super) open: usize,
@@ -316,6 +378,7 @@ struct Marks {
     is_static: bool,
     is_private: bool,
     is_public: bool,
+    is_protected: bool,
     is_enum: bool,
     is_companion: bool,
     has_receiver: bool,
@@ -386,11 +449,7 @@ impl Reader {
             }
             debug_assert!(self.at > at || self.open.len() != depth, "stuck at {:?}", w.text(at));
         }
-        if self.at >= w.len() {
-            self.draft.sort();
-            return true;
-        }
-        false
+        self.at >= w.len()
     }
 
     fn top(&self) -> (usize, usize) {
@@ -425,14 +484,15 @@ impl Reader {
 
     /// The name of a type, unless it is one of a parameter.
     fn spell(&mut self, w: &Words, t: &TypeAt) -> Written {
-        let name = if self.is_generic(w, &t.path) { 0 } else { self.draft.spell(&t.path) };
-        Written { name, is_array: t.is_array, is_call: false }
+        // Of an array of arrays nothing is kept.
+        let name = if t.arrays > 1 || self.is_generic(w, &t.path) { 0 } else { self.draft.spell(&t.path) };
+        Written { name, is_array: t.arrays > 0, is_call: false }
     }
 
     /// What a function with the parameters in the brackets at `open` gives, as [`BY_CLASS`] when an argument says so.
     fn given(&mut self, w: &Words, t: &TypeAt, open: usize) -> Written {
         let written = self.spell(w, t);
-        if written.name != 0 || t.path.is_empty() || t.is_array {
+        if written.name != 0 || t.path.is_empty() || t.arrays > 0 {
             return written;
         }
         // `<T> T get(Class<T> type)`
@@ -477,8 +537,9 @@ impl Reader {
         next
     }
 
-    fn add(&mut self, w: &Words, at: usize, kind: MemberKind, marks: &Marks, params: u8, written: Written) {
-        self.add_to(w, self.top().0, at, kind, marks, params, written, None);
+    /// Adds a member of the type that is read. Its parameters are in the brackets behind its name when it has some.
+    fn add(&mut self, w: &Words, at: usize, kind: MemberKind, marks: &Marks, written: Written) {
+        self.add_to(w, self.top().0, at, kind, marks, written, None);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -489,12 +550,14 @@ impl Reader {
         at: usize,
         kind: MemberKind,
         marks: &Marks,
-        params: u8,
         written: Written,
         receiver: Option<Spelled>,
     ) {
         let owner = if owner == NONE { self.file_type() } else { owner };
         let (text, start) = (w.text(at), w.start(at));
+        let is_function = matches!(kind, MemberKind::Method | MemberKind::Constructor);
+        let (params, signature) =
+            if is_function { (count(w, at + 1, true, self.tongue), self.signature(w, at + 1)) } else { (0, 0) };
         let member = Member {
             name: self.draft.spell(bare(text)),
             kind,
@@ -505,11 +568,46 @@ impl Reader {
             is_private: marks.is_private,
             has_receiver: marks.has_receiver,
             is_public: marks.is_public || kind == MemberKind::Constant || self.is_open(owner, marks),
+            is_protected: marks.is_protected,
             params,
+            signature,
             written,
             receiver,
         };
-        self.draft.members.push((owner, member));
+        self.draft.add(owner, &member);
+    }
+
+    /// A number for the types of the parameters in the brackets at `open`, or 0 when one of them is not known.
+    fn signature(&self, w: &Words, open: usize) -> u32 {
+        let close = behind(w, open) - 1;
+        let (mut hash, mut i) = (NO_PARAMS, open + 1);
+        while i < close {
+            let next = next_part(w, i, close);
+            if self.tongue == Tongue::Kotlin {
+                while i < next && w.mark(i) != b':' {
+                    i = if is_annotation(w, i) { behind_annotation(w, i) } else { i + 1 };
+                }
+                i += 1;
+            }
+            i = behind_marks(w, i);
+            let Some(t) = type_at(w, i, self.tongue).filter(|t| !t.path.is_empty() && !self.is_generic(w, &t.path))
+            else {
+                return 0;
+            };
+            // In Groovy a name may stand by itself.
+            if self.tongue != Tongue::Kotlin && !is_word(w, t.next) {
+                return 0;
+            }
+            let mut arrays = t.arrays;
+            if self.tongue != Tongue::Kotlin {
+                // `Foo a[]`
+                arrays += (t.next + 1..next).step_by(2).take_while(|&at| w.mark(at) == b'[').take(9).count() as u8;
+            }
+            let last = t.path.rsplit('.').next().unwrap_or("");
+            hash = with_param(hash, last, arrays);
+            i = next;
+        }
+        kept(hash)
     }
 
     /// Whether everybody sees a member of which nothing else is said.
@@ -569,10 +667,11 @@ impl Reader {
                 "static" => marks.is_static = true,
                 "private" => marks.is_private = true,
                 "public" => marks.is_public = true,
+                "protected" => marks.is_protected = true,
                 "enum" if self.tongue == Tongue::Kotlin => marks.is_enum = true,
                 "companion" => marks.is_companion = true,
-                "final" | "abstract" | "protected" | "synchronized" | "native" | "transient" | "volatile"
-                | "default" | "strictfp" | "sealed" => {}
+                "final" | "abstract" | "synchronized" | "native" | "transient" | "volatile" | "default"
+                | "strictfp" | "sealed" => {}
                 "open" | "override" | "internal" | "data" | "inner" | "lateinit" | "const" | "suspend" | "inline"
                 | "operator" | "tailrec" | "infix" | "value" | "annotation" | "vararg" | "noinline" | "crossinline"
                 | "actual" | "expect" | "external"
@@ -711,6 +810,7 @@ impl Reader {
         self.at = i;
         if w.mark(i) != b'{' {
             self.known.truncate(known);
+            self.add_body(Body { open: i, close: i, owner: own, head: first });
             return;
         }
         // A brace that nothing closes ends with what is around it.
@@ -719,15 +819,19 @@ impl Reader {
         self.start_body(i, close, own, first, if kind == TypeKind::Enum { What::Constants } else { What::Members });
     }
 
-    fn start_body(&mut self, open: usize, close: usize, owner: usize, head: usize, what: What) {
+    fn add_body(&mut self, body: Body) {
         if self.deep {
             let mut around = self.bodies.len().wrapping_sub(1);
-            while around != NONE && self.bodies[around].close <= open {
+            while around != NONE && self.bodies[around].close <= body.open {
                 around = self.parents[around];
             }
             self.parents.push(around);
-            self.bodies.push(Body { open, close, owner, head });
+            self.bodies.push(body);
         }
+    }
+
+    fn start_body(&mut self, open: usize, close: usize, owner: usize, head: usize, what: What) {
+        self.add_body(Body { open, close, owner, head });
         self.open.push(Open { what, owner, end: close, is_closed: true });
         self.at = open + 1;
     }
@@ -835,7 +939,7 @@ impl Reader {
             }
             if is_member && is_word(w, i) && w.mark(i + 1) == b':' {
                 let written = type_at(w, i + 2, self.tongue).map(|t| self.spell(w, &t)).unwrap_or_default();
-                self.add_to(w, own, i, MemberKind::Field, &marks, 0, written, None);
+                self.add_to(w, own, i, MemberKind::Field, &marks, written, None);
             }
             i = next_part(w, i, close);
         }
@@ -853,7 +957,7 @@ impl Reader {
             {
                 let written = self.spell(w, &t);
                 let marks = Marks { is_public: true, ..Marks::default() };
-                self.add_to(w, own, t.next, MemberKind::Field, &marks, 0, written, None);
+                self.add_to(w, own, t.next, MemberKind::Field, &marks, written, None);
             }
             i = next_part(w, i, close);
         }
@@ -944,17 +1048,16 @@ impl Reader {
             b'=' => Some(next + 1),
             _ => None,
         };
-        if let Some(body) = body
-            && self.deep
-        {
+        if self.deep {
             let receiver = receiver.map(|_| from);
-            self.functions.push(Function { keyword, params, body, receiver });
+            // One without a body still has names for its parameters.
+            self.functions.push(Function { keyword, params, body: body.unwrap_or(NONE), receiver });
         }
         if is_member && named.is_some() {
             let owner = self.top().0;
             let has_receiver = (params..close).any(|at| self.is_scoped(w, at));
             let marks = Marks { has_receiver, ..*marks };
-            self.add_to(w, owner, name, MemberKind::Method, &marks, count(w, params, true), written, receiver);
+            self.add_to(w, owner, name, MemberKind::Method, &marks, written, receiver);
         }
         // In an expression they are known up to the next member, which is not found here.
         let end = match body {
@@ -1025,7 +1128,7 @@ impl Reader {
         }
         self.known.truncate(known);
         let owner = self.top().0;
-        self.add_to(w, owner, name, MemberKind::Field, marks, 0, written, receiver);
+        self.add_to(w, owner, name, MemberKind::Field, marks, written, receiver);
     }
 
     /// The type of the value at `at`, when that is all there is of it: `Foo(1)` or `"text"`.
@@ -1077,7 +1180,7 @@ impl Reader {
         if is_constructor && matches!(w.mark(i + 1), b'(' | b'{') {
             let is_short = w.mark(i + 1) == b'{';
             if !is_short {
-                self.add(w, i, MemberKind::Constructor, marks, count(w, i + 1, true), Written::default());
+                self.add(w, i, MemberKind::Constructor, marks, Written::default());
             }
             let next = if is_short { i + 1 } else { behind(w, i + 1) };
             return self.method_body(w, next, generics, known);
@@ -1125,8 +1228,12 @@ impl Reader {
                 self.enter(w, i + 1);
                 return;
             }
-            let written = by_class.map_or(written, |t| self.given(w, &t, i + 1));
-            self.add(w, i, MemberKind::Method, marks, count(w, i + 1, true), written);
+            let mut written = by_class.map_or(written, |t| self.given(w, &t, i + 1));
+            if w.mark(next) == b'[' {
+                // `Foo size()[]`
+                written = Written { name: 0, is_array: true, ..written };
+            }
+            self.add(w, i, MemberKind::Method, marks, written);
             return self.method_body(w, next, generics, known);
         }
         self.forget(generics, known);
@@ -1141,13 +1248,15 @@ impl Reader {
             let mut next = i + 1;
             let mut written = written;
             while w.mark(next) == b'[' && w.mark(next + 1) == b']' {
+                // `Foo[] a[]`
+                written.name = if written.is_array { 0 } else { written.name };
                 (next, written.is_array) = (next + 2, true);
             }
             let ends = matches!(w.mark(next), b'=' | b',' | b';' | b'}') || (groovy && w.is_first(next));
             if !ends {
                 break;
             }
-            self.add(w, i, MemberKind::Field, marks, 0, written);
+            self.add(w, i, MemberKind::Field, marks, written);
             i = next;
             if w.mark(next) == b'=' {
                 i = value_end(w, next + 1, end, groovy);
@@ -1219,7 +1328,7 @@ impl Reader {
         }
         let written = Written { name: self.draft.types[owner].name, ..Written::default() };
         let marks = Marks { is_static: true, ..Marks::default() };
-        self.add(w, at, MemberKind::Constant, &marks, 0, written);
+        self.add(w, at, MemberKind::Constant, &marks, written);
         let next = if w.mark(at + 1) == b'(' { behind(w, at + 1) } else { at + 1 };
         self.at = next;
         if w.mark(next) != b'{' {
@@ -1271,6 +1380,14 @@ impl Reader {
             _ => self.at = at + 1,
         }
     }
+}
+
+/// The word behind annotations and `final`.
+pub(super) fn behind_marks(w: &Words, mut at: usize) -> usize {
+    while is_annotation(w, at) || w.is(at, "final") {
+        at = if w.is(at, "final") { at + 1 } else { behind_annotation(w, at) };
+    }
+    at
 }
 
 /// Whether a word at the start of a line goes on with the line above it.
@@ -1347,8 +1464,10 @@ pub(super) fn goes_on(w: &Words, at: usize) -> bool {
     let is_sign =
         |at: usize| matches!(w.kind(at), Some(Kind::Operator)) || matches!(w.mark(at), b'.' | b',' | b'?' | b':');
     let before = at.wrapping_sub(1);
-    // `a!!`, `a++`
-    let ends = at > 1 && ["!!", "++", "--"].iter().any(|sign| w.is_pair(at - 2, sign));
+    // `a!!`, `a++`, `a as Foo?`
+    let ends = at > 1
+        && (["!!", "++", "--"].iter().any(|sign| w.is_pair(at - 2, sign))
+            || (w.mark(before) == b'?' && w.touch(at - 2)));
     is_sign(at)
         || (is_sign(before) && !w.follows_literal(at) && w.mark(before) != b'>' && !ends)
         || matches!(w.text(at), "as" | "in" | "instanceof" | "else")
@@ -1361,12 +1480,7 @@ fn built_before(w: &Words, brace: usize, tongue: Tongue) -> Option<(usize, Strin
     if w.mark(at) == b'>' {
         at = before_angles(w, at)?.checked_sub(1)?;
     }
-    for _ in 0..MAX_PATH {
-        if at < 2 || !is_word(w, at) || w.mark(at - 1) != b'.' {
-            break;
-        }
-        at -= 2;
-    }
+    at = path_start(w, at);
     let new = at.checked_sub(1).filter(|&at| w.is(at, "new"))?;
     type_at(w, at, tongue).map(|t| (new, t.path.into_owned()))
 }

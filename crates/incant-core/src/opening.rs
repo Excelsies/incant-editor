@@ -3,7 +3,10 @@
 
 use crate::document::{Document, Form, LineEdit, OpenError, StateId, as_text};
 use crate::encoding::{Decoder, Encoding, UTF_8, by_content, of_unicode};
+use crate::navigation::{holds, may_ignore_case};
+use crate::syntax::for_content;
 use crate::text::{Text, floor_char_boundary};
+use std::borrow::Cow;
 
 /// Bytes that an encoding is found by. With fewer, more are waited for, so that it is the same however a file is cut.
 const SAMPLE: usize = 1 << 16;
@@ -11,6 +14,46 @@ const SAMPLE: usize = 1 << 16;
 const BEFORE: usize = 64;
 /// Text is taken in by pieces of about this size.
 const PIECE: usize = 1 << 16;
+/// A file that is not opened is read in parts of this size.
+const PART: usize = 1 << 20;
+
+/// The text of a file that is not opened, as it would open in parts. One that holds none of some names is empty, unless
+/// its encoding is given: then it is read in that, or refused. `None` says that the text is longer than `most` bytes.
+pub fn text_of<'a>(
+    file: &str,
+    content: &'a [u8],
+    encoding: Option<Encoding>,
+    names: &[&str],
+    most: usize,
+) -> Result<Cow<'a, str>, Option<OpenError>> {
+    let decoded = || {
+        let (mut opening, mut left) = (Opening::new(encoding), content.len());
+        for part in content.chunks(PART) {
+            left -= part.len();
+            opening.push(part, left == 0)?;
+            if opening.len() > most {
+                return Err(None);
+            }
+        }
+        Ok(opening.finish()?.text().to_string().into())
+    };
+    if encoding.is_some_and(|encoding| encoding != UTF_8) {
+        return decoded();
+    }
+    let has_zero = content.contains(&0);
+    // The bytes of a name of ASCII characters are its own wherever a file holds it: in all encodings that have no zeros.
+    // Finding out which one a file is in takes far longer than looking for them.
+    let is_nowhere = |name: &&str| {
+        let is_plain = || name.is_ascii() && !has_zero;
+        let ignores_case = || may_ignore_case(for_content(file, content));
+        name.is_empty() || (is_plain() && !holds(ignores_case(), &String::from_utf8_lossy(content), name))
+    };
+    match std::str::from_utf8(content) {
+        Ok(text) if !has_zero => Ok(text.strip_prefix('\u{FEFF}').unwrap_or(text).into()),
+        _ if encoding.is_none() && !names.is_empty() && names.iter().all(is_nowhere) => Ok("".into()),
+        _ => decoded(),
+    }
+}
 
 enum Reading {
     /// Nothing was read.

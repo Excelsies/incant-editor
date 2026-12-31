@@ -1,15 +1,16 @@
 //! The index of the types of a project, and what is asked by type: `follow`, `uses` and `scan`.
 
 use super::{
-    Content, From, MAX_EXCERPT, MAX_FILE, MAX_PLACES, NO_SAVE, PART, Place, SLICE, TOO_LARGE_FILE, TOO_LONG, error,
-    given_encoding, readable, symbol_number, write_places,
+    Content, From, MAX_EXCERPT, MAX_FILE, MAX_PLACES, NO_SAVE, PART, Place, SLICE, TOO_LARGE_FILE, TOO_LONG, chosen,
+    error, readable, symbol_number, write_places,
 };
 use crate::wire::{Fields, Frame};
 use incant_core::encoding::Encoding;
 use incant_core::navigation::{
-    self, CodeReader, Family, FamilyReader, Found, IndexReader, IndexWriter, Knowledge, MAX_TYPED_FILE, NO_FILE,
+    self, CodeReader, Family, FamilyReader, Found, IndexReader, IndexWriter, Knowledge, MAX_TYPED_FILE, NO_FILE, Now,
     StoreError, TypeIndex, TypeReader, TypedAnswer, TypedPlace, Use, Verdict, has_types, name_at,
 };
+use incant_core::sort::by_key;
 use incant_core::syntax::{Highlighter, Language, for_content};
 use incant_core::text::{Text, floor_char_boundary};
 use std::collections::VecDeque;
@@ -28,6 +29,7 @@ const MAX_STEPS: usize = 20_000_000;
 /// Uses that are looked for at once in a file that is not open.
 const MAX_FOUND: usize = 10 * MAX_PLACES;
 const NO_DECLARATION: &str = "the index knows of no declaration there";
+pub(super) const MOVED: &str = "the file changed; its declarations have to be asked for again";
 const NO_TYPES: &str = "the index does not read files of this language";
 const NO_PARTS: &str = "no parts of an index are due";
 pub(super) const OTHER_VERSION: &str = "another version of the engine wrote this index";
@@ -56,6 +58,8 @@ pub(super) fn declared(fields: &mut Fields) -> Result<Option<Declared>, String> 
 /// Tells the uses of a declaration from others, in steps.
 struct Judging {
     of: Declared,
+    /// Where the declaration is in an index of this version.
+    now: Option<(usize, u64)>,
     reader: Option<FamilyReader>,
     family: Option<Rc<Family>>,
     verdicts: Vec<Verdict>,
@@ -91,6 +95,8 @@ struct Scan {
     content: Option<Vec<u8>>,
     encoding: Option<Encoding>,
     text: String,
+    /// Whether the index is known to have this text of the file, or none.
+    is_same: bool,
     size: usize,
     judging: Judging,
     reader: Option<TypeReader>,
@@ -127,9 +133,12 @@ pub(super) struct Uses {
 #[derive(Default)]
 pub(super) struct Types {
     index: TypeIndex,
-    tasks: VecDeque<(usize, Task)>,
+    // Each with its turn and its number.
+    tasks: VecDeque<(u64, usize, Task)>,
     // Bytes of their files.
     waiting: usize,
+    // How many requests came that go by the index.
+    turns: u64,
     // That of the last declaration asked for, whose uses are looked for in many files.
     family: Option<Rc<Family>>,
     /// An index that comes in parts. There are no files while it does.
@@ -138,23 +147,31 @@ pub(super) struct Types {
 
 impl Judging {
     fn new(of: Declared) -> Self {
-        Self { of, reader: None, family: None, verdicts: Vec::new(), left: MAX_STEPS }
+        Self { of, now: None, reader: None, family: None, verdicts: Vec::new(), left: MAX_STEPS }
     }
 
-    /// Finds out what the declaration is. Nothing when that takes longer, or anew when the index changed.
+    /// Finds out what the declaration is. Nothing when that takes longer.
     fn family(&mut self, types: &mut Types, amount: usize) -> Result<Option<Rc<Family>>, String> {
-        let (index, of) = (&types.index, self.of);
-        let is_it = |family: &Rc<Family>| family.version() == index.version() && family.is_of(of.file, of.start);
+        let (index, of) = (&mut types.index, self.of);
+        let version = index.version();
+        let start = match self.now {
+            Some((start, known)) if known == version => start,
+            // The index only changes meanwhile when it failed.
+            Some(_) => return Err(MOVED.to_owned()),
+            None => match index.now_at(of.file, of.start) {
+                Now::At(start) => start,
+                Now::Lost => return Err(MOVED.to_owned()),
+            },
+        };
+        self.now = Some((start, version));
+        let is_it = |family: &Rc<Family>| family.version() == version && family.is_of(of.file, start);
         if let Some(family) = self.family.iter().chain(&types.family).find(|family| is_it(family)) {
-            let family = Rc::clone(family);
-            if self.family.replace(Rc::clone(&family)).is_some_and(|old| !Rc::ptr_eq(&old, &family)) {
-                self.verdicts.clear();
-            }
-            return Ok(Some(family));
+            self.family = Some(Rc::clone(family));
+            return Ok(self.family.clone());
         }
-        let mut reader = self.reader.take().filter(|reader| reader.version() == index.version());
+        let mut reader = self.reader.take();
         if reader.is_none() {
-            reader = Some(FamilyReader::new(index, of.file, of.start).ok_or(NO_DECLARATION)?);
+            reader = Some(FamilyReader::new(index, of.file, start).ok_or(NO_DECLARATION)?);
         }
         let Some(mut reader) = reader else { return Ok(None) };
         if !reader.advance(index, amount) {
@@ -162,7 +179,6 @@ impl Judging {
             return Ok(None);
         }
         types.family = Some(Rc::new(reader.finish()));
-        self.verdicts.clear();
         self.family.clone_from(&types.family);
         Ok(self.family.clone())
     }
@@ -195,7 +211,48 @@ fn is_sure(verdict: Verdict) -> Option<bool> {
 }
 
 impl Scan {
+    /// Reads the code of the file; false when that takes longer.
+    fn read(&mut self, lines: usize) -> bool {
+        let language = for_content(&self.file, self.text.as_bytes());
+        let reader = || TypeReader::for_code(&self.file, language, &self.text);
+        let Some(mut own) = self.reader.take().or_else(reader) else { return true };
+        if own.advance(&self.text, lines) {
+            self.code = Some(own.into_code());
+            return true;
+        }
+        self.reader = Some(own);
+        false
+    }
+
+    /// Lets the index know the text of the file when it has another one; false when that takes longer.
+    fn renew(&mut self, types: &mut Types, lines: usize) -> bool {
+        let own = self.judging.of.own;
+        if let Some(content) = self.content.as_ref().filter(|_| types.index.holds(own)) {
+            // One that is no text is refused below.
+            let Ok(text) = readable(&self.file, (content, self.encoding), &[""; 0]) else { return true };
+            self.text = text.into_owned();
+            self.content = None;
+        }
+        if self.content.is_none() && types.index.holds(own) && types.index.has_other_text(own, &self.text) {
+            if self.code.is_none() && !self.read(lines) {
+                return false;
+            }
+            if let Some(code) = &self.code {
+                types.index.renew(code, own);
+            } else {
+                types.index.forget(own);
+            }
+        }
+        true
+    }
+
     fn step(&mut self, types: &mut Types, lines: usize) -> Result<bool, String> {
+        if !self.is_same {
+            self.is_same = self.renew(types, lines);
+            if !self.is_same {
+                return Ok(false);
+            }
+        }
         let Some(family) = self.judging.family(types, DECLARATIONS)? else { return Ok(false) };
         if let Some(content) = self.content.take() {
             let names = family.names(for_content(&self.file, &content));
@@ -203,27 +260,21 @@ impl Scan {
         }
         let (text, from) = (&self.text, self.from);
         let language = for_content(&self.file, text.as_bytes());
-        let (found, has_more) = self.found.get_or_insert_with(|| {
+        let (found, _) = self.found.get_or_insert_with(|| {
             let mut found = Vec::new();
             for name in family.names(language) {
                 found.extend(navigation::scan(text, language, &name, from, MAX_FOUND + 1));
             }
-            found.sort_unstable_by_key(|place| place.start);
+            by_key(&mut found, |place| place.start as u64);
             let has_more = found.len() > MAX_FOUND;
             found.truncate(MAX_FOUND);
             (found, has_more)
         });
         // Most files do not hold the name.
-        if self.code.is_none() && !found.is_empty() {
-            let reader = || TypeReader::for_code(&self.file, language, text);
-            if let Some(mut own) = self.reader.take().or_else(reader) {
-                if !own.advance(text, lines) {
-                    self.reader = Some(own);
-                    return Ok(false);
-                }
-                self.code = Some(own.into_code());
-            }
+        if self.code.is_none() && !found.is_empty() && !self.read(lines) {
+            return Ok(false);
         }
+        let Some((found, has_more)) = &mut self.found else { return Ok(false) };
         let uses: Vec<_> = found.iter().map(|place| place.start..place.end).collect();
         if !self.judging.judge(types, self.code.as_ref(), &uses) {
             return Ok(false);
@@ -264,26 +315,40 @@ impl Types {
     }
 
     #[cfg(test)]
-    pub(super) fn index(&self) -> &TypeIndex {
-        &self.index
+    pub(super) fn index(&mut self) -> &mut TypeIndex {
+        &mut self.index
     }
 
     pub(super) fn is_busy(&self) -> bool {
         !self.tasks.is_empty()
     }
 
-    /// Takes a request about a file. The replies are those that are due by now, also to requests before it.
-    pub(super) fn take(
-        &mut self,
-        request: usize,
-        operation: u8,
-        file: u32,
-        fields: &mut Fields,
-    ) -> Result<Vec<Frame>, String> {
+    /// Whether the request that came last is the only one.
+    pub(super) fn is_first(&self) -> bool {
+        self.tasks.len() == 1
+    }
+
+    pub(super) fn has_too_much(&self) -> bool {
+        self.waiting > MAX_WAITING
+    }
+
+    /// The turn of one more request, from 1.
+    pub(super) fn turn(&mut self) -> u64 {
+        self.turns += 1;
+        self.turns
+    }
+
+    /// That of the first request that waits here.
+    pub(super) fn due(&self) -> u64 {
+        self.tasks.front().map_or(u64::MAX, |task| task.0)
+    }
+
+    /// Takes a request about a file.
+    pub(super) fn take(&mut self, request: usize, operation: u8, file: u32, fields: &mut Fields) -> Result<(), String> {
         let task = match operation {
             56 => {
                 let (name, content) = (fields.text()?, fields.bytes()?);
-                let encoding = given_encoding(fields);
+                let encoding = if fields.is_empty() { Ok(None) } else { chosen(fields.text()?) };
                 let stamp = if fields.is_empty() { [0; 8] } else { fields.eight()? };
                 let text = if content.len() < MAX_TYPED_FILE {
                     encoding.and_then(|encoding| readable(name, (content, encoding), &[""; 0]))
@@ -309,7 +374,8 @@ impl Types {
             }
             _ => Task::ForgetAll,
         };
-        Ok(self.add(request, task))
+        self.add(request, task);
+        Ok(())
     }
 
     /// Takes a request for the uses of a declaration in a file that is not open.
@@ -320,7 +386,7 @@ impl Types {
         (content, encoding): Content,
         from: usize,
         of: Declared,
-    ) -> Result<Vec<Frame>, String> {
+    ) -> Result<(), String> {
         if content.len() > MAX_FILE {
             return Err(TOO_LARGE_FILE.to_owned());
         }
@@ -329,6 +395,7 @@ impl Types {
             content: Some(content.to_vec()),
             encoding,
             text: String::new(),
+            is_same: false,
             size: content.len(),
             judging: Judging::new(of),
             reader: None,
@@ -337,29 +404,21 @@ impl Types {
             found: None,
             kept: Vec::new(),
         };
-        Ok(self.add(request, Task::Scan(Box::new(scan))))
+        self.add(request, Task::Scan(Box::new(scan)));
+        Ok(())
     }
 
-    fn add(&mut self, request: usize, task: Task) -> Vec<Frame> {
+    fn add(&mut self, request: usize, task: Task) {
         self.waiting += task.size();
-        self.tasks.push_back((request, task));
-        let mut replies = Vec::new();
-        if self.tasks.len() == 1 {
-            replies.extend(self.advance(FIRST_LINES));
-        }
-        while self.waiting > MAX_WAITING {
-            replies.extend(self.advance(FIRST_LINES));
-        }
-        replies
+        let turn = self.turn();
+        self.tasks.push_back((turn, request, task));
     }
 
-    /// Goes on with the first request that waits, and answers it when that was all.
-    pub(super) fn step(&mut self) -> Option<Frame> {
-        self.advance(SLICE)
-    }
-
-    fn advance(&mut self, lines: usize) -> Option<Frame> {
-        let (request, mut task) = self.tasks.pop_front()?;
+    /// Goes on with the first request that waits, and answers it when that was all. `at_once` says that nothing else is
+    /// to be done.
+    pub(super) fn step(&mut self, at_once: bool) -> Option<Frame> {
+        let lines = if at_once { FIRST_LINES } else { SLICE };
+        let (turn, request, mut task) = self.tasks.pop_front()?;
         if !matches!(task, Task::Scan(_) | Task::Read { .. }) {
             self.coming = None;
         }
@@ -397,11 +456,11 @@ impl Types {
             }
             Task::Scan(scan) => scan.step(self, lines),
             Task::Write(writer) => {
-                let writer = writer.get_or_insert_with(|| IndexWriter::new(&self.index));
+                let writer = writer.get_or_insert_with(|| IndexWriter::new(&mut self.index));
                 let mut bytes = Vec::with_capacity(PART + PART / 16);
                 let is_last = writer.write(&self.index, PART, &mut bytes);
                 if !is_last {
-                    self.tasks.push_front((request, task));
+                    self.tasks.push_front((turn, request, task));
                 }
                 return Some(part_of_index(request, !is_last, &bytes));
             }
@@ -414,7 +473,7 @@ impl Types {
             }
         };
         if done == Ok(false) {
-            self.tasks.push_front((request, task));
+            self.tasks.push_front((turn, request, task));
             return None;
         }
         self.waiting -= task.size();
@@ -451,7 +510,8 @@ impl Types {
 
     /// Starts anew after a failure, which may have left the index in any state, and answers what waits for it.
     pub(super) fn fail(&mut self) -> Vec<Frame> {
-        std::mem::take(self).tasks.into_iter().map(|(request, _)| error(request, FAILED)).collect()
+        let new = Self { turns: self.turns, ..Self::default() };
+        std::mem::replace(self, new).tasks.into_iter().map(|(_, request, _)| error(request, FAILED)).collect()
     }
 
     /// Whether a document of this language is answered by type.
@@ -512,6 +572,7 @@ impl Follow {
             self.is_read = self.code.advance(text, colors, SLICE);
             return Ok(None);
         }
+        types.index.renew(&self.code, self.own);
         if at > text.len() {
             return Err("no such position".to_owned());
         }
@@ -565,16 +626,19 @@ impl Uses {
         text: &Text,
         colors: &Highlighter,
     ) -> Result<Option<Frame>, String> {
-        let Some(family) = self.judging.family(types, DECLARATIONS)? else { return Ok(None) };
         if let Some(code) = self.code.as_mut().filter(|_| !self.is_read) {
             self.is_read = code.advance(text, colors, SLICE);
             return Ok(None);
         }
+        if let Some(code) = &self.code {
+            types.index.renew(code, self.judging.of.own);
+        }
+        let Some(family) = self.judging.family(types, DECLARATIONS)? else { return Ok(None) };
         let found = self.found.get_or_insert_with(|| {
             let names = family.names(colors.language());
             let mut found: Vec<_> = names.iter().flat_map(|name| navigation::uses(text, colors, name)).collect();
             found.retain(|place| place.start >= from.unwrap_or(0));
-            found.sort_unstable_by_key(|place| place.start);
+            by_key(&mut found, |place| place.start as u64);
             found
         });
         let uses: Vec<_> = found.iter().map(|place| place.start..place.end).collect();
@@ -604,9 +668,8 @@ fn part_of_index(request: usize, has_more: bool, bytes: &[u8]) -> Frame {
 /// The files of an index that was read back.
 fn stamps(request: usize, index: &TypeIndex) -> Frame {
     let mut frame = Frame::new(request, 24);
-    let stamps = index.stamps();
-    frame.number(stamps.len());
-    for (file, stamp) in stamps {
+    frame.number(index.len());
+    for (file, stamp) in index.stamps() {
         frame.number(file as usize);
         stamp.iter().for_each(|&byte| frame.byte(byte));
     }

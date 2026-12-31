@@ -1,6 +1,7 @@
 use super::super::tests::{made, name_from, numbers, told};
 use super::super::{CodeReader, FamilyReader};
 use super::*;
+use crate::navigation::types::names::MAX_NAME;
 use crate::syntax::for_file;
 use std::path::Path;
 
@@ -26,7 +27,7 @@ fn some_index(random: &mut impl FnMut(usize) -> usize, count: usize) -> (TypeInd
 }
 
 /// The bytes of an index, written in parts of about `amount`.
-fn written(index: &TypeIndex, amount: usize) -> Vec<u8> {
+fn written(index: &mut TypeIndex, amount: usize) -> Vec<u8> {
     let (mut writer, mut bytes) = (IndexWriter::new(index), Vec::new());
     loop {
         let mut part = Vec::new();
@@ -85,12 +86,12 @@ fn an_index_that_is_read_back_answers_as_before() {
     let mut random = numbers(5);
     for round in 0..60 {
         let (mut index, mut files) = some_index(&mut random, 1 + round);
-        let bytes = written(&index, 1 + random(400));
-        assert_eq!(bytes, written(&index, usize::MAX / 2));
+        let bytes = written(&mut index, 1 + random(400));
+        assert_eq!(bytes, written(&mut index, usize::MAX / 2));
         let mut back = read(&bytes, 1 + random(300), 1 + random(300)).expect("an index");
-        assert_eq!(told(&index), told(&back));
+        assert_eq!(told(&mut index), told(&mut back));
         assert_eq!(answers(&mut index, &files), answers(&mut back, &files));
-        assert_eq!(written(&back, 100), bytes);
+        assert_eq!(written(&mut back, 100), bytes);
         // Files that come later meet the names and types that are there.
         for _ in 0..5 {
             let (file, (name, text)) = (random(3 * round + 3) as u32, made(&mut random));
@@ -98,7 +99,7 @@ fn an_index_that_is_read_back_answers_as_before() {
             files.retain(|known| known.0 != file);
             files.push((file, name, text));
         }
-        assert_eq!(told(&index), told(&back));
+        assert_eq!(told(&mut index), told(&mut back));
         assert_eq!(answers(&mut index, &files), answers(&mut back, &files));
         // Nothing holds a name that no file has.
         files.iter().for_each(|known| back.forget(known.0));
@@ -114,15 +115,15 @@ fn stamps_stay_with_their_files() {
         while !reader.advance("class A { }", 1) {}
         index.put(file, reader, stamp);
     }
-    let back = read(&written(&index, 1), 1, 1).expect("an index");
-    let wanted = vec![(2, [0xFF; 8]), (4, [0; 8]), (7, *b"12345678")];
+    let back = read(&written(&mut index, 1), 1, 1).expect("an index");
+    let wanted = vec![(7, *b"12345678"), (2, [0xFF; 8]), (4, [0; 8])];
     assert_eq!((index.stamps().collect::<Vec<_>>(), back.stamps().collect::<Vec<_>>()), (wanted.clone(), wanted));
 }
 
 #[test]
 fn damaged_bytes_are_refused() {
-    let (index, _) = some_index(&mut numbers(9), 12);
-    let bytes = written(&index, usize::MAX / 2);
+    let (mut index, _) = some_index(&mut numbers(9), 12);
+    let bytes = written(&mut index, usize::MAX / 2);
     assert_eq!(error(&bytes), None);
     for at in 0..bytes.len() {
         let mut other = bytes.clone();
@@ -154,8 +155,8 @@ fn bytes_that_somebody_made_do_no_harm() {
     let mut random = numbers(3);
     let (mut refused, mut taken) = (0, 0);
     for round in 0..6000 {
-        let (index, files) = some_index(&mut random, 1 + round % 7);
-        let mut bytes = written(&index, usize::MAX / 2);
+        let (mut index, files) = some_index(&mut random, 1 + round % 7);
+        let mut bytes = written(&mut index, usize::MAX / 2);
         for _ in 0..1 + random(3) {
             let at = LINE.len() + random(bytes.len() - LINE.len());
             // Numbers near those that are there lead to other things that are.
@@ -177,8 +178,8 @@ fn bytes_that_somebody_made_do_no_harm() {
             index.give(*file, name, for_file(name), text);
         }
         answers(&mut index, &files);
-        let bytes = written(&index, usize::MAX / 2);
-        assert_eq!(read(&bytes, 1000, 1000).map(|back| told(&back)), Ok(told(&index)));
+        let bytes = written(&mut index, usize::MAX / 2);
+        assert_eq!(read(&bytes, 1000, 1000).map(|mut back| told(&mut back)), Ok(told(&mut index)));
         index.clear();
     }
     assert!(refused > 500 && taken > 500, "{refused} refused, {taken} taken");
@@ -192,8 +193,8 @@ fn counts_that_nothing_stands_behind_take_no_memory() {
     assert_eq!(reader.advance(usize::MAX), Ok(true));
     assert!(reader.bytes.capacity() < 1000 && reader.index.sizes().bytes < 1000);
     // A record whose length goes over the largest number, or that lacks its head.
-    for count in [u32::MAX, 0, 1, 7] {
-        let file = [&0u32.to_le_bytes()[..], &1u32.to_le_bytes(), &[0; 4], &count.to_le_bytes(), &[0; 28]].concat();
+    for count in [u32::MAX, 0, 1, 9] {
+        let file = [&0u32.to_le_bytes()[..], &1u32.to_le_bytes(), &[0; 4], &count.to_le_bytes(), &[0; 36]].concat();
         assert!(error(&[LINE.as_bytes(), &file].concat()).is_some());
     }
 }
@@ -203,7 +204,7 @@ fn counts_that_nothing_stands_behind_take_no_memory() {
 fn all_members_of_a_file_belong_to_a_type() {
     let mut index = TypeIndex::new();
     assert!(index.give(1, "A.java", for_file("A.java"), "class A extends B implements C { int a; int b; int c; }"));
-    let words = index.files[&1].words();
+    let words = index.files[0].1.words();
     let mut refused = 0;
     for at in 0..words.len() {
         let mut other: Box<[u32]> = words.into();
@@ -221,9 +222,9 @@ fn all_members_of_a_file_belong_to_a_type() {
     }
     assert!(refused > 2);
     // Nor are there any without a type.
-    let nothing = [0; 8];
+    let nothing = [0; 10];
     assert!(Record::from_words(nothing.into(), 100).is_some());
-    assert!(Record::from_words([&nothing[..], &[0; 4]].concat().into(), 100).is_none());
+    assert!(Record::from_words([&nothing[..], &[0; 5]].concat().into(), 100).is_none());
 }
 
 #[test]
@@ -232,7 +233,7 @@ fn each_name_and_file_is_there_once() {
     for file in [0x1122_3344, 0x1122_3355] {
         assert!(index.give(file, "A.java", for_file("A.java"), "class Ab { int xy; int yz; }"));
     }
-    let bytes = written(&index, usize::MAX / 2);
+    let bytes = written(&mut index, usize::MAX / 2);
     let at = |name: &[u8]| bytes.windows(4).position(|w| w == [&[2, 0], name].concat()).expect("a name");
     let mut twice = bytes.clone();
     twice[at(b"yz") + 2..][..2].copy_from_slice(b"xy");
@@ -244,11 +245,24 @@ fn each_name_and_file_is_there_once() {
     twice[files..].as_chunks_mut().0.iter_mut().filter(|w| **w == last.to_le_bytes()).for_each(|w| w[0] -= 1);
     assert_eq!(with_sum(&twice), None);
     let second = bytes.windows(4).position(|w| w == 0x1122_3355u32.to_le_bytes()).expect("a file");
-    for number in [0x1122_3344, 0x1122_3343, NO_FILE] {
+    for number in [0x1122_3344, NO_FILE] {
         let mut other = bytes.clone();
         other[second..][..4].copy_from_slice(&number.to_le_bytes());
         assert_eq!(with_sum(&other), None, "{number:x}");
     }
+}
+
+#[test]
+fn a_name_has_a_limit() {
+    let mut index = TypeIndex::new();
+    let long = "n".repeat(MAX_NAME);
+    assert!(index.give(1, "A.java", for_file("A.java"), &format!("class A {{ int {long}; }}")));
+    let mut bytes = written(&mut index, usize::MAX / 2);
+    assert_eq!(with_sum(&bytes), Some(bytes.clone()));
+    let at = bytes.windows(4).position(|w| w[2..] == *b"nn").expect("a name");
+    bytes[at..][..2].copy_from_slice(&(MAX_NAME as u16 + 1).to_le_bytes());
+    bytes.insert(at + 2, b'n');
+    assert_eq!(with_sum(&bytes), None);
 }
 
 /// Whoever changes how files are read does not have to think of it: any change of the sources is another version.

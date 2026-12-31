@@ -1,5 +1,6 @@
 use super::*;
 use crate::syntax::for_file;
+use std::collections::BTreeMap;
 
 /// The name that starts at `at`, with its quotes.
 pub(super) fn name_from(text: &str, at: usize) -> Range<usize> {
@@ -593,8 +594,8 @@ fn judged(files: &[(&str, &str)], wanted: &[Verdict]) {
         asks.push((file, *name, text, own));
     }
     let (file, start) = declared.expect("a declaration");
-    let mut reader = FamilyReader::new(&index, file, start).expect("one that is known");
-    while !reader.advance(&index, 1) {}
+    let mut reader = FamilyReader::new(&mut index, file, start).expect("one that is known");
+    while !reader.advance(&mut index, 1) {}
     let family = reader.finish();
     let mut verdicts = Vec::new();
     for (file, name, text, own) in asks {
@@ -616,7 +617,11 @@ fn judged(files: &[(&str, &str)], wanted: &[Verdict]) {
 /// The names by which a host finds the files that may use what is asked about, besides the name itself.
 #[test]
 fn a_declaration_goes_by_other_names_elsewhere() {
-    let others = |files: &[(&str, &str)]| asked(files).0.remove(0).others;
+    let others = |files: &[(&str, &str)]| {
+        let mut others = asked(files).0.remove(0).others;
+        others.sort();
+        others
+    };
     let kotlin = ("A.kt", "class A { var size = 1 }");
     assert_eq!(others(&[kotlin, ("B.java", "class B { int b(A a) { return a.«getSize(); } }")]), ["setSize", "size"]);
     assert_eq!(others(&[kotlin, ("B.kt", "fun b(a: A) = a.«size")]), ["getSize", "setSize"]);
@@ -667,7 +672,7 @@ fn a_call_through_a_type_above_or_below_may_reach_a_method() {
             "class Use { int use(Base x, A a, B b, C c) { return x.«size() + a.«size() + b.«size() + c.«size(); } }",
         ),
     ];
-    judged(&files, &[Possible, Possible, Meant, Other, Possible, Meant, Possible, Other]);
+    judged(&files, &[Possible, Possible, Meant, Possible, Possible, Meant, Possible, Possible]);
     // A class below may join an interface with the method of a class above.
     judged(
         &[
@@ -804,11 +809,12 @@ pub(super) fn made(random: &mut impl FnMut(usize) -> usize) -> (String, String) 
 }
 
 /// All that an index knows, without the numbers of its names.
-pub(super) fn told(index: &TypeIndex) -> Vec<String> {
+pub(super) fn told(index: &mut TypeIndex) -> Vec<String> {
+    index.sizes();
     let text = |name| index.names.text(name);
     let mut all = Vec::new();
     for (file, r) in &index.files {
-        all.push(format!("{file} {} {:?}", text(r.package()), r.tongue()));
+        all.push(format!("{file} {} {:?} {:?} {}", text(r.package()), r.tongue(), r.stamp(), r.hash()));
         for i in r.imports() {
             all.push(format!("{} {} {} {}", text(i.path), text(i.name), text(i.alias), i.is_static));
         }
@@ -818,21 +824,21 @@ pub(super) fn told(index: &TypeIndex) -> Vec<String> {
             all.extend(r.supers(at).map(|(name, is_interface)| format!("{} {is_interface}", text(name))));
             for m in r.members_of(at) {
                 let m = r.member(m);
-                all.push(format!(
-                    "{} {:?} {} {} {} {} {:?}",
-                    text(m.name),
-                    m.kind,
-                    m.start,
-                    m.line,
-                    m.params,
-                    text(m.written.name),
-                    m.receiver.map(text)
-                ));
+                let (name, written, receiver) = (text(m.name), text(m.written.name), m.receiver.map(text));
+                let marks = (m.kind, m.start, m.line, m.params, m.signature, m.is_protected, m.is_public);
+                all.push(format!("{name} {marks:?} {written} {receiver:?}"));
             }
         }
     }
-    all.extend(index.tops.iter().map(|top| format!("{} {} {}", text(top.0), text(top.1), top.2)));
+    for (slot, (file, record)) in (0..).zip(&index.files) {
+        assert_eq!(index.slot_of(*file), Some(slot));
+        for t in record.types().filter(|t| t.outer == 0 && t.kind != TypeKind::File && !t.is_local) {
+            assert!(index.tops.declares(record.package(), t.name, slot));
+            assert!(index.tops.files_with(record.package(), t.name).any(|own| own == slot));
+        }
+    }
     all[..].sort();
+    all.push(format!("{} tops", index.tops.len()));
     all
 }
 
@@ -860,7 +866,7 @@ fn after_any_changes_the_index_is_as_a_new_one() {
         if round % 20 == 0 {
             let mut new = TypeIndex::new();
             files.iter().for_each(|(&file, (name, text))| assert!(new.give(file, name, for_file(name), text)));
-            assert_eq!(told(&index), told(&new), "round {round}");
+            assert_eq!(told(&mut index), told(&mut new), "round {round}");
             assert_eq!((index.len(), index.sizes().names), (files.len(), new.sizes().names), "round {round}");
         }
     }
@@ -877,4 +883,349 @@ fn a_file_that_cannot_be_read_is_forgotten() {
     assert!(index.give(1, "A.java", for_file("A.java"), "class A { }"));
     index.clear();
     assert!(index.is_empty());
+}
+
+/// A file of `tests/forms.txt`: its name, its text, and the marks in it: where a name starts, whether it is declared
+/// there, and what is said of it.
+struct Form<'t> {
+    name: &'t str,
+    text: String,
+    marks: Vec<(usize, bool, &'t str)>,
+}
+
+fn forms() -> Vec<(&'static str, Vec<Form<'static>>)> {
+    let all = include_str!("tests/forms.txt").strip_prefix("## ").expect("a title").split("\n## ");
+    let form = |file: &'static str| {
+        let (name, text) = file.split_once('\n').expect("a text");
+        let mut marks = Vec::new();
+        for (at, _) in text.match_indices("/*") {
+            let (mark, rest) = text[at + 2..].split_once("*/").expect("an end");
+            let is_mark = |mark: &str| {
+                !mark.is_empty() && mark.bytes().all(|b| b.is_ascii_alphanumeric() || b"|?=-".contains(&b))
+            };
+            if is_mark(mark) && rest.starts_with(|c: char| c.is_alphabetic()) {
+                let own = mark.trim_start_matches('=');
+                marks.push((text.len() - rest.len(), own != mark, own));
+            }
+        }
+        Form { name, text: text.to_owned(), marks }
+    };
+    let files = |all: &'static str| {
+        let (title, files) = all.split_once("\n# ").expect("a file");
+        (title, files.split("\n# ").map(form).collect())
+    };
+    all.map(files).collect()
+}
+
+/// `/*=a*/name` declares `a`, and `/*a*/name` means it. It is one of several behind `/*a|b*/`, it cannot be told behind
+/// `/*a?*/`, and none that is marked behind `/*-*/`.
+#[test]
+fn every_form_is_told_as_it_is() {
+    let mut wrong = Vec::new();
+    for (title, files) in forms() {
+        let mut index = TypeIndex::new();
+        for (at, file) in (0..).zip(&files) {
+            assert!(index.give(at, file.name, for_file(file.name), &file.text));
+        }
+        let all = || (0..).zip(&files).flat_map(|(at, file)| file.marks.iter().map(move |mark| (at, file, *mark)));
+        let declared: BTreeMap<_, _> =
+            all().filter(|(_, _, mark)| mark.1).map(|(at, _, mark)| (mark.2, (at, mark.0))).collect();
+        let codes: Vec<_> = files
+            .iter()
+            .map(|file| CodeReader::of(file.name, for_file(file.name), &file.text).expect("a file"))
+            .collect();
+        // Constructors that are meant are uses of their type as well.
+        let mut made = Vec::new();
+        for (at, file, (start, _, mark)) in all() {
+            let mut answer = index.ask(&codes[at as usize], at, name_from(&file.text, start));
+            answer.places.iter_mut().filter(|place| place.file == NO_FILE).for_each(|place| place.file = at);
+            let mut found: Vec<_> = answer.places.iter().map(|place| (place.file, place.start)).collect();
+            found.sort_unstable();
+            assert!(answer.places.iter().all(|place| place.start < place.end), "{title}: {mark} at {start}");
+            let mut meant: Vec<_> =
+                mark.trim_end_matches('?').split('|').filter_map(|own| declared.get(own).copied()).collect();
+            meant.sort_unstable();
+            let is_right = match answer.knowledge {
+                Knowledge::Known if mark == "-" => !found.iter().any(|place| declared.values().any(|own| own == place)),
+                Knowledge::Known => !mark.ends_with('?') && found == meant,
+                Knowledge::Unknown => mark.ends_with('?') || mark == "-",
+                Knowledge::Outside => mark == "-",
+            };
+            if !is_right {
+                wrong.push(format!("{title}: {mark} at {start} of {} is {:?} {found:?}", file.name, answer.knowledge));
+            }
+            let is_type_name = file.text[start..].starts_with(char::is_uppercase);
+            if is_type_name && answer.places.iter().any(|place| place.kind == SymbolKind::Function) {
+                made.push((at, start));
+            }
+        }
+        for (&own, &(file, start)) in &declared {
+            // What is declared in a function has no uses elsewhere, and the index knows nothing of it.
+            let Some(mut reader) = FamilyReader::new(&mut index, file, start) else { continue };
+            while !reader.advance(&mut index, usize::MAX) {}
+            let family = reader.finish();
+            for (at, file, (start, _, mark)) in all() {
+                let name = name_from(&file.text, start);
+                if !family.names(for_file(file.name)).iter().any(|known| known == &file.text[name.clone()]) {
+                    continue;
+                }
+                let verdict = index.judge(&codes[at as usize], at, &family, [name].into_iter(), &mut 1)[0];
+                let is_meant = mark.trim_end_matches('?').split('|').any(|meant| meant == own);
+                let is_right = match verdict {
+                    Meant => is_meant && !mark.ends_with('?') || made.contains(&(at, start)),
+                    Possible => true,
+                    Other => !is_meant,
+                };
+                if !is_right {
+                    wrong.push(format!("{title}: {mark} at {start} of {} is {verdict:?} for {own}", file.name));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} are wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// A type that inherits from so many that are looked for in so many packages that this ends without an answer.
+fn endless(members: &str) -> String {
+    let stars: String = (0..4000).map(|n| format!("import s{n}.*; ")).collect();
+    let above: Vec<_> = (0..100).map(|n| format!("I{n}")).collect();
+    format!("package p; {stars}interface Far extends {} {{ {members} }}", above.join(", "))
+}
+
+#[test]
+fn what_takes_too_long_is_not_known() {
+    let other =
+        ("Near.java", "package p; class Near { void «size() {} void f(Near a, lib.Far b) { b.«size(); a.«size(); } }");
+    let far = endless("void »size();");
+    judged(&[("Far.java", &far), other], &[Possible, Possible, Possible]);
+    judged(&[("Far.java", "package p; interface Far { void »size(); }"), other], &[Other, Other, Other]);
+    let far = endless("int size(); default int f(Far a) { return a.«size(); }");
+    unknown(&[("Far.java", &far)]);
+}
+
+#[test]
+fn a_type_that_very_many_files_declare_is_not_known() {
+    let with = |count: usize| {
+        let files: Vec<_> =
+            (0..count).map(|n| (format!("A{n}.java"), format!("package p; class Pot {{ int a{n}; }}"))).collect();
+        let user = "package p; class U { int f(Pot a) { return a.«a0; } }";
+        let mut all: Vec<_> = files.iter().map(|file| (&file.0[..], &file.1[..])).collect();
+        all.push(("U.java", user));
+        asked(&all).0.remove(0).knowledge
+    };
+    assert_eq!((with(2), with(150)), (Knowledge::Known, Knowledge::Unknown));
+}
+
+#[test]
+fn uses_reach_through_other_names_of_a_type_above() {
+    let base = ("Base.kt", "package q\nopen class Base { open fun »size() = 1 }");
+    let below = "open class Own : Root() { override fun «size() = 2 }\nclass Not { fun «size() = 3 }\nfun f(a: Own, b: Not) { a.«size()\n b.«size() }";
+    let wanted = [Possible, Other, Possible, Other];
+    let import = format!("package p\nimport q.Base as Root\n{below}");
+    judged(&[base, ("Own.kt", &import)], &wanted);
+    let alias = format!("package p\ntypealias Root = q.Base\n{below}");
+    judged(&[base, ("Own.kt", &alias)], &wanted);
+}
+
+#[test]
+fn what_every_object_has_may_be_meant_by_any_value() {
+    judged(
+        &[(
+            "A.java",
+            "class A { public boolean »equals(Object a) { return true; } boolean f(lib.B a) { return a.«equals(1); } }",
+        )],
+        &[Possible],
+    );
+}
+
+#[test]
+fn constructors_belong_to_their_type_only() {
+    let other =
+        ("q/Pot.java", "package q; public class «Pot { public «Pot(int a) {} Object f() { return new «Pot(1); } }");
+    let uses = ("p/U.java", "package p; class U { «Pot f() { new q.«Pot(1); new «Pot(1, 2); return new «Pot(1); } }");
+    judged(
+        &[("p/Pot.java", "package p; class »Pot { «Pot(int a) {} }"), other, uses],
+        &[Meant, Other, Other, Other, Meant, Other, Meant, Meant],
+    );
+    // No constructor takes two, so one of them may be meant.
+    judged(
+        &[("p/Pot.java", "package p; class «Pot { »Pot(int a) {} }"), other, uses],
+        &[Other, Other, Other, Other, Other, Other, Possible, Meant],
+    );
+    judged(
+        &[
+            ("p/Pot.java", "package p; class «Pot { »Pot(int a) {} }"),
+            ("p/U.java", "package p; class U { q.Pot f() { new q.«Pot(1, 2); return null; } }"),
+            ("q/Pot.java", "package q; public class Pot { public Pot(int a) {} }"),
+        ],
+        &[Other, Other],
+    );
+}
+
+#[test]
+fn a_type_above_that_is_one_of_two_leaves_uses_open() {
+    let twice =
+        [("a/Dup.java", "package a; public interface Dup {}"), ("b/Dup.java", "package b; public interface Dup {}")];
+    let imports = "package p; import a.*; import b.*; ";
+    let own = format!("{imports}class A implements Dup {{ public void »size() {{}} }}");
+    let other = ("B.java", "package p; class B { void «size() {} void f(B a) { a.«size(); } }");
+    judged(&[twice[0], twice[1], ("A.java", &own), other], &[Possible, Possible]);
+    let own = ("A.java", "package p; class A { void »size() {} }");
+    let local = format!(
+        "{imports}class B {{ void f() {{ class In implements Dup {{ public void size() {{}} }} new In().«size(); class Un {{ void size() {{}} }} new Un().«size(); }} }}"
+    );
+    judged(&[twice[0], twice[1], own, ("B.java", &local)], &[Possible, Other]);
+}
+
+/// The reader of a file and what follows from its name.
+fn code(name: &str, text: &str) -> CodeReader {
+    CodeReader::of(name, for_file(name), text).expect("a file")
+}
+
+fn put(index: &mut TypeIndex, file: u32, text: &str) {
+    let mut reader = TypeReader::new("A.java", for_file("A.java"), text).expect("a file");
+    while !reader.advance(text, usize::MAX) {}
+    index.put(file, reader, [1; 8]);
+}
+
+#[test]
+fn a_declaration_is_found_again_in_a_text_that_changed() {
+    let mut index = TypeIndex::new();
+    let texts = [
+        "class A { int a; int b; }",
+        "class A { int c; int a; int b; }",
+        "class A { int a; void f(int a) {} void f(int b) {} int b; int b; }",
+    ];
+    let start = |text: usize, name: &str| texts[text].find(name).expect("a name");
+    put(&mut index, 1, texts[0]);
+    assert!(!index.renew(&code("A.java", texts[0]), 1) && !index.renew(&code("A.java", texts[1]), 2));
+    assert_eq!(index.now_at(1, 7), Now::At(7));
+    assert!(index.renew(&code("A.java", texts[1]), 1));
+    assert_eq!(index.now_at(1, start(0, "a;")), Now::Lost, "`c` starts there now");
+    put(&mut index, 1, texts[0]);
+    assert!(index.renew(&code("A.java", texts[1]), 1));
+    assert_eq!(index.now_at(1, start(0, "b;")), Now::Lost, "`a` starts there now");
+    // What is given anew is a new start.
+    put(&mut index, 1, texts[0]);
+    assert!(index.renew(&code("A.java", texts[1]), 1));
+    put(&mut index, 1, texts[1]);
+    assert_eq!(index.now_at(1, start(0, "b;")), Now::At(start(0, "b;")));
+    // One of two with the same name.
+    assert!(index.renew(&code("A.java", texts[2]), 1));
+    assert_eq!(index.now_at(1, start(1, "b;")), Now::Lost);
+}
+
+#[test]
+fn a_text_that_is_asked_about_is_not_the_one_that_was_given() {
+    let mut index = TypeIndex::new();
+    let texts = ["class A { int a; }", "class A { int bb; }"];
+    put(&mut index, 1, texts[0]);
+    index.ask(&code("A.java", texts[1]), 1, 6..7);
+    assert_eq!(texts.map(|text| index.has_other_text(1, text)), [false, true]);
+}
+
+#[test]
+fn declarations_of_earlier_texts_have_a_limit() {
+    let mut index = TypeIndex::new();
+    let text = |first: &str| format!("class A {{ int {first}{}; }}", "a,".repeat(260_000).trim_end_matches(','));
+    put(&mut index, 1, &text("cc, "));
+    assert!(index.renew(&code("A.java", &text("cc,")), 1));
+    // Nothing is known of where `A` was.
+    assert_eq!(index.now_at(1, 6), Now::Lost);
+    for file in 0..=MAX_CHANGED as u32 {
+        put(&mut index, file, "class A { int a; }");
+        assert!(index.renew(&code("A.java", "class A { int a, b; }"), file));
+    }
+    assert_eq!((index.now_at(0, 6), index.now_at(MAX_CHANGED as u32, 6)), (Now::Lost, Now::At(6)));
+}
+
+#[test]
+fn a_file_has_a_limit() {
+    let text = |len: usize| format!("class A {{ }}{}", " ".repeat(len - 11));
+    let is_read = |len: usize| {
+        let text = text(len);
+        (
+            TypeReader::new("A.java", for_file("A.java"), &text).is_some(),
+            CodeReader::of("A.java", for_file("A.java"), &text).is_some(),
+        )
+    };
+    assert_eq!((is_read(MAX_TYPED_FILE - 1), is_read(MAX_TYPED_FILE)), ((true, true), (false, false)));
+}
+
+#[test]
+fn a_record_may_leave_out_the_parameters_of_its_constructor() {
+    let text =
+        "package p; public record »R(int size) { public «R { check(size); } static R one() { return new «R(1); } }";
+    known(&[("R.java", text)]);
+}
+
+/// The second package with a type of this name is not reached, and what was found by then is not taken for all there is
+/// when the next use is looked at.
+#[test]
+fn a_type_that_was_not_looked_for_everywhere_is_not_known() {
+    let stars = "import s.t.*;\n".repeat(120_000);
+    let near = format!("package p; import a.*;\n{stars}import b.*; public class F {{ public B b; }}");
+    let user = "package p; class U { int f(F a) { return a.b.size + a.b.size; } }";
+    let first = "package a; public class B { public int size; }";
+    let mut index = TypeIndex::new();
+    for (file, text) in (0..).zip([first, "package b; public class B { }", &near]) {
+        assert!(index.give(file, "A.java", for_file("A.java"), text));
+    }
+    let mut reader = FamilyReader::new(&mut index, 0, first.find("size").expect("a name")).expect("a field");
+    while !reader.advance(&mut index, usize::MAX) {}
+    let uses = user.match_indices("size").map(|(at, name)| at..at + name.len());
+    let code = code("U.java", user);
+    let verdicts = index.judge(&code, NO_FILE, &reader.finish(), uses.clone(), &mut usize::MAX.clone());
+    assert_eq!(verdicts, [Possible, Possible]);
+    for name in uses {
+        assert_eq!(index.ask(&code, NO_FILE, name).knowledge, Knowledge::Unknown);
+    }
+}
+
+/// The same for the functions that a file of Kotlin imports with all else.
+#[test]
+fn a_function_that_was_not_looked_for_everywhere_is_not_known() {
+    let stars = "import s.t.*\n".repeat(120_000);
+    let user = format!("package p\nimport a.*\n{stars}import b.*\nfun f() = «size(1)");
+    unknown(&[
+        ("a/B.kt", "package a\nfun size(a: Int) = 1"),
+        ("b/B.kt", "package b\nfun size(a: Int) = 1"),
+        ("p/U.kt", &user),
+    ]);
+}
+
+/// What a rule looks for before or behind a word may not be there: all texts of up to two words, and many longer ones.
+#[test]
+fn a_few_words_of_any_kind_are_read() {
+    let words: Vec<_> = "a A 1 \"a\" \"$a\" \"${ @a @A( ( ) { } [ ] < > , ; : :: . .. ? ?. = -> - ! | & !! ' \n class interface \
+                         enum object record fun val var import package new for if while when case catch try return as is \
+                         in this super def static void it typealias extends companion by"
+        .split(' ')
+        .filter(|word| !word.is_empty())
+        .collect();
+    let all = words.len() + words.len() * words.len();
+    let mut state = 7u64;
+    let mut random = |below: usize| {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as usize % below
+    };
+    for name in ["A.java", "A.kt", "A.groovy"] {
+        let language = for_file(name);
+        for number in 0..all + 10_000 {
+            let text = match number {
+                _ if number < words.len() => words[number].to_owned(),
+                _ if number < all => format!("{} {}", words[number / words.len() - 1], words[number % words.len()]),
+                _ => {
+                    let blank = [" ", "", "\n"][random(3)];
+                    (0..3 + random(8)).map(|_| words[random(words.len())]).collect::<Vec<_>>().join(blank)
+                }
+            };
+            let mut index = TypeIndex::new();
+            assert!(index.give(0, name, language, &text));
+            let code = CodeReader::of(name, language, &text).expect("a file");
+            for (start, c) in text.char_indices() {
+                index.ask(&code, 0, start..start + c.len_utf8());
+            }
+        }
+    }
 }

@@ -2,6 +2,7 @@
 //! edit, undo and redo.
 
 use crate::document::Document;
+use crate::sort::by_key;
 
 /// Marks of one document, all layers together.
 pub const MAX_MARKS: usize = 100_000;
@@ -83,7 +84,7 @@ impl Document {
             let end = self.text().clamp(mark.start.max(mark.end) as usize) as u32;
             self.marks.push(Mark { start, end, layer, ..*mark });
         }
-        self.marks.sort_by_key(|m| m.start);
+        by_key(&mut self.marks, |mark| u64::from(mark.start));
         self.marks.shrink_to_fit();
         true
     }

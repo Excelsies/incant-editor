@@ -2,6 +2,7 @@
 //! time grows with the text times the program and never faster. There are no back references and no lookaround.
 
 use crate::document::is_word;
+use crate::sort::by_key;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -89,7 +90,7 @@ impl Set {
                 other => classes.push(other),
             }
         }
-        ranges.sort_unstable();
+        by_key(&mut ranges, |range| u64::from(range.0) << 32 | u64::from(range.1));
         ranges.dedup_by(|next, last| {
             let joins = next.0 <= last.1;
             last.1 = if joins { last.1.max(next.1) } else { last.1 };

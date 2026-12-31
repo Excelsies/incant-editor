@@ -414,7 +414,7 @@ fn a_large_file_is_read_in_its_turn_while_other_requests_are_answered() {
     engine.open(1, "Use.java", text);
     let large = format!(
         "public class Shelf {{\n{}int size() {{ return 1; }}\n}}\n",
-        "  int a(int b) { return b; }\n".repeat(300_000)
+        "  int a(int b) { return b; }\n".repeat(60_000)
     );
     engine.send(100, 56, 0, &[string(b"Shelf.java"), string(large.as_bytes())].concat());
     engine.send(101, 56, 1, &[string(CRATE.0.as_bytes()), string(CRATE.1.as_bytes())].concat());
@@ -423,7 +423,7 @@ fn a_large_file_is_read_in_its_turn_while_other_requests_are_answered() {
     let replies: Vec<_> = (0..4).map(|_| engine.receive()).collect();
     let order: Vec<_> = replies.iter().map(|reply| u32::from_le_bytes(reply[..4].try_into().unwrap())).collect();
     assert_eq!(order, [103, 100, 101, 102]);
-    assert_eq!(followed(&replies[3]).places, [(0, 300_001, 2, 1)]);
+    assert_eq!(followed(&replies[3]).places, [(0, 60_001, 2, 1)]);
 }
 
 #[test]
@@ -532,8 +532,8 @@ fn an_index_that_does_not_fit_is_refused_and_none_is_left() {
         })
         .is_empty()
     };
-    let other = ("another version of the engine wrote this index".to_owned(), 6);
-    let broken = ("the bytes of the index are damaged".to_owned(), 6);
+    let other = ("another version of the engine wrote this index".to_owned(), 7);
+    let broken = ("the bytes of the index are damaged".to_owned(), 7);
     for (bytes, why) in
         [(&older[..], &other), (&damaged, &broken), (&bytes[..bytes.len() - 1], &broken), (b"", &broken)]
     {
@@ -604,4 +604,187 @@ fn other_requests_are_answered_while_an_index_comes_and_goes() {
     let replies = [engine.receive(), engine.receive()];
     assert_eq!((replies[0][0], replies[1][0]), (101, 100));
     assert_eq!(stamps(&replies[1]).len(), 700);
+}
+
+/// Where the uses in a reply start, each with whether it is sure.
+fn starts(reply: &[u8]) -> Vec<(u32, u8)> {
+    let mut fields = Fields(&reply[6..]);
+    fields.text();
+    let mut starts = Vec::new();
+    for _ in 0..fields.number() {
+        starts.push(fields.number());
+        (0..3).for_each(|_| _ = fields.number());
+        fields.byte();
+        fields.text();
+    }
+    fields.byte();
+    let count = fields.number() as usize;
+    assert_eq!((reply[4], count), (3, starts.len()));
+    starts.into_iter().map(|start| (start, fields.byte())).collect()
+}
+
+fn at(text: &str, name: &str) -> u32 {
+    text.find(name).unwrap() as u32
+}
+
+/// Where a declaration is goes by the text that the host knew when it was told of it, and what a file holds by the one
+/// at hand.
+#[test]
+fn a_file_that_changed_since_is_read_again_by_itself() {
+    let old = "class Pot { int size; int count; int all() { return size + count; } }";
+    let new =
+        "// A comment that moves all.\nclass Pot { int more; int size; int count; int all() { return size + count; } }";
+    let use_of_it = "class Use { int a(Pot a) { return a.size + a.more; } }";
+    let (size, moved) = ((0, at(old, "size")), (0, at(new, "size")));
+    let own = [(at(new, "size"), 1), (at(new, "size +"), 1)];
+    // A file on the disk, and an open document that is not saved.
+    for is_open in [false, true] {
+        let mut engine = Engine::with(&[("Pot.java", old), ("Use.java", use_of_it)]);
+        let mut found = |of: (u32, u32)| {
+            if is_open {
+                engine.open(3, "Pot.java", new);
+                let reply = engine.ask(11, 3, &numbers(&[at(new, "size"), 0, of.0, of.1, 0]));
+                engine.ask(2, 3, &[]);
+                return starts(&reply);
+            }
+            starts(&engine.scan("Pot.java", new.as_bytes(), of, 0))
+        };
+        assert_eq!(found(size), own);
+        // The index has the new text now, and knows both places.
+        assert_eq!(found(size), own);
+        assert_eq!(found(moved), own);
+        let elsewhere = engine.scan("Use.java", use_of_it.as_bytes(), size, 1);
+        assert_eq!(starts(&elsewhere), [(at(use_of_it, "size"), 1)]);
+        engine.open(1, "Use.java", use_of_it);
+        let reply = engine.ask(10, 1, &numbers(&[at(use_of_it, "more"), 0, 1]));
+        assert_eq!(first(&reply), (0, at(new, "more")));
+    }
+}
+
+/// What stood where the declaration did is another one, and there is none that is surely the same.
+#[test]
+fn a_declaration_that_is_gone_has_to_be_asked_for_again() {
+    let old = "class Pot { int size; int count; }";
+    let lost = ("the file changed; its declarations have to be asked for again".to_owned(), 8);
+    for new in [
+        "class Pot { int many; int count; }",
+        "class Jar { int size; int count; }",
+        "class Pot { int size; int size; int count; }",
+        "class Pot { int size() { return 1; } }",
+        "",
+    ] {
+        let mut engine = Engine::with(&[("Pot.java", old)]);
+        assert_eq!(refused(&engine.scan("Pot.java", new.as_bytes(), (0, at(old, "size")), 0)), lost, "{new}");
+        // From now on the host is taken to know the new text.
+        if let Some(start) = new.find("count") {
+            assert_eq!(starts(&engine.scan("Pot.java", new.as_bytes(), (0, start as u32), 0)), [(start as u32, 1)]);
+        }
+    }
+}
+
+/// Another declaration stands where the one was that is meant. Which of them that is, only the host can tell, until it
+/// gives the file again: then what was known of earlier texts counts no more.
+#[test]
+fn a_file_that_is_given_again_starts_anew() {
+    let (old, new) = ("class Pot { int size; int count; }", "class Pot { int many; int size; }");
+    let place = (0, at(old, "size"));
+    assert_eq!(at(new, "many"), place.1);
+    let mut engine = Engine::with(&[("Pot.java", old)]);
+    assert_eq!(refused(&engine.scan("Pot.java", new.as_bytes(), place, 0)).1, 8);
+    let mut engine = Engine::with(&[("Pot.java", old)]);
+    engine.give(0, "Pot.java", new.as_bytes());
+    assert_eq!(starts(&engine.scan("Pot.java", new.as_bytes(), place, 0)), [(place.1, 1)]);
+}
+
+/// Questions and changes of the index go in the order in which they come.
+#[test]
+fn a_question_is_answered_by_the_index_as_it_was_when_it_came() {
+    let text = format!("class Use {{ int a(Shelf a) {{ return a.size(); }}\n{} }}", "int b;\n".repeat(20_000));
+    for change in [57, 58] {
+        let mut engine = Engine::with(&[SHELF]);
+        engine.open(1, "Use.java", &text);
+        let ask = numbers(&[at(&text, "size"), 0, DOCUMENT]);
+        engine.send(100, 10, 1, &ask);
+        engine.send(101, change, 0, &[]);
+        engine.send(102, 56, 3, &[string(b"Other.java"), string(b"class Other { }")].concat());
+        engine.send(103, 11, 1, &numbers(&[at(&text, "size"), 0, 0, at(SHELF.1, "size"), DOCUMENT]));
+        let replies: Vec<_> = (0..4).map(|_| engine.receive()).collect();
+        let order: Vec<_> = replies.iter().map(|reply| reply[0]).collect();
+        assert_eq!(order, [100, 101, 102, 103], "{change}");
+        assert_eq!(followed(&replies[0]).places, [(0, 1, 2, 1)]);
+        assert_eq!(message(&replies[3]), "the index knows of no declaration there");
+    }
+}
+
+/// A large file, or many of them, hold up nothing that does not go by them.
+#[test]
+fn what_does_not_go_by_the_index_waits_for_no_file() {
+    let mut engine = Engine::start();
+    let text = "class Use { int size; int a() { return size; } }";
+    engine.open(1, "Use.java", text);
+    let large = format!("class Large {{\n{}}}\n", "  int a(int b) { return b; }\n".repeat(60_000));
+    let give = [string(b"Large.java"), string(large.as_bytes())].concat();
+    (0..4).for_each(|file| engine.send(100 + file, 56, file, &give));
+    engine.send(110, 11, 1, &numbers(&[at(text, "size")]));
+    engine.send(111, 10, 1, &numbers(&[at(text, "size;")]));
+    let order: Vec<_> = (0..6).map(|_| engine.receive()[0]).collect();
+    assert_eq!(order, [110, 111, 100, 101, 102, 103]);
+}
+
+/// Of several documents as well: what one question lets the index know of its document comes after the answer to those
+/// before it.
+#[test]
+fn questions_of_several_documents_go_in_their_order() {
+    let files = [("Top.java", "class Top { int size() { return 1; } }"), ("Mid.java", "class Mid extends Top { }")];
+    let user = format!("class Use {{ int a(Mid a) {{\n{} return 1; }} }}", "a.size();\n".repeat(900));
+    let own = "class Mid extends Top { int size() { return 2; } }";
+    for (user_number, own_number) in [(1, 2), (2, 1)] {
+        let mut engine = Engine::with(&files);
+        engine.open(user_number, "Use.java", &user);
+        engine.open(own_number, "Mid.java", own);
+        engine.open(3, "Use.java", &user);
+        let of = numbers(&[at(&user, "size"), 0, 0, at(files[0].1, "size"), DOCUMENT]);
+        engine.send(100, 11, user_number, &of);
+        engine.send(101, 10, own_number, &numbers(&[at(own, "size"), 0, 1]));
+        engine.send(102, 11, 3, &of);
+        engine.send(103, 11, own_number, &numbers(&[at(own, "size")]));
+        let mut replies: Vec<_> = (0..4).map(|_| engine.receive()).collect();
+        let by_name = replies.iter().position(|reply| reply[0] == 103).expect("an answer");
+        replies.remove(by_name);
+        let order: Vec<_> = replies.iter().map(|reply| reply[0]).collect();
+        assert_eq!(order, [100, 101, 102], "{user_number}");
+        let sure = |reply: &[u8]| uses(reply).0.iter().map(|place| place.2).collect::<Vec<_>>();
+        assert!(sure(&replies[0]).iter().all(|&sure| sure == 1), "{user_number}");
+        assert!(sure(&replies[2]).iter().all(|&sure| sure == 0), "{user_number}");
+    }
+}
+
+/// A question that waits for a file is not answered before it, also when another one of the document is.
+#[test]
+fn a_question_waits_for_the_files_before_it() {
+    let mut engine = Engine::start();
+    let text = "class Use { int a(Large a) { return a.b; } }";
+    engine.open(1, "Use.java", text);
+    let large = format!("class Large {{\n  int b;\n{}}}\n", "  int a(int b) { return b; }\n".repeat(60_000));
+    engine.send(100, 56, 0, &[string(b"Large.java"), string(large.as_bytes())].concat());
+    engine.send(101, 10, 1, &numbers(&[at(text, "b;"), 0, DOCUMENT]));
+    engine.send(102, 11, 1, &numbers(&[at(text, "b;")]));
+    let replies: Vec<_> = (0..3).map(|_| engine.receive()).collect();
+    assert_eq!(replies.iter().map(|reply| reply[0]).collect::<Vec<_>>(), [102, 100, 101]);
+    assert_eq!(followed(&replies[2]).places.len(), 1);
+}
+
+/// What was known of a file is not true any more once its text is too large.
+#[test]
+fn a_text_that_got_too_large_takes_its_file_back() {
+    let mut engine = Engine::with(&[SHELF]);
+    let text = "class Use { int a(Shelf a) { return a.size(); } }";
+    let size = (0, at(SHELF.1, "size"));
+    assert_eq!(starts(&engine.scan("Use.java", text.as_bytes(), size, DOCUMENT)).len(), 1);
+    let large = format!("{}{}", SHELF.1, "int b;\n".repeat(400_000));
+    engine.scan("Shelf.java", large.as_bytes(), size, 0);
+    assert_eq!(
+        message(&engine.scan("Use.java", text.as_bytes(), size, DOCUMENT)),
+        "the index knows of no declaration there"
+    );
 }

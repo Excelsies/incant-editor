@@ -1,22 +1,32 @@
 //! Finds types by their names and members by the types they are in, as the languages do it.
 
 use super::names::Name;
-use super::record::{ANY_COUNT, Import, Member, MemberKind, Record, Tongue, Type, TypeKind};
-use super::{TypeIndex, Work, outside};
+use super::read::one_param;
+use super::record::{ANY_COUNT, Import, Member, MemberKind, Record, Tongue, Type, TypeKind, is_same};
+use super::{Map, TypeIndex, Work, outside};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 /// How many names may lead to each other, as those of aliases do.
 const MAX_LINKS: usize = 20;
+/// So many files may declare the same type. With more, nothing is said of it.
+const MAX_TWINS: usize = 100;
 
 /// A type of the project.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Ty {
+    /// The slot of its file.
     pub(super) file: u32,
     pub(super) at: usize,
     /// Whether other files declare a type of this name and package as well.
     pub(super) is_shared: bool,
+}
+
+impl Ty {
+    /// A number of its own.
+    pub(super) fn key(self) -> u64 {
+        u64::from(self.file) << 32 | self.at as u64
+    }
 }
 
 /// What the name of a type leads to.
@@ -30,12 +40,18 @@ pub(super) enum Named {
 
 /// A type and all it inherits from.
 pub(super) struct Line {
-    /// Its superclasses, the nearest first, and then its interfaces.
+    /// The type and its superclasses, the nearest first, and then its interfaces.
     pub(super) types: Vec<Ty>,
+    /// How many of them are no interfaces that it inherits from.
+    classes: usize,
     /// Some of it is not in the project.
     pub(super) is_open: bool,
-    /// The names of those that may be classes, as they are written.
-    outside: Vec<Name>,
+    /// The names of those, as they are written, and whether they are of Java.
+    outside: Vec<(Name, bool)>,
+    /// Whether one that is not in the project may have types in it whose names nobody here knows.
+    has_types: bool,
+    /// Whether some of what it inherits from may be of Java.
+    is_mixed: bool,
     pub(super) is_known: bool,
 }
 
@@ -53,18 +69,21 @@ pub(super) enum Want {
 #[derive(Clone, Debug)]
 pub(super) struct Hit {
     pub(super) members: Vec<(Ty, usize)>,
-    /// Whether they take as many arguments as there are.
+    /// Whether they take as many arguments as there are, and nothing that is not known may come before them.
     pub(super) fits: bool,
 }
 
 pub(super) struct Finder<'a> {
     pub(super) index: &'a TypeIndex,
-    /// The file that asks.
+    /// The slot of the file that asks.
     pub(super) own: u32,
     pub(super) work: &'a Work,
-    lines: RefCell<HashMap<(u32, usize), Rc<Line>>>,
-    heads: RefCell<HashMap<(u32, usize, Name), Named>>,
+    // What was looked up, and where that is.
+    lines: RefCell<(Map, Vec<Rc<Line>>)>,
+    heads: RefCell<(Map, Vec<Named>)>,
     links: Cell<usize>,
+    /// Whether to take what is most likely when it is not certain what a name leads to.
+    is_loose: bool,
 }
 
 pub(super) fn capitalized(name: &str) -> String {
@@ -132,18 +151,42 @@ pub(super) fn other_names(tongue: Tongue, name: &str, member: &Member) -> Vec<St
             None => names.extend([format!("get{part}"), format!("set{part}")]),
         }
     }
-    names.sort();
-    names.dedup();
+    super::only_once(&mut names);
     names
 }
 
 impl<'a> Finder<'a> {
     pub(super) fn new(index: &'a TypeIndex, own: u32, work: &'a Work) -> Self {
-        Self { index, own, work, lines: RefCell::default(), heads: RefCell::default(), links: Cell::new(0) }
+        Self {
+            index,
+            own,
+            work,
+            lines: RefCell::default(),
+            heads: RefCell::default(),
+            links: Cell::new(0),
+            is_loose: false,
+        }
+    }
+
+    /// One whose types are only those that may be meant.
+    pub(super) fn loose(index: &'a TypeIndex, own: u32, work: &'a Work) -> Self {
+        Self { is_loose: true, ..Self::new(index, own, work) }
     }
 
     pub(super) fn record(&self, file: u32) -> &'a Record {
-        &self.index.files[&file]
+        &self.index.files[file as usize].1
+    }
+
+    /// What a file imports. Going over it is work, as one may import very much.
+    pub(super) fn imports(&self, file: u32) -> impl Iterator<Item = Import> {
+        let record = self.record(file);
+        self.work.spend(record.import_count() / 16);
+        record.imports()
+    }
+
+    /// What a file imports as `name`, and all else there with 0. Each is work once more.
+    pub(super) fn imports_as(&self, file: u32, name: Name) -> impl Iterator<Item = Import> {
+        self.imports(file).filter(move |import| import.alias == name && self.work.spend(1))
     }
 
     pub(super) fn type_of(&self, ty: Ty) -> Type {
@@ -160,15 +203,15 @@ impl<'a> Finder<'a> {
 
     /// The files that declare `name` outside of types in `package`.
     pub(super) fn files_with(&self, package: Name, name: Name) -> impl Iterator<Item = u32> {
-        self.index.tops.range((package, name, 0)..=(package, name, u32::MAX)).map(|top| top.2)
+        self.index.tops.files_with(package, name)
     }
 
     fn top_in(&self, file: u32, name: Name) -> Option<Ty> {
-        let mut types = self.record(file).types();
+        let (mut types, kotlin) = (self.record(file).types(), self.record(file).tongue() == Tongue::Kotlin);
         self.work.spend(1);
         let is_it = |t: Type| {
             self.work.spend(1);
-            t.name == name && t.outer == 0 && !t.is_local
+            t.name == name && t.outer == 0 && !t.is_local && (kotlin || t.kind != TypeKind::File)
         };
         types.position(is_it).map(|at| Ty { file, at, is_shared: false })
     }
@@ -178,14 +221,18 @@ impl<'a> Finder<'a> {
         if name == 0 {
             return None;
         }
-        if self.index.tops.contains(&(package, name, near))
+        if self.index.tops.declares(package, name, near)
             && let Some(own) = self.top_in(near, name)
         {
             return Some(own);
         }
         let mut found = self.files_with(package, name).filter_map(|file| self.top_in(file, name));
         let first = found.next()?;
-        Some(Ty { is_shared: found.next().is_some(), ..first })
+        let is_shared = found.next().is_some();
+        if is_shared && found.nth(MAX_TWINS).is_some() {
+            self.work.give_up();
+        }
+        Some(Ty { is_shared, ..first })
     }
 
     /// The same type in all files that declare it.
@@ -202,7 +249,7 @@ impl<'a> Finder<'a> {
             at = t.outer;
         }
         let Some(top) = path.pop() else { return vec![ty] };
-        let files = self.files_with(record.package(), top).filter(|_| self.work.spend(1));
+        let files = self.files_with(record.package(), top).take(MAX_TWINS + 2);
         let twins = files.filter_map(|file| {
             let mut own = self.top_in(file, top)?;
             for &name in path.iter().rev() {
@@ -226,14 +273,20 @@ impl<'a> Finder<'a> {
         self.children(ty).find(|(_, t)| t.name == name).map(|(ty, _)| ty)
     }
 
-    /// The type `name` in another one or in what that inherits from.
-    pub(super) fn nested(&self, ty: Ty, name: Name) -> Option<Ty> {
+    /// The type `name` in another one or in what that inherits from. `Outside` says that there is none.
+    pub(super) fn nested(&self, ty: Ty, name: Name) -> Named {
         if name == 0 {
-            return None;
+            return Named::Outside;
         }
         let line = self.line(ty);
         let found = line.types.iter().find_map(|&ty| self.twins(ty).into_iter().find_map(|ty| self.child(ty, name)));
-        found.and_then(|ty| self.behind_alias(ty))
+        match found {
+            Some(ty) => Named::Type(ty),
+            None if self.is_loose && line.is_known => Named::Outside,
+            None if !line.is_known || line.has_types => Named::Unknown,
+            None if line.is_open && outside::is_inner(self.text(name)) => Named::Unknown,
+            None => Named::Outside,
+        }
     }
 
     /// The companions of Kotlin of a type and of what it inherits from.
@@ -244,20 +297,17 @@ impl<'a> Finder<'a> {
         all.map(|(ty, _)| ty).collect()
     }
 
-    fn in_companion(&self, ty: Ty, name: Name) -> Option<Ty> {
-        self.companions(ty).into_iter().find_map(|ty| self.nested(ty, name))
-    }
-
-    /// The type that an alias stands for.
-    fn behind_alias(&self, ty: Ty) -> Option<Ty> {
+    /// What stands behind an alias, or the same.
+    pub(super) fn real(&self, named: Named) -> Named {
+        let Named::Type(ty) = named else { return named };
         if self.type_of(ty).kind != TypeKind::Alias {
-            return Some(ty);
+            return named;
         }
-        let (name, _) = self.record(ty.file).supers(ty.at).next()?;
-        match self.linked(|| self.path(ty.file, self.type_of(ty).outer, self.text(name)))? {
-            Named::Type(ty) => Some(ty),
-            _ => None,
-        }
+        let Some((name, _)) = self.record(ty.file).supers(ty.at).next().filter(|alias| alias.0 != 0) else {
+            return Named::Unknown;
+        };
+        let find = || self.path(ty.file, self.type_of(ty).outer, self.text(name));
+        self.linked(find).unwrap_or(Named::Unknown)
     }
 
     fn linked<T>(&self, find: impl FnOnce() -> T) -> Option<T> {
@@ -270,48 +320,61 @@ impl<'a> Finder<'a> {
         Some(found)
     }
 
-    /// What a path such as `Outer.Inner` or `com.example.Outer` leads to in a file, in the type numbered `outer` from 1.
+    /// The type that a path such as `Outer.Inner` or `com.example.Outer` leads to in a file, in the type numbered `outer`
+    /// from 1.
     pub(super) fn path(&self, file: u32, outer: usize, path: &str) -> Named {
+        self.real(self.spelled(file, outer, path))
+    }
+
+    /// The same, but an alias when the path ends with one.
+    pub(super) fn spelled(&self, file: u32, outer: usize, path: &str) -> Named {
         let (head, rest) = path.split_once('.').map_or((path, None), |(head, rest)| (head, Some(rest)));
         let first = self.head(file, outer, self.id(head));
         let Some(rest) = rest else { return first };
-        match first {
-            Named::Type(ty) => rest
-                .split('.')
-                .try_fold(ty, |ty, name| self.nested(ty, self.id(name)))
-                .map_or(Named::Unknown, Named::Type),
-            Named::Unknown => Named::Unknown,
+        match self.real(first) {
             Named::Outside => self.full(path, file).unwrap_or(Named::Outside),
+            first => self.inside(first, rest),
         }
+    }
+
+    fn inside(&self, first: Named, path: &str) -> Named {
+        let found = path.split('.').try_fold(first, |found, name| match self.real(found) {
+            Named::Type(ty) => Some(self.nested(ty, self.id(name))),
+            _ => None,
+        });
+        found.filter(|&found| found != Named::Outside).unwrap_or(Named::Unknown)
     }
 
     /// The type of a path that starts with its package.
     pub(super) fn full(&self, path: &str, near: u32) -> Option<Named> {
         for (at, _) in path.match_indices('.') {
-            let mut names = path[at + 1..].split('.');
-            let top = self.top(self.id(&path[..at]), self.id(names.next()?), near);
+            self.work.spend(1 + at / 16);
             // Nothing is in a package that no file names.
-            if let Some(ty) = top.filter(|_| self.id(&path[..at]) != 0) {
-                let ty = self.behind_alias(ty)?;
-                let found = names.try_fold(ty, |ty, name| self.nested(ty, self.id(name)));
-                return Some(found.map_or(Named::Unknown, Named::Type));
+            let package = self.id(&path[..at]);
+            let (name, rest) = path[at + 1..].split_once('.').map_or((&path[at + 1..], None), |(a, b)| (a, Some(b)));
+            if package != 0
+                && let Some(ty) = self.top(package, self.id(name), near)
+            {
+                return Some(rest.map_or(Named::Type(ty), |rest| self.inside(Named::Type(ty), rest)));
             }
         }
         None
     }
 
     /// What an import leads to, when it is a type.
-    pub(super) fn imported(&self, import: &Import, near: u32) -> Option<Ty> {
-        let top = self.top(import.path, import.name, near).and_then(|ty| self.behind_alias(ty));
-        top.or_else(|| self.nested(self.holder(import, near)?, import.name))
+    fn imported(&self, import: &Import, near: u32) -> Named {
+        if let Some(ty) = self.top(import.path, import.name, near) {
+            return Named::Type(ty);
+        }
+        match self.holder(import, near) {
+            Named::Type(ty) => self.nested(ty, import.name),
+            other => other,
+        }
     }
 
     /// The type that an import takes something from.
-    pub(super) fn holder(&self, import: &Import, near: u32) -> Option<Ty> {
-        match self.full(self.text(import.path), near) {
-            Some(Named::Type(ty)) => Some(ty),
-            _ => None,
-        }
+    pub(super) fn holder(&self, import: &Import, near: u32) -> Named {
+        self.full(self.text(import.path), near).map_or(Named::Outside, |found| self.real(found))
     }
 
     /// What a name without a dot means where a type is due.
@@ -320,68 +383,123 @@ impl<'a> Finder<'a> {
             // No file has it.
             return Named::Outside;
         }
-        let key = (file, outer, name);
-        if let Some(&known) = self.heads.borrow().get(&key) {
-            return known;
+        let key = (Ty { file, at: outer, is_shared: false }.key(), name);
+        let known = self.heads.borrow().0.get(&key).copied();
+        if let Some(known) = known {
+            return self.heads.borrow().1[known as usize];
         }
         // Types that inherit from each other in a circle end here.
-        self.heads.borrow_mut().insert(key, Named::Unknown);
+        let own = {
+            let mut heads = self.heads.borrow_mut();
+            heads.1.push(Named::Unknown);
+            let own = heads.1.len() - 1;
+            heads.0.insert(key, own as u32);
+            own
+        };
         let found = if self.work.spend(1) { self.linked(|| self.find_head(file, outer, name)) } else { None };
-        let found = found.unwrap_or(Named::Unknown);
-        self.heads.borrow_mut().insert(key, found);
+        // What was not looked at to the end may be another one.
+        let found = found.filter(|_| !self.work.is_done()).unwrap_or(Named::Unknown);
+        self.heads.borrow_mut().1[own] = found;
         found
     }
 
     fn find_head(&self, file: u32, outer: usize, name: Name) -> Named {
         let record = self.record(file);
+        // Whether something may declare the name before what is found, and whether that is surely not in the project.
+        let (mut is_unsure, mut is_known) = (false, true);
+        let sure = |named: Named, is_unsure: bool| if is_unsure && !self.is_loose { Named::Unknown } else { named };
         let mut around = outer;
         while around != 0 && self.work.spend(1) {
             let t = record.type_at(around - 1);
             let ty = Ty { file, at: around - 1, is_shared: false };
             if t.kind != TypeKind::File {
                 if t.name == name {
-                    return Named::Type(ty);
+                    return sure(Named::Type(ty), is_unsure);
                 }
-                if let Some(found) = self.nested(ty, name).or_else(|| self.in_companion(ty, name)) {
-                    return Named::Type(found);
+                for ty in std::iter::once(ty).chain(self.companions(ty)) {
+                    match self.nested(ty, name) {
+                        Named::Outside => {}
+                        Named::Unknown => (is_unsure, is_known) = (true, is_known && self.line(ty).is_known),
+                        found => return sure(found, is_unsure),
+                    }
                 }
+            }
+            // The function around it may declare others.
+            let is_it = |other: Type| self.work.spend(1) && other.is_local && other.name == name;
+            if t.is_local && record.types().any(is_it) {
+                return Named::Unknown;
             }
             around = t.outer;
         }
-        let named = |ty: Option<Ty>| ty.map_or(Named::Unknown, Named::Type);
-        for import in record.imports().filter(|import| import.alias == name) {
-            if let Some(ty) = self.imported(&import, file) {
-                return Named::Type(ty);
-            }
-            if self.files_with(import.path, import.name).next().is_none() {
-                return Named::Outside;
+        for import in self.imports_as(file, name) {
+            match self.imported(&import, file) {
+                Named::Outside if import.is_static => is_unsure = true,
+                // It may be a function as well.
+                Named::Outside if self.files_with(import.path, import.name).next().is_some() => {}
+                Named::Outside if self.may_be_missing(import.path) => return Named::Unknown,
+                found => return found,
             }
         }
         if let Some(ty) = self.top(record.package(), name, file) {
-            return named(self.behind_alias(ty));
+            return sure(Named::Type(ty), is_unsure);
         }
-        let mut found: Option<Ty> = None;
-        for import in record.imports().filter(|import| import.name == 0) {
-            let import = Import { name, ..import };
-            let Some(ty) = self.imported(&import, file) else { continue };
-            if found.is_some_and(|other| (other.file, other.at) != (ty.file, ty.at)) {
-                return Named::Unknown;
+        let mut found = Named::Outside;
+        for import in self.imports_as(file, 0) {
+            let own = self.imported(&Import { name, ..import }, file);
+            let is_other = |ty: Ty| !matches!(found, Named::Type(one) if one.key() == ty.key());
+            match own {
+                Named::Type(ty) if found != Named::Outside && is_other(ty) => return Named::Unknown,
+                Named::Type(_) => found = own,
+                Named::Unknown => is_unsure = true,
+                Named::Outside => {}
             }
-            found = Some(ty);
         }
-        found.map_or(Named::Outside, Named::Type)
+        if found == Named::Outside && is_known { found } else { sure(found, is_unsure || !is_known) }
     }
 
-    /// What a type inherits from by itself, whether the code says that it is an interface, and its name there.
-    pub(super) fn supers(&self, ty: Ty) -> Vec<(Named, bool, Name)> {
+    /// Whether a name that no file declares may be of the project all the same: in a file that the index does not have, or
+    /// in one that something makes from others. Such a name is in a package of the project, or in a type there.
+    pub(super) fn may_be_missing(&self, holder: Name) -> bool {
+        let path = self.text(holder);
+        let outer = path.rsplit_once('.').map_or(0, |(package, _)| self.id(package));
+        holder != 0 && [holder, outer].iter().any(|&package| package != 0 && self.index.tops.has_package(package))
+    }
+
+    /// Whether a type that is not in the project comes with Java, by how a file names it.
+    pub(super) fn is_java(&self, file: u32, path: &str) -> bool {
+        let head = self.id(path.split('.').next().unwrap_or(path));
+        let starts = |path: &str| ["java.", "javax.", "jakarta."].iter().any(|start| path.starts_with(start));
+        let mut imports = self.imports(file).filter(|import| head != 0 && import.alias == head);
+        starts(path) || imports.any(|import| starts(self.text(import.path)))
+    }
+
+    /// The same for one that may come from the language itself or an import of all there is somewhere.
+    fn may_be_java(&self, file: u32, path: &str) -> bool {
+        let head = path.split('.').next().unwrap_or(path);
+        let (own, mut is_there) = (self.id(head), outside::is_of_language(head));
+        let mut may_be = |import: Import| {
+            if import.name != 0 {
+                return import.alias != own;
+            }
+            let from = self.text(import.path);
+            let is_java = from.starts_with("java.") || from.starts_with("javax.");
+            is_there |= is_java;
+            is_java || self.index.tops.has_package(import.path)
+        };
+        let mut imports = self.imports(file).filter(|import| !import.is_static);
+        self.is_java(file, path) || (!path.contains('.') && imports.all(&mut may_be) && is_there)
+    }
+
+    /// What a type inherits from by itself, and its name there.
+    pub(super) fn supers(&self, ty: Ty) -> Vec<(Named, Name)> {
         let mut all = Vec::new();
         for ty in self.twins(ty) {
             let (record, outer) = (self.record(ty.file), self.type_of(ty).outer);
-            for (name, is_interface) in record.supers(ty.at) {
-                self.work.spend(1);
+            for (name, _) in record.supers(ty.at) {
+                self.work.spend(1 + all.len() / 16);
                 let named = if name == 0 { Named::Unknown } else { self.path(ty.file, outer, self.text(name)) };
-                if !all.contains(&(named, is_interface, name)) {
-                    all.push((named, is_interface, name));
+                if !all.contains(&(named, name)) {
+                    all.push((named, name));
                 }
             }
         }
@@ -389,55 +507,95 @@ impl<'a> Finder<'a> {
     }
 
     pub(super) fn line(&self, ty: Ty) -> Rc<Line> {
-        if let Some(line) = self.lines.borrow().get(&(ty.file, ty.at)) {
-            return Rc::clone(line);
+        let known = self.lines.borrow().0.get(&(ty.key(), 0)).copied();
+        if let Some(known) = known {
+            return Rc::clone(&self.lines.borrow().1[known as usize]);
         }
-        let mut line = Line { types: Vec::new(), is_open: false, outside: Vec::new(), is_known: true };
-        let mut seen = HashSet::from([(ty.file, ty.at)]);
-        let (mut class, mut interfaces) = (Some(ty), VecDeque::new());
-        while let Some(own) = class.take().or_else(|| interfaces.pop_front()) {
+        let mut line = Line {
+            types: Vec::new(),
+            classes: 0,
+            is_open: false,
+            outside: Vec::new(),
+            has_types: false,
+            is_mixed: false,
+            is_known: true,
+        };
+        let mut seen = Map::from_iter([((ty.key(), 0), 0)]);
+        let (mut class, mut interfaces, mut next) = (Some(ty), Vec::new(), 0);
+        loop {
+            let own = if let Some(class) = class.take() {
+                line.classes += 1;
+                class
+            } else if let Some(&own) = interfaces.get(next) {
+                next += 1;
+                own
+            } else {
+                break;
+            };
             line.types.push(own);
             if !self.work.spend(1) {
-                line.is_known = false;
                 break;
             }
+            line.is_mixed |= self.record(own.file).tongue() == Tongue::Java;
             let is_interface = self.type_of(own).kind == TypeKind::Interface;
-            for (named, is_implemented, name) in self.supers(own) {
+            for (named, name) in self.supers(own) {
                 match named {
-                    Named::Type(ty) if !seen.insert((ty.file, ty.at)) => {}
+                    Named::Type(ty) if seen.insert((ty.key(), 0), 0).is_some() => {}
                     Named::Type(ty)
                         if class.is_none() && !is_interface && self.type_of(ty).kind != TypeKind::Interface =>
                     {
                         class = Some(ty);
                     }
-                    Named::Type(ty) => interfaces.push_back(ty),
+                    Named::Type(ty) => interfaces.push(ty),
                     Named::Outside => {
+                        let is_java = self.may_be_java(own.file, self.text(name));
                         line.is_open = true;
-                        line.outside.extend((!is_implemented).then_some(name));
+                        line.outside.push((name, is_java));
+                        line.has_types |= !is_java;
                     }
                     Named::Unknown => line.is_known = false,
                 }
             }
         }
+        line.is_mixed |= line.is_open;
+        line.is_known &= !self.work.is_done();
         let line = Rc::new(line);
-        self.lines.borrow_mut().insert((ty.file, ty.at), Rc::clone(&line));
+        let mut lines = self.lines.borrow_mut();
+        let own = lines.1.len() as u32;
+        lines.0.insert((ty.key(), 0), own);
+        lines.1.push(Rc::clone(&line));
         line
     }
 
-    /// Whether a class that is not in the project may give a member of this name to a type.
-    pub(super) fn may_inherit(&self, line: &Line, name: &str) -> bool {
-        !line.is_known || line.outside.iter().any(|&class| outside::may_have(self.text(class), name))
+    /// Whether something that is not in the project may give a member of this name to a type.
+    pub(super) fn may_inherit(&self, line: &Line, name: &str, want: Want) -> bool {
+        // Other languages read what methods give as if it were a field.
+        let is_field = matches!(want, Want::Value | Want::Assign) && self.record(self.own).tongue() == Tongue::Java;
+        let may_have = if is_field { outside::may_have_field } else { outside::may_have };
+        !line.is_known || line.outside.iter().any(|&(own, is_java)| !is_java || may_have(self.text(own), name))
     }
 
-    fn sees(&self, ty: Ty, member: &Member) -> bool {
-        (!member.is_private || ty.file == self.own)
-            && member.receiver.is_none()
-            && member.kind != MemberKind::Constructor
+    /// Whether the file that asks can name a member of a type; `is_near` says that it is no other type which inherits it.
+    fn sees(&self, ty: Ty, member: &Member, is_near: bool) -> bool {
+        if member.receiver.is_some() || member.kind == MemberKind::Constructor {
+            return false;
+        }
+        let (own, record) = (self.record(self.own), self.record(ty.file));
+        if own.tongue() == Tongue::Groovy {
+            return !member.is_private || ty.file == self.own;
+        }
+        if member.is_private {
+            return is_near && ty.file == self.own;
+        }
+        let is_apart = record.tongue() == Tongue::Java && !member.is_public && !member.is_protected;
+        let stays =
+            member.is_static && member.kind == MemberKind::Method && self.type_of(ty).kind == TypeKind::Interface;
+        !(is_apart && record.package() != own.package()) && (is_near || !stays)
     }
 
     /// The members of one type that `name` may mean there. Kotlin and Groovy read `getSize()` as `size`, and Java reads
     /// their `size` as `getSize()`. `is_mixed` says that some of what the type inherits from may be of Java.
-    fn members_in(&self, ty: Ty, name: &str, want: Want, is_mixed: bool) -> Vec<(Ty, usize)> {
+    fn members_in(&self, ty: Ty, name: &str, want: Want, is_mixed: bool, is_near: bool) -> Vec<(Ty, usize)> {
         let record = self.record(ty.file);
         let (asks, answers) = (self.record(self.own).tongue(), record.tongue());
         let kind = record.type_at(ty.at).kind;
@@ -448,7 +606,7 @@ impl<'a> Finder<'a> {
             }
             let named = record.named(ty.at, id).filter(|_| self.work.spend(1));
             named
-                .filter(|&at| Some(record.member(at)).is_some_and(|m| self.sees(ty, &m) && fits(&m)))
+                .filter(|&at| Some(record.member(at)).is_some_and(|m| self.sees(ty, &m, is_near) && fits(&m)))
                 .map(|at| (ty, at))
                 .collect()
         };
@@ -508,32 +666,107 @@ impl<'a> Finder<'a> {
         found
     }
 
-    /// The members that `name` means in a type: those of the nearest type that declares them. `above` leaves out the
-    /// type itself.
+    /// The members that `name` means in a type: the field of the nearest type that has one, or the functions of all that
+    /// take the arguments and are not declared anew. `above` leaves out the type itself.
     pub(super) fn members(&self, ty: Ty, name: &str, want: Want, above: bool) -> Option<Hit> {
-        let mut near: Option<Hit> = None;
         let line = self.line(ty);
-        let is_mixed = line.is_open || line.types.iter().any(|ty| self.record(ty.file).tongue() == Tongue::Java);
-        for &ty in line.types.iter().skip(usize::from(above)) {
+        if above && self.record(ty.file).tongue() != Tongue::Kotlin {
+            return if line.classes > 1 { self.members(line.types[1], name, want, false) } else { None };
+        }
+        let from = usize::from(above);
+        let mut far: Option<Hit> = None;
+        let mut all = Hit { members: Vec::new(), fits: true };
+        // Nearer ones that take another number of arguments.
+        let mut unfit: Vec<(Ty, usize)> = Vec::new();
+        for (at, &ty) in line.types.iter().enumerate().skip(from) {
+            let twins = self.twins(ty).into_iter();
             let mut found: Vec<_> =
-                self.twins(ty).into_iter().flat_map(|ty| self.members_in(ty, name, want, is_mixed)).collect();
+                twins.flat_map(|ty| self.members_in(ty, name, want, line.is_mixed, at == from)).collect();
             if found.is_empty() {
                 continue;
             }
+            if !matches!(want, Want::Call(_) | Want::Any) {
+                // A class that is not known comes before interfaces.
+                let is_first =
+                    at == from || (line.is_known && (at < line.classes || !self.may_inherit(&line, name, want)));
+                return Some(Hit { members: found, fits: is_first });
+            }
+            // Without arguments it can only be declared anew. With some, another one may fit better.
+            let is_first = if want == Want::Call(Some(0)) && at < line.classes {
+                at == from || line.is_known
+            } else {
+                !self.may_inherit(&line, name, want) && !self.is_overloaded(name, &found)
+            };
             if let Want::Call(Some(count)) = want {
-                let takes = |&(ty, at): &(Ty, usize)| {
-                    let member = self.record(ty.file).member(at);
-                    member.kind != MemberKind::Method || member.params == count || member.params == ANY_COUNT
-                };
-                if !found.iter().any(takes) {
-                    near = near.or(Some(Hit { members: found, fits: false }));
+                unfit.extend(found.iter().filter(|&&own| !self.takes(own, count)));
+                if !found.iter().any(|&own| self.takes(own, count)) {
+                    far = far.or(Some(Hit { members: found, fits: false }));
                     continue;
                 }
-                found.retain(takes);
+                found.retain(|&own| self.takes(own, count));
             }
-            return Some(Hit { members: found, fits: true });
+            let known = all.members.len();
+            for mut own in found {
+                if all.members[..known].iter().any(|&near| self.hides(near, own, at < line.classes)) {
+                    continue;
+                }
+                if self.record(own.0.file).member(own.1).params == ANY_COUNT {
+                    // What declares it anew does not repeat which parameters have values of their own.
+                    match unfit.iter().find(|&&near| near.0 != own.0 && self.may_hide(near, own) != Some(false)) {
+                        Some(&near) if self.may_hide(near, own) == Some(true) => own = near,
+                        Some(_) => all.fits = false,
+                        None => {}
+                    }
+                }
+                all.members.push(own);
+                all.fits &= is_first;
+            }
         }
-        near
+        if all.members.is_empty() { far } else { Some(all) }
+    }
+
+    /// Whether every object, or every enum, has another function of this name that takes arguments.
+    fn is_overloaded(&self, name: &str, found: &[(Ty, usize)]) -> bool {
+        let is_own = |&(ty, at): &(Ty, usize)| {
+            let own = self.record(ty.file).member(at);
+            own.params != 1 || [one_param("Object"), one_param("Any")].contains(&own.signature)
+        };
+        match name {
+            "equals" => !found.iter().all(is_own),
+            "valueOf" => found.iter().any(|own| self.type_of(own.0).kind == TypeKind::Enum),
+            _ => name == "wait",
+        }
+    }
+
+    /// Whether a member takes so many arguments, as far as that is known.
+    pub(super) fn takes(&self, (ty, at): (Ty, usize), count: u8) -> bool {
+        let member = self.record(ty.file).member(at);
+        member.kind == MemberKind::Field
+            || member.kind == MemberKind::Constant
+            || member.params == count
+            || member.params == ANY_COUNT
+    }
+
+    /// Whether a method has the parameters of another one, as far as that is known.
+    fn may_hide(&self, near: (Ty, usize), far: (Ty, usize)) -> Option<bool> {
+        self.work.spend(1);
+        let of = |(ty, at): (Ty, usize)| (self.record(ty.file).tongue(), self.record(ty.file).member(at));
+        let (one, other) = (of(near), of(far));
+        is_same((one.0, &one.1), (other.0, &other.1))
+    }
+
+    /// Whether a member of a type further up is not inherited, as a nearer one declares it anew.
+    fn hides(&self, near: (Ty, usize), far: (Ty, usize), is_class: bool) -> bool {
+        self.work.spend(1);
+        let member = |(ty, at): (Ty, usize)| (self.record(ty.file).tongue(), self.record(ty.file).member(at));
+        let (one, other) = (member(near), member(far));
+        let is_method = |m: &Member| m.kind == MemberKind::Method;
+        if !is_method(&one.1) || !is_method(&other.1) {
+            return is_method(&one.1) == is_method(&other.1);
+        }
+        let is_equal = is_same((one.0, &one.1), (other.0, &other.1)) == Some(true);
+        let is_interface = |ty: Ty| self.type_of(ty).kind == TypeKind::Interface;
+        is_equal && (is_class || !is_interface(near.0) || self.is_in_line(near.0, far.0))
     }
 
     /// The field that a method such as `getSize` reads, when the method is only there once the code is compiled.
@@ -560,7 +793,7 @@ impl<'a> Finder<'a> {
         })
     }
 
-    /// The constructors of a type that take so many arguments; all when none does.
+    /// The constructors of a type that take so many arguments.
     pub(super) fn constructors(&self, ty: Ty, count: Option<u8>) -> Vec<(Ty, usize)> {
         let mut found = Vec::new();
         for ty in self.twins(ty) {
@@ -568,13 +801,7 @@ impl<'a> Finder<'a> {
             let own = record.named(ty.at, record.type_at(ty.at).name).filter(|_| self.work.spend(1));
             found.extend(own.filter(|&at| record.member(at).kind == MemberKind::Constructor).map(|at| (ty, at)));
         }
-        let takes = |&(ty, at): &(Ty, usize)| {
-            let params = self.record(ty.file).member(at).params;
-            count.is_none_or(|count| params == count || params == ANY_COUNT)
-        };
-        if found.iter().any(takes) {
-            found.retain(takes);
-        }
+        found.retain(|&own| count.is_none_or(|count| self.takes(own, count)));
         found
     }
 

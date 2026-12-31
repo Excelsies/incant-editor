@@ -712,7 +712,7 @@ fn an_index_of_types_is_small_and_leaves_nothing_behind() {
 #[test]
 fn a_large_file_of_types_takes_a_few_times_its_size() {
     let line = "    public int size(Foo foo) { return foo.count + 12; } // end\n";
-    let file = format!("class A {{\n{}}}\n", line.repeat(31 * 1024 * 1024 / line.len()));
+    let file = format!("class A {{\n{}}}\n", line.repeat(2_000_000 / line.len()));
     let (mut engine, kib) = (Engine::start(), file.len() / 1024);
     engine.open(0, "A.java", b"class A { }");
     let before = engine.memory("VmRSS");
@@ -765,4 +765,18 @@ fn an_index_comes_and_goes_with_little_beside_it() {
     let before = measured_from(&engine);
     engine.ask(60, 0, &huge);
     assert!(engine.memory("VmHWM") < before + 1024, "{} KiB for nothing", engine.memory("VmHWM") - before);
+}
+
+/// A host may give files faster than they are read.
+#[test]
+fn files_that_wait_to_be_read_have_a_limit() {
+    let mut engine = Engine::start();
+    engine.open(0, "A.java", b"class A { }");
+    let before = engine.memory("VmRSS");
+    let file = format!("class A {{\n{}}}\n", "    int size(Foo foo) { return foo.count + 12; }\n".repeat(38_000));
+    let give = [&7u32.to_le_bytes()[..], &[56], &[0; 4], &string(b"A.java"), &string(file.as_bytes())].concat();
+    (0..120).for_each(|_| engine.0.stdin.as_mut().unwrap().write_all(&string(&give)).unwrap());
+    let peak = (engine.memory("VmHWM") - before) / 1024;
+    println!("{peak} MiB for {} MiB that wait", 120 * file.len() / 1024 / 1024);
+    assert!(peak < 90, "{peak} MiB");
 }

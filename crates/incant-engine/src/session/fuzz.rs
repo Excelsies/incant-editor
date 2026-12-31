@@ -354,6 +354,8 @@ struct Round {
     coming: [Option<Again>; 2],
     /// The files that the index of types knows, with their names.
     given: BTreeMap<u32, (String, String)>,
+    /// A declaration that was found by type: its file, where it was, and its name.
+    older: Option<(u32, usize, String)>,
     stored: typed::Stored,
 }
 
@@ -401,6 +403,7 @@ impl Round {
             laid_out: BTreeSet::new(),
             coming: [None, None],
             given: BTreeMap::new(),
+            older: None,
             stored: typed::Stored::default(),
         }
     }
@@ -857,7 +860,9 @@ impl Round {
     }
 
     fn has_all_it_needs(operation: u8, fields: &[u8]) -> bool {
-        fields.len() == Self::length_needed(operation, fields)
+        let needed = Self::length_needed(operation, fields);
+        // Behind the place to start from may come more.
+        fields.len() == needed || (operation == 20 && fields.len() == needed + 4)
     }
 
     /// How long the fields are without those that a host may leave out, for operations that have some.
@@ -869,6 +874,7 @@ impl Round {
             12 => 0,
             16 => 6,
             24 => 8,
+            56 => 8 + count(0) + count(4 + count(0)),
             20 => {
                 let below = 8 + count(0) + count(4 + count(0));
                 below + 4 + count(below)

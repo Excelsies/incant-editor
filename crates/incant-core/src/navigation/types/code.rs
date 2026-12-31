@@ -4,21 +4,25 @@ use super::find::{Finder, Hit, Named, Ty, Want};
 use super::names::Name;
 use super::outside::{has_every_object, has_every_value, is_plain};
 use super::read::{
-    BY_CLASS, Generic, Reader, bare, before_angles, behind, behind_angles, count, goes_on, is_word, type_at,
+    BY_CLASS, Generic, bare, before_angles, behind, behind_angles, count, goes_on, is_keyword, is_word, path_start,
+    type_at,
 };
-use super::record::{Import, MemberKind, Tongue, TypeKind, Written};
-use super::scope::{Brackets, Implicit, Local, NONE, Scopes, Source};
-use super::{TypeIndex, Work};
+use super::record::{Import, MemberKind, Tongue, TypeKind, Written, is_same};
+use super::scope::{Implicit, Local, NONE, Scopes, Source};
+use super::tops::SCOPED;
+use super::{CodeReader, Map, TypeIndex, Work, last_name};
 use crate::navigation::SymbolKind;
 use crate::navigation::words::Words;
 use crate::syntax::Kind;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::ops::Range;
 
 /// How many names a chain may have, and how many values may lead to each other.
 const MAX_CHAIN: usize = 100_000;
 const MAX_VALUES: usize = 30;
+/// How far the start of a list of types is looked for.
+const MAX_LIST: usize = 200;
+
 /// What stands before a dot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Value {
@@ -38,10 +42,6 @@ pub(super) enum Value {
     ByClass,
 }
 
-fn last_name(path: &str) -> &str {
-    path.rsplit('.').next().unwrap_or(path)
-}
-
 /// A declaration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Place {
@@ -53,7 +53,8 @@ pub(super) enum Place {
 /// What a name means.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Meaning {
-    /// It is one of these. With `false`, none of them takes as many arguments as there are.
+    /// It is one of these. With `false`, none of them takes as many arguments as there are, or something that is not
+    /// known may come before them.
     Known(Vec<Place>, bool),
     /// It is declared outside of the project.
     Outside,
@@ -69,6 +70,15 @@ impl PartialEq for Local {
 impl Eq for Local {}
 
 type Found = (Meaning, Value);
+
+/// What a name means that nothing around it declares.
+struct Far {
+    found: Found,
+    /// Whether nothing around it may come before that.
+    is_surely: bool,
+    /// Whether the project declares no such name outside of types.
+    is_absent: bool,
+}
 
 const UNKNOWN: Found = (Meaning::Unknown, Value::Unknown);
 
@@ -106,62 +116,55 @@ pub(super) struct Code<'a> {
     scopes: Scopes<'a>,
     generics: &'a [Generic],
     tongue: Tongue,
-    // Types declared in functions, by name, each with the body it is.
-    locals: HashMap<&'a str, Vec<usize>>,
-    // What the file declares outside of functions, by where the names start.
-    declared: HashMap<usize, Place>,
+    // Types declared in functions, by the numbers of their names, each with the body it is.
+    locals: &'a [(u64, u32)],
+    // What the file declares outside of functions, by where the names start: types, and behind them members.
+    declared: &'a [(u64, u32)],
     // What the lambdas are for that were asked about, by where they open.
-    receivers: RefCell<HashMap<usize, Option<Value>>>,
+    receivers: RefCell<(Map, Vec<Option<Value>>)>,
     depth: Cell<usize>,
 }
 
 impl<'a> Code<'a> {
-    pub(super) fn new(
-        index: &'a TypeIndex,
-        own: u32,
-        w: &'a Words,
-        read: &'a Reader,
-        brackets: &'a Brackets,
-        work: &'a Work,
-    ) -> Self {
+    /// The index has to hold what `read` knows of its file.
+    pub(super) fn new(index: &'a TypeIndex, read: &'a CodeReader, work: &'a Work) -> Self {
+        let (own, declared, locals) =
+            index.lent.as_ref().map_or((0, &[][..], &[][..]), |lent| (lent.slot, &lent.declared[..], &lent.locals[..]));
         let finder = Finder::new(index, own, work);
-        let record = finder.record(own);
+        let (w, tongue) = (&read.words, finder.record(own).tongue());
         let scopes = Scopes {
             w,
-            tongue: record.tongue(),
-            bodies: &read.bodies,
-            parents: &read.parents,
-            functions: &read.functions,
-            brackets,
+            tongue,
+            bodies: &read.reader.bodies,
+            parents: &read.reader.parents,
+            functions: &read.reader.functions,
+            behind_text: Cell::new(usize::MAX),
+            brackets: &read.brackets,
             work,
         };
-        let mut locals: HashMap<&str, Vec<usize>> = HashMap::new();
-        for (at, body) in read.bodies.iter().enumerate() {
-            let t = record.type_at(body.owner);
-            if t.is_local && t.name != 0 {
-                locals.entry(finder.text(t.name)).or_default().push(at);
-            }
-        }
-        let mut declared = HashMap::with_capacity(record.member_count() + record.type_count());
-        for at in 0..record.type_count() {
-            let (ty, t) = (Ty { file: own, at, is_shared: false }, record.type_at(at));
-            declared.extend(record.members_of(at).map(|m| (record.member(m).start, Place::Member(ty, m))));
-            if t.name != 0 && t.kind != TypeKind::File {
-                declared.insert(t.start, Place::Type(ty));
-            }
-        }
-        let tongue = record.tongue();
         Self {
             w,
             finder,
             scopes,
-            generics: &read.generics,
+            generics: &read.reader.generics,
             tongue,
             locals,
             declared,
             receivers: RefCell::default(),
             depth: Cell::new(0),
         }
+    }
+
+    /// What the file declares outside of functions with a name that starts at an offset.
+    fn declared(&self, start: usize) -> Option<Place> {
+        let at = self.declared.binary_search_by_key(&(start as u64), |own| own.0).ok()?;
+        let (record, at) = (self.finder.record(self.finder.own), self.declared[at].1 as usize);
+        let types = record.type_count();
+        Some(if at < types {
+            Place::Type(self.own(at))
+        } else {
+            Place::Member(self.own(record.owner_of(at - types)), at - types)
+        })
     }
 
     fn own(&self, owner: usize) -> Ty {
@@ -176,58 +179,65 @@ impl<'a> Code<'a> {
 
     /// What a type means that is written at a word.
     fn named(&self, at: usize, path: &str) -> Named {
-        let head = path.split('.').next().unwrap_or(path);
-        if self.is_generic(at, head) {
-            return Named::Unknown;
-        }
-        if let Some(bodies) = self.locals.get(head) {
-            let around = self.scopes.body_around(at);
-            let sees = |&&body: &&usize| {
-                let own = &self.scopes.bodies[body];
-                (own.head < at && self.scopes.parents[body] == around) || (own.open < at && at < own.close)
-            };
-            let mut seen = bodies.iter().filter(sees);
-            return match (seen.next(), seen.next()) {
-                (Some(&body), None) if head == path => Named::Type(self.own(self.scopes.bodies[body].owner)),
-                _ => Named::Unknown,
-            };
-        }
-        let around = if self.tongue == Tongue::Kotlin { self.scopes.head_around(at) } else { None };
-        let around = around.map_or_else(|| self.type_around(at), |body| self.scopes.bodies[body].owner + 1);
-        self.finder.path(self.finder.own, around, path)
+        self.finder.real(self.spelled(at, path))
     }
 
-    /// Whether a type is a parameter, of which nothing is known.
-    fn is_generic(&self, at: usize, name: &str) -> bool {
-        let is_it = |g: &Generic| {
+    /// The same, but an alias by itself.
+    fn spelled(&self, at: usize, path: &str) -> Named {
+        let head = path.split('.').next().unwrap_or(path);
+        if self.generic(at, head).is_some() {
+            return Named::Unknown;
+        }
+        let id = self.finder.id(head);
+        let first = self.locals.partition_point(|local| local.0 < u64::from(id));
+        let bodies = self.locals[first..].iter().take_while(|local| id != 0 && local.0 == u64::from(id));
+        let bodies = bodies.map(|local| local.1 as usize).filter(|_| self.finder.work.spend(1));
+        let sees = |&body: &usize| {
+            let own = &self.scopes.bodies[body];
+            let block = self.scopes.bracket_around(own.head).map_or(usize::MAX, |open| behind(self.w, open));
+            (own.head < at && at < block) || (own.open < at && at < own.close)
+        };
+        let mut seen = bodies.filter(sees);
+        if let Some(body) = seen.next() {
+            let around = self.scopes.body_around(at);
+            // A type between them may have one of this name as well.
+            let is_near = around == body || self.scopes.parents[body] == around;
+            let is_one = seen.next().is_none() && is_near && head == path;
+            return if is_one { Named::Type(self.own(self.scopes.bodies[body].owner)) } else { Named::Unknown };
+        }
+        self.finder.spelled(self.finder.own, self.headed(at).unwrap_or_else(|| self.type_around(at)), path)
+    }
+
+    /// The type of Kotlin whose head a word stands in, by its number from 1.
+    fn headed(&self, at: usize) -> Option<usize> {
+        let body = self.scopes.head_around(at).filter(|_| self.tongue == Tongue::Kotlin)?;
+        Some(self.scopes.bodies[body].owner + 1)
+    }
+
+    /// The parameter that a type is, of which nothing is known.
+    fn generic(&self, at: usize, name: &str) -> Option<Place> {
+        let is_it = |g: &&Generic| {
             self.finder.work.spend(1);
             g.from <= at && at <= g.to && bare(self.w.text(g.name)) == name
         };
-        self.generics.iter().any(is_it)
+        let own = self.generics.iter().rev().find(is_it)?;
+        Some(Place::Local(Local { word: own.name, kind: SymbolKind::Type, source: Source::Unknown }))
     }
 
     /// The value of a type that a file calls `path`.
-    fn of(&self, named: Named, file: u32, path: &str, is_array: bool) -> Value {
+    fn of(&self, named: Named, file: u32, path: &str, arrays: u8) -> Value {
         let one = match named {
             Named::Type(ty) => Value::Of(ty),
-            Named::Outside => Value::Outside(last_name(path).to_owned(), self.is_java(file, path)),
+            Named::Outside => Value::Outside(last_name(path).to_owned(), self.finder.is_java(file, path)),
             Named::Unknown => Value::Unknown,
         };
-        if is_array { Value::List(Box::new(one)) } else { one }
-    }
-
-    /// Whether a type that is not in the project comes with Java.
-    fn is_java(&self, file: u32, path: &str) -> bool {
-        let (record, head) = (self.finder.record(file), self.finder.id(path.split('.').next().unwrap_or(path)));
-        let starts = |path: &str| ["java.", "javax.", "jakarta."].iter().any(|start| path.starts_with(start));
-        let mut imports = record.imports().filter(|import| head != 0 && import.alias == head);
-        starts(path) || imports.any(|import| starts(self.finder.text(import.path)))
+        (0..arrays).fold(one, |one, _| Value::List(Box::new(one)))
     }
 
     /// The value of the type that is written at a word.
     fn typed(&self, at: usize) -> Value {
         let Some(t) = type_at(self.w, at, self.tongue).filter(|t| !t.path.is_empty()) else { return Value::Unknown };
-        self.of(self.named(at, &t.path), self.finder.own, &t.path, t.is_array)
+        self.of(self.named(at, &t.path), self.finder.own, &t.path, t.arrays)
     }
 
     /// What a member gives, by the type that is written for it.
@@ -249,7 +259,7 @@ impl<'a> Code<'a> {
             return self.built(named, ty.file, path);
         }
         // What a constant of an enum is, whatever its name means elsewhere.
-        if m.kind == MemberKind::Constant { Value::Of(ty) } else { self.of(named, ty.file, path, is_array) }
+        if m.kind == MemberKind::Constant { Value::Of(ty) } else { self.of(named, ty.file, path, u8::from(is_array)) }
     }
 
     /// What a call of a name with a capital gives in Kotlin.
@@ -257,9 +267,11 @@ impl<'a> Code<'a> {
         let record = self.finder.record(file);
         let name = self.finder.id(path);
         let is_function = name != 0
-            && (self.finder.files_with(record.package(), name).chain(
-                record.imports().filter(|i| i.alias == name).flat_map(|i| self.finder.files_with(i.path, i.name)),
-            ))
+            && (self
+                .finder
+                .files_with(record.package(), name)
+                .chain(self.finder.imports_as(file, name).flat_map(|i| self.finder.files_with(i.path, i.name))))
+            .take(MAX_LIST)
             .any(|file| self.has_function(file, name));
         match named {
             Named::Type(ty)
@@ -304,7 +316,24 @@ impl<'a> Code<'a> {
     }
 
     fn typed_found(&self, ty: Ty) -> Found {
-        (Meaning::Known(self.finder.twins(ty).into_iter().map(Place::Type).collect(), true), Value::Type(ty))
+        let value = match self.finder.real(Named::Type(ty)) {
+            Named::Type(ty) => Value::Type(ty),
+            _ => Value::Unknown,
+        };
+        if self.finder.type_of(ty).kind == TypeKind::File {
+            // Nothing declares the name of the functions of a file.
+            return (Meaning::Unknown, value);
+        }
+        (Meaning::Known(self.finder.twins(ty).into_iter().map(Place::Type).collect(), true), value)
+    }
+
+    /// What makes one of a type: the constructors that take the arguments, or the type itself.
+    fn made(&self, ty: Ty, count: Option<u8>) -> Meaning {
+        let own = self.finder.constructors(ty, count);
+        if own.is_empty() {
+            return self.typed_found(ty).0;
+        }
+        Meaning::Known(own.into_iter().map(|(ty, member)| Place::Member(ty, member)).collect(), true)
     }
 
     /// What `name` means behind something and a dot.
@@ -326,10 +355,8 @@ impl<'a> Code<'a> {
                 if let Some(found) = self.extension(value, name, want, at) {
                     return found;
                 }
-                let line = finder.line(*ty);
                 if let Some(hit) = hit {
-                    // Another one with this name may come from outside.
-                    return if line.is_open || !line.is_known { UNKNOWN } else { self.hit(&hit) };
+                    return self.hit(&hit);
                 }
                 if self.tongue == Tongue::Java && name == "INSTANCE" && finder.type_of(*ty).kind == TypeKind::Object {
                     return UNKNOWN;
@@ -357,7 +384,7 @@ impl<'a> Code<'a> {
                     Some(Named::Type(ty)) => self.typed_found(ty),
                     Some(_) => UNKNOWN,
                     None if name.starts_with(char::is_uppercase) => {
-                        (Meaning::Outside, Value::Outside(name.to_owned(), self.is_java(finder.own, &path)))
+                        (Meaning::Outside, Value::Outside(name.to_owned(), finder.is_java(finder.own, &path)))
                     }
                     None => (Meaning::Outside, Value::Path(path)),
                 }
@@ -400,7 +427,9 @@ impl<'a> Code<'a> {
             return (Meaning::Unknown, Value::Of(ty));
         }
         if name == "super" {
-            return (Meaning::Unknown, Value::Above(ty));
+            // `Foo.super.size()` asks an interface itself, and what is above a type around.
+            let is_interface = kind == TypeKind::Interface && self.tongue != Tongue::Kotlin;
+            return (Meaning::Unknown, if is_interface { Value::Of(ty) } else { Value::Above(ty) });
         }
         if name == "INSTANCE" && self.tongue != Tongue::Kotlin && matches!(kind, TypeKind::Object | TypeKind::Companion)
         {
@@ -412,10 +441,13 @@ impl<'a> Code<'a> {
         } else {
             Vec::new()
         };
+        // Whether there is one, but another may fit better.
+        let mut is_unsure = false;
         // Those of an object of the type are only named by `::`.
         if tongue != Tongue::Kotlin || is_object || want == Want::Any {
-            if let Some(hit) = finder.members(ty, name, want, false).filter(|hit| hit.fits) {
-                return self.hit(&hit);
+            match finder.members(ty, name, want, false) {
+                Some(hit) if hit.fits => return self.hit(&hit),
+                hit => is_unsure = hit.is_some(),
             }
         } else if let Some(hit) = finder.members(ty, name, want, false) {
             let is_constant =
@@ -425,20 +457,27 @@ impl<'a> Code<'a> {
             }
         }
         for &companion in &companions {
-            if let Some(hit) = finder.members(companion, name, want, false).filter(|hit| hit.fits) {
-                return self.hit(&hit);
+            match finder.members(companion, name, want, false) {
+                Some(hit) if hit.fits => return self.hit(&hit),
+                hit => is_unsure |= hit.is_some(),
             }
         }
-        if let Some(inner) = finder.nested(ty, finder.id(name)) {
-            let found = self.typed_found(inner);
-            return if matches!(want, Want::Call(_)) { (found.0, Value::Of(inner)) } else { found };
+        match finder.nested(ty, finder.id(name)) {
+            Named::Type(inner) => {
+                if let Want::Call(count) = want {
+                    return (self.made(inner, count), Value::Of(inner));
+                }
+                return self.typed_found(inner);
+            }
+            Named::Unknown => return UNKNOWN,
+            Named::Outside => {}
         }
         // Functions that extend the companion, or an object.
         let value = if is_object { Some(ty) } else { companions.first().copied() };
         if let Some(found) = value.and_then(|ty| self.extension(&Value::Of(ty), name, want, at)) {
             return found;
         }
-        self.missing(ty, name)
+        if is_unsure { UNKNOWN } else { self.missing(ty, name) }
     }
 
     /// A function of Kotlin that extends a type.
@@ -464,14 +503,11 @@ impl<'a> Code<'a> {
     }
 
     /// Whether a function may be called so.
-    fn takes(&self, (ty, member): (Ty, usize), want: Want) -> bool {
-        let member = self.finder.record(ty.file).member(member);
+    fn takes(&self, own: (Ty, usize), want: Want) -> bool {
         match want {
-            Want::Call(Some(count)) if member.kind == MemberKind::Method => {
-                member.params == count || member.params == super::record::ANY_COUNT
-            }
+            Want::Call(Some(count)) => self.finder.takes(own, count),
             Want::Call(_) | Want::Any => true,
-            Want::Value | Want::Assign => member.kind != MemberKind::Method,
+            Want::Value | Want::Assign => self.finder.record(own.0.file).member(own.1).kind != MemberKind::Method,
         }
     }
 
@@ -480,15 +516,12 @@ impl<'a> Code<'a> {
         let finder = &self.finder;
         let record = finder.record(ty.file);
         let Some(receiver) = record.member(member).receiver else { return Some(false) };
-        if receiver == 0 {
-            // A type that is a parameter, which may have limits.
-            return None;
-        }
+        // A type that is a parameter has no name here, and is not known.
         let path = finder.text(receiver);
         let outer = if record.type_at(ty.at).kind == TypeKind::File { 0 } else { ty.at + 1 };
         let last = path.rsplit('.').next().unwrap_or(path);
         match (finder.path(ty.file, outer, path), value) {
-            (Named::Unknown, _) => None,
+            (Named::Unknown, _) | (_, Value::Unknown | Value::ByClass) => None,
             (Named::Outside, _) if last == "Any" => Some(true),
             (Named::Type(above), Value::Of(own)) => {
                 let is_in = finder.is_in_line(*own, above);
@@ -511,11 +544,14 @@ impl<'a> Code<'a> {
         let finder = &self.finder;
         let record = finder.record(finder.own);
         let mut tiers = Vec::new();
-        let mut around = self.type_around(at);
+        // The head of a class sees its companion only.
+        let mut head = self.headed(at);
+        let mut around = head.unwrap_or_else(|| self.type_around(at));
         while around != 0 && finder.work.spend(1) {
             let ty = self.own(around - 1);
             let mut inside = Vec::new();
-            for &ty in &finder.line(ty).types {
+            let above = if head.take().is_none() { finder.line(ty).types.clone() } else { Vec::new() };
+            for ty in above.into_iter().chain(finder.companions(ty)) {
                 let record = finder.record(ty.file);
                 let named = record.named(ty.at, name).filter(|_| finder.work.spend(1));
                 inside.extend(named.filter(|&at| record.member(at).receiver.is_some()).map(|at| (ty, at)));
@@ -523,33 +559,38 @@ impl<'a> Code<'a> {
             tiers.push(inside);
             around = record.type_at(around - 1).outer;
         }
-        let in_package = |package: Name, name: Name| -> Vec<(Ty, usize)> {
-            finder.files_with(package, name).flat_map(|file| self.functions_in(file, name)).collect()
-        };
-        let imported = |import: Import| -> Vec<(Ty, usize)> {
-            let mut found = in_package(import.path, import.name);
-            if found.is_empty()
-                && let Some(holder) = finder.holder(&import, finder.own)
-            {
-                let text = finder.text(import.name);
-                found.extend(finder.members(holder, text, Want::Any, false).into_iter().flat_map(|hit| hit.members));
-                let record = finder.record(holder.file);
-                let extends = |&member: &usize| record.member(member).receiver.is_some();
-                found.extend(record.named(holder.at, import.name).filter(extends).map(|member| (holder, member)));
-            }
-            found
-        };
-        tiers.push(record.imports().filter(|i| i.alias == name).flat_map(imported).collect());
-        tiers.push(in_package(record.package(), name));
-        tiers.push(record.imports().filter(|i| i.name == 0).flat_map(|i| imported(Import { name, ..i })).collect());
+        tiers.push(finder.imports_as(finder.own, name).flat_map(|i| self.imported(&i)).collect());
+        tiers.push(self.in_package(record.package(), name));
+        tiers.push(finder.imports_as(finder.own, 0).flat_map(|i| self.imported(&Import { name, ..i })).collect());
         tiers
+    }
+
+    /// What a package declares outside of types by a name.
+    fn in_package(&self, package: Name, name: Name) -> Vec<(Ty, usize)> {
+        self.finder.files_with(package, name).flat_map(|file| self.functions_in(file, name)).collect()
+    }
+
+    /// What an import takes from a package or a type, but for types.
+    fn imported(&self, import: &Import) -> Vec<(Ty, usize)> {
+        let finder = &self.finder;
+        let mut found = self.in_package(import.path, import.name);
+        if found.is_empty()
+            && let Named::Type(holder) = finder.holder(import, finder.own)
+        {
+            let text = finder.text(import.name);
+            found.extend(finder.members(holder, text, Want::Any, false).into_iter().flat_map(|hit| hit.members));
+            let record = finder.record(holder.file);
+            let extends = |&member: &usize| record.member(member).receiver.is_some();
+            found.extend(record.named(holder.at, import.name).filter(extends).map(|member| (holder, member)));
+        }
+        found
     }
 
     /// The name at a word, asked for as a part of the code.
     fn want(&self, link: &Link) -> Want {
         let w = self.w;
         if link.is_reference {
-            return Want::Any;
+            return if self.tongue == Tongue::Java { Want::Call(None) } else { Want::Any };
         }
         if link.is_called {
             return Want::Call(link.count);
@@ -585,7 +626,7 @@ impl<'a> Code<'a> {
 
     /// How many arguments stand in the brackets at `open`; one more with a lambda behind them.
     fn count(&self, open: Option<usize>, lambdas: usize) -> Option<u8> {
-        let own = open.map_or(0, |open| count(self.w, open, false));
+        let own = open.map_or(0, |open| count(self.w, open, false, self.tongue));
         let all = usize::from(own) + lambdas;
         (own < super::record::ANY_COUNT && all < usize::from(super::record::ANY_COUNT)).then_some(all as u8)
     }
@@ -657,6 +698,10 @@ impl<'a> Code<'a> {
                     _ => break,
                 }
             }
+            if w.kind(i) == Some(Kind::Annotation) && i > 0 && matches!(w.text(i - 1), "this" | "super") {
+                // `this@Foo`
+                i -= 1;
+            }
             let is_named = is_word(w, i) || matches!(w.text(i), "this" | "super" | "class" | "it" | "field");
             if !is_named {
                 return (unknown, links);
@@ -679,9 +724,12 @@ impl<'a> Code<'a> {
             match w.mark(before) {
                 b':' if before > 0 && w.is_pair(before - 1, "::") => {
                     links.last_mut().into_iter().for_each(|link| link.is_reference = true);
-                    if before < 2
-                        || !(is_word(w, before - 2) || matches!(w.mark(before - 2), b')' | b'>' | b'?' | b']'))
-                    {
+                    let has_value = |at: usize| {
+                        is_word(w, at)
+                            || matches!(w.mark(at), b')' | b'>' | b'?' | b']')
+                            || matches!(w.text(at), "this" | "super")
+                    };
+                    if before < 2 || !has_value(before - 2) {
                         return (Head::Name, links);
                     }
                     i = before - 2;
@@ -703,8 +751,8 @@ impl<'a> Code<'a> {
                         b'*' => return (unknown, links),
                         b'>' => match before_angles(w, end).and_then(|at| at.checked_sub(1)) {
                             // `super<Foo>.size()`
-                            Some(at) => i = at,
-                            None => return (unknown, links),
+                            Some(at) if !w.is(at, "super") => i = at,
+                            _ => return (unknown, links),
                         },
                         _ => i = end,
                     }
@@ -714,19 +762,14 @@ impl<'a> Code<'a> {
         }
     }
 
-    /// The first word of the type behind `new`, when the path up to the name at `at` starts there.
+    /// The first word of the type behind `new`, when the path up to the name at `at` starts there. In `a.new Foo()` that
+    /// is no keyword.
     fn new_before(&self, at: usize) -> Option<usize> {
         let w = self.w;
         if self.tongue == Tongue::Kotlin {
             return None;
         }
-        let mut first = at;
-        for _ in 0..20 {
-            if first < 2 || w.mark(first - 1) != b'.' || !is_word(w, first - 2) {
-                break;
-            }
-            first -= 2;
-        }
+        let first = path_start(w, at);
         (first > 0 && w.is(first - 1, "new") && w.kind(first - 1) == Some(Kind::Keyword)).then_some(first)
     }
 
@@ -755,7 +798,7 @@ impl<'a> Code<'a> {
             Head::Brackets(open, close) => (Meaning::Unknown, self.value(open + 1, close)),
             Head::New(first, open) => {
                 let Some(link) = links.next() else { return UNKNOWN };
-                self.indexed(self.new_type(first, link.word, open), link.indexes)
+                self.new_type(first, open, &link)
             }
             Head::Name => {
                 let Some(link) = links.next() else { return UNKNOWN };
@@ -792,12 +835,14 @@ impl<'a> Code<'a> {
         let mut found = (open + 2..close).filter(is_class);
         let (Some(at), None) = (found.next(), found.next()) else { return Value::Unknown };
         let end = if w.mark(at - 1) == b':' { at.checked_sub(3) } else { at.checked_sub(2) };
-        let Some(mut first) = end.filter(|&end| end > open && is_word(w, end)) else { return Value::Unknown };
-        while first > open + 2 && w.mark(first - 1) == b'.' && is_word(w, first - 2) {
-            first -= 2;
+        let Some(end) = end.filter(|&end| end > open && is_word(w, end)) else { return Value::Unknown };
+        if self.scopes.bracket_around(at) != Some(open) {
+            // In the arguments of another call.
+            return Value::Unknown;
         }
-        // Not in the arguments of another call.
-        if self.scopes.bracket_around(at) == Some(open) { self.typed(first) } else { Value::Unknown }
+        let first = path_start(w, end);
+        let path = self.path(first, end);
+        self.of(self.named(first, &path), self.finder.own, &path, 0)
     }
 
     /// Whether Kotlin or Groovy may know more of the type of a value than what is written where it is declared: after
@@ -838,25 +883,28 @@ impl<'a> Code<'a> {
     }
 
     /// `new a.Foo(1)`, whose name stands at `word`.
-    fn new_type(&self, first: usize, word: usize, open: usize) -> Found {
-        let w = self.w;
+    fn new_type(&self, first: usize, open: usize, link: &Link) -> Found {
+        let (w, word) = (self.w, link.word);
         let Some(t) = type_at(w, first, self.tongue) else { return UNKNOWN };
         let path = if t.next > word + 1 && w.mark(t.next) == b'.' {
             w.slice(w.start(first)..w.end(word)).replace(|c: char| c.is_whitespace(), "")
         } else {
             t.path.into_owned()
         };
-        let named = self.named(first, &path);
+        let spelled = self.spelled(first, &path);
+        // `new Foo[2]`, `new Foo[] { }`
         let is_array = w.mark(open) != b'(';
-        let value = self.of(named, self.finder.own, &path, is_array);
-        let Named::Type(ty) = named else {
-            return (if named == Named::Outside { Meaning::Outside } else { Meaning::Unknown }, value);
+        let arrays = if is_array { t.arrays.max(link.indexes.min(9) as u8) } else { 0 };
+        let value = self.of(self.finder.real(spelled), self.finder.own, &path, arrays);
+        let meaning = match spelled {
+            Named::Type(ty) if is_array => self.typed_found(ty).0,
+            Named::Type(ty) => self.made(ty, self.count(Some(open), 0)),
+            Named::Outside => Meaning::Outside,
+            Named::Unknown => {
+                self.generic(first, &path).map_or(Meaning::Unknown, |own| Meaning::Known(vec![own], true))
+            }
         };
-        let made = if is_array { Vec::new() } else { self.finder.constructors(ty, self.count(Some(open), 0)) };
-        if made.is_empty() {
-            return (self.typed_found(ty).0, value);
-        }
-        (Meaning::Known(made.into_iter().map(|(ty, member)| Place::Member(ty, member)).collect(), true), value)
+        (meaning, value)
     }
 
     /// The type of the value from a word on. It ends before `end`, or where its statement does.
@@ -965,8 +1013,9 @@ impl<'a> Code<'a> {
     fn source(&self, source: Source) -> Value {
         match source {
             Source::Written(at) => self.typed(at),
+            Source::Array(at) => Value::List(Box::new(self.typed(at))),
             Source::Value(at) => self.value(at, usize::MAX),
-            Source::Unknown => Value::Unknown,
+            Source::Unknown | Source::Unsure => Value::Unknown,
         }
     }
 
@@ -979,15 +1028,19 @@ impl<'a> Code<'a> {
                 // The path goes on with the name of the function.
                 let t = type_at(w, at, self.tongue)?;
                 let path = if matches!(w.mark(t.next), b'.' | b'?') { &t.path[..] } else { t.path.rsplit_once('.')?.0 };
-                return Some(self.of(self.named(at, path), self.finder.own, path, false));
+                return Some(self.of(self.named(at, path), self.finder.own, path, 0));
             }
             Implicit::Lambda(open) => open,
         };
-        if let Some(known) = self.receivers.borrow().get(&open) {
-            return known.clone();
+        let known = self.receivers.borrow().0.get(&(open as u64, 0)).copied();
+        if let Some(known) = known {
+            return self.receivers.borrow().1[known as usize].clone();
         }
         let found = self.nested(|| self.receiver_of(open)).unwrap_or(Some(Value::Unknown));
-        self.receivers.borrow_mut().insert(open, found.clone());
+        let mut receivers = self.receivers.borrow_mut();
+        let own = receivers.1.len() as u32;
+        receivers.0.insert((open as u64, 0), own);
+        receivers.1.push(found.clone());
         found
     }
 
@@ -1012,7 +1065,10 @@ impl<'a> Code<'a> {
             return unknown;
         }
         let before = name.checked_sub(1).filter(|&before| w.mark(before) == b'.');
+        // The project may have a function of this name whose lambda knows members of something else.
+        let is_own = self.finder.files_with(SCOPED, self.finder.id(bare(w.text(name)))).next().is_some();
         match w.text(name) {
+            "apply" | "run" | "with" | "tap" if is_own => unknown,
             "apply" | "run" | "with" | "tap" => match (before, brackets) {
                 (Some(before), _) => {
                     if w.follows_literal(before) {
@@ -1026,9 +1082,9 @@ impl<'a> Code<'a> {
                 (None, None) if w.is(name, "run") => None,
                 _ => unknown,
             },
-            word if is_plain(word) => None,
+            word if is_plain(word) && !is_own => None,
             // In Groovy what is around a closure comes first, unless it is made to be otherwise.
-            _ if self.tongue == Tongue::Groovy => None,
+            _ if self.tongue == Tongue::Groovy && !is_own => None,
             _ => {
                 let finder = &self.finder;
                 let is_plain = match self.chained(last).0 {
@@ -1050,7 +1106,7 @@ impl<'a> Code<'a> {
                             let end = if w.mark(end) == b'?' { end.saturating_sub(1) } else { end };
                             matches!(self.chained(end).1, Value::Outside(_, true))
                         }
-                        None => self.is_java(finder.own, w.text(name)),
+                        None => finder.is_java(finder.own, w.text(name)),
                     },
                     Meaning::Unknown => false,
                 };
@@ -1083,7 +1139,7 @@ impl<'a> Code<'a> {
         let name = bare(w.text(at));
         match name {
             "this" if link.is_called => return UNKNOWN,
-            "this" if w.kind(at + 1) == Some(Kind::Annotation) && w.touch(at) => {
+            "this" | "super" if w.kind(at + 1) == Some(Kind::Annotation) && w.touch(at) => {
                 // `this@Foo`
                 let label = w.text(at + 1).trim_start_matches('@');
                 let mut around = self.type_around(at);
@@ -1091,7 +1147,8 @@ impl<'a> Code<'a> {
                 while around != 0 && self.finder.work.spend(1) {
                     let t = record.type_at(around - 1);
                     if self.finder.text(t.name) == label {
-                        return (Meaning::Unknown, Value::Of(self.own(around - 1)));
+                        let own = self.own(around - 1);
+                        return (Meaning::Unknown, if name == "this" { Value::Of(own) } else { Value::Above(own) });
                     }
                     around = t.outer;
                 }
@@ -1106,88 +1163,150 @@ impl<'a> Code<'a> {
     }
 
     fn local(&self, local: Local) -> Found {
-        let value = self.source(local.source);
+        // `a { b { it } }`: only the types of `a` and `b` tell whose it is.
+        let is_another = || {
+            let is_it = self.tongue == Tongue::Kotlin && self.w.mark(local.word) == b'{';
+            is_it && self.scopes.find("it", local.word, &mut Vec::new()).is_some()
+        };
+        if local.source == Source::Unsure || is_another() {
+            return UNKNOWN;
+        }
+        let value = if self.is_set_again(local) { Value::Unknown } else { self.source(local.source) };
         (Meaning::Known(vec![self.place(local)], true), value)
+    }
+
+    /// Whether a variable of Groovy without a type may hold something else than at first.
+    fn is_set_again(&self, local: Local) -> bool {
+        let w = self.w;
+        if self.tongue != Tongue::Groovy || !matches!(local.source, Source::Value(_)) {
+            return false;
+        }
+        let name = w.text(local.word);
+        let end = self.scopes.bracket_around(local.word).map_or(w.len(), |open| behind(w, open));
+        let is_it = |at: usize| w.mark(at + 1) == b'=' && w.is(at, name) && !w.is_pair(at + 1, "==");
+        (local.word + 1..end).take_while(|_| self.finder.work.spend(1)).any(is_it) || self.finder.work.is_done()
     }
 
     /// What a class of Kotlin declares in its head is a member as well.
     fn place(&self, local: Local) -> Place {
-        self.declared.get(&self.w.start(local.word)).copied().unwrap_or(Place::Local(local))
+        self.declared(self.w.start(local.word)).unwrap_or(Place::Local(local))
     }
 
     fn unqualified(&self, name: &str, at: usize, want: Want) -> Found {
         let finder = &self.finder;
+        let kotlin = self.tongue == Tongue::Kotlin;
         let is_call = matches!(want, Want::Call(_));
         let mut from = at;
-        // Whether something that is not known may have the name before what is found.
-        let (mut is_unsure, mut is_open) = (false, false);
+        // Whether something that is not known may have the name before what is found, whether something is not in the
+        // project, and whether the project may have the name there all the same.
+        let (mut is_unsure, mut is_open, mut is_hidden) = (false, false, false);
+        // In Kotlin a call goes to the nearest function that takes the arguments, and their types are not known here.
+        let mut found: Vec<(Ty, usize)> = Vec::new();
+        // What a function that extends a type may be called for without a dot.
+        let mut receivers = Vec::new();
+        let mut value = None;
         // What the head of a class of Kotlin says goes by its companion as well.
-        if self.tongue == Tongue::Kotlin
-            && let Some(body) = self.scopes.head_around(at)
+        if kotlin
+            && let Some(own) = self.headed(at)
             && self.scopes.find(name, at, &mut Vec::new()).is_none()
-            && let Some(found) = self.in_companion(self.own(self.scopes.bodies[body].owner), name, want)
+            && let Some(hit) = self.in_companion(self.own(own - 1), name, want)
         {
-            return found;
+            return self.hit(&hit);
         }
         loop {
             let mut implicit = Vec::new();
             if let Some(local) = self.scopes.find(name, from, &mut implicit)
                 && (!is_call || self.tongue != Tongue::Java)
             {
-                if is_call && local.kind != SymbolKind::Function {
-                    // A value that is a function.
-                    return (self.local(local).0, Value::Unknown);
+                if !is_call || local.kind == SymbolKind::Function {
+                    let is_first = found.is_empty() && value.is_none() && !is_unsure;
+                    return if is_first { self.local(local) } else { UNKNOWN };
                 }
-                return self.local(local);
+                // A value that may be a function.
+                value = value.or(Some(local));
             }
-            if self.tongue != Tongue::Java {
-                for receiver in implicit.into_iter().filter_map(|implicit| self.receiver(implicit)) {
-                    match receiver {
-                        Value::Of(ty) => {
-                            let found = self.select(&receiver, name, want, at);
-                            if matches!(found.0, Meaning::Known(..)) {
-                                return if is_unsure { UNKNOWN } else { found };
-                            }
-                            let line = finder.line(ty);
-                            is_unsure |= finder.may_inherit(&line, name);
+            for receiver in implicit.into_iter().filter_map(|implicit| self.receiver(implicit)) {
+                match receiver {
+                    Value::Of(ty) => {
+                        let line = finder.line(ty);
+                        match finder.members(ty, name, want, false) {
+                            Some(hit) if hit.fits && is_call && kotlin => self.collect(&mut found, hit.members),
+                            Some(hit) if hit.fits => return if is_unsure { UNKNOWN } else { self.hit(&hit) },
+                            Some(_) => is_unsure = true,
+                            None => is_unsure |= finder.may_inherit(&line, name, want),
                         }
-                        _ => is_unsure = true,
+                        is_hidden |= !line.is_known;
                     }
+                    Value::Outside(..) => is_unsure = true,
+                    _ => (is_unsure, is_hidden) = (true, true),
                 }
+                receivers.push(receiver);
             }
             let body = self.scopes.body_around(from);
             if body == NONE {
                 break;
             }
             let ty = self.own(self.scopes.bodies[body].owner);
-            if let Some(hit) = finder.members(ty, name, want, false) {
-                let line = finder.line(ty);
-                if is_unsure || (!hit.fits && (line.is_open || !line.is_known)) || self.is_local(name, body) {
+            let line = finder.line(ty);
+            let mut hit = finder.members(ty, name, want, false);
+            if kotlin && hit.as_ref().is_none_or(|hit| !hit.fits) {
+                hit = self.in_companion(ty, name, want).or(hit);
+            }
+            if let Some(hit) = hit {
+                if is_unsure || self.is_local(name, body) || (!hit.fits && (line.is_open || !line.is_known)) {
                     return UNKNOWN;
                 }
-                return self.hit(&hit);
+                if !(is_call && kotlin) {
+                    return if value.is_some() { UNKNOWN } else { self.hit(&hit) };
+                }
+                if hit.fits {
+                    self.collect(&mut found, hit.members);
+                }
             }
-            if self.tongue == Tongue::Kotlin
-                && let Some(found) = self.in_companion(ty, name, want)
-            {
-                return if is_unsure || self.is_local(name, body) { UNKNOWN } else { found };
-            }
-            let line = finder.line(ty);
+            receivers.push(Value::Of(ty));
             is_open |= line.is_open;
+            is_hidden |= !line.is_known;
             // A class may inherit the name from one that is not here.
-            is_unsure |= finder.may_inherit(&line, name);
-            if is_call && has_every_object(name) {
+            is_unsure |= finder.may_inherit(&line, name, want);
+            if is_call && found.is_empty() && value.is_none() && has_every_object(name) {
                 return (Meaning::Outside, Value::Unknown);
             }
             from = self.scopes.bodies[body].head;
         }
-        let found = self.outside(name, at, want);
-        let is_type =
-            matches!(found.0, Meaning::Known(ref places, _) if places.iter().all(|p| matches!(p, Place::Type(_))));
-        match found.0 {
-            Meaning::Known(..) if is_unsure && !is_type && !self.is_imported(name) => UNKNOWN,
-            Meaning::Unknown if is_open && !is_unsure => (Meaning::Outside, Value::Unknown),
-            _ => found,
+        let Far { found: outside, is_surely, is_absent } = self.outside(name, at, want, &receivers, found);
+        if let Some(local) = value {
+            return if matches!(outside.0, Meaning::Known(..)) {
+                UNKNOWN
+            } else {
+                (self.local(local).0, Value::Unknown)
+            };
+        }
+        let is_type = name.contains(char::is_lowercase)
+            && matches!(outside.0, Meaning::Known(ref places, _) if places.iter().all(|p| matches!(p, Place::Type(_))));
+        match outside.0 {
+            Meaning::Known(..) if is_unsure && !is_type && !(is_surely && self.is_imported(name)) => UNKNOWN,
+            Meaning::Unknown if is_absent && is_open && !is_hidden => (Meaning::Outside, Value::Unknown),
+            _ => outside,
+        }
+    }
+
+    /// Adds functions that are further away than those that are there, but for those with the same parameters.
+    fn collect(&self, found: &mut Vec<(Ty, usize)>, more: Vec<(Ty, usize)>) {
+        let member =
+            |(ty, at): (Ty, usize)| (self.finder.record(ty.file).tongue(), self.finder.record(ty.file).member(at));
+        let known = found.len();
+        for own in more {
+            let other = member(own);
+            let is_hidden = |&near: &(Ty, usize)| {
+                let near = member(near);
+                self.finder.work.spend(1);
+                near.1.receiver.is_none()
+                    && other.1.receiver.is_none()
+                    && is_same((near.0, &near.1), (other.0, &other.1)) == Some(true)
+            };
+            if !found[..known].iter().any(is_hidden) {
+                found.push(own);
+            }
         }
     }
 
@@ -1207,108 +1326,165 @@ impl<'a> Code<'a> {
     }
 
     /// A member of the companion of a type or of one it inherits from.
-    fn in_companion(&self, ty: Ty, name: &str, want: Want) -> Option<Found> {
-        for companion in self.finder.companions(ty) {
-            if let Some(hit) = self.finder.members(companion, name, want, false).filter(|hit| hit.fits) {
-                return Some(self.hit(&hit));
-            }
-        }
-        None
+    fn in_companion(&self, ty: Ty, name: &str, want: Want) -> Option<Hit> {
+        let mut companions = self.finder.companions(ty).into_iter();
+        companions.find_map(|ty| self.finder.members(ty, name, want, false).filter(|hit| hit.fits))
     }
 
     fn is_imported(&self, name: &str) -> bool {
         let id = self.finder.id(name);
-        id != 0 && self.finder.record(self.finder.own).imports().any(|import| import.alias == id)
+        id != 0 && self.finder.imports_as(self.finder.own, id).next().is_some()
     }
 
-    /// What a name means that nothing around it declares.
-    fn outside(&self, name: &str, at: usize, want: Want) -> Found {
+    /// What a name means that nothing around it declares, or that is one of the functions `found` there.
+    fn outside(&self, name: &str, at: usize, want: Want, receivers: &[Value], mut found: Vec<(Ty, usize)>) -> Far {
         let finder = &self.finder;
         let (id, is_call) = (finder.id(name), matches!(want, Want::Call(_)));
-        let record = finder.record(finder.own);
-        if self.tongue == Tongue::Kotlin {
-            for tier in self.outside_of_types(id, at) {
-                let fits: Vec<_> = tier.into_iter().filter(|&place| self.takes(place, want)).collect();
-                if !fits.is_empty() {
-                    return self.hit(&Hit { members: fits, fits: true });
+        let (kotlin, count) = (self.tongue == Tongue::Kotlin, if let Want::Call(count) = want { count } else { None });
+        let unknown = Far { found: UNKNOWN, is_surely: false, is_absent: false };
+        let far = |found: Found, is_surely: bool| Far { found, is_surely, is_absent: false };
+        if kotlin {
+            let by_name = finder
+                .imports_as(finder.own, id)
+                .any(|import| id != 0 && finder.files_with(import.path, import.name).next().is_none());
+            for (number, tier) in self.outside_of_types(id, at).into_iter().enumerate() {
+                let mut fits = Vec::new();
+                for place in tier.into_iter().filter(|&place| self.takes(place, want)) {
+                    if finder.record(place.0.file).member(place.1).receiver.is_none() {
+                        fits.push(place);
+                        continue;
+                    }
+                    // One that extends a type is called for what is around it.
+                    let mut known = receivers.iter().map(|receiver| self.extends(place, receiver));
+                    match known.try_fold(false, |is_it, one| one.map(|one| is_it || one)) {
+                        Some(true) => fits.push(place),
+                        Some(false) => {}
+                        None => return unknown,
+                    }
+                }
+                // What is imported by its name comes first, and may be of a library.
+                if !fits.is_empty() && by_name && number > 0 && matches!(self.named(at, name), Named::Outside) {
+                    return unknown;
+                }
+                if is_call {
+                    self.collect(&mut found, fits);
+                } else if !fits.is_empty() {
+                    return far(self.hit(&Hit { members: fits, fits: true }), true);
                 }
             }
-        } else if is_call || !matches!(self.named(at, name), Named::Type(_)) {
+            if !found.is_empty() {
+                let mut hit = self.hit(&Hit { members: found, fits: true });
+                if let (Named::Type(ty), Meaning::Known(places, _)) = (self.spelled(at, name), &mut hit.0)
+                    && let Meaning::Known(more, _) = self.made(ty, count)
+                {
+                    // A type of this name may be made as well.
+                    places.extend(more);
+                    hit.1 = Value::Unknown;
+                }
+                return far(hit, true);
+            }
+        } else {
             // `import static a.Foo.size;`
             let mut is_open = false;
+            let is_type = !is_call && matches!(self.named(at, name), Named::Type(_));
             for by_name in [true, false] {
-                for import in record
-                    .imports()
-                    .filter(|i| i.is_static && if by_name { i.alias == id && id != 0 } else { i.name == 0 })
-                {
-                    let Some(holder) = finder.holder(&import, finder.own) else {
-                        if by_name {
-                            return (Meaning::Outside, Value::Unknown);
-                        }
-                        is_open = true;
+                let (mut hits, mut is_foreign) = (Vec::new(), false);
+                let asked = if by_name { id } else { 0 };
+                let is_it = |i: &Import| i.is_static && (id != 0 || !by_name);
+                for import in finder.imports_as(finder.own, asked).filter(is_it) {
+                    let Named::Type(holder) = finder.holder(&import, finder.own) else {
+                        is_foreign = true;
                         continue;
                     };
                     let name = if by_name { finder.text(import.name) } else { name };
-                    if let Some(hit) = finder.members(holder, name, want, false).filter(|hit| hit.fits) {
-                        return self.hit(&hit);
+                    let line = finder.line(holder);
+                    match finder.members(holder, name, want, false) {
+                        Some(hit) if hit.fits => self.collect(&mut hits, hit.members),
+                        Some(_) if line.is_open || !line.is_known => return unknown,
+                        _ => {}
                     }
                 }
+                if !hits.is_empty() {
+                    // Of two functions, the one is meant that fits better.
+                    let is_known = (!is_foreign || !is_call || (!by_name && count == Some(0)))
+                        && !(is_type && self.may_be_type(at));
+                    return if is_known { far(self.hit(&Hit { members: hits, fits: true }), by_name) } else { unknown };
+                }
+                if by_name && is_foreign {
+                    return if is_type { unknown } else { far((Meaning::Outside, Value::Unknown), true) };
+                }
+                is_open |= is_foreign;
             }
-            if is_open && (is_call || name.chars().all(|c| !c.is_lowercase())) {
-                return (Meaning::Outside, Value::Unknown);
+            if is_type && self.tongue == Tongue::Java && !self.may_be_type(at) {
+                return unknown;
+            }
+            if is_open && !is_type && (is_call || name.chars().all(|c| !c.is_lowercase())) {
+                return far((Meaning::Outside, Value::Unknown), false);
             }
         }
-        if is_call && self.tongue != Tongue::Kotlin {
-            return UNKNOWN;
+        if is_call && !kotlin {
+            return Far { is_absent: true, ..unknown };
         }
-        match self.named(at, name) {
-            Named::Type(ty) => {
-                let found = self.typed_found(ty);
-                let kind = finder.type_of(ty).kind;
-                if is_call {
-                    let made = finder.constructors(ty, if let Want::Call(count) = want { count } else { None });
-                    let places: Vec<_> = made.into_iter().map(|(ty, member)| Place::Member(ty, member)).collect();
-                    let meaning = if places.is_empty() { found.0 } else { Meaning::Known(places, true) };
-                    return (meaning, self.built(Named::Type(ty), finder.own, name));
-                }
-                if kind == TypeKind::Object && self.tongue == Tongue::Kotlin {
-                    (found.0, Value::Type(ty))
-                } else {
-                    found
-                }
-            }
+        let mut is_absent = false;
+        let spelled = self.spelled(at, name);
+        let found = match spelled {
+            Named::Type(ty) if is_call => (self.made(ty, count), self.built(finder.real(spelled), finder.own, name)),
+            Named::Type(ty) => self.typed_found(ty),
             Named::Outside if name.starts_with(char::is_uppercase) => {
                 let value = if is_call {
                     Value::Unknown
                 } else {
-                    Value::Outside(name.to_owned(), self.is_java(finder.own, name))
+                    Value::Outside(name.to_owned(), finder.is_java(finder.own, name))
                 };
                 (Meaning::Outside, value)
             }
             Named::Outside => {
-                let is_there = id != 0 && record.imports().any(|import| import.alias == id);
+                let is_there = id != 0 && self.is_imported(name);
+                is_absent = !is_there;
                 let value = if self.is_package(name) { Value::Path(name.to_owned()) } else { Value::Unknown };
                 (if is_there { Meaning::Outside } else { Meaning::Unknown }, value)
             }
-            Named::Unknown => UNKNOWN,
-        }
+            Named::Unknown => match self.generic(at, name) {
+                Some(own) if !is_call => (Meaning::Known(vec![own], true), Value::Unknown),
+                _ => UNKNOWN,
+            },
+        };
+        Far { found, is_surely: true, is_absent }
+    }
+
+    /// Whether the name at a word may be that of a type, by what stands behind it.
+    fn may_be_type(&self, at: usize) -> bool {
+        let next = self.w.mark(at + 1);
+        matches!(next, b'.' | b'[' | b'<') || self.w.is_pair(at + 1, "::")
     }
 
     /// What the name at a place means, when looking for that does not take too long.
     pub(super) fn meaning_of(&self, name: Range<usize>) -> Meaning {
         let found = match self.w.position(name.start) {
             Some(word) => self.meaning(word),
-            // In a string it is not among the words: `"$name"`.
-            None => self.unqualified(bare(self.w.slice(name.clone())), self.w.from(name.start), Want::Value).0,
+            None => {
+                let behind = self.w.from(name.start);
+                let annotation = behind
+                    .checked_sub(1)
+                    .filter(|&word| self.w.kind(word) == Some(Kind::Annotation) && self.w.end(word) >= name.end);
+                // In a string it is not among the words: `"$name"`.
+                let in_text = || {
+                    self.scopes.behind_text.set(behind);
+                    let found = self.unqualified(bare(self.w.slice(name.clone())), behind, Want::Value).0;
+                    self.scopes.behind_text.set(usize::MAX);
+                    found
+                };
+                annotation.map_or_else(in_text, |word| self.meaning(word))
+            }
         };
         if self.finder.work.is_done() { Meaning::Unknown } else { found }
     }
 
     /// What the name at a word means.
     pub(super) fn meaning(&self, at: usize) -> Meaning {
-        let w = self.w;
+        let (w, finder) = (self.w, &self.finder);
         if let Some(own) = self.declared_at(at) {
-            return Meaning::Known(vec![own], true);
+            return own;
         }
         if let Some(found) = self.in_import(at) {
             return found;
@@ -1316,6 +1492,9 @@ impl<'a> Code<'a> {
         let (before, next) = (at.wrapping_sub(1), at + 1);
         if w.kind(at) == Some(Kind::Annotation) {
             return self.type_meaning(at, w.text(at).trim_start_matches('@'));
+        }
+        if self.is_label(at) {
+            return Meaning::Unknown;
         }
         let is_in_list = at > 0 && matches!(w.mark(before), b'(' | b',' | b'[');
         let is_named = match self.tongue {
@@ -1337,6 +1516,34 @@ impl<'a> Code<'a> {
             let hit = self.finder.members(ty, w.text(at), Want::Call(None), false);
             return hit.map_or(Meaning::Unknown, |hit| self.hit(&hit).0);
         }
+        if self.tongue == Tongue::Java
+            && let Some(found) = self.in_case(at)
+        {
+            return found;
+        }
+        if self.tongue == Tongue::Kotlin && self.is_infix(at) {
+            return Meaning::Unknown;
+        }
+        let mut first = path_start(w, at);
+        let mut path = self.path(first, at);
+        while self.tongue != Tongue::Kotlin && first > 1 && w.mark(first - 1) == b'.' && w.mark(first - 2) == b'>' {
+            // `Outer<A>.Inner a`
+            let Some(name) = before_angles(w, first - 2).and_then(|open| open.checked_sub(1)) else { break };
+            let start = path_start(w, name);
+            (first, path) = (start, format!("{}.{path}", self.path(start, name)));
+        }
+        let makes_record = || {
+            // `Foo { }` in the record `Foo`
+            let around = self.type_around(at).checked_sub(1).map(|own| finder.record(finder.own).type_at(own));
+            around.is_some_and(|t| t.kind == TypeKind::Record && t.name == finder.id(&path))
+        };
+        if self.is_type(first, at) || (self.tongue == Tongue::Java && w.mark(next) == b'{' && makes_record()) {
+            return self.type_meaning(first, &path);
+        }
+        if self.tongue == Tongue::Kotlin && w.mark(next) == b':' && !w.is_pair(next, "::") && !w.follows_literal(next) {
+            // It declares something: `(size: Int) -> Unit`.
+            return Meaning::Unknown;
+        }
         // The chain goes up to here, with the brackets behind it.
         let mut last = at;
         let mut open = next;
@@ -1352,93 +1559,376 @@ impl<'a> Code<'a> {
             && w.mark(last + 1) == b'{'
             && !w.is_first(last + 1)
             && w.partner(last + 1).is_some()
-            && !self.is_head(at)
+            && !self.is_head(first)
         {
             last = behind(w, last + 1) - 1;
         }
         self.chained(last).0
     }
 
-    /// Whether a brace behind the name at `at` is no lambda for it.
-    fn is_head(&self, at: usize) -> bool {
+    /// Whether one of the type whose name is at a word is made there.
+    pub(super) fn is_made(&self, at: usize) -> bool {
         let w = self.w;
+        let next = if w.mark(at + 1) == b'<' { behind_angles(w, at + 1).unwrap_or(at + 1) } else { at + 1 };
+        self.new_before(at).is_some() || (self.tongue == Tongue::Kotlin && w.mark(next) == b'(')
+    }
+
+    /// The names from one word to another, with the dots between them.
+    fn path(&self, first: usize, last: usize) -> String {
+        (first..=last).map(|at| bare(self.w.text(at))).collect()
+    }
+
+    /// Whether a word is a label: `outer: while (a) { break outer; }`, `outer@ for`.
+    fn is_label(&self, at: usize) -> bool {
+        let (w, next) = (self.w, at + 1);
+        if self.tongue == Tongue::Kotlin {
+            return w.kind(next) == Some(Kind::Annotation) && w.touch(at) && w.is(next, "@");
+        }
+        let before = if at == 0 { "" } else { w.text(at - 1) };
+        matches!(before, "break" | "continue")
+            || (w.mark(next) == b':'
+                && !w.is_pair(next, "::")
+                && (matches!(before, "" | ";" | "{" | "}" | ")" | "else" | "do") || (before == ":" && w.is_first(at))))
+    }
+
+    /// What a name means that is all there is of the label of a `switch`: `case RED ->`.
+    fn in_case(&self, at: usize) -> Option<Meaning> {
+        let (w, next) = (self.w, at + 1);
+        let ends = matches!(w.mark(next), b':' | b',') || w.is_pair(next, "->");
         let mut first = at;
-        for _ in 0..20 {
-            if first < 2 || w.mark(first - 1) != b'.' || !is_word(w, first - 2) {
-                break;
-            }
+        while first > 1 && w.mark(first - 1) == b',' && is_word(w, first - 2) && self.finder.work.spend(1) {
             first -= 2;
         }
+        if !ends || first == 0 || !w.is(first - 1, "case") {
+            return None;
+        }
+        let head = self.scopes.bracket_around(at)?.checked_sub(1).filter(|&close| w.mark(close) == b')')?;
+        let open = w.partner(head).filter(|&open| open > 0 && w.is(open - 1, "switch"))?;
+        match self.value(open + 1, head) {
+            Value::Of(ty) if self.finder.type_of(ty).kind == TypeKind::Enum => {
+                let name = self.finder.id(w.text(at));
+                let mut own = Vec::new();
+                for ty in self.finder.twins(ty) {
+                    let record = self.finder.record(ty.file);
+                    let named = record.named(ty.at, name).filter(|_| name != 0 && self.finder.work.spend(1));
+                    let constants = named.filter(|&at| record.member(at).kind == MemberKind::Constant);
+                    own.extend(constants.map(|at| Place::Member(ty, at)));
+                }
+                Some(if own.is_empty() { Meaning::Unknown } else { Meaning::Known(own, true) })
+            }
+            // Those of numbers and texts are values as everywhere, and an enum that is not here has its own.
+            Value::Outside(name, _) => match &name[..] {
+                "int" | "char" | "byte" | "short" | "Integer" | "Character" | "Byte" | "Short" | "String" => None,
+                _ => Some(Meaning::Outside),
+            },
+            Value::Of(_) => None,
+            _ => Some(Meaning::Unknown),
+        }
+    }
+
+    /// Whether a name of Kotlin stands between two values: `a to b`.
+    fn is_infix(&self, at: usize) -> bool {
+        let w = self.w;
+        let starts = |at: usize| {
+            is_word(w, at)
+                || w.follows_literal(at)
+                || w.mark(at) == b'('
+                || matches!(w.text(at), "this" | "object" | "if")
+        };
+        let is_last = w.is_first(at + 1) && !w.follows_literal(at + 1);
+        if at == 0 || w.is_first(at) || is_last || !starts(at + 1) || w.touch(at) && w.mark(at + 1) == b'(' {
+            return false;
+        }
+        // Each second word that stands right behind a value.
+        let (mut is_infix, mut i) = (false, at);
+        for _ in 0..MAX_LIST {
+            if w.is_first(i) || i == 0 {
+                break;
+            }
+            if w.follows_literal(i) {
+                return !is_infix;
+            }
+            let mut end = i - 1;
+            loop {
+                match w.mark(end) {
+                    b')' | b']' | b'}' => {
+                        let Some(open) = w.partner(end).filter(|&open| open < end && open > 0) else { return is_infix };
+                        if matches!(w.text(open - 1), "if" | "while" | "for" | "when" | "catch") {
+                            return is_infix;
+                        }
+                        if w.is_first(open) || !(is_word(w, open - 1) || matches!(w.mark(open - 1), b')' | b']' | b'}'))
+                        {
+                            return !is_infix;
+                        }
+                        end = open - 1;
+                    }
+                    b'!' if end > 1 && w.is_pair(end - 1, "!!") => end -= 2,
+                    _ => break,
+                }
+            }
+            if !is_word(w, end) && !matches!(w.text(end), "this" | "it") {
+                break;
+            }
+            is_infix = !is_infix;
+            i = path_start(w, end);
+        }
+        is_infix
+    }
+
+    /// Whether the path from `first` on, of which the name at `at` is a part, can be nothing but a type there, or the
+    /// package of one.
+    fn is_type(&self, first: usize, at: usize) -> bool {
+        let (w, before) = (self.w, first.wrapping_sub(1));
+        let leads = if first == 0 { "" } else { w.text(before) };
+        let is_part = w.mark(at + 1) == b'.' && !w.follows_literal(at + 1);
+        if self.tongue == Tongue::Kotlin {
+            let is_cast = leads == "?" && first > 1 && w.is(first - 2, "as");
+            return matches!(leads, "is" | "as") && w.kind(before) == Some(Kind::Keyword)
+                || is_cast
+                || self.is_type_mark(before)
+                || (matches!(leads, "fun" | "val" | "var") && is_keyword(w, before) && is_part)
+                || (leads == "=" && first > 2 && w.is(first - 3, "typealias"))
+                || (leads == "," && self.is_listed(first))
+                || self.is_in_angles(first);
+        }
+        let Some(t) = type_at(w, first, self.tongue) else { return false };
+        let next = t.next;
+        match leads {
+            "new" => return is_part,
+            "extends" | "implements" | "throws" | "permits" | "instanceof" => return true,
+            _ => {}
+        }
+        let declares = is_word(w, next)
+            && !w.follows_literal(next)
+            && (self.tongue == Tongue::Java
+                || (!w.is_first(next) && matches!(self.declared_at(next), Some(Meaning::Known(..)))));
+        let is_value = |at: usize| {
+            is_word(w, at)
+                || w.follows_literal(at)
+                || matches!(w.mark(at), b'(' | b'!' | b'~')
+                || matches!(w.text(at), "new" | "this" | "super" | "switch")
+        };
+        let is_cast = leads == "("
+            && w.mark(next) == b')'
+            && is_value(next + 1)
+            && first > 1
+            && !(is_word(w, first - 2) || matches!(w.mark(first - 2), b')' | b']' | b'>'))
+            && !matches!(
+                w.text(first - 2),
+                "if" | "while" | "for" | "switch" | "synchronized" | "catch" | "super" | "this"
+            );
+        // `Foo.class`, `Outer.this`
+        let is_named = w.mark(next) == b'.' && matches!(w.text(next + 1), "class" | "this" | "super");
+        let in_catch = || {
+            let open = self.scopes.bracket_around(first);
+            matches!(leads, "(" | "|" | "final") && open.is_some_and(|open| open > 0 && w.is(open - 1, "catch"))
+        };
+        declares
+            || is_cast
+            || is_named
+            || (t.arrays > 0 && !w.is(next, "=") && next > at + 1)
+            || in_catch()
+            || (leads == "," && self.is_listed(first))
+            || self.is_in_angles(first)
+    }
+
+    /// Whether the type at a word is one of those that something extends, with others before it.
+    fn is_listed(&self, first: usize) -> bool {
+        let w = self.w;
+        let mut i = first;
+        for _ in 0..MAX_LIST {
+            let Some(before) = i.checked_sub(1) else { return false };
+            i = match w.mark(before) {
+                b'>' => match before_angles(w, before) {
+                    Some(open) => open,
+                    None => return false,
+                },
+                b')' if self.tongue == Tongue::Kotlin => match w.partner(before).filter(|&open| open < before) {
+                    Some(open) => open,
+                    None => return false,
+                },
+                b':' => {
+                    return self.tongue == Tongue::Kotlin && self.ends_head(before).unwrap_or(false);
+                }
+                b',' | b'.' => before,
+                _ if is_word(w, before) || w.kind(before) == Some(Kind::Annotation) => before,
+                _ => return matches!(w.text(before), "extends" | "implements" | "throws" | "permits"),
+            };
+        }
+        false
+    }
+
+    /// Whether a colon of Kotlin has a type behind it: `a: Foo`, but `a ?: b` and `Foo::a` have none.
+    fn is_type_mark(&self, colon: usize) -> bool {
+        let (w, before) = (self.w, colon.wrapping_sub(1));
+        w.mark(colon) == b':' && !w.is_pair(before, "::") && !w.is_pair(before, "?:")
+    }
+
+    /// Whether the head of a class of Kotlin ends at a colon: `class Foo<T>(a: A) : B, C`.
+    fn ends_head(&self, colon: usize) -> Option<bool> {
+        let w = self.w;
+        let mut at = colon.checked_sub(1)?;
+        if w.mark(at) == b')' {
+            at = w.partner(at).filter(|&open| open < at)?.checked_sub(1)?;
+            while matches!(w.text(at), "constructor" | "private" | "internal" | "protected" | "public")
+                || w.kind(at) == Some(Kind::Annotation)
+            {
+                at = at.checked_sub(1)?;
+            }
+        }
+        if w.mark(at) == b'>' {
+            at = before_angles(w, at)?.checked_sub(1)?;
+        }
+        let is_named = || {
+            let word = at.wrapping_sub(1);
+            w.kind(word) == Some(Kind::Keyword) && matches!(w.text(word), "class" | "object" | "interface")
+        };
+        Some(w.is(at, "object") || is_named())
+    }
+
+    /// Whether a word is in angle brackets that hold types.
+    fn is_in_angles(&self, at: usize) -> bool {
+        let w = self.w;
+        let mut i = at;
+        for _ in 0..MAX_LIST {
+            let Some(before) = i.checked_sub(1) else { return false };
+            i = match w.mark(before) {
+                b'>' if !w.is_pair(before.wrapping_sub(1), "->") => match before_angles(w, before) {
+                    Some(open) => open,
+                    None => return false,
+                },
+                b')' | b']' => match w.partner(before).filter(|&open| open < before) {
+                    Some(open) => open,
+                    None => return false,
+                },
+                b'<' => {
+                    let Some(end) = behind_angles(w, before).filter(|&end| end > at) else { return false };
+                    return self.is_in_angles(before) || self.holds_types(before, end);
+                }
+                b'(' | b'{' | b'[' | b'}' | b';' | b'=' | b'+' | b'/' | b'!' => return false,
+                _ => before,
+            };
+        }
+        false
+    }
+
+    /// Whether angle brackets hold types, though `a < b, c > d` looks the same.
+    fn holds_types(&self, open: usize, end: usize) -> bool {
+        let w = self.w;
+        let Some(name) = open.checked_sub(1) else { return false };
+        // `<T extends Foo> void`, `this.<Foo>size()`
+        if !is_word(w, name) || w.follows_literal(open) {
+            return true;
+        }
+        if matches!(self.declared(w.start(name)), Some(Place::Type(_))) || w.is_pair(end, "::") {
+            return true;
+        }
+        let is_value = is_word(w, end) || w.follows_literal(end) || matches!(w.mark(end), b'(' | b'-' | b'!');
+        if self.tongue == Tongue::Kotlin {
+            return !is_value || w.mark(end) == b'(';
+        }
+        let first = path_start(w, name);
+        let leads = if first == 0 { "" } else { w.text(first - 1) };
+        matches!(
+            leads,
+            "new" | "extends" | "implements" | "instanceof" | "case" | "final" | "static" | "public" | "private"
+        ) || !is_value
+            || (is_word(w, end) && matches!(self.declared_at(end), Some(Meaning::Known(..))))
+            || (leads == "," && self.is_listed(first))
+    }
+
+    /// Whether a brace behind the path that starts at `first` is no lambda for it.
+    fn is_head(&self, first: usize) -> bool {
+        let w = self.w;
         let before = first.wrapping_sub(1);
         first > 0
             && (matches!(w.text(before), "class" | "object" | "interface" | "extends" | "implements" | "new" | "by")
-                || matches!(w.mark(before), b':')
+                || self.is_type_mark(before)
                 || (w.mark(before) == b',' && self.scopes.functions.is_empty()))
     }
 
+    /// What the path of a type means that stands at a word.
     fn type_meaning(&self, at: usize, path: &str) -> Meaning {
-        match self.named(at, path) {
-            Named::Type(ty) => self.typed_found(ty).0,
+        match self.spelled(at, path) {
+            Named::Type(ty) => {
+                // `class A : B(1)` of Kotlin makes one.
+                let mut open = path_end(self.w, at, path) + 1;
+                if self.tongue != Tongue::Kotlin || self.w.kind(at) == Some(Kind::Annotation) {
+                    return self.typed_found(ty).0;
+                }
+                if self.w.mark(open) == b'<' {
+                    open = behind_angles(self.w, open).unwrap_or(open);
+                }
+                let is_made = self.w.mark(open) == b'(' && !self.w.is_first(open);
+                if is_made { self.made(ty, self.count(Some(open), 0)) } else { self.typed_found(ty).0 }
+            }
             Named::Outside => Meaning::Outside,
-            Named::Unknown => Meaning::Unknown,
+            Named::Unknown => self.generic(at, path).map_or(Meaning::Unknown, |own| Meaning::Known(vec![own], true)),
         }
     }
 
     /// Whether a name is the first one of a package that the file knows of.
     fn is_package(&self, name: &str) -> bool {
         let record = self.finder.record(self.finder.own);
-        let paths = record.imports().map(|import| import.path).chain([record.package()]);
+        let paths = self.finder.imports(self.finder.own).map(|import| import.path).chain([record.package()]);
         matches!(name, "java" | "javax" | "kotlin" | "groovy" | "com" | "org" | "net")
             || paths.into_iter().any(|path| self.finder.text(path).split('.').next() == Some(name))
     }
 
     /// The declaration whose own name stands at a word.
-    pub(super) fn declared_at(&self, at: usize) -> Option<Place> {
+    fn declared_at(&self, at: usize) -> Option<Meaning> {
         let w = self.w;
-        if let Some(&own) = self.declared.get(&w.start(at)) {
-            return Some(own);
+        if let Some(own) = self.declared(w.start(at)) {
+            return Some(Meaning::Known(vec![own], true));
         }
-        if !is_word(w, at) || (at > 0 && w.mark(at - 1) == b'.') {
+        // `Foo... size` declares it.
+        if !is_word(w, at) || (at > 1 && w.mark(at - 1) == b'.' && !w.is_pair(at - 2, "..")) {
             return None;
         }
-        self.scopes.declared_at(at).map(Place::Local)
+        self.scopes.declared_at(at).map(|local| self.local(local).0)
     }
 
     /// What a name in an `import` or in the line of the package leads to.
     fn in_import(&self, at: usize) -> Option<Meaning> {
         let w = self.w;
-        let mut first = at;
-        for _ in 0..100 {
-            if first < 2 || w.mark(first - 1) != b'.' {
-                break;
-            }
-            first -= 2;
-        }
+        let first = path_start(w, at);
         let before = first.checked_sub(1)?;
         let keyword = if w.is(before, "static") { before.checked_sub(1)? } else { before };
         if !matches!(w.text(keyword), "import" | "package") || w.kind(keyword) != Some(Kind::Keyword) {
             return None;
         }
-        let path: String = (first..=at).map(|i| bare(w.text(i))).collect();
+        let path = self.path(first, at);
         let finder = &self.finder;
-        if let Some(Named::Type(ty)) = finder.full(&path, finder.own) {
-            return Some(self.typed_found(ty).0);
+        let ty = finder.full(&path, finder.own);
+        if w.mark(at + 1) == b'.' {
+            return Some(match ty {
+                Some(Named::Type(ty)) => self.typed_found(ty).0,
+                Some(Named::Unknown) => Meaning::Unknown,
+                _ => Meaning::Outside,
+            });
         }
         let (holder, name) = path.rsplit_once('.').unwrap_or(("", &path));
         let import = Import { path: finder.id(holder), name: finder.id(name), alias: 0, is_static: false };
-        let mut places: Vec<_> = if import.path == 0 {
-            Vec::new()
-        } else {
-            finder.files_with(import.path, import.name).flat_map(|file| self.functions_in(file, import.name)).collect()
-        };
-        if places.is_empty()
-            && let Some(holder) = finder.holder(&import, finder.own)
-        {
-            places = finder.members(holder, name, Want::Any, false).map_or(Vec::new(), |hit| hit.members);
-        }
-        if places.is_empty() {
-            return Some(Meaning::Outside);
-        }
-        Some(Meaning::Known(places.into_iter().map(|(ty, member)| Place::Member(ty, member)).collect(), true))
+        let is_known = import.path != 0 && import.name != 0;
+        // A function may have the name of a type.
+        let functions = if is_known { self.imported(&import) } else { Vec::new() };
+        let functions = functions.into_iter().map(|(ty, member)| Place::Member(ty, member));
+        Some(match ty {
+            Some(Named::Type(ty)) => match self.typed_found(ty).0 {
+                Meaning::Known(types, is_sure) => Meaning::Known(types.into_iter().chain(functions).collect(), is_sure),
+                other => other,
+            },
+            _ if functions.len() > 0 => Meaning::Known(functions.collect(), true),
+            Some(Named::Unknown) => Meaning::Unknown,
+            // The type has it from one that is not in the project, or not at all.
+            _ if is_known && finder.holder(&import, finder.own) != Named::Outside => Meaning::Unknown,
+            _ if finder.may_be_missing(import.path) => Meaning::Unknown,
+            _ => Meaning::Outside,
+        })
     }
+}
+
+/// The last word of a path that starts at a word.
+fn path_end(w: &Words, at: usize, path: &str) -> usize {
+    (at + 2 * path.matches('.').count()).min(w.len())
 }

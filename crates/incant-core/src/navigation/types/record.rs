@@ -2,10 +2,10 @@
 
 use super::names::{Name, Names};
 use crate::navigation::SymbolKind;
+use crate::sort::sort;
 use std::ops::Range;
 
-/// Files are under this size, so that an offset or a line leaves room for a few marks beside it.
-pub(super) const MAX_TEXT: usize = 1 << PLACE_BITS;
+/// Offsets and lines are under this, which leaves room for a few marks beside them.
 const PLACE_BITS: u32 = 25;
 const PLACE: u32 = (1 << PLACE_BITS) - 1;
 /// Names of imports and supertypes have two marks beside them.
@@ -21,11 +21,12 @@ const IMPORTS: usize = 3;
 const SUPERS: usize = 4;
 const EXTRAS: usize = 5;
 const STAMP: usize = 6;
-const HEAD: usize = 8;
+const HASH: usize = 8;
+const HEAD: usize = 10;
 const TYPE: usize = 6;
 const IMPORT: usize = 2;
 const EXTRA: usize = 2;
-const MEMBER: usize = 4;
+const MEMBER: usize = 5;
 
 /// Parameters that are not counted: a list with an open end, or with values for those left out.
 pub(super) const ANY_COUNT: u8 = 15;
@@ -110,7 +111,10 @@ pub(super) struct Member {
     pub(super) is_static: bool,
     pub(super) is_private: bool,
     pub(super) is_public: bool,
+    pub(super) is_protected: bool,
     pub(super) params: u8,
+    /// Stands for the types of the parameters; 0 when they are not known.
+    pub(super) signature: u32,
     /// Whether a lambda given to it may know members of something else.
     pub(super) has_receiver: bool,
     pub(super) written: Written,
@@ -127,6 +131,17 @@ pub(super) struct Import {
     /// What the file calls it.
     pub(super) alias: Name,
     pub(super) is_static: bool,
+}
+
+/// How much of a word stands for the parameters.
+const SIGNATURE: u32 = u32::MAX >> 1;
+
+/// Whether two functions have parameters of the same types; `None` when that is not known. In Kotlin a type may have two
+/// names.
+pub(super) fn is_same(one: (Tongue, &Member), other: (Tongue, &Member)) -> Option<bool> {
+    let known = one.1.signature != 0 && other.1.signature != 0;
+    let is_equal = one.1.signature == other.1.signature;
+    (known && (is_equal || (one.0 != Tongue::Kotlin && other.0 != Tongue::Kotlin))).then_some(is_equal)
 }
 
 #[derive(Clone)]
@@ -177,16 +192,23 @@ impl Record {
         (fits && has_names && has_members).then_some(record)
     }
 
+    fn eight(&self, at: usize) -> u64 {
+        u64::from(self.0[at]) | u64::from(self.0[at + 1]) << 32
+    }
+
     /// Eight bytes of the host's own, to know the file again by.
     pub(super) fn stamp(&self) -> [u8; 8] {
-        let (first, second) = (self.0[STAMP].to_le_bytes(), self.0[STAMP + 1].to_le_bytes());
-        std::array::from_fn(|at| if at < 4 { first[at] } else { second[at - 4] })
+        self.eight(STAMP).to_le_bytes()
     }
 
     pub(super) fn set_stamp(&mut self, stamp: [u8; 8]) {
-        for (word, bytes) in self.0[STAMP..HEAD].iter_mut().zip(stamp.as_chunks().0) {
-            *word = u32::from_le_bytes(*bytes);
-        }
+        let stamp = u64::from_le_bytes(stamp);
+        (self.0[STAMP], self.0[STAMP + 1]) = (stamp as u32, (stamp >> 32) as u32);
+    }
+
+    /// Stands for the text that was read.
+    pub(super) fn hash(&self) -> u64 {
+        self.eight(HASH)
     }
 
     fn size(&self, what: usize) -> usize {
@@ -288,6 +310,10 @@ impl Record {
         low
     }
 
+    pub(super) fn start_of(&self, member: usize) -> usize {
+        (self.0[self.members_at() + member * MEMBER + 2] & PLACE) as usize
+    }
+
     pub(super) fn member(&self, at: usize) -> Member {
         let w = &self.0[self.members_at() + at * MEMBER..][..MEMBER];
         let mark = |word: usize, bit: u32| w[word] >> (PLACE_BITS + bit) & 1 != 0;
@@ -308,9 +334,15 @@ impl Record {
             line: (w[3] & PLACE) as usize,
             params: (w[3] >> PLACE_BITS) as u8 & 15,
             is_public: mark(3, 4),
+            is_protected: w[4] > SIGNATURE,
+            signature: w[4] & SIGNATURE,
             is_quoted: mark(3, 5),
             has_receiver: mark(3, 6),
         }
+    }
+
+    pub(super) fn import_count(&self) -> usize {
+        self.size(IMPORTS)
     }
 
     pub(super) fn imports(&self) -> impl Iterator<Item = Import> {
@@ -333,7 +365,7 @@ impl Record {
     }
 
     /// Gives every name the number that `change` says.
-    pub(super) fn map_names(&mut self, mut change: impl FnMut(Name) -> Name) {
+    pub(super) fn map_names(&mut self, change: &mut dyn FnMut(Name) -> Name) {
         let (imports, supers) = (self.imports_at(), self.supers_at());
         let (extras, members) = (self.extras_at(), self.members_at());
         self.0[PACKAGE] = change(self.0[PACKAGE]);
@@ -355,7 +387,7 @@ impl Record {
     }
 
     pub(super) fn let_go(mut self, names: &mut Names) {
-        self.map_names(|name| {
+        self.map_names(&mut |name| {
             names.drop(name);
             name
         });
@@ -394,8 +426,17 @@ pub(super) struct Draft {
     pub(super) types: Vec<DraftType>,
     pub(super) imports: Vec<Import>,
     pub(super) supers: Vec<(Spelled, bool)>,
-    /// Each with the number of its type.
-    pub(super) members: Vec<(usize, Member)>,
+    // Each with the number of its type.
+    members: Vec<(u32, [u32; MEMBER])>,
+    extras: Vec<u32>,
+}
+
+fn place(place: usize, marks: u32) -> u32 {
+    place as u32 & PLACE | marks << PLACE_BITS
+}
+
+fn bits(bits: &[bool]) -> u32 {
+    bits.iter().rev().fold(0, |all, &bit| all << 1 | u32::from(bit))
 }
 
 impl Draft {
@@ -409,6 +450,7 @@ impl Draft {
             imports: Vec::new(),
             supers: Vec::new(),
             members: Vec::new(),
+            extras: Vec::new(),
         }
     }
 
@@ -427,66 +469,87 @@ impl Draft {
         &self.text[span.start as usize..span.end as usize]
     }
 
-    pub(super) fn into_record(mut self, names: &mut Names) -> Record {
-        self.sort();
-        self.record(names)
+    pub(super) fn member_count(&self) -> usize {
+        self.members.len()
     }
 
-    /// Puts the members in the order of their types.
-    pub(super) fn sort(&mut self) {
-        self.members.sort_by_key(|m| m.0);
+    /// Adds a member to the type with the number `owner`.
+    pub(super) fn add(&mut self, owner: usize, m: &Member) {
+        let written = m.receiver.map_or(m.written.name, |receiver| {
+            self.extras.extend([receiver, m.written.name]);
+            (self.extras.len() / EXTRA - 1) as u32
+        });
+        let marks = [m.is_static, m.is_private, m.written.is_array, m.written.is_call, m.receiver.is_some()];
+        let kind = MEMBER_KINDS.iter().position(|&k| k == m.kind).unwrap_or(0) as u32;
+        let words = [
+            m.name,
+            written,
+            place(m.start, kind | bits(&marks) << 2),
+            place(m.line, u32::from(m.params) | bits(&[m.is_public, m.is_quoted, m.has_receiver]) << 4),
+            m.signature & SIGNATURE | u32::from(m.is_protected) << 31,
+        ];
+        self.members.push((owner as u32, words));
     }
 
-    /// Needs members in the order of their types.
-    pub(super) fn record(&self, names: &mut Names) -> Record {
-        let mut extras: Vec<u32> = Vec::new();
-        let mut extra = |one: u32, other: u32| {
-            extras.extend([one, other]);
-            (extras.len() / EXTRA - 1) as u32
-        };
-        let place = |place: usize, marks: u32| place as u32 & PLACE | marks << PLACE_BITS;
-        let bits = |bits: &[bool]| bits.iter().rev().fold(0, |all, &bit| all << 1 | u32::from(bit));
+    /// Gives what is declared outside of functions, and with `deep` the types in them as well. `hash` stands for the
+    /// text.
+    pub(super) fn record(&self, names: &mut Names, hash: u64, deep: bool) -> Record {
+        // The new number of each type from 1, or 0 for one that is left out.
+        let (mut numbers, mut count) = (Vec::with_capacity(self.types.len()), 0);
+        for t in &self.types {
+            let is_kept = deep || !t.is_local && (t.outer == 0 || numbers[t.outer - 1] != 0);
+            count += u32::from(is_kept);
+            numbers.push(if is_kept { count } else { 0 });
+        }
+        // Sorted by their types and names.
+        let mut order = Vec::with_capacity(self.members.len());
+        for (at, (owner, words)) in (0..).zip(&self.members) {
+            let number = numbers[*owner as usize];
+            if number != 0 {
+                order.push((u64::from(number) << 32 | u64::from(names.hold(self.spelled(words[0]))), at));
+            }
+        }
+        sort(&mut order);
+        let mut extras = self.extras.clone();
         let mut imports = Vec::with_capacity(self.imports.len() * IMPORT);
         for i in &self.imports {
             let renamed = i.name != i.alias;
             let marks = (u32::from(i.is_static) * FIRST_MARK) | (u32::from(renamed) * SECOND_MARK);
-            imports.extend([i.path | marks, if renamed { extra(i.name, i.alias) } else { i.name }]);
+            if renamed {
+                extras.extend([i.name, i.alias]);
+            }
+            imports.extend([i.path | marks, if renamed { (extras.len() / EXTRA - 1) as u32 } else { i.name }]);
         }
-        let mut members = Vec::with_capacity(self.members.len() * MEMBER);
-        for (_, m) in &self.members {
-            let written = m.receiver.map_or(m.written.name, |receiver| extra(receiver, m.written.name));
-            let marks = [m.is_static, m.is_private, m.written.is_array, m.written.is_call, m.receiver.is_some()];
-            let kind = MEMBER_KINDS.iter().position(|&k| k == m.kind).unwrap_or(0) as u32;
-            members.extend([
-                m.name,
-                written,
-                place(m.start, kind | bits(&marks) << 2),
-                place(m.line, u32::from(m.params) | bits(&[m.is_public, m.is_quoted, m.has_receiver]) << 4),
-            ]);
-        }
-        let sizes = [self.types.len(), self.imports.len(), self.supers.len(), extras.len() / EXTRA];
-        let rest = imports.len() + sizes[2] + extras.len() + members.len();
-        let mut words = Vec::with_capacity(HEAD + sizes[0] * TYPE + rest);
-        words.extend([self.tongue as u32, self.package]);
-        words.extend(sizes.map(|size| size as u32));
-        words.extend([0; HEAD - STAMP]);
-        for (at, t) in self.types.iter().enumerate() {
+        let mut words = Vec::with_capacity(
+            HEAD + count as usize * TYPE + imports.len() + self.supers.len() + extras.len() + order.len() * MEMBER,
+        );
+        words.extend([self.tongue as u32, self.package, count, self.imports.len() as u32, 0]);
+        words.extend([(extras.len() / EXTRA) as u32, 0, 0, hash as u32, (hash >> 32) as u32]);
+        let mut supers = Vec::with_capacity(self.supers.len());
+        for (at, t) in self.types.iter().enumerate().filter(|&(at, _)| numbers[at] != 0) {
             let kind = TYPE_KINDS.iter().position(|&k| k == t.kind).unwrap_or(0) as u32;
-            let first = self.members.partition_point(|m| m.0 < at);
+            let first = order.partition_point(|m| m.0 >> 32 < u64::from(numbers[at]));
             let start = place(t.start, kind | bits(&[t.is_local, t.is_quoted]) << 3);
-            words.extend([t.name, start, place(t.line, 0), t.outer as u32, first as u32, t.supers as u32]);
+            let outer = if t.outer == 0 { 0 } else { numbers[t.outer - 1] };
+            words.extend([t.name, start, place(t.line, 0), outer, first as u32, supers.len() as u32]);
+            let end = self.types.get(at + 1).map_or(self.supers.len(), |next| next.supers);
+            let own = self.supers[t.supers..end].iter();
+            supers.extend(own.map(|&(name, is_interface)| name | (u32::from(is_interface) * FIRST_MARK)));
         }
+        words[SUPERS] = supers.len() as u32;
         words.extend(imports);
-        words.extend(self.supers.iter().map(|&(name, is_interface)| name | (u32::from(is_interface) * FIRST_MARK)));
+        words.extend(supers);
         words.extend(extras);
-        words.extend(members);
+        order.iter().for_each(|&(_, at)| words.extend(self.members[at as usize].1));
         let mut record = Record(words.into_boxed_slice());
-        record.map_names(|name| names.hold(self.spelled(name)));
-        for at in 0..record.type_count() {
-            let (range, from) = (record.members_of(at), record.members_at());
-            let members = &mut record.0[from + range.start * MEMBER..from + range.end * MEMBER];
-            members.as_chunks_mut::<MEMBER>().0.sort_unstable_by_key(|w| (w[0], w[2] & PLACE));
+        let from = record.members_at();
+        // Those of members have a number already, which is counted.
+        for (w, (key, _)) in record.0[from..].as_chunks_mut::<MEMBER>().0.iter_mut().zip(&order) {
+            w[0] = *key as Name | FIRST_MARK;
         }
+        record.map_names(&mut |name| {
+            if name & FIRST_MARK != 0 { name & NAME } else { names.hold(self.spelled(name)) }
+        });
         record
     }
 }

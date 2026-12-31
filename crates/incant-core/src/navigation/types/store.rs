@@ -3,11 +3,11 @@
 //! it is not trusted either, as anybody can write a file with a sum that fits: each number is held to its limits.
 //!
 //! After the line come the counts of names and files; the names in the order of their numbers, which start from 1; the
-//! files in that of theirs, each with the words of its record; and the sum.
+//! files, each with its number and the words of its record; and the sum.
 
-use super::names::{MAX_NAME, Name};
+use super::names::Name;
 use super::record::Record;
-use super::{NO_FILE, TypeIndex};
+use super::{NO_FILE, Sum, TypeIndex};
 
 const LINE: &str = concat!("incant-types ", env!("CARGO_PKG_VERSION"), " ", env!("INCANT_SOURCES"), "\n");
 /// How the line starts in every version.
@@ -25,30 +25,6 @@ pub enum StoreError {
     Damaged,
 }
 
-/// Any change of one word changes it, and most others do.
-#[derive(Clone)]
-struct Sum(u64);
-
-impl Sum {
-    fn new() -> Self {
-        Self(0x9E37_79B9_7F4A_7C15)
-    }
-
-    fn mix(&mut self, word: u64) {
-        self.0 = (self.0 ^ word).wrapping_mul(0xFF51_AFD7_ED55_8CCD).rotate_left(29);
-    }
-
-    /// Adds one piece; how the bytes are cut into pieces counts.
-    fn add(&mut self, bytes: &[u8]) {
-        let (words, rest) = bytes.as_chunks::<8>();
-        words.iter().for_each(|&word| self.mix(u64::from_le_bytes(word)));
-        let mut last = [0; 8];
-        last[..rest.len()].copy_from_slice(rest);
-        self.mix(u64::from_le_bytes(last));
-        self.mix(bytes.len() as u64);
-    }
-}
-
 /// Writes an index in parts. The index must not change until the last one.
 pub struct IndexWriter {
     /// The number of each name in the bytes, where none is left out. They keep their order.
@@ -61,11 +37,13 @@ pub struct IndexWriter {
 enum Next {
     Start,
     Name(usize),
-    File(u32),
+    /// The one in this slot.
+    File(usize),
 }
 
 impl IndexWriter {
-    pub fn new(index: &TypeIndex) -> Self {
+    pub fn new(index: &mut TypeIndex) -> Self {
+        index.take_back();
         Self { numbers: index.names.numbers(), next: Next::Start, sum: Sum::new() }
     }
 
@@ -95,18 +73,17 @@ impl IndexWriter {
                     continue;
                 }
                 Next::File(from) => {
-                    let Some((&file, record)) = index.files.range(from..).next() else {
+                    let Some((file, record)) = index.given(from).next() else {
                         out.extend(self.sum.0.to_le_bytes());
                         self.numbers = Vec::new();
                         return true;
                     };
                     let mut record = record.clone();
-                    record.map_names(|name| self.numbers[name as usize]);
+                    record.map_names(&mut |name| self.numbers[name as usize]);
                     out.extend(file.to_le_bytes());
                     out.extend((record.words().len() as u32).to_le_bytes());
                     out.extend(record.words().iter().flat_map(|word| word.to_le_bytes()));
-                    // No file has the largest number.
-                    self.next = Next::File(file.saturating_add(1));
+                    self.next = Next::File(from + 1);
                 }
             }
             self.sum.add(&out[from..]);
@@ -131,9 +108,8 @@ pub struct IndexReader {
     bytes: Vec<u8>,
     at: usize,
     stage: Stage,
-    /// Files that are not read yet, and the lowest number that the next one may have.
+    /// Files that are not read yet.
     files: u32,
-    lowest: u32,
     sum: Sum,
     index: TypeIndex,
 }
@@ -151,7 +127,6 @@ impl IndexReader {
             at: 0,
             stage: Stage::Start,
             files: 0,
-            lowest: 0,
             sum: Sum::new(),
             index: TypeIndex::new(),
         }
@@ -214,14 +189,12 @@ impl IndexReader {
             Stage::Names(left) => {
                 let Some(&length) = bytes.first_chunk() else { return Ok(None) };
                 let end = 2 + usize::from(u16::from_le_bytes(length));
-                if end > 2 + MAX_NAME {
-                    return Err(StoreError::Damaged);
-                }
                 let Some(name) = bytes.get(2..end) else { return Ok(None) };
                 let name = std::str::from_utf8(name).map_err(|_| StoreError::Damaged)?;
-                // One that was there before has its number, and an empty one has none.
+                // One that was there before has its number, and one that is empty or too long has none.
                 let names = &mut self.index.names;
-                if names.hold(name) as usize != names.len() || name.is_empty() {
+                let own = names.len() + 1;
+                if names.hold(name) as usize != own {
                     return Err(StoreError::Damaged);
                 }
                 self.stage = Stage::Names(left - 1);
@@ -238,11 +211,10 @@ impl IndexReader {
                 let Some(words) = bytes.get(FILE..end) else { return Ok(None) };
                 let words = words.as_chunks().0.iter().map(|&word| u32::from_le_bytes(word)).collect();
                 let names = self.index.names.len();
-                let record = Record::from_words(words, names).filter(|_| file >= self.lowest && file != NO_FILE);
+                let record = Record::from_words(words, names).filter(|_| !self.index.holds(file) && file != NO_FILE);
                 let mut record = record.ok_or(StoreError::Damaged)?;
-                record.map_names(|name| self.index.names.hold_again(name));
-                self.index.swap(file, Some(record));
-                self.lowest = file + 1;
+                record.map_names(&mut |name| self.index.names.hold_again(name));
+                self.index.add(file, record);
                 self.files -= 1;
                 end
             }

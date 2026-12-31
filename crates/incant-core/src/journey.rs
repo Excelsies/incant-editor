@@ -12,6 +12,7 @@ use crate::held::Held;
 use crate::marks::{Mark, Moved, carry};
 use crate::pairing::{Lines, paired};
 use crate::reader::{Reader, Runs};
+use crate::sort::by_key;
 use crate::text::Text;
 use crate::version::{Block, Search, compare};
 use std::collections::HashMap;
@@ -141,7 +142,7 @@ impl Journey {
         {
             let others = others(text, &mut reader, all, &touched);
             let mut parts: Vec<&Part> = touched.iter().chain(&others).collect();
-            parts.sort_unstable_by_key(|part| part.at);
+            by_key(&mut parts, |part| part.at as u64);
             if let Some(elsewhere) = Elsewhere::new(&mut reader, &parts, &kept) {
                 for (mark, before) in marks.iter_mut().zip(&before) {
                     if lost(mark, before)
@@ -303,12 +304,12 @@ impl Ends {
     /// The selections in `text`, which is that after the edit.
     pub(crate) fn end(mut self, text: &Text, all: impl Iterator<Item = Moved>) -> Vec<Selection> {
         let moves = self.journey.end(text, all, &mut self.marks);
-        self.marks.sort_unstable_by_key(|mark| mark.id);
+        by_key(&mut self.marks, |mark| mark.id as u64);
         let count = self.backward.len() * 2;
         let (mut found, mut reader, mut runs) = (vec![0; self.marks.len()], Reader::new(text), Runs::of(MAX_REACH));
         let mut replaced = Replaced { moves: &moves, longer: 0, last: 0 };
         let mut order: Vec<usize> = (0..found.len()).collect();
-        order.sort_by_key(|&i| self.places[i].0);
+        by_key(&mut order, |&i| self.places[i].0 as u64);
         for i in order {
             let (mark, (at, side)) = (self.marks[i], self.places[i]);
             found[i] = match side {
@@ -352,7 +353,7 @@ impl Ends {
 /// a break and what was behind it, goes to the first one.
 fn set_apart(selections: &mut [Selection]) {
     let mut order: Vec<usize> = (0..selections.len()).filter(|&i| !selections[i].is_empty()).collect();
-    order.sort_by_key(|&i| selections[i].range().start);
+    by_key(&mut order, |&i| selections[i].range().start as u64);
     let mut behind = 0;
     for i in order {
         let selection = &mut selections[i];
@@ -496,7 +497,7 @@ pub(crate) fn follow(text: &Text, changes: &[Moved], marks: &mut [Mark]) {
 /// Where marks start and end, ascending.
 fn edges(marks: &[Mark]) -> Vec<u32> {
     let mut edges: Vec<u32> = marks.iter().flat_map(|m| [m.start, m.end]).collect();
-    edges.sort_unstable();
+    by_key(&mut edges, |&edge| u64::from(edge));
     edges
 }
 
@@ -508,9 +509,7 @@ fn touches(edges: &[u32], range: Range<usize>) -> bool {
 /// Puts moved marks in order, and none inside a line break.
 fn settle(text: &Text, marks: &mut [Mark], moves: &[Moved]) {
     keep_breaks_whole(text, marks, moves);
-    if !marks.is_sorted_by_key(|m| m.start) {
-        marks.sort_by_key(|m| m.start);
-    }
+    by_key(marks, |mark| u64::from(mark.start));
 }
 
 /// An edit may bring a `\r` and a `\n` together, or take one away; no mark starts or ends between the two.

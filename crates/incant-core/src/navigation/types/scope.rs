@@ -2,13 +2,14 @@
 
 use super::Work;
 use super::read::{
-    Body, Function, TypeAt, bare, before_angles, behind, behind_angles, behind_annotation, goes_on, is_annotation,
-    is_keyword, is_word, next_part, opens, type_at,
+    Body, Function, bare, before_angles, behind, behind_angles, behind_annotation, behind_marks, goes_on,
+    is_annotation, is_keyword, is_word, next_part, opens, path_start, type_at,
 };
 use super::record::Tongue;
 use crate::navigation::SymbolKind;
 use crate::navigation::words::Words;
 use crate::syntax::Kind;
+use std::cell::Cell;
 
 /// How many words a list of parameters of a lambda may have.
 const MAX_PARAMS: usize = 100;
@@ -18,9 +19,24 @@ const MAX_PARAMS: usize = 100;
 pub(super) enum Source {
     /// It is written at a word.
     Written(usize),
+    /// An array of the type that is written at a word: `Foo a[]`.
+    Array(usize),
     /// It is that of the value that starts at a word.
     Value(usize),
     Unknown,
+    /// Whether the name is declared there, and for the place asked about, is not known either.
+    Unsure,
+}
+
+/// What stands between a place and what may declare a name for it.
+#[derive(Clone, Copy, Default)]
+struct Passed {
+    /// The end of a statement.
+    end: bool,
+    /// `||`, `?` or `:`, behind which what a pattern declares is not known any more.
+    split: bool,
+    /// The label of a `switch`.
+    case: bool,
 }
 
 /// What a function declares.
@@ -46,6 +62,8 @@ pub(super) struct Scopes<'a> {
     pub(super) bodies: &'a [Body],
     pub(super) parents: &'a [usize],
     pub(super) functions: &'a [Function],
+    /// The word behind the text that a name is asked about in, which belongs to what is before that word.
+    pub(super) behind_text: Cell<usize>,
     pub(super) brackets: &'a Brackets,
     pub(super) work: &'a Work,
 }
@@ -128,22 +146,29 @@ impl Scopes<'_> {
         let w = self.w;
         let name = bare(w.text(at));
         let sees = |from: usize| self.find(name, from, &mut Vec::new()).filter(|local| local.word == at);
-        if let Some(found) = sees(at + 1) {
-            return Some(found);
+        let of_class = self.head_around(at).filter(|_| self.tongue == Tongue::Kotlin && w.mark(at + 1) == b':');
+        let of_class = of_class.and_then(|body| self.constructed(name, self.bodies[body].head, self.bodies[body].open));
+        let found = of_class.filter(|local| local.word == at).or_else(|| sees(at + 1));
+        if found.is_some_and(|found| found.source != Source::Unsure) {
+            return found;
         }
         // `(a, b) -> c`, `val (a, b) = c`, `for (Foo a : b)`
         let mut i = at + 1;
         for _ in 0..MAX_PARAMS {
             match w.mark(i) {
-                b';' | b'{' | b'}' | 0 if !is_word(w, i) && !is_annotation(w, i) => return None,
-                b'-' if w.is_pair(i, "->") => return sees(i + 2),
-                b')' if w.is_pair(i + 1, "->") => return sees(i + 3),
-                b')' => return sees(i + 1),
+                b';' | b'{' | b'}' | 0 if !is_word(w, i) && !is_annotation(w, i) && !w.is(i, "in") => break,
+                b'-' if w.is_pair(i, "->") => return sees(i + 2).or(found),
+                b')' if w.is_pair(i + 1, "->") => return sees(i + 3).or(found),
+                b')' => match sees(i + 1) {
+                    // `for ((a, b) in c)`
+                    None if w.mark(at.wrapping_sub(1)) != b'.' => i += 1,
+                    seen => return seen.or(found),
+                },
                 b'(' | b'[' => i = behind(w, i),
                 _ => i += 1,
             }
         }
-        None
+        found
     }
 
     /// Looks for the nearest declaration of `name` before a word, up to the start of the member it is in. An empty name
@@ -215,11 +240,18 @@ impl Scopes<'_> {
     ) -> Option<Local> {
         let (w, tongue) = (self.w, self.tongue);
         let floor = open.wrapping_add(1);
-        let starts =
-            |at: usize| w.is_first(at) && !goes_on(w, at) && !(at > 0 && w.kind(at - 1) == Some(Kind::Annotation));
+        // `${a}` may be first in a line of a text that began before.
+        let is_in_text = |at: usize| w.mark(at) == b'$' && !w.slice(w.line_start(at)..w.start(at)).contains('"');
+        let starts = |at: usize| {
+            w.is_first(at)
+                && !goes_on(w, at)
+                && !(at > 0 && w.kind(at - 1) == Some(Kind::Annotation))
+                && !is_in_text(at)
+        };
         // Whether a lambda whose arrow comes next is one that `at` is in, and whether the statement of `at` is left.
-        let is_start = at < w.len() && starts(at);
+        let is_start = at < w.len() && starts(at) && at != self.behind_text.get();
         let (mut has_arrow, mut is_left) = (tongue == Tongue::Java || !is_start, tongue != Tongue::Java && is_start);
+        let mut passed = Passed::default();
         // Whether `at` is in what reads or writes a property.
         let accesses = |at: usize| matches!(w.text(at), "get" | "set") && w.mark(at + 1) == b'(' && w.is_first(at);
         let mut is_accessor = accesses(at);
@@ -231,7 +263,7 @@ impl Scopes<'_> {
                 b')' | b']' | b'}' => {
                     let start = w.partner(i).filter(|&start| start < i).unwrap_or(i);
                     if w.mark(i) == b')' {
-                        if let Some(found) = self.closed(name, start, i, !is_left) {
+                        if let Some(found) = self.closed(name, start, i, Passed { end: is_left, ..passed }) {
                             return Some(found);
                         }
                     } else if w.mark(i) == b'}' && tongue != Tongue::Kotlin {
@@ -245,6 +277,13 @@ impl Scopes<'_> {
                 b';' if is_member && tongue != Tongue::Kotlin => return None,
                 b';' => (has_arrow, is_left) = (false, true),
                 b',' => has_arrow = false,
+                b'?' | b':' => passed.split = true,
+                b'|' if w.is_pair(i, "||") => passed.split = true,
+                _ if tongue == Tongue::Java && w.kind(i) == Some(Kind::Keyword) => match w.text(i) {
+                    "case" | "default" => (has_arrow, passed.case) = (false, true),
+                    "else" => is_left = true,
+                    _ => {}
+                },
                 b'>' if has_arrow && tongue != Tongue::Kotlin && i > floor && w.is_pair(i - 1, "->") => {
                     if let Some(found) = self.arrow(name, floor, i - 1) {
                         return Some(found);
@@ -287,7 +326,7 @@ impl Scopes<'_> {
                         // `val a = a.b()` reads another one.
                         Tongue::Kotlin if !is_left && at > i + 1 => None,
                         Tongue::Kotlin => self.kotlin_variable(i),
-                        _ => self.typed(i, floor, is_list),
+                        _ => self.typed(i, floor, is_list, Passed { end: is_left, ..passed }),
                     };
                     if let Some(source) = source {
                         return Some(Local { word: i, kind: SymbolKind::Variable, source });
@@ -304,7 +343,7 @@ impl Scopes<'_> {
     }
 
     /// Looks into a bracket that is closed before the place asked about.
-    fn closed(&self, name: &str, open: usize, close: usize, is_near: bool) -> Option<Local> {
+    fn closed(&self, name: &str, open: usize, close: usize, passed: Passed) -> Option<Local> {
         let w = self.w;
         if name.is_empty() || open == close {
             return None;
@@ -315,31 +354,74 @@ impl Scopes<'_> {
             // `val (a, b) = c`
             return self.named(name, open, close, SymbolKind::Variable);
         }
-        if is_near && matches!(leads, "for" | "catch" | "try") {
-            return self.heads(name, open, close);
+        if matches!(leads, "for" | "catch" | "try") {
+            return if passed.end { None } else { self.heads(name, open, close) };
         }
-        if self.tongue == Tongue::Kotlin {
-            return None;
-        }
-        // `if (!(a instanceof Foo foo)) return;`
-        let mut i = open + 1;
+        if self.tongue == Tongue::Kotlin { None } else { self.bound(name, open, close, passed) }
+    }
+
+    /// What a pattern in closed brackets declares: `if (a instanceof Foo foo)`, `case Point(int x, int y)`.
+    fn bound(&self, name: &str, open: usize, close: usize, passed: Passed) -> Option<Local> {
+        let (w, floor) = (self.w, open + 1);
+        let (mut found, mut is_split, mut has_not, mut i) = (None, false, false, floor);
         while i < close && self.work.spend(1) {
-            if w.is(i, "instanceof") {
-                let from = i + 1 + usize::from(w.is(i + 1, "final"));
-                let t = type_at(w, from, self.tongue).filter(|t| is_word(w, t.next) && w.is(t.next, name));
-                if let Some(t) = t {
-                    return Some(Local { word: t.next, kind: SymbolKind::Variable, source: Source::Written(from) });
+            match w.mark(i) {
+                b'{' => {
+                    i = behind(w, i);
+                    continue;
                 }
+                b'!' if w.mark(i + 1) != b'=' => has_not = true,
+                b'?' => is_split = true,
+                b'|' if w.is_pair(i, "||") => is_split = true,
+                _ if found.is_none() && is_word(w, i) && w.is(i, name) => {
+                    found = self.type_before(i, floor).filter(|&start| self.is_pattern(start)).map(|start| (i, start));
+                }
+                _ => {}
             }
-            i = if w.mark(i) == b'{' { behind(w, i) } else { i + 1 };
+            i += 1;
         }
-        None
+        let (word, start) = found?;
+        let source = if w.is(start, "var") { Source::Unknown } else { Source::Written(start) };
+        let is_label = open > 0 && is_word(w, open - 1) && w.is(path_start(w, open - 1).wrapping_sub(1), "case");
+        let is_plain = open > 0 && matches!(w.text(open - 1), "if" | "while") && !is_split && !has_not;
+        let source = match passed {
+            Passed { case, .. } if is_label => (!case).then_some(source),
+            // Only what is not so is known behind a statement.
+            Passed { end: true, .. } => has_not.then_some(Source::Unsure),
+            _ => Some(if is_plain { source } else { Source::Unsure }),
+        };
+        source.map(|source| Local { word, kind: SymbolKind::Variable, source })
+    }
+
+    /// Whether a type in brackets belongs to a pattern.
+    fn is_pattern(&self, start: usize) -> bool {
+        let (w, before) = (self.w, start.wrapping_sub(1));
+        let before = if w.is(before, "final") { before.wrapping_sub(1) } else { before };
+        matches!(w.text(before), "instanceof" | "case")
+            || (matches!(w.mark(before), b'(' | b',')
+                && self.bracket_around(start).is_some_and(|open| open > 0 && is_word(w, open - 1)))
     }
 
     /// A name that stands by itself in a list.
     fn named(&self, name: &str, open: usize, close: usize, kind: SymbolKind) -> Option<Local> {
         let is_it = |&i: &usize| self.work.spend(1) && bare(self.w.text(i)) == name && is_word(self.w, i);
-        let word = (open + 1..close).find(is_it)?;
+        let word = if self.tongue == Tongue::Kotlin {
+            // Behind a colon stands a type.
+            let mut part = open + 1;
+            loop {
+                if part >= close {
+                    return None;
+                }
+                let next = if self.w.mark(part) == b'(' { part + 1 } else { next_part(self.w, part, close) };
+                let end = (part..next).find(|&at| self.w.mark(at) == b':').unwrap_or(next);
+                if let Some(word) = (part..end).find(is_it) {
+                    break word;
+                }
+                part = next;
+            }
+        } else {
+            (open + 1..close).find(is_it)?
+        };
         let is_typed = self.tongue == Tongue::Kotlin && self.w.mark(word + 1) == b':';
         Some(Local { word, kind, source: if is_typed { Source::Written(word + 2) } else { Source::Unknown } })
     }
@@ -366,15 +448,21 @@ impl Scopes<'_> {
     fn arrow(&self, name: &str, floor: usize, arrow: usize) -> Option<Local> {
         let w = self.w;
         let last = arrow.checked_sub(1).filter(|&last| last >= floor)?;
-        if w.mark(last) != b')' {
-            // `case FOO ->` names a value.
-            let is_case = |i: usize| {
-                i >= floor && (w.is(i, "case") || (w.mark(i) == b',' && w.mark(floor.wrapping_sub(1)) == b'{'))
-            };
-            let is_it = is_word(w, last) && w.is(last, name) && !is_case(last.wrapping_sub(1));
-            return is_it.then_some(Local { word: last, kind: SymbolKind::Parameter, source: Source::Unknown });
+        let first = if w.mark(last) == b')' { w.partner(last).filter(|&open| open < last)? } else { last };
+        let before = first.checked_sub(1).filter(|&before| before >= floor);
+        let leads = before.map_or("", |before| w.text(before));
+        // `case FOO ->` names a value, and `case Point(int x) ->` declares one.
+        let is_label = leads == "," && w.mark(floor.wrapping_sub(1)) == b'{';
+        let is_lambda = matches!(leads, "" | "(" | "," | "=" | "?" | ":" | ")" | "return")
+            || w.is_pair(first.wrapping_sub(2), "->");
+        if !is_lambda || is_label {
+            return None;
         }
-        self.list(name, w.partner(last).filter(|&open| open < last)?, last)
+        if first < last {
+            return self.list(name, first, last);
+        }
+        let is_it = is_word(w, last) && w.is(last, name);
+        is_it.then_some(Local { word: last, kind: SymbolKind::Parameter, source: Source::Unknown })
     }
 
     /// The parameters in the brackets at `open`, of Java or Groovy.
@@ -382,18 +470,18 @@ impl Scopes<'_> {
         let w = self.w;
         let mut i = open + 1;
         while i < close && self.work.spend(1) {
-            let from = self.behind_marks(i);
+            let from = behind_marks(w, i);
             let next = next_part(w, i, close);
             let end = if next == close { close } else { next - 1 };
             if let Some(t) = type_at(w, from, self.tongue).filter(|_| from < end) {
                 // `a` stands by itself, and `Foo a` has its type.
                 let (word, source) = if t.next < end && is_word(w, t.next) {
-                    (t.next, Source::Written(from))
+                    (t.next, self.sized(t.next, from))
                 } else {
                     (from, Source::Unknown)
                 };
                 if w.is(word, name) {
-                    let source = if w.is(from, "var") || w.is(from, "def") { Source::Unknown } else { source };
+                    let source = if matches!(w.text(from), "var" | "def") { Source::Unknown } else { source };
                     return Some(Local { word, kind: SymbolKind::Parameter, source });
                 }
             } else if matches!(w.text(from), "var" | "def") && w.is(from + 1, name) {
@@ -402,13 +490,6 @@ impl Scopes<'_> {
             i = next;
         }
         None
-    }
-
-    fn behind_marks(&self, mut at: usize) -> usize {
-        while is_annotation(self.w, at) || self.w.is(at, "final") {
-            at = if self.w.is(at, "final") { at + 1 } else { behind_annotation(self.w, at) };
-        }
-        at
     }
 
     /// What stands before the open bracket at `open` and declares for what is in it. Moves `at` to before it.
@@ -488,7 +569,7 @@ impl Scopes<'_> {
     }
 
     /// Whether the brackets at `open` hold the parameters of a method, by the type or the modifier before its name.
-    fn is_declared(&self, open: usize) -> bool {
+    pub(super) fn is_declared(&self, open: usize) -> bool {
         let w = self.w;
         if self.tongue == Tongue::Groovy && w.follows_literal(open) {
             // `def "a name in quotes"() {`
@@ -503,7 +584,9 @@ impl Scopes<'_> {
                     "def" | "public" | "private" | "protected" | "static" | "final" | "synchronized" | "abstract"
                 )
                 // A constructor.
-                || (matches!(w.mark(before), b'{' | b'}' | b';' | b')') && self.tongue == Tongue::Java)
+                || (matches!(w.mark(before), b'{' | b'}' | b';' | b')')
+                    && self.tongue == Tongue::Java
+                    && matches!(w.text(behind(w, open)), "{" | "throws"))
                 || w.kind(before) == Some(Kind::Annotation))
             && !w.follows_literal(open - 1)
     }
@@ -608,53 +691,100 @@ impl Scopes<'_> {
     }
 
     /// The type of a variable of Java or Groovy, when a word declares one: `Foo a = b`, `var a`, `int a, b;`
-    fn typed(&self, at: usize, floor: usize, is_list: bool) -> Option<Source> {
-        let (w, groovy) = (self.w, self.tongue == Tongue::Groovy);
-        let next = at + 1;
+    fn typed(&self, at: usize, floor: usize, is_list: bool, passed: Passed) -> Option<Source> {
+        let (w, groovy, next) = (self.w, self.tongue == Tongue::Groovy, at + 1);
+        if groovy && at == floor && at > 1 && matches!(w.text(at - 2), "for" | "catch") {
+            // `for (a in b)`
+            return Some(Source::Unknown);
+        }
+        let before = at.checked_sub(1).filter(|&before| before >= floor && !w.follows_literal(at))?;
+        if w.mark(before) == b',' {
+            return if is_list { self.listed(before, floor) } else { None };
+        }
+        let start = self.type_before(at, floor).filter(|_| !(groovy && w.is_first(at)))?;
+        let source = match w.text(start) {
+            "var" | "def" | "final" if w.mark(next) == b'=' => Source::Value(next + 1),
+            "var" | "def" | "final" => Source::Unknown,
+            _ => self.sized(at, start),
+        };
+        let mut lead = start.wrapping_sub(1);
+        if start > floor && w.is(lead, "final") {
+            lead = lead.wrapping_sub(1);
+        }
+        let leads = if lead == NONE || lead < floor { "" } else { w.text(lead) };
+        match leads {
+            "instanceof" => return (!passed.end).then_some(if passed.split { Source::Unsure } else { source }),
+            "case" => return (!passed.case).then_some(source),
+            // `catch (A | B e)`
+            "|" => return (floor > 1 && w.is(floor - 2, "catch")).then_some(Source::Unknown),
+            _ => {}
+        }
+        let is_last = groovy && (w.is_first(next) || matches!(w.mark(next), b'}' | 0));
         let ends = match w.mark(next) {
             b'=' => !w.is_pair(next, "=="),
             b':' => !w.is_pair(next, "::"),
             b'[' => w.mark(next + 1) == b']',
-            b'-' => w.is_pair(next, "->"),
-            b'&' | b'|' => w.touch(next) && w.mark(next + 1) == w.mark(next),
             b';' | b',' | b')' => true,
-            b'}' | 0 if groovy => true,
-            _ => (groovy && w.is_first(next)) || next == w.len(),
-        } || w.is(next, "in")
-            || (groovy && w.is_first(next));
-        let before = at.checked_sub(1).filter(|&before| before >= floor && ends && !w.follows_literal(at))?;
-        if matches!(w.text(before), "var" | "def") || (groovy && w.is(before, "final")) {
-            return Some(if w.mark(next) == b'=' { Source::Value(next + 1) } else { Source::Unknown });
-        }
-        if w.mark(before) == b',' {
-            return if is_list { self.listed(before, floor) } else { None };
-        }
-        let mut start = before;
-        while start > floor + 1 && w.mark(start) == b']' && w.mark(start - 1) == b'[' {
-            start -= 2;
-        }
-        if w.mark(start) == b'.' && start > floor + 2 && w.is_pair(start - 1, "..") {
-            start -= 3;
-        }
-        if w.mark(start) == b'>' {
-            start = before_angles(w, start)?.checked_sub(1)?;
-        }
-        while start > floor + 1 && is_word(w, start) && w.mark(start - 1) == b'.' && is_word(w, start - 2) {
-            start -= 2;
-        }
-        if start > floor && w.mark(start - 1) == b'|' {
-            // `catch (A | B e)`
-            return Some(Source::Unknown);
-        }
+            _ => is_last || next == w.len() || w.is(next, "in"),
+        };
+        // `(A a, B b)` holds parameters, but `(a < b, c > d)` may be two values.
+        let has_params = || floor > 0 && (self.is_declared(floor - 1) || w.is_pair(behind(w, floor - 1), "->"));
+        let is_start = matches!(leads, ";" | "{" | "}" | ":")
+            || (matches!(leads, "" | ",") && (is_list || w.mark(before) != b'>' || has_params()))
+            || w.kind(lead) == Some(Kind::Annotation)
+            || w.is_pair(lead.wrapping_sub(1), "->")
+            || (w.mark(lead) == b')' && w.partner(lead).is_some_and(|open| self.is_annotation_at(open)))
+            || (groovy && w.is_first(start));
         // In Groovy, `print foo` calls.
-        let is_type = is_word(w, start)
-            && !w.follows_literal(start)
-            && !(start > floor && w.mark(start - 1) == b'.')
-            && (!groovy
-                || matches!(w.kind(before), Some(Kind::Type | Kind::Constant))
-                || matches!(w.mark(before), b'>' | b']' | b'.'))
-            && !(groovy && w.is_first(at));
-        is_type.then_some(Source::Written(start))
+        let is_type = !groovy
+            || matches!(w.kind(before), Some(Kind::Type | Kind::Constant | Kind::Keyword))
+            || matches!(w.mark(before), b'>' | b']' | b'.');
+        match (is_type && ends, is_start) {
+            (true, true) => Some(source),
+            (true, false) => Some(Source::Unsure),
+            (false, _) => (is_start && w.mark(next) == b'=' && ends).then_some(Source::Unsure),
+        }
+    }
+
+    /// The type of a name at a word, which is written before it and may go on behind it.
+    fn sized(&self, name: usize, start: usize) -> Source {
+        match (self.w.mark(name + 1), self.w.mark(name + 3)) {
+            (b'[', b'[') => Source::Unknown,
+            (b'[', _) => Source::Array(start),
+            _ => Source::Written(start),
+        }
+    }
+
+    fn is_annotation_at(&self, open: usize) -> bool {
+        open > 0 && self.w.kind(open - 1) == Some(Kind::Annotation)
+    }
+
+    /// The first word of what stands right before the name at `at` and may be its type.
+    fn type_before(&self, at: usize, floor: usize) -> Option<usize> {
+        let w = self.w;
+        let mut start = at.checked_sub(1).filter(|&start| start >= floor)?;
+        if matches!(w.text(start), "var" | "def") || (self.tongue == Tongue::Groovy && w.is(start, "final")) {
+            return Some(start);
+        }
+        while start > floor && w.mark(start) == b']' && w.mark(start - 1) == b'[' {
+            start = start.checked_sub(2)?;
+        }
+        if start > floor + 1 && w.mark(start) == b'.' && w.is_pair(start - 1, "..") {
+            start = start.checked_sub(3)?;
+        }
+        loop {
+            if w.mark(start) == b'>' {
+                start = before_angles(w, start)?.checked_sub(1)?;
+            }
+            start = path_start(w, start);
+            // `Outer<A>.Inner a`
+            if start < 2 || w.mark(start - 1) != b'.' || w.mark(start - 2) != b'>' {
+                break;
+            }
+            start -= 2;
+        }
+        let is_name = start >= floor && is_word(w, start) && !matches!(w.text(start), "when" | "null");
+        (is_name && type_at(w, start, self.tongue).is_some_and(|t| t.next == at)).then_some(start)
     }
 
     /// The type at the start of the list of declarations that goes on behind the comma at `comma`.
@@ -666,14 +796,22 @@ impl Scopes<'_> {
                 b')' | b']' => start = w.partner(start - 1).filter(|&open| open < start)?,
                 b'}' if goes_on(w, start) || w.mark(start) == b',' => start = w.partner(start - 1)?,
                 b';' | b'{' | b'}' | b'(' => break,
+                b'<' if behind_angles(w, start - 1).is_some_and(|end| end > comma) => return None,
                 _ if self.tongue == Tongue::Groovy && w.is_first(start) && !goes_on(w, start) => break,
                 _ => start -= 1,
             }
         }
-        let start = self.behind_marks(start);
-        let is_list = |t: &TypeAt| {
-            is_word(w, t.next) && !w.follows_literal(t.next) && matches!(w.mark(t.next + 1), b'=' | b',' | b'[')
-        };
-        type_at(w, start, self.tongue).filter(is_list).map(|_| Source::Written(start))
+        while matches!(w.text(start), "case" | "default") && start < comma {
+            // `case RED: int size, count;`
+            let is_end = |&at: &usize| w.mark(at) == b':' && !w.is_pair(at, "::") && !w.is_pair(at - 1, "::");
+            start = (start + 1..comma).filter(|_| self.work.spend(1)).find(is_end)? + 1;
+        }
+        let start = behind_marks(w, start);
+        let t = type_at(w, start, self.tongue).filter(|t| t.next < comma)?;
+        let is_list = is_word(w, t.next)
+            && !w.follows_literal(t.next)
+            && matches!(w.mark(t.next + 1), b'=' | b',' | b'[')
+            && !w.is(start, "when");
+        is_list.then(|| self.sized(comma + 1, start))
     }
 }

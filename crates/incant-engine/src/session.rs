@@ -20,7 +20,7 @@ use incant_core::lines::LineAction;
 use incant_core::marks::Mark;
 use incant_core::motion::{Motion, Pick};
 use incant_core::navigation::{self, Outline, OutlineReader, Symbol, SymbolKind, has_types, name_at, uses};
-use incant_core::opening::{Opening, Reloading};
+use incant_core::opening::{Opening, Reloading, text_of};
 use incant_core::replace::{ReplaceError, Search};
 use incant_core::search::Finding;
 use incant_core::syntax::{Highlighter, JUDGED, Kind, Language, for_content, for_file, is_header, languages};
@@ -31,7 +31,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
-use typed::{DAMAGED, Declared, OTHER_VERSION, Question, Types, declared, write_found};
+use typed::{DAMAGED, Declared, MOVED, OTHER_VERSION, Question, Types, declared, write_found};
 
 /// Every operation there is.
 const OPERATIONS: [u8; 60] = [
@@ -61,7 +61,9 @@ const REASONS: [&str; 4] = [BROKEN, CHANGED, REPLACED, CLOSED];
 /// The reason that comes with a place in the text.
 const LACKS: u8 = 5;
 /// The reason for the bytes of an index that this engine did not write, or that are damaged.
-const NOT_OURS: u8 = 6;
+const NOT_OURS: u8 = 7;
+/// The reason for a declaration that cannot be found again, as its file changed.
+const LOST: u8 = 8;
 /// The number of a save that is none, so that a rescued text never counts as saved.
 const NO_SAVE: usize = u32::MAX as usize;
 const NO_LINES: &str = "no such lines";
@@ -113,10 +115,19 @@ struct Job {
     want: Want,
     reader: Option<OutlineReader>,
     typed: Option<Question>,
+    /// Its place among what goes by the index, or 0 when it does not.
+    turn: u64,
 }
 
 /// Where the places of a reply start, when the host says it. Such a reply says whether there are more behind them.
 type From = Option<usize>;
+
+impl Want {
+    /// Whether it asks for something that the index knows.
+    fn goes_by_types(&self) -> bool {
+        matches!(self, Self::Follow(_, _, Some(_)) | Self::Uses(_, _, Some(_)))
+    }
+}
 
 enum Want {
     Outline(From),
@@ -241,6 +252,8 @@ impl Session {
         }
         if let Some(open) = self.documents.get_mut(&number) {
             open.end_old_reload();
+            let is_new = |job: &&mut Job| job.turn == 0 && job.want.goes_by_types();
+            open.jobs.iter_mut().filter(is_new).for_each(|job| job.turn = self.types.turn());
             replies.extend(open.dropped.drain(..).map(|(request, why)| error(request, why)));
         }
         Ok(replies)
@@ -257,13 +270,28 @@ impl Session {
         Ok(self.ask_types(request, |types| types.scan(request, file, (content, encoding), from.unwrap_or(0), of)))
     }
 
-    fn ask_types(&mut self, request: usize, ask: impl FnOnce(&mut Types) -> Result<Vec<Frame>, String>) -> Vec<Frame> {
+    fn ask_types(&mut self, request: usize, ask: impl FnOnce(&mut Types) -> Result<(), String>) -> Vec<Frame> {
         let types = &mut self.types;
+        let mut replies = Vec::new();
         match catch_unwind(AssertUnwindSafe(|| ask(types))) {
-            Ok(Ok(replies)) => replies,
-            Ok(Err(message)) => vec![error(request, &message)],
-            Err(_) => self.types.fail(),
+            Ok(Ok(())) => {}
+            Ok(Err(message)) => replies.push(error(request, &message)),
+            Err(_) => replies.extend(self.types.fail()),
         }
+        // What is all there is to do is done at once when it is short.
+        if self.types.is_first() && !self.documents.values().any(|o| o.waits(u64::MAX)) {
+            replies.extend(self.go_on_with_types(true));
+        }
+        while self.types.has_too_much() {
+            replies.extend(self.go_on(true));
+        }
+        replies
+    }
+
+    fn go_on_with_types(&mut self, at_once: bool) -> Vec<Frame> {
+        let types = &mut self.types;
+        let done = catch_unwind(AssertUnwindSafe(|| types.step(at_once)));
+        done.map_or_else(|_| self.types.fail(), |reply| reply.into_iter().collect())
     }
 
     /// The next part of a save. The host gets all of them before anything else, so the text stays as it is until then.
@@ -856,27 +884,29 @@ impl Session {
             let known = open.highlighter.is_known(last);
             return (known.then(|| open.rows(0, number)).into_iter().collect(), true);
         }
+        let is_done = !self.types.is_busy() && self.documents.values().all(|open| open.jobs.is_empty());
+        (if is_done { Vec::new() } else { self.go_on(false) }, !is_done)
+    }
+
+    /// Goes on with one of the requests that wait. What goes by the index does so in the order in which it came: a
+    /// question waits for the files before it, and those behind it wait for the question. Others wait for no file.
+    fn go_on(&mut self, at_once: bool) -> Vec<Frame> {
+        let due = self.types.due();
         // Someone waits for a search, which is mostly shorter than what the others need.
         let seeks = |o: &Open| o.jobs.iter().any(|job| matches!(job.want, Want::Find(_)));
-        // What documents are asked by type goes by the files that were given before.
-        if self.types.is_busy() && !self.documents.values().any(seeks) {
-            let types = &mut self.types;
-            let done = catch_unwind(AssertUnwindSafe(|| types.step()));
-            return (done.map_or_else(|_| self.types.fail(), |reply| reply.into_iter().collect()), true);
-        }
-        let next = self.documents.iter().filter(|(_, o)| !o.jobs.is_empty()).max_by_key(|(_, o)| seeks(o));
+        let first = |o: &Open| o.jobs.iter().map(|job| job.turn).find(|&turn| turn < due);
+        let next = self.documents.iter().filter(|(_, o)| o.waits(due)).min_by_key(|(_, o)| (!seeks(o), first(o)));
         let Some(open) = next.map(|(&number, _)| number).and_then(|number| self.documents.get_mut(&number)) else {
-            return (Vec::new(), false);
+            return self.go_on_with_types(at_once);
         };
         let types = &mut self.types;
-        let done = catch_unwind(AssertUnwindSafe(|| open.step(types)));
-        let replies = done.map(|reply| reply.into_iter().collect()).unwrap_or_else(|_| {
+        let done = catch_unwind(AssertUnwindSafe(|| open.step(types, due)));
+        done.map(|reply| reply.into_iter().collect()).unwrap_or_else(|_| {
             open.fail();
             let mut replies: Vec<_> = open.dropped.drain(..).map(|(request, why)| error(request, why)).collect();
             replies.extend(self.types.fail());
             replies
-        });
-        (replies, true)
+        })
     }
 }
 
@@ -920,7 +950,11 @@ fn error(request: usize, message: &str) -> Frame {
     let mut frame = Frame::new(request, 0);
     frame.text(message);
     let reason = REASONS.iter().position(|reason| *reason == message).map_or(0, |i| i as u8 + 1);
-    frame.byte(if matches!(message, OTHER_VERSION | DAMAGED) { NOT_OURS } else { reason });
+    frame.byte(match message {
+        OTHER_VERSION | DAMAGED => NOT_OURS,
+        MOVED => LOST,
+        _ => reason,
+    });
     frame
 }
 
@@ -1073,49 +1107,11 @@ fn scan(request: usize, name: &str, file: &str, content: Content, from: From) ->
 /// The bytes of a file and the encoding that the host says they are in, if it does.
 type Content<'a> = (&'a [u8], Option<Encoding>);
 
-/// The text of a file that is not open. One that holds none of some names is empty, unless its encoding is given: then
-/// it is read in that, or refused.
-fn readable<'a>(
-    file: &str,
-    (content, encoding): Content<'a>,
-    names: &[impl AsRef<str>],
-) -> Result<Cow<'a, str>, String> {
-    if encoding.is_some_and(|encoding| encoding != UTF_8) {
-        return decoded(content, encoding).map(Cow::Owned);
-    }
-    let is_nowhere = |name: &str| name.is_empty() || (is_ascii_text(content, name) && !holds(file, content, name));
-    match std::str::from_utf8(content) {
-        Ok(text) if !content.contains(&0) => Ok(text.strip_prefix('\u{FEFF}').unwrap_or(text).into()),
-        _ if encoding.is_none() && !names.is_empty() && names.iter().all(|name| is_nowhere(name.as_ref())) => {
-            Ok("".into())
-        }
-        _ => decoded(content, encoding).map(Cow::Owned),
-    }
-}
-
-/// Whether the bytes of a name of ASCII characters are its own wherever a file holds it: in all encodings that have no
-/// zeros. Finding out which one a file is in takes far longer than looking for them.
-fn is_ascii_text(content: &[u8], name: &str) -> bool {
-    name.is_ascii() && !content.contains(&0)
-}
-
-/// Whether a name of ASCII characters stands in a file, whatever its other characters are.
-fn holds(file: &str, content: &[u8], name: &str) -> bool {
-    navigation::holds(navigation::may_ignore_case(for_content(file, content)), &String::from_utf8_lossy(content), name)
-}
-
-/// The text of a file as it opens in parts.
-fn decoded(content: &[u8], encoding: Option<Encoding>) -> Result<String, String> {
-    let mut opening = Opening::new(encoding);
-    let mut left = content.len();
-    for part in content.chunks(PART) {
-        left -= part.len();
-        opening.push(part, left == 0).map_err(not_text)?;
-        if opening.len() > MAX_FILE {
-            return Err(TOO_LARGE_FILE.to_owned());
-        }
-    }
-    Ok(opening.finish().map_err(not_text)?.text().to_string())
+/// The text of a file that is not open, as [`text_of`] reads it.
+fn readable<'a>(file: &str, content: Content<'a>, names: &[impl AsRef<str>]) -> Result<Cow<'a, str>, String> {
+    let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
+    text_of(file, content.0, content.1, &names, MAX_FILE)
+        .map_err(|error| error.map_or_else(|| TOO_LARGE_FILE.to_owned(), not_text))
 }
 
 /// Texts to put in place of another one, at places given by their starts.
@@ -1408,7 +1404,7 @@ impl Open {
             self.can_outline()?;
         }
         self.replace_job(&want);
-        self.jobs.push(Job { request, want, reader: None, typed: None });
+        self.jobs.push(Job { request, want, reader: None, typed: None, turn: 0 });
         Ok(())
     }
 
@@ -1433,14 +1429,20 @@ impl Open {
         match want {
             Want::Find(seek) if done => Ok(Some(seek.answer(request, self.doc.text()))),
             want => {
-                self.jobs.push(Job { request, want, reader: None, typed: None });
+                self.jobs.push(Job { request, want, reader: None, typed: None, turn: 0 });
                 Ok(None)
             }
         }
     }
 
-    /// Reads a slice for the first request that waits, and answers it when that was the last one.
-    fn step(&mut self, types: &mut Types) -> Option<Frame> {
+    /// Whether a request waits that comes before what is due for the index.
+    fn waits(&self, due: u64) -> bool {
+        self.jobs.iter().any(|job| job.turn < due)
+    }
+
+    /// Reads a slice for the first request that waits and is not behind what is due for the index, and answers it when
+    /// that was the last one.
+    fn step(&mut self, types: &mut Types, due: u64) -> Option<Frame> {
         let text = self.doc.text();
         for at in 0..self.jobs.len() {
             let Want::Find(seek) = &mut self.jobs[at].want else { continue };
@@ -1454,7 +1456,8 @@ impl Open {
         if !self.highlighter.advance(text, SLICE) {
             return None;
         }
-        let job = self.jobs.first_mut()?;
+        let next = self.jobs.iter().position(|job| job.turn < due)?;
+        let job = &mut self.jobs[next];
         if job.typed.is_none() {
             let (name, colors) = (&self.name, &self.highlighter);
             job.typed = match job.want {
@@ -1467,7 +1470,7 @@ impl Open {
         }
         if let (Some(question), Want::Follow(at, from, _) | Want::Uses(at, from, _)) = (&mut job.typed, &job.want) {
             let done = question.step(types, job.request, (*at, *from), text, &self.highlighter)?;
-            let job = self.jobs.remove(0);
+            let job = self.jobs.remove(next);
             return Some(done.unwrap_or_else(|message| error(job.request, &message)));
         }
         if !matches!(job.want, Want::Uses(..)) {
@@ -1476,7 +1479,7 @@ impl Open {
                 return None;
             }
         }
-        let job = self.jobs.remove(0);
+        let job = self.jobs.remove(next);
         // It is not kept: it takes more memory than the text.
         let outline = job.reader.map(OutlineReader::finish);
         let reply = match job.want {

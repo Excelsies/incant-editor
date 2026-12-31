@@ -4,6 +4,7 @@ mod unnamed;
 
 use super::words::Words;
 use super::{Outline, Symbol, SymbolKind, hash, is_name};
+use crate::sort::by_key;
 use crate::syntax::{Highlighter, Kind, Language, Shape};
 use crate::text::Text;
 use std::ops::Range;
@@ -213,7 +214,7 @@ impl OutlineReader {
         }
         let done = stop == self.words.len();
         if done && !self.sorted {
-            self.symbols.sort_by_key(|s| s.start);
+            by_key(&mut self.symbols, |s| s.start as u64);
             self.symbols.dedup_by_key(|s| s.start);
         }
         done

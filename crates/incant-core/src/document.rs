@@ -12,6 +12,7 @@ use crate::motion::Goals;
 use crate::opening::Newer;
 use crate::packed::Packed;
 use crate::reader::Reader;
+use crate::sort::by_key;
 use crate::text::{Text, count_breaks};
 use crate::typing::follow;
 use std::collections::VecDeque;
@@ -469,7 +470,7 @@ impl Document {
             let caret = head(primary);
             row_ends.retain(|&at| at != caret);
         }
-        row_ends.sort_unstable();
+        by_key(&mut row_ends, |&at| at as u64);
         row_ends.dedup();
         self.place(selections, primary);
         self.row_ends = row_ends;
@@ -1085,7 +1086,7 @@ fn normalized(mut selections: Vec<Selection>) -> Vec<Selection> {
     if selections.is_empty() {
         return vec![Selection::cursor(0)];
     }
-    selections.sort_by_key(|s| (s.range().start, s.range().end));
+    by_key(&mut selections, |s| (s.range().start as u64) << 32 | s.range().end as u64);
     let mut out: Vec<Selection> = Vec::with_capacity(selections.len());
     for s in selections {
         let range = s.range();

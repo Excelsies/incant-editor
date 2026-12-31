@@ -92,7 +92,10 @@ impl Round {
                 let (Ok(name), Ok(content)) = (read.text(), read.bytes()) else {
                     return if reply.kind == 0 { Ok(()) } else { Err("a file that ends early was taken".to_owned()) };
                 };
-                let encoding = if read.is_empty() { "" } else { read.text().unwrap_or("no-such") };
+                let encoding = if read.is_empty() { Ok("") } else { read.text() };
+                let Ok(encoding) = encoding else {
+                    return if reply.kind == 0 { Ok(()) } else { Err("a file that ends early was taken".to_owned()) };
+                };
                 let content = if encoding == "no-such" { b"\0" } else { content };
                 let text = std::str::from_utf8(content).ok().filter(|text| !text.contains('\0'));
                 match text.filter(|_| has_types(for_content(name, content))) {
@@ -125,6 +128,9 @@ impl Round {
         if operation < 60 {
             self.stored.sent = None;
         }
+        if operation != 59 {
+            self.older = None;
+        }
         if reply.kind != wanted {
             return Err(format!("a request for the index gets {}", reply.kind));
         }
@@ -132,11 +138,11 @@ impl Round {
         for (&file, (name, text)) in &self.given {
             fresh.give(file, name, for_content(name, text.as_bytes()), text);
         }
-        let counts = |index: &TypeIndex| {
+        let counts = |index: &mut TypeIndex| {
             let sizes = index.sizes();
             (sizes.files, sizes.types, sizes.members, sizes.names)
         };
-        let (is, wanted) = (counts(self.session.types.index()), counts(&fresh));
+        let (is, wanted) = (counts(self.session.types.index()), counts(&mut fresh));
         if is == wanted { Ok(()) } else { Err(format!("the index holds {is:?} and not {wanted:?}")) }
     }
 
@@ -161,16 +167,37 @@ impl Round {
         5
     }
 
+    /// Asks for the uses of a declaration where it was before the document changed. Its place is found again, or it is
+    /// said that it was not.
+    fn ask_as_before(&mut self) -> Result<(), String> {
+        let Some((file, start, name)) = self.older.take() else { return Ok(()) };
+        let own = [number(file as usize), number(start), number(NO_FILE as usize)].concat();
+        let reply = self.ask(11, EDITED[self.own], &[&number(0)[..], &number(0), &own].concat())?;
+        let mut fields = Fields(&reply.fields);
+        if reply.kind == 0 {
+            let (said, reason) = (fields.text()?.to_owned(), fields.byte()?);
+            return if reason == LOST { Ok(()) } else { Err(format!("{name} at {start} before gets {said}")) };
+        }
+        fields.byte()?;
+        let found = fields.text()?;
+        if found == name { Ok(()) } else { Err(format!("{name} at {start} before is {found} now")) }
+    }
+
     /// Asks by type what a name means, and then for the uses of what that leads to.
     pub(super) fn ask_by_type(&mut self, at: usize) -> Result<(), String> {
         let (document, current) = (EDITED[self.own], self.text());
         let own = if self.random.one_in(2) { document } else { NO_FILE as usize };
         let reply = self.ask(10, document, &[number(at), number(0), number(own)].concat())?;
         let language = self.session.documents[&document].highlighter.language();
+        let by_type = !self.given.is_empty() && has_types(language);
+        if by_type && let Some(known) = self.given.get_mut(&(own as u32)).filter(|known| known.1 != current) {
+            // The index takes the text at hand.
+            *known = (self.name.clone(), current.clone());
+            self.ask_as_before()?;
+        }
         if reply.kind == 0 {
             return Ok(());
         }
-        let by_type = !self.given.is_empty() && has_types(language);
         if (reply.kind == 23) != by_type {
             return Err(format!("`follow` by type gets {}", reply.kind));
         }
@@ -203,6 +230,7 @@ impl Round {
             }
             if place.file != NO_FILE {
                 self.check_uses(place.file, place.start, place.end)?;
+                self.older = Some((place.file, place.start, name.clone()));
             }
         }
         Ok(())
@@ -213,7 +241,11 @@ impl Round {
         let (document, (path, content)) = (EDITED[self.own], self.given[&file].clone());
         let declared = [number(file as usize), number(start), number(file as usize)].concat();
         let fields = [&text("")[..], &text(&path), &text(&content), &number(0), &text(""), &declared].concat();
-        let reply = self.ask(20, document, &fields)?;
+        let mut reply = self.ask(20, document, &fields)?;
+        if reply.kind == 0 && reply.fields.last() == Some(&LOST) {
+            // An earlier text has another declaration at that place, and is forgotten now.
+            reply = self.ask(20, document, &fields)?;
+        }
         let (found, sure) = Self::read_uses(&reply)?;
         // What has no name of its own is found nowhere.
         let is_named = content[start..end].chars().any(char::is_alphanumeric) && &content[start..end] != "object";

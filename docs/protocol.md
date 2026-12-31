@@ -210,10 +210,13 @@ A host reads replies while it sends: the engine takes no more requests while an 
 
 Answers come in the order of the requests, except those of `follow`, `uses`, `outline` and `find`: the first three need
 the whole file read, and a search may take long. Both are done in slices while other requests are answered, so a host
-tells answers apart by their numbers. A large file for the [index](#going-by-type) is read in slices as well; what goes
-by the index comes in order, after the files given before it. An edit of the document ends them with the error `the text
-changed`, and a later request of the same kind with `a later request took its place`. A `find` that is done within about
-10 ms, as most are, is answered in its turn.
+tells answers apart by their numbers. An edit of the document ends them with the error `the text changed`, and a later
+request of the same kind with `a later request took its place`. A `find` that is done within about 10 ms, as most are,
+is answered in its turn.
+
+What fills the [index](#going-by-type) and what asks it is done in slices too, and in the order in which it came: a
+question by type knows the files given before it and none given after it, also when it is about another document. All
+else waits for none of it.
 
 A position inside a code point or a line break counts as the one before it. One between the code points of a character,
 such as a letter and its accent, is taken as it is; from there, a step leads to the edge of that character. One past the
@@ -257,19 +260,25 @@ host fills it, and nothing goes by type unless a host asks for it. `hello` says 
 and is not one: files in the index are not open. A number given again replaces what was known, which a host does after a
 save or when a file changed on the disk. `take file back` forgets one and `empty the index` all of them. A file that
 cannot be read gets an error, others stay, and nothing is known of it any more: one in another language, one that is no
-text, one of 32 MiB or more. The index holds names and where things are declared, but no text and no paths, so a host
+text, one of 2 MiB or more. The index holds names and where things are declared, but no text and no paths, so a host
 keeps the list of its numbers and paths. A host gives files a few at a time, and before others those that the open
-documents are in. What is asked while files are missing is answered from those that are there.
+documents are in. What is asked while files are missing is answered from those that are there, so uses may be missing as
+well: a host renames once it gave all files.
 
 The index is in the engine that was given the files. An open document needs not be in it. A host that has one engine for
 typing and one for searching gives the files to the second, opens the text there to ask about it, and closes it again.
-What is typed counts for the document itself; other files see it once it is given like a file.
+
+A question brings the text of its own file along: a document as it is typed, or the content in `scan`. When the index
+knows that file by another text, it takes in the new one first, without a stamp. A host need not give a file before it
+asks about it, only the others that changed. In a text of 2 MiB or more `follow` goes by name, and no use is sure.
 
 **A declaration.** `follow` goes by type when its last field is there, the number that the document has in the index or
 4294967295 when it has none. The reply is `places by type`, of a kind of its own:
 
 - **Known.** The declarations in the type of what stands before the dot, or in the nearest type above that has them. Of
-  several methods with the same name, those that take as many arguments as the call has. These places are sure.
+  several methods with the same name, those that take as many arguments as the call has. What makes an object, as in
+  `new Shelf(1)`, leads to the constructors that take the arguments, or to the type when none is written. The name is
+  surely one of these places.
 - **Outside.** What is declared in no file of the index, but in the Java runtime or a library. There are no places.
 - **Not known.** All declarations by that name in the index, those of the document first; none of them is sure. The
   first place then says how many to leave out, as places in many files have no order of their own.
@@ -277,7 +286,10 @@ What is typed counts for the document itself; other files see it once it is give
 A place has the number of its file, or 4294967295 for the document itself, and no line of text, as the engine has none.
 The reply gives the other names that the declaration goes by as well: Kotlin calls `getSize` of Java `size`, and an
 import may give a type a name of its own. When the index is empty or does not read the document's language, `follow`
-goes by name, with the reply `places`.
+goes by name, with the reply `places` (kind 3), also when the last field is there.
+
+A last field is only found when those before it are there: a host that has nothing to say in one of them sends 0 for a
+number and an empty string for a name, as for the first place and the encoding.
 
 **Its uses.** `uses` and `scan` go by type when a declaration comes last: the number of its file in the index and its
 start there, as `follow` gives them, then the number of the file that is looked through, or 4294967295. For a
@@ -285,18 +297,23 @@ declaration in the document itself, that is the document's own number; it has to
 in the request does not count then. The reply leaves out the places that surely mean another declaration. After the
 `u8` for more places it has a list with a `u8` for each place: 1 when it surely means this one, 0 when it may.
 
+- The constructors of a type and what they make are uses of the type, and sure when they are.
 - A call through a type above or below the one that declares a method is not sure when that type has the method as well,
-  as the object decides which of them runs.
+  as the object decides which of them runs. The same method in the types above, below and beside it, below one that has
+  it too, stays as well and is not sure: whoever renames one of them has to rename them all, from whichever the uses are
+  asked for.
 - What stands before the dot is often not known. Such a place stays and is not sure.
 - In files of other languages every place by that name stays and is not sure.
+- A name that an import gives, as `B` in `import a.A as B`, is no place of `A`: a host looks for `B` there.
 - `getSize` of Java and `size` of Kotlin are the same property when one of the files is Java's and the other one
   Kotlin's; in Groovy they always are. A host leaves out a file only when it holds neither the name nor one of the other
   names that `follow` gives.
 
-A declaration that the index does not know gets an error, as after its file was given anew: the host asks `follow`
-again. A variable, a parameter and what a type in a function declares always get it, as their uses are in their own file
-only: the host asks for the uses there by name. What is sure is right but for the [limits](architecture.md#types); a
-host that renames shows which places are not sure.
+A declaration that the index does not know gets an error. A variable, a parameter and what a type in a function declares
+always get it, as their uses are in their own file only: the host asks for the uses there by name. When the file of the
+declaration changed since `follow` told its place, the engine finds it again by its name and what it is in. When that is
+not certain, the error has reason 8, and the host asks `follow` again. A host that renames shows which places are not
+sure, with the [limits](architecture.md#types) in mind.
 
 **Between two starts.** A host may store the index, so that it gives only those files anew that changed since. With each
 file it gives a stamp, 8 bytes that mean nothing to the engine, such as the time and size of the file on the disk.
@@ -308,9 +325,10 @@ files on the disk, gives those that changed or are new, and takes back those tha
 
 - The engine keeps no paths. The host stores its list of numbers and paths together with the index in one file, and
   writes that anew as a whole before it takes the place of the old one, so that the two always belong together.
-- A text that is not saved yet is given without a stamp, or its file would seem to be known at the next start.
+- A text that is not saved yet is given without a stamp, or its file would seem to be known at the next start. What a
+  question brings along has none either, so the host gives such a file again.
 - The bytes are for the same engine only. Those of another version, also of one that merely reads files in another way,
-  and those that are damaged get an error with reason 6. The index is empty then, and the host gives all files.
+  and those that are damaged get an error with reason 7. The index is empty then, and the host gives all files.
 - A request that changes or saves the index before the last part is there gives up the loading, and what came is
   forgotten. `empty the index` does it on purpose.
 
@@ -548,7 +566,7 @@ guess are sent again once they are known, and a layout that takes long to count 
 
 | Kind | Fields |
 |---|---|
-| 0 error | message, reason `u8` (0: refused, 1: the engine failed on this document, 2: the text changed, 3: a later request took its place, 4: the document was closed, 5: the encoding lacks a character, 6: the stored index does not fit); with reason 5, its position |
+| 0 error | message, reason `u8` (0: refused, 1: the engine failed on this document, 2: the text changed, 3: a later request took its place, 4: the document was closed, 5: the encoding lacks a character, 7: the stored index does not fit, 8: the file of the declaration changed, `follow` has to be asked again); with reason 5, its position |
 | 1 opened | language name, line break `u8` (0 LF, 1 CRLF) |
 | 2 rows | document, line count, modified `u8`, list of anchor and head, caret line, caret column, first line, list of rows |
 | 3 places | what `u8` (0 declarations, 1 uses, 2 outline, 3 matches), name, list of places |
