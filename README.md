@@ -150,7 +150,7 @@ line, and the lines behind a text that was misread. These are the places of whic
 
 The last column has their share of all places and, in brackets, how many of 100 of them do mean the declaration or the
 same method in a type above or below. All this holds for that code: a form that the engine misreads may be common in
-yours. Members in Groovy are never known.
+yours. Members in Groovy are never known. The `expect` and the `actual` of a declaration count as one here.
 
 ## How it fits into an application
 
