@@ -1771,12 +1771,12 @@ open class B : A() { companion object {
   val /*=f*/deep = 1; @kotlin.jvm.JvmStatic fun /*=s*/make() = 1; fun /*=o*/only() = 1; @get:JvmStatic val /*=g*/got = 1 } }
 object /*=k*/K { fun /*=q*/size() = 1; const val /*=c*/MOST = 1 }
 # p/A.java
-package p; public class A { public static final int /*=a*/LIM = 2, /*=e*/deep = 2; public static int /*=m*/make() { return 1; } }
+package p; public class A { public static final int /*=a*/LIM = 2, /*=e*/deep = 2, /*=z*/wide = 2; public static int /*=m*/make() { return 1; } }
 # p/D.java
 package p; public class D { public static int /*=d*/size() { return 1; } public static final int /*=x*/MOST = 2; }
 # q/U.java
 package q; import static p.B.*; import static p.D.*;
-class U { int a = /*d*/size() + /*a*/LIM + /*f*/deep + /*s*/make() + /*w*/getWide() + /*l*/late.length() + /*g*/getGot(); }
+class U { int a = /*d*/size() + /*a*/LIM + /*f*/deep + /*s*/make() + /*w*/getWide() + /*z*/wide + /*l*/late.length() + /*g*/getGot(); }
 # q/V.java
 package q; import static p.K.*; import static p.D.*;
 class V { int a = /*d*/size() + p./*k*/K.INSTANCE./*q*/size(); }

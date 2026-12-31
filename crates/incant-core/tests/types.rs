@@ -368,6 +368,16 @@ const HARD: &[Growing] = &[
         format!("{imports}class A{{void a(){{}}}}class C{{void c(){{{}}}}}", "a();".repeat(2000))
     }),
     ("A.java", |n| {
+        let imports = "import p.B;\n".repeat(7 * n);
+        format!("{imports}class A{{void a(){{}}}}class C{{void c(){{{}}}}}", "a();".repeat(20_000))
+    }),
+    ("A.java", |n| {
+        let above: Vec<_> = (0..n / 5).map(|i| format!("java.p.L{i}Listener")).collect();
+        let calls = "a();".repeat(20_000);
+        format!("class A{{void a(){{}}class C implements {}{{void c(){{{calls}}}}}}}", above.join(","))
+    }),
+    ("A.java", |n| format!("class A{{{}void c(){{{}}}}}", "void a(){}".repeat(n), "getA().a();".repeat(10_000))),
+    ("A.java", |n| {
         let above: Vec<_> = (0..n).map(|i| format!("L{i}Listener")).collect();
         format!("class A implements {}{{void a(){{{}}}}}", above.join(","), "a();".repeat(2000))
     }),
@@ -406,7 +416,7 @@ fn a_step_takes_as_long_in_any_code() {
             while !reader.advance(&mut index, 1000) {}
             (reader.finish(), code(name, &text), index)
         };
-        clock::within(&what, 300, ready, |(family, code, index)| {
+        clock::within(&what, 250, ready, |(family, code, index)| {
             index.judge(code, 0, family, uses.iter().cloned(), &mut 4_000_000);
         });
     }
