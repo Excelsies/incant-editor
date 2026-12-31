@@ -168,27 +168,28 @@ const KINDS: &[(&str, &str, &str, &[&str])] = &[
     ("a.html", "<!DOCTYPE html>\n", "", &[
         "<p id=\"@i\">", "<p\n  id=@i\n>", "<P ID='@i' title='@-' class=\"@-\">@-</P>", "<a href=\"#@i\">", "<a name=@i href=#@i>",
         "<label for=\"@i\">", "<b aria-labelledby=\"@i @i\n @i\">", "<input name=\"@-\" id=\"@i\">", "<select name=@- form=@i></select>",
-        "<iframe name=\"@-\"></iframe>", "<a target=@->", "<b data-x=\"@u\">", "<b x='a, #@u'>", "<b :id=\"@u.b\">", "<c:set id='@u'/>", "<map name=\"@m\">", "<img usemap=\"#@m\">", "<meta name=\"@-\" content=\"@-\">",
+        "<iframe name=\"@-\"></iframe>", "<a target=@->", "<b data-x=\"@u\">", "<b x='a, #@u'>", "<b :id=\"@u.b\">", "<b ng-x=\"a.@-\">", "<c:set id='@u'/>", "<map name=\"@m\">", "<img usemap=\"#@m\">", "<meta name=\"@-\" content=\"@-\">",
         "<script>let @- = \"@-\"; document.getElementById('@i').@-; a.getElementById('@-'); x(\"#@-\") // @-\n</script>", "<style>#@i, .@- { fill: url(#@i); @-: @-; color: #abc }</style>",
         "<!-- <p id=\"@-\"> -->", "<textarea><p id=\"@-\"></textarea>", "<g fill=\"url(#@i)\" style='a: url( \"#@i\" )'/>",
         "<button data-target=\"#@i, .@-\" onclick=\"getElementById('@i').@-('@-')\">", "\r\n", "@- ", "</p>", "<i @- @-=\"x\">",
+        "<form action=\"#@u\">", "<b on-x=\"@u()\">", "<b onclick=\"@-()\">", "<q cite=' #@u '>", "<q cite=\"a.html#@-\">", "<b aria-owns=\"a,@u\">", "<b data-target=\"[id=@u] #@i\">", "<b title=\"@- #@u\">",
     ]),
     ("a.xsd", "<x:schema xmlns:x=\"http://www.w3.org/2001/XMLSchema\" xmlns:t=\"urn:t\" xmlns:u=\"urn:u\" targetNamespace=\"urn:t\">\n", "</x:schema>", &[
         "<x:element name=\"@e\" type=\"t:@t\"/>", "<x:complexType name='@t'><x:element name=\"@-\" type=\"t:@t\"/></x:complexType>",
         "<x:simpleType name=\"@t\"><x:union memberTypes=\"t:@t x:@-\n u:@T t:@t\"/></x:simpleType>\n", "<x:group name=\"@g\"><x:element ref=\"t:@e\"/></x:group>",
         "<x:complexType name=\"@t\"><x:group ref=\"t:@g\"/><x:attribute ref=\"t:@a\"/></x:complexType>", "<x:attribute name=\"@a\" type=\"x:@-\"/>",
-        "<x:element name=\"@e\" substitutionGroup=\"t:@e\"/>\n", "<!-- name=\"@-\" -->", "<x:element ref=\"u:@E\" fixed=\"@-\"/>", "<y name=\"@u\"/>", "<x:element name=\"@e\" u:a=\"t:@u\"/>",
+        "<x:element name=\"@e\" substitutionGroup=\"t:@e\"/>\n", "<!-- name=\"@-\" -->", "<x:element ref=\"u:@E\" fixed=\"@-\"/>", "<y name=\"@u\"/>", "<x:element name=\"@e\" u:a=\"t:@u\"/>", "<x:any notQName=\"t:@u\"/>",
     ]),
     ("build.xml", "<project name=\"x\">\n", "</project>", &[
         "<target name=\"@t\" depends=\"@t, @t\" if=\"@-\"/>\n", "<target name='@t'><antcall target=\"@t\"/><echo>@-</echo></target>", "<property name=\"@-\" value=\"@u\"/>", "<arg value=\"@-\"/>",
-        "<path refid=\"@i\"/>", "<path id=\"@i\"/>", "<javac classpathref=\"@i\" srcdir=\"@-\"/>", "<ant antfile=\"@-\" target=\"@u\"/>", "<b loaderRef=\"@u\"/>", "<echo message=\"${toString:@u}\"/>", "<echo message=\"${@-}\"/>",
+        "<path refid=\"@i\"/>", "<path id=\"@i\"/>", "<javac classpathref=\"@i\" srcdir=\"@-\"/>", "<ant antfile=\"@-\" target=\"@u\"/>", "<b loaderRef=\"@u\"/>", "<echo message=\"${toString:@u}\"/>", "<echo message=\"${@-}\"/>", "<arg value=\"-a ${toString:@u}\"/>",
     ]),
     ("a.xml", "<beans>\n", "</beans>", &[
         "<bean id=\"@i\" class=\"@-\"><property name=\"@-\" ref=\"@i\"/></bean>\n", "<bean name=\"@i,@i\" parent='@i' depends-on=\"@i @i\"/>", "<ref bean=\"@i\"/>",
-        "<property name=\"@-\" value=\"@u\"/>", "<a:b id=\"@i\" c-ref=\"@i\"/>", "<a:b c=\"@u, x\"/>", "<bean class=\"#{@u.x}\"/>", "<alias name=\"@i\" alias=\"@i\"/>",
+        "<property name=\"@-\" value=\"@u\"/>", "<a:b id=\"@i\" c-ref=\"@i\"/>", "<a:b c=\"@u, x\"/>", "<bean class=\"#{@u.x}\"/>", "<b idrefs=\"a,@u\"/>", "<b URI=\"#xpointer(id('@u'))\"/>", "<alias name=\"@i\" alias=\"@i\"/>",
     ]),
     ("layout.xml", "<L xmlns:android=\"http://schemas.android.com/apk/res/android\">\n", "</L>", &[
-        "<B android:id=\"@+id/@i\" android:text=\"@string/@s\" a=\"@id/@i\"/>\n", "<B b=\"@+id/@i\" c=\"@color/@c\" d=\"@android:color/@-\" e='@-'/>", "<B a=\"@string/@s\" b=\"@-\"/>", "<B a=\"@{@u.x}\"/>", "<B a=\"@com.v:id/@u\"/>",
+        "<B android:id=\"@+id/@i\" android:text=\"@string/@s\" a=\"@id/@i\"/>\n", "<B b=\"@+id/@i\" c=\"@color/@c\" d=\"@android:color/@-\" e='@-'/>", "<B a=\"@string/@s\" b=\"@-\"/>", "<B a=\"@{@u.x}\"/>", "<B a=\"@com.v:id/@u\"/>", "<B a=\"@id/x, @id/@u\"/>",
     ]),
 ];
 
@@ -199,7 +200,7 @@ const KINDS: &[(&str, &str, &str, &[&str])] = &[
 fn a_new_name_goes_to_the_places_of_the_old_one_and_no_others() {
     let mut random = Random(11);
     let mut renamed = 0;
-    for round in 0..1500 {
+    for round in 0..2000 {
         let &(file, before, after, pieces) = &KINDS[round % KINDS.len()];
         let mut truth = BTreeMap::<(&str, char), Vec<usize>>::new();
         let (mut source, mut none, mut unknown) = (before.to_owned(), Vec::new(), Vec::new());
@@ -334,6 +335,7 @@ fn time_grows_with_the_input_and_not_with_its_square() {
         ("a.html", "url('#a"),
         ("a.html", "a.b:c "),
         ("a.html", "@a #a "),
+        ("a.html", "#[\\a,"),
         ("a.html", "<label for='a a a a'>"),
         ("a.html", "<script></script id=a>"),
         ("a.xml", "<a id='a'/>"),
@@ -359,6 +361,7 @@ fn time_grows_with_the_input_and_not_with_its_square() {
             ("<a style=\"", "\">"),
             ("<a onclick=\"", "\">"),
             ("<a aria-owns='", "'>"),
+            ("<a href='#", "'>"),
             ("<a data-target=\"", "\">"),
             ("<a x='", "'>"),
         ] {
@@ -368,5 +371,22 @@ fn time_grows_with_the_input_and_not_with_its_square() {
             let source = |n: usize| [head, &piece.repeat(n), tail].concat();
             clock::grows(&format!("{file}: {head}{piece:?}"), 8_000, |n| open(file, &source(n)), look);
         }
+    }
+    // A name that nearly stands at every place of a value.
+    for (piece, length) in [("aa/", 20), ("aa/", usize::MAX), ("a", usize::MAX)] {
+        let open = |n: usize| {
+            let (doc, highlighter) = open(
+                "a.html",
+                &format!(
+                    "<p id='{}'><b x='b{}'>",
+                    &piece.repeat(length.min(n))[piece.len() / 2..],
+                    piece.repeat(3 * n)
+                ),
+            );
+            let reader = read(&doc, &highlighter, 500);
+            (doc, reader)
+        };
+        let look = |(doc, reader): &mut (Document, ReferenceReader)| drop(reader.find(doc.text(), 8, true));
+        clock::grows(&format!("up to {length} bytes of {piece:?}"), 30_000, open, look);
     }
 }

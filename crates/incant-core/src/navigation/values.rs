@@ -7,7 +7,6 @@ use super::{SymbolKind, hash};
 use crate::syntax::{Grammar, Highlighter, Kind, Token};
 use crate::text::Text;
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 /// A place in the file that holds a name, and what it declares there.
@@ -58,8 +57,9 @@ enum Holds {
     Fragment,
     /// Those behind `#` in a selector.
     Selector,
-    /// Those in `url(#name)`.
+    /// Those in `url(#name)`, which is all of it or stands in a style.
     Url,
+    Style,
     /// Those that a script in it looks for by their id.
     Script,
     /// Several, each with the prefix of its namespace.
@@ -131,6 +131,24 @@ enum Parent {
     Other,
 }
 
+/// The events of HTML and of drawings whose attributes hold a script, without `on`.
+#[rustfmt::skip]
+const EVENTS: &[&str] = &[
+    "abort", "activate", "afterprint", "animationcancel", "animationend", "animationiteration", "animationstart",
+    "auxclick", "beforeinput", "beforematch", "beforeprint", "beforetoggle", "beforeunload", "begin", "blur", "cancel",
+    "canplay", "canplaythrough", "change", "click", "close", "contextmenu", "copy", "cuechange", "cut", "dblclick",
+    "drag", "dragend", "dragenter", "dragleave", "dragover", "dragstart", "drop", "durationchange", "emptied", "end",
+    "ended", "error", "focus", "focusin", "focusout", "formdata", "hashchange", "input", "invalid", "keydown",
+    "keypress", "keyup", "languagechange", "load", "loadeddata", "loadedmetadata", "loadstart", "message", "mousedown",
+    "mouseenter", "mouseleave", "mousemove", "mouseout", "mouseover", "mouseup", "mousewheel", "offline", "online",
+    "pagehide", "pageshow", "paste", "pause", "play", "playing", "pointercancel", "pointerdown", "pointerenter",
+    "pointerleave", "pointermove", "pointerout", "pointerover", "pointerup", "popstate", "progress", "propertychange",
+    "ratechange", "readystatechange", "repeat", "reset", "resize", "scroll", "scrollend", "seeked", "seeking", "select",
+    "selectionchange", "selectstart", "stalled", "storage", "submit", "suspend", "timeupdate", "toggle", "touchcancel",
+    "touchend", "touchmove", "touchstart", "transitioncancel", "transitionend", "transitionrun", "transitionstart",
+    "unload", "volumechange", "waiting", "wheel",
+];
+
 /// Attributes of HTML and of drawings that name nothing which has a name here.
 #[rustfmt::skip]
 const PLAIN: &[&str] = &[
@@ -163,6 +181,11 @@ fn is_plain(attribute: &str) -> bool {
     PLAIN.contains(&attribute) || attribute.starts_with("aria-")
 }
 
+/// Whether `#add` in an attribute is a color.
+fn is_color(attribute: &str) -> bool {
+    matches!(attribute, "color" | "bgcolor" | "text" | "fill" | "stroke" | "style")
+}
+
 /// The attributes that hold names in HTML, by element.
 fn in_html(element: &str, attribute: &str) -> Option<Rule> {
     use Holds::*;
@@ -187,7 +210,7 @@ fn in_html(element: &str, attribute: &str) -> Option<Rule> {
         "itemref" => (false, Id, Words),
         "usemap" => (false, Map, Fragment),
         "data-target" | "data-bs-target" | "data-parent" | "data-bs-parent" => (false, Id, Selector),
-        _ if attribute.starts_with("on") => (false, Id, Script),
+        _ if attribute.strip_prefix("on").is_some_and(|event| EVENTS.contains(&event)) => (false, Id, Script),
         _ => return in_any(attribute),
     })
 }
@@ -205,8 +228,9 @@ fn in_any(attribute: &str) -> Option<Rule> {
         | "aria-flowto"
         | "aria-labelledby"
         | "aria-owns" => (false, Thing::Id, Words),
-        "style" | "fill" | "stroke" | "filter" | "mask" | "clip-path" | "cursor" | "marker" | "marker-start"
-        | "marker-mid" | "marker-end" => (false, Thing::Id, Url),
+        "style" => (false, Thing::Id, Style),
+        "fill" | "stroke" | "filter" | "mask" | "clip-path" | "cursor" | "marker" | "marker-start" | "marker-mid"
+        | "marker-end" => (false, Thing::Id, Url),
         _ => return None,
     })
 }
@@ -432,8 +456,8 @@ pub struct ReferenceReader {
     // The names since the last `{` or `;` of a style sheet, and whether each is one even if no rule starts there.
     selected: Vec<(Value, bool)>,
     values: Vec<Value>,
-    // The hashes of words that may name anything in the file, as no table knows what they stand in.
-    unknown: Vec<u64>,
+    // What may name anything in the file, as no table knows it or it does not look as the table says, each on a line.
+    doubtful: String,
     // XML: the script or style sheet that is read, and where the text starts that was not looked at yet.
     code: Option<&'static str>,
     code_from: usize,
@@ -468,7 +492,7 @@ impl ReferenceReader {
             in_condition: false,
             selected: Vec::new(),
             values: Vec::new(),
-            unknown: Vec::new(),
+            doubtful: String::new(),
             code: None,
             code_from: 0,
             root: Root::default(),
@@ -524,7 +548,7 @@ impl ReferenceReader {
         let own = self.own(at)?;
         let name = |value: &Value| text.slice(value.start as usize..value.end as usize);
         let own_name = name(own);
-        if all && self.unknown.contains(&whole_hash(&own_name)) {
+        if all && holds_word(&self.doubtful, &own_name) {
             return None;
         }
         let is_same = |value: &&Value| {
@@ -643,8 +667,14 @@ impl ReferenceReader {
                 let attribute = lines[attribute.clone()].to_ascii_lowercase();
                 match in_html(&name, &attribute) {
                     Some(rule) => self.take(&name, rule, &lines, value.clone(), 0),
-                    None if is_plain(&attribute) => {}
-                    None => self.doubt(&lines[inner(&lines, value.clone())]),
+                    None => {
+                        let value = &lines[inner(&lines, value.clone())];
+                        if is_plain(&attribute) && !value.contains(['{', '<']) {
+                            self.doubt_marked(value, is_color(&attribute));
+                        } else {
+                            self.doubt(value);
+                        }
+                    }
                 }
             }
             // A drawing may close a title in its first tag.
@@ -738,7 +768,9 @@ impl ReferenceReader {
                     _ => 0,
                 };
                 self.take(element, rule, lines, value.clone(), space);
-            } else if !self.is_other(namespace, element, attribute, &lines[range.clone()], is_android) {
+            } else if self.is_other(namespace, element, attribute, &lines[range.clone()], is_android) {
+                self.doubt_marked(&lines[range], is_android || is_color(attribute));
+            } else {
                 self.doubt(&lines[range]);
             }
         }
@@ -757,46 +789,65 @@ impl ReferenceReader {
         if let Some((prefix, _)) = attribute.split_once(':') {
             return match self.namespace(attribute) {
                 _ if prefix == "xmlns" => true,
-                XML => true,
+                XML => matches!(local(attribute), "base" | "lang" | "space"),
                 PROPERTIES | ARGUMENTS | ANDROID => is_plain_text,
                 _ => is_android && is_plain_text,
             };
         }
         match (self.root, namespace) {
             _ if attribute == "xmlns" => true,
-            (_, SCHEMA | SERVICE | SOAP..=MIME) => true,
+            (_, SCHEMA) => attribute != "notQName",
+            (_, SERVICE | SOAP..=MIME) => true,
             (_, STYLES) => attribute != "default-mode" && !matches!(element, "mode" | "accept" | "expose"),
             // Expressions of XPath.
             (Root::Styles, _) if !is_plain_text => true,
             // A bean may get the name of another one as a text.
             (Root::Spring, SPRING | NO_NAMESPACE) => attribute != "value" && !value.contains("#{"),
-            (Root::Ant, NO_NAMESPACE) if attribute == "value" => !matches!(element, "property" | "param"),
             // `${toString:lib}` stands for what has the id.
-            (Root::Ant, NO_NAMESPACE) if PLAIN_IN_ANT.contains(&attribute) => {
-                !value.contains("${toString:") && !value.contains("refid:")
-            }
+            (Root::Ant, NO_NAMESPACE) if value.contains("${toString:") || value.contains("refid:") => false,
+            (Root::Ant, NO_NAMESPACE) if attribute == "value" => !matches!(element, "property" | "param"),
+            (Root::Ant, NO_NAMESPACE) if PLAIN_IN_ANT.contains(&attribute) => true,
             (Root::Styles | Root::Drawing, _) | (_, DRAWING) => is_plain(attribute),
             _ => is_android && is_plain_text,
         }
     }
 
-    /// Notes that a value may name something, as well as each part of a list and each word in it.
-    fn doubt(&mut self, value: &str) {
-        let value = value.trim();
-        self.unknown.push(whole_hash(value));
-        for part in
-            parts(value, |c| c.is_whitespace() || matches!(c, ',' | ';')).filter(|part| part.len() < value.len())
-        {
-            self.unknown.push(whole_hash(&value[part]));
+    /// Notes that all of a text, or any word in it that is not behind a dot, may name something.
+    fn doubt(&mut self, text: &str) {
+        self.doubtful.extend([text, "\n"]);
+        // `#a\.b` is for `a.b`.
+        if text.contains('\\') {
+            self.doubtful.extend(text.split('\\'));
+            self.doubtful.push('\n');
         }
-        let ends = |c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'));
-        for word in value.split(ends).filter(|word| !word.is_empty()) {
-            let name = local(word);
-            let first = name.split('.').next().unwrap_or(name);
-            for (part, before) in [(word, value), (name, word), (first, name)] {
-                if part.len() < before.len() {
-                    self.unknown.push(whole_hash(part));
-                }
+    }
+
+    /// Notes what stands behind `#` in a text that names nothing else, unless that is a part of an address, as in
+    /// `a.html#b`, or a color.
+    fn doubt_marked(&mut self, text: &str, has_colors: bool) {
+        let is_all = text.trim_start().starts_with('#');
+        let (mut rest, mut is_first) = (text, true);
+        while let Some((before, after)) = rest.split_once('#') {
+            // `##other` is a word of the format.
+            let is_double = before.is_empty() && !std::mem::take(&mut is_first);
+            rest = after;
+            let end = after.find('#').unwrap_or(after.len());
+            let part = &after[..end];
+            // `&#39;` is a character.
+            let is_more = before.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | '&'));
+            if !is_double && !is_more && !(has_colors && is_hex(part)) {
+                self.doubt(if is_all { part } else { part.split_whitespace().next().unwrap_or("") });
+            }
+        }
+    }
+
+    /// Notes the parts of a name that is none of the usual ones, as it may be several, or no name but an expression.
+    fn doubt_parts(&mut self, name: &str) {
+        let is_separate = |c: char| c.is_whitespace() || matches!(c, ',' | ';' | '#');
+        let is_odd = |c: char| !is_word(c) && c != '.';
+        for part in name.split(is_separate).chain(name.split(is_odd)) {
+            if part.len() < name.len() {
+                self.doubt(part);
             }
         }
     }
@@ -808,14 +859,20 @@ impl ReferenceReader {
         let text = &lines[std::mem::replace(&mut self.code_from, end)..end];
         if code == "script" {
             self.doubt(text);
+            // `svg.total` may be an element by its id.
+            self.doubt(&text.replace('.', " "));
         } else {
-            // Of a style sheet only `#name`.
-            text.split('#').skip(1).for_each(|name| {
-                let end = name.find(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_'))).unwrap_or(name.len());
-                self.unknown.push(whole_hash(&name[..end]));
-            });
+            self.doubt_selected(text);
         }
         self.lines = lines;
+    }
+
+    /// Notes `#name` and what stands in `[id=name]`.
+    fn doubt_selected(&mut self, text: &str) {
+        for part in text.split_inclusive(['#', '[']).skip(1) {
+            let end = part.find(|c: char| c.is_whitespace() || matches!(c, ',' | '{' | '}' | ';' | ')'));
+            self.doubt(&part[..end.unwrap_or(part.len())]);
+        }
     }
 
     fn end_element(&mut self) {
@@ -849,7 +906,12 @@ impl ReferenceReader {
 
     /// Takes the name in `@+id/name` and the like. Those of Android itself and of other packages are none of this file.
     fn take_resource(&mut self, attribute: &str, lines: &str, range: Range<usize>) {
-        let Some((kind, name)) = resource(&lines[range.clone()]) else { return };
+        let Some((kind, name)) = resource(&lines[range.clone()]) else {
+            if !lines[range.clone()].starts_with("@*android:") {
+                self.doubt(&lines[range]);
+            }
+            return;
+        };
         // One of another package, unless that is the name of this one.
         if kind.contains([':', '.']) {
             if !kind.starts_with("android:") {
@@ -869,7 +931,7 @@ impl ReferenceReader {
         let mut value = &lines[range.clone()];
         // What a template or an expression makes is known when it runs. In XSLT it is made of XPath, which has no names
         // of these.
-        if holds != Holds::Script && holds != Holds::Url && value.contains(['{', '<']) {
+        if holds != Holds::Script && holds != Holds::Url && holds != Holds::Style && value.contains(['{', '<']) {
             if self.root != Root::Styles {
                 self.doubt(value);
             }
@@ -878,7 +940,8 @@ impl ReferenceReader {
         // `data-target="total"` leaves the mark to the script, and only in a drawing does `filter` hold an address.
         let is_foreign = !self.is_html && !matches!(self.root, Root::Drawing | Root::Styles);
         if holds == Holds::Selector && !value.contains('#')
-            || holds == Holds::Url && is_foreign && !value.contains([':', '('])
+            || holds == Holds::Url && is_foreign && !value.contains("url(")
+            || holds == Holds::Style && is_foreign && !value.contains(':')
         {
             return self.doubt(value);
         }
@@ -891,6 +954,9 @@ impl ReferenceReader {
         let mut add = |name: Range<usize>, space: u32| {
             let text = &value[name.clone()];
             self.add(base + name.start..base + name.end, text, declares, thing, space);
+            if !is_own {
+                self.doubt_parts(text);
+            }
         };
         match holds {
             Holds::One => add(0..value.len(), space),
@@ -905,7 +971,7 @@ impl ReferenceReader {
                 parts(value, is_end).filter(is_name).for_each(|name| add(name, space));
             }
             Holds::Fragment if value.starts_with('#') => add(1..value.len(), space),
-            Holds::Fragment => {}
+            Holds::Fragment => self.doubt_marked(value, false),
             Holds::Selector => {
                 for (at, _) in value.match_indices('#') {
                     let is_end = |c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_'));
@@ -915,13 +981,27 @@ impl ReferenceReader {
                         add(at + 1..end, space);
                     }
                 }
-            }
-            Holds::Url => {
-                for (at, mark) in value.match_indices("url(") {
-                    if let Some(name) = in_url(value, at + mark.len()) {
-                        add(name, space);
+                // What is behind the names, as `[id=total]`, and those with an escape in them.
+                for part in value.split_inclusive(['#', '[']).skip(1) {
+                    let end = part.find(|c: char| !is_word(c)).unwrap_or(part.len());
+                    let is_name = value[..part.as_ptr() as usize - value.as_ptr() as usize].ends_with('#');
+                    if !is_name || part[end..].starts_with('\\') {
+                        self.doubt(part);
                     }
                 }
+            }
+            Holds::Url | Holds::Style => {
+                // What stands behind any other `#` is a color, or used in some other way.
+                let mut from = 0;
+                for (at, mark) in value.match_indices("url(") {
+                    if let Some(name) = in_url(value, at + mark.len()).filter(|name| name.start > from) {
+                        self.doubt_marked(&value[from..name.start - 1], true);
+                        from = name.end;
+                        self.add(base + name.start..base + name.end, &value[name.clone()], None, thing, space);
+                        self.doubt_parts(&value[name]);
+                    }
+                }
+                self.doubt_marked(&value[from..], true);
             }
             Holds::Script => {
                 for (at, mark) in value.match_indices(LOOKS_UP) {
@@ -1041,11 +1121,35 @@ impl ReferenceReader {
     }
 }
 
-/// The hash of a word that is compared with names.
-fn whole_hash(name: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    name.hash(&mut hasher);
-    hasher.finish()
+/// Whether a character may stand in a name wherever there are names.
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '-' | '_')
+}
+
+/// Whether a color starts here, as behind `#`.
+fn is_hex(text: &str) -> bool {
+    let end = text.find(|c: char| !is_word(c)).unwrap_or(text.len());
+    matches!(end, 3 | 4 | 6 | 8) && text[..end].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Whether a name stands in a text and is no part of a longer word there and no member, as in `a.total`.
+fn holds_word(text: &str, name: &str) -> bool {
+    let Some(first) = name.chars().next() else { return false };
+    let (starts, ends, is_one) = (is_word(first), name.ends_with(is_word), name.chars().all(is_word));
+    let mut from = 0;
+    while let Some(at) = text[from..].find(name).map(|at| from + at) {
+        let end = at + name.len();
+        if !(starts && text[..at].ends_with(|c| is_word(c) || c == '.')) && !(ends && text[end..].starts_with(is_word))
+        {
+            return true;
+        }
+        // Names like `b/b` overlap in `bb/b/b`, and to look for long ones at each place takes too long.
+        if !is_one && name.len() > 64 {
+            return true;
+        }
+        from = if is_one { end } else { at + first.len_utf8() };
+    }
+    false
 }
 
 /// Whether what a script calls behind this is called on the document of the page, as in `window.document.`. In an

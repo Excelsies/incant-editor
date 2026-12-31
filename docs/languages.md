@@ -110,14 +110,17 @@ thing.
   Those of Android itself and of other packages are no names.
 
 A name whose text also stands in the value of an attribute that is not known, or in one that a template makes, has no
-places but its declarations, as that may be a use: all of the value, a part of a list or a word in it, also behind `#`
-or a prefix and in front of the first dot. Such are `data-toggle="#total"`, `hx-target`, `v-model="total.sum"` and
-`:id="total"` in HTML, and `resultMap="total"`, `sourceRef`, `validator` and `begin="total.click"` in XML. In XML the
-script of a file counts as such a value, and so does `#total` in its style sheet. What is known to name something else
-does not count: `class`, `name`, `title`, `value` and the like in HTML and SVG, the attributes that schemas, services,
-XSLT and Spring have themselves, texts, files and properties in Ant, and what does not start with `@` in the files of
-Android. The `value` of a property may still name a bean or a target, and expressions such as `#{total.size}` in Spring,
-`${toString:total}` in Ant and `@{total.text}` in Android name what they start with, so all of these count.
+places but its declarations, as that may be a use: all of the value or any part of it that is not in the middle of a
+word or behind a dot. Such are `data-toggle="#total"`, `hx-target`, `v-model="total.sum"` and `:id="total"` in HTML, and
+`resultMap="total"`, `sourceRef`, `validator` and `begin="total.click"` in XML. In XML the script of a file counts as
+such a value, also behind dots, and so do `#total` and `[id=total]` in its style sheet. An attribute that is known
+counts too when its value is not of the usual form, as `idrefs="a,total"`, `URI="#xpointer(id('total'))"`,
+`filter="ns:total"` or `data-target="[id=total]"`. What is known to name something else does not count, except behind
+`#`, as in `action="#total"`, unless that is a color: `class`, `name`, `title`, `value` and the like in HTML and SVG,
+the attributes that schemas, services, XSLT and Spring have themselves, texts, files and properties in Ant, and what
+does not start with `@` in the files of Android. The `value` of a property may still name a bean or a target, and
+expressions such as `#{total.size}` in Spring, `${toString:total}` in Ant and `@{total.text}` in Android name what they
+start with, so all of these count.
 
 Other uses in the file are not found, and stay as they are when a host renames:
 
