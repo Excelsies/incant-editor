@@ -806,7 +806,10 @@ package b; public class Dup {}
 package p; import a.*; import b.*; class Out extends lib.Base { class In extends Dup { void f() { /*x?*/nowhere(); } } void g() { /*-*/nowhere(); } }
 ## java an inner class made by a value
 # p/A.java
-package p; class /*=o*/Part { /*=c*/Part(int a) {} } class Order { class Part { /*=p*/Part(int a) {} } } class U { void f(Order a) { a.new /*p?*/Part(1); new /*c*/Part(1); } }
+package p; class /*=o*/Part { /*=c*/Part(int a) {} } class Order { class Part { /*=p*/Part(int a) {} } } class U { void f(Order a) { a.new /*p?*/Part(1); new /*c*/Part(1); a.new /*p?~o*/Part<String>(1) { }; } }
+## java a value made by a value
+# p/A.java
+package p; class Part { int /*=s*/size() { return 1; } } class Order { class Part { int size() { return 2; } } } class U { int f(Order a) { return a.new Part()./*s?*/size() + new Part()./*s*/size(); } }
 ## kt a value in lambdas in each other
 # p/A.kt
 package p
@@ -1147,6 +1150,7 @@ import p.Mark as Sign
 /*m*/@Mark class A(@field:/*m*/Mark val a: Int, @get:/*m*/Mark(/*s?*/size = 2) val b: Int) { /*m*/@Mark./*i*/Inner fun f(/*m*/@Mark b: Int) = 1
  @[/*m*/Mark /*-*/Deprecated("")] val c = 1
  @p./*m*/Mark val d = 1
+ class D<Mark>(@get:/*m?*/Mark val a: Int)
  /*m*/@Sign val e = 1
  /*-*/@JvmField val g = 1 }
 ## groovy annotations

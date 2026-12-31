@@ -452,7 +452,7 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
   `import lib.*`.
 - Members in Groovy are never known.
 - What a library or the Java runtime calls by its name shows nowhere: `main`, `writeObject` and others for
-  serialization, and what is found by reflection.
+  serialization, and what is found by reflection or by a text with its name, as in `Color.valueOf("RED")`.
 - Not in the index are methods of Java called `var`, functions of Kotlin called `by`, `catch`, `finally` or `suspend`,
   methods of Groovy called `trait`, and what is declared with an annotation between its type and `[]`, as in
   `char[] @Nullable [] a`. `follow` does not lead to them, and their uses get an error.

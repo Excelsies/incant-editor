@@ -1677,10 +1677,6 @@ impl<'a> Code<'a> {
             return Meaning::Unknown;
         }
         let mut first = path_start(w, at);
-        if first > 1 && w.is(first - 1, "new") && w.mark(first - 2) == b'.' {
-            // `outer.new Inner(1)`
-            return Meaning::Unknown;
-        }
         if self.annotation_path(at).is_some() {
             return self.annotation(at);
         }
