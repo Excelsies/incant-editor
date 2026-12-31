@@ -4,7 +4,7 @@
 use super::Kind;
 use super::languages::{Grammar, Language, for_fence};
 use super::lexer::{Class, Inner, Lexer, Sink, State};
-use super::parts::{LOOK, ahead, before, gap_end};
+use super::parts::{LOOK, ahead, back, before, gap_end, up_to};
 use super::spans::{self, End};
 
 // Frame tags, below those of the code lexer.
@@ -32,11 +32,15 @@ const QUOTED: u8 = 0x40;
 const LENGTH: u8 = 0x3F;
 
 pub(super) fn blanks(line: &[u8]) -> usize {
-    line.iter().take_while(|b| matches!(b, b' ' | b'\t' | b'\r')).count()
+    line.iter().take_while(|b| is_blank_byte(**b)).count()
+}
+
+pub(super) fn is_blank_byte(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\r')
 }
 
 pub(super) fn is_blank(line: &[u8], at: usize) -> bool {
-    line.get(at).is_none_or(|b| matches!(b, b' ' | b'\t' | b'\r'))
+    line.get(at).is_none_or(|b| is_blank_byte(*b))
 }
 
 /// The end of the character at `at`.
@@ -61,7 +65,7 @@ fn find(line: &[u8], from: usize, mark: &[u8]) -> Option<usize> {
 
 /// `&amp;` or `&#160;` at `at`: where it ends.
 pub(super) fn entity(line: &[u8], at: usize) -> Option<usize> {
-    let name = ahead(line, at + 1).iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'#').count();
+    let name = ahead(line, at + 1).run(|b| b.is_ascii_alphanumeric() || b == b'#')?;
     (name > 0 && line.get(at + 1 + name) == Some(&b';')).then_some(at + name + 2)
 }
 
@@ -160,7 +164,10 @@ impl Lexer {
         }
         while sink.goes_on(line, at, &state) {
             if state.depth() > 0 && state.frame(0).0 == EMBED {
-                let end = find(line, at, CLOSES[state.frame(0).1 as usize]);
+                let (frame, close) = (state.frame(0), CLOSES[state.frame(0).1 as usize]);
+                let found =
+                    sink.search(line, at, (0, frame), || find(line, at, close).map(|end| end..end + close.len()));
+                let end = found.map(|found| found.start);
                 state = self.embedded(&text[..end.unwrap_or(line.len())], at, 1, state, sink);
                 let Some(end) = end.filter(|_| !sink.parts.is_paused()) else { return state };
                 (state, at) = (State::default(), end);
@@ -252,7 +259,7 @@ impl Lexer {
                 at = code + blanks(&line[code..]);
             }
             let run = line[at..].iter().take_while(|&&b| b == sign).count();
-            if run >= (mark & LENGTH) as usize && blanks(ahead(line, at + run)) == ahead(line, at + run).len() {
+            if run >= (mark & LENGTH) as usize && ahead(line, at + run).all(is_blank_byte) {
                 sink.add(line, at, at + run, Kind::Directive);
                 return State::default();
             }
@@ -335,9 +342,10 @@ impl Lexer {
     /// Reads one piece of Markdown text: emphasis, code, a link or a run of plain characters.
     fn inline(&self, line: &[u8], at: usize, state: &mut State, sink: &mut Sink) -> usize {
         let byte = line[at];
-        let near = &line[..line.len().min(at + NEAR)];
+        let look = up_to(line, at + NEAR);
+        let near = look.bytes;
         let run = match byte {
-            b'`' | b'*' | b'_' | b'~' => near[at..].iter().take_while(|&&b| b == byte).count(),
+            b'`' | b'*' | b'_' | b'~' => line[at..].iter().take_while(|&&b| b == byte).count(),
             _ => 1,
         };
         let mut add = |start: usize, end: usize, kind: Kind| {
@@ -353,9 +361,11 @@ impl Lexer {
             }
             b'`' => {
                 let mut from = at + run;
-                while let Some(next) = near[from..].iter().position(|&b| b == b'`').map(|i| from + i) {
+                while let Some(next) =
+                    near.get(from..).unwrap_or_default().iter().position(|&b| b == b'`').map(|i| from + i)
+                {
                     let close = near[next..].iter().take_while(|&&b| b == b'`').count();
-                    if close == run {
+                    if close == run && (next + close < near.len() || !look.is_cut) {
                         return add(at, next + close, Kind::String);
                     }
                     from = next + close;
@@ -365,8 +375,9 @@ impl Lexer {
             b'*' | b'_' | b'~' => {
                 let inside = byte == b'_' && at > 0 && self.classes[line[at - 1] as usize] == Class::Name;
                 let mark = &line[at..at + run];
-                let close = find(near, at + run, mark).filter(|&end| !is_blank(line, end - 1) && end > at + run);
-                if let (Some(end), false, false) = (close, inside || run > 3, is_blank(line, at + run)) {
+                let opens = !inside && run <= 3 && !is_blank(line, at + run);
+                let close = opens.then(|| find(near, at + run, mark)).flatten();
+                if let Some(end) = close.filter(|&end| !is_blank(line, end - 1) && end > at + run) {
                     let kind = match (byte, run) {
                         (b'~', 1) => return at + run,
                         (b'~', _) => Kind::Comment,
@@ -501,7 +512,7 @@ impl Lexer {
                     sink.add(line, at, end, Kind::Operator);
                     // At the top of the file, text may start at the line's start.
                     state.push(BLOCK, indent.min(255) as u8);
-                    let comment = gap_end(line, end);
+                    let comment = gap_end(line, end).unwrap_or(end);
                     sink.add(line, comment, line.len(), Kind::Comment);
                     return state;
                 }
@@ -544,7 +555,7 @@ impl Lexer {
         if matches!(byte, b'#' | b'.') && matches!(self.classes[next as usize], Class::Name | Class::Digit) {
             let end = self.name_end(line, at + 1);
             let hex = matches!(end - at, 4 | 5 | 7 | 9) && line[at + 1..end].iter().all(u8::is_ascii_hexdigit);
-            if byte == b'#' && hex && line[at.saturating_sub(NEAR)..at].contains(&b':') {
+            if byte == b'#' && hex && back(line, at, NEAR).bytes.contains(&b':') {
                 return add(end, Kind::Number, sink);
             }
             return if next.is_ascii_digit() { None } else { add(end, Kind::Type, sink) };
@@ -553,16 +564,17 @@ impl Lexer {
             return None;
         }
         let end = self.name_end(line, at);
-        let before = before(line, at).trim_ascii_end().last();
-        let colon = gap_end(line, end);
-        if line.get(colon) != Some(&b':') || !before.is_none_or(|b| matches!(b, b'{' | b';' | b'(' | b'/')) {
+        let colon = gap_end(line, end).filter(|&colon| line.get(colon) == Some(&b':'))?;
+        let before = before(line, at).trimmed()?.bytes.last();
+        if !before.is_none_or(|b| matches!(b, b'{' | b';' | b'(' | b'/')) {
             return None;
         }
         // `a:hover {` chooses elements; `color: red;` sets a property.
-        let near = colon + 1..line.len().min(colon + 1 + NEAR);
-        let near = near.start..sink.near.semicolon.find(near, |at| line[at] == b';');
+        let look = up_to(line, colon + 1 + NEAR);
+        let near = colon + 1..sink.near.semicolon.find(colon + 1..look.bytes.len(), |at| line[at] == b';');
+        let is_whole = near.end < look.bytes.len() || !look.is_cut;
         let selects = sink.near.brace.find(near.clone(), |at| line[at] == b'{') < near.end
-            || (!is_blank(line, colon + 1) && line[near].trim_ascii_end().ends_with(b","));
+            || (is_whole && !is_blank(line, colon + 1) && line[near].trim_ascii_end().ends_with(b","));
         if selects && before != Some(&b'(') { None } else { add(end, Kind::Property, sink) }
     }
 }
@@ -614,7 +626,7 @@ pub(super) fn is_rule(line: &[u8]) -> bool {
 pub(super) fn fence(line: &[u8], at: usize) -> Option<(usize, u8)> {
     let mark = *line.get(at)?;
     let run = line[at..].iter().take_while(|&&b| b == mark).count();
-    let opens = run >= 3 && (mark == b'~' || (mark == b'`' && !ahead(line, at + run).contains(&b'`')));
+    let opens = run >= 3 && (mark == b'~' || (mark == b'`' && ahead(line, at + run).all(|b| b != b'`')));
     opens.then(|| (run, run.min(LENGTH as usize) as u8 | if mark == b'~' { TILDE } else { 0 }))
 }
 

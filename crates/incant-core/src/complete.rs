@@ -130,11 +130,12 @@ impl Line {
                 names_of(highlighter, number, &self.text, &mut self.tokens);
             }
         } else if is_new || local > self.part.end {
-            // No word is cut.
+            // A word in front that is cut is left out, and one behind is read to its end or until it is too long.
             let start = floor_char_boundary(&self.text, local.saturating_sub(MAX_LINE / 2));
+            let start = start + if start == 0 { 0 } else { self.text[start..local].find(ends_word).unwrap_or(0) };
             let end = floor_char_boundary(&self.text, local + MAX_LINE / 2);
-            let start = start + if start == 0 { 0 } else { self.text[start..].find(|c| !is_in_name(c)).unwrap_or(0) };
-            self.part = start..end.max(start);
+            let rest = &self.text[end..floor_char_boundary(&self.text, end + MAX_NAME + MAX_CHAR)];
+            self.part = start..end + rest.find(ends_word).unwrap_or(rest.len());
             names_of_part(highlighter, number, &self.text, self.part.clone(), &mut self.tokens);
         }
     }
@@ -431,6 +432,18 @@ impl Search<'_> {
     }
 }
 
+/// Whether neither a word nor a name of any language goes on with a character.
+fn ends_word(c: char) -> bool {
+    !is_in_name(c) && c != '-'
+}
+
+/// The first `most` bytes of a line, without a name that may go on behind them.
+fn start_of(line: &str, most: usize) -> &str {
+    let end = floor_char_boundary(line, most);
+    let goes_on = |c: char| !ends_word(c);
+    if line[end..].starts_with(goes_on) { line[..end].trim_end_matches(goes_on) } else { &line[..end] }
+}
+
 /// The part of a name before `at` and the names of the document that start with it.
 pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion {
     let at = text.clamp(at);
@@ -482,11 +495,11 @@ pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion
                 continue;
             }
             let line = own[start..].strip_suffix('\r').unwrap_or(&own[start..]);
-            search.read(above, &line[..floor_char_boundary(line, MAX_LINE)], first + start);
+            search.read(above, start_of(line, MAX_LINE), first + start);
         } else {
             let start = lines.offset();
             lines.next_start(&mut body, MAX_LINE);
-            search.read(below, &body[..floor_char_boundary(&body, MAX_LINE)], start);
+            search.read(below, start_of(&body, MAX_LINE), start);
             below += 1;
         }
     }

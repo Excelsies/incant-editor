@@ -214,6 +214,166 @@ fn a_part_of_code_in_a_document_goes_by_that() {
     }
 }
 
+/// What is looked at of a line ends somewhere, but no token ends there for that, and no character is cut.
+#[test]
+fn no_word_ends_where_nothing_more_is_looked_at() {
+    let shapes = [
+        ("a.sh", "cat <<", ""),
+        ("a.sh", "cat <<-'", "'"),
+        ("a.sh", "cat << \"a\"", ""),
+        ("Dockerfile", "RUN a <<", ""),
+        ("a.php", "<?php $a = <<<", ""),
+        ("a.rb", "x = <<~", ""),
+        ("a.rb", "x = %w[", "] / 2"),
+        ("a.pl", "x = <<\"", "\""),
+        ("a.pl", "$h{", "}"),
+        ("a.tf", "a = <<", ""),
+        ("a.sql", "do $", "$ x"),
+        ("a.sql", "delimiter ", ""),
+        ("a.kt", "`", "`"),
+        ("a.swift", "a.`", "`()"),
+        ("a.r", "`", "`"),
+        ("a.zig", "@\"", "\""),
+        ("a.hs", "[", "|"),
+        ("a.hs", "{-#", "#-}"),
+        ("a.ex", "~s(", ")"),
+        ("a.ps1", "@\"", ""),
+        ("a.ps1", "$a:", ""),
+        ("a.bat", "goto ", ""),
+        ("a.bat", ":", " a"),
+        ("a.bat", "if defined ", " echo"),
+        ("a.bat", "if not exist ", " echo"),
+        ("a.bat", "set ", "=1"),
+        ("a.bat", "set /a ", "+1"),
+        ("a.bat", "echo %", "%"),
+        ("a.html", "&", ";"),
+        ("a.html", "<", ">"),
+        ("a.tsx", "x = <", ">b</a>"),
+        ("a.tsx", "x = <A<", ">>b</a>"),
+        ("a.js", "x = /", "/"),
+        ("a.py", "f\"{", "}\""),
+        ("a.rs", "r#\"", "\"#"),
+        ("a.css", "", ":b"),
+        ("a.css", "a:", ","),
+        ("a.yaml", "", " :"),
+        ("a.md", "[", "](b)"),
+        ("a.md", "*", "*"),
+        ("a.md", "`", "`"),
+        ("a.md", "```", ""),
+        ("a.md", "```sh\ncat <<", ""),
+        ("a.md", "<", ">"),
+    ];
+    let mut tokens = Vec::new();
+    for (file, start, end) in shapes {
+        let lexer = Lexer::new(for_file(file));
+        for letter in ["x", "é", "日", "😀"] {
+            for length in [190, 990, 1_990, 8_180, 65_530].into_iter().flat_map(|near| near..near + 20) {
+                // Not every length can be had from letters of one size.
+                let word = "x".repeat(length % letter.len()) + &letter.repeat(length / letter.len());
+                let source = format!("{start}{word}{end}");
+                let (first, line) = source.split_once('\n').unwrap_or(("", &source));
+                let below = lexer.line(line, lexer.skim(first, State::default()), &mut tokens);
+                let from = line.find(&word).unwrap() as u32;
+                let within = from + 1..from + length as u32;
+                let is_cut = |at: u32| within.contains(&at);
+                assert!(!tokens.iter().any(|t| is_cut(t.start) || is_cut(t.end)), "{file} {start}{letter} {length}");
+                lexer.line("a", below, &mut tokens);
+            }
+        }
+    }
+}
+
+/// What only the end of the looking shows is no reason to take a mark for more than it is.
+#[test]
+fn a_mark_means_the_same_however_much_is_behind_it() {
+    let shapes = [
+        ("a.md", "`", "x", "`` b"),
+        ("a.css", "a:", "b,", "c"),
+        ("a.js", "x = <a", " ", ", b"),
+        ("a.js", "x = <a", " ", "extends b>(c) => d"),
+        ("a.bat", "echo on", " ", "x 12"),
+        ("a.bat", "goto a", "b", "%c% d"),
+        ("a.bat", "if defined a", "b", "%c% d"),
+        ("a.ps1", "@\"", " ", "x\" $y"),
+    ];
+    for (file, start, filler, end) in shapes {
+        let lexer = Lexer::new(for_file(file));
+        let read = |length: usize| {
+            let mut tokens = Vec::new();
+            let line = format!("{start}{}{end}", filler.repeat(length / filler.len()));
+            let below = lexer.line(&line, State::default(), &mut tokens);
+            let kinds: Vec<_> = tokens.iter().map(|token| token.kind).collect();
+            (
+                below,
+                kinds.iter().take(2).copied().collect::<Vec<_>>(),
+                kinds.into_iter().rev().take(2).collect::<Vec<_>>(),
+            )
+        };
+        let wanted = read(20);
+        for length in [180, 980, 1_980].into_iter().flat_map(|near| near..near + 40) {
+            assert_eq!(read(length), wanted, "{file} {start}{filler}{end} {length}");
+        }
+    }
+}
+
+/// The word that ends a text is known by a hash of 13 bits, and a word that is not read to its end is never taken for it.
+#[test]
+fn a_text_does_not_end_with_a_long_word() {
+    let lexer = Lexer::new(for_file("a.sh"));
+    let state = lexer.skim("cat <<A", State::default());
+    let ends = |word: &str| lexer.skim(word, state) != state;
+    assert!(ends("A"));
+    assert!((0..60_000).any(|i| ends(&format!("b{i}"))));
+    assert!(!(0..60_000).any(|i| ends(&format!("{}{i}", "b".repeat(2_000)))));
+}
+
+/// So a longer one opens none either: nothing would close it.
+#[test]
+fn a_long_word_opens_no_text() {
+    let marks = [
+        ("a.rb", "x = <<~", ""),
+        ("a.rb", "x = <<-'", "'"),
+        ("a.pl", "$x = <<", ""),
+        ("a.pl", "$x = <<\"", "\""),
+        ("a.php", "<?php $a = <<<", ""),
+        ("a.php", "<?php $a = <<<'", "'"),
+        ("a.tf", "a = <<", ""),
+        ("a.tf", "a = <<-", ""),
+        ("a.sh", "cat <<", ""),
+        ("Dockerfile", "RUN a <<", ""),
+    ];
+    for (file, open, close) in marks {
+        let lexer = Lexer::new(for_file(file));
+        let above = lexer.skim(&open[..open.find("<<").unwrap()], State::default());
+        for letter in ["a", "é", "日"] {
+            for length in (1_980..2_020).chain([5, 4_000, 20_000]) {
+                let word = letter.repeat(length / letter.len());
+                let below = lexer.skim(&format!("{open}{word}{close}"), State::default());
+                let is_open = below != above;
+                assert_eq!(
+                    is_open,
+                    word.len() < 1_990 || is_open && word.len() <= 2_000,
+                    "{file} {open} {}",
+                    word.len()
+                );
+                assert!(!is_open || lexer.skim(&word, below) == above, "{file} {open} {}", word.len());
+            }
+        }
+    }
+}
+
+/// Behind the word that ends a text in PHP, more blanks than are looked at may hide another word.
+#[test]
+fn a_text_goes_on_where_its_word_may() {
+    let lexer = Lexer::new(for_file("a.php"));
+    let text = lexer.skim("<?php $a = <<<A", State::default());
+    for blanks in [0, 1, 1_990, 2_000, 2_010, 5_000] {
+        let gap = " ".repeat(blanks);
+        assert_eq!(lexer.skim(&format!("A{gap};"), text) == text, blanks >= 2_000, "{blanks}");
+        assert!(blanks == 0 || lexer.skim(&format!("A{gap}b"), text) == text, "{blanks}");
+    }
+}
+
 /// Behind a string that began on a line above no value starts, also when that is read from there on.
 #[test]
 fn a_part_starts_behind_a_string() {
@@ -528,8 +688,22 @@ fn a_line_that_is_known_is_not_finished_again() {
     let mut left = 100_000;
     colors.finish_line(&text, 0, &mut left);
     assert_eq!(left, 100_000);
-    colors.finish_line(&text, 2, &mut left);
+    assert!(colors.finish_line(&text, 2, &mut left));
     assert_eq!(left, 0);
+}
+
+/// Rows that wait for the ones above them are asked about once: nothing is done for any of them.
+#[test]
+fn a_short_line_is_not_finished() {
+    let text = Text::new(&format!("a\nb\nc\n{}\n", "x + ".repeat(50_000)));
+    let mut colors = Highlighter::new(for_file("a.js"), &text);
+    colors.advance(&text, 1);
+    let mut left = 100_000;
+    assert!((1..5).all(|line| !colors.finish_line(&text, line, &mut left)));
+    assert_eq!(left, 100_000);
+    colors.advance(&text, 2);
+    assert!(colors.finish_line(&text, 4, &mut left));
+    assert!(left < 100_000);
 }
 
 /// Rows far along many lines wait for each other, also where no line needs the one above it.
@@ -575,6 +749,37 @@ fn colors_end_far_along_a_line() {
         let mut colors = Highlighter::new(for_file("a.js"), &text);
         colors.advance(&text, usize::MAX);
         assert_eq!(colors.start(1).is_open(), is_open, "{more}");
+    }
+}
+
+/// Where a key changes what all of the line behind it is, the line is searched no more often than when it is opened.
+#[test]
+fn a_key_near_the_start_takes_time_in_proportion() {
+    let shapes = [
+        ("a.sql", "do $a$ ", "select $$b$$, 'c'; ", "'"),
+        ("a.sql", "do $a$ do $b$ do $c$ ", "$d$ ", "$"),
+        ("a.sql", "do $a$ as $b$ as $c$ as $d$ '", "e ", "'"),
+        ("a.html", "", "<script>", "'"),
+        ("a.html", "", "<style>a{b:c}</style>", "\""),
+        ("a.sh", "cat <<A\n", "b ", "c"),
+        ("a.php", "<?php \"", "$a ", "\""),
+        ("a.bat", "echo \"", "%a% b ", "\""),
+    ];
+    for (file, start, piece, key) in shapes {
+        let ready = |n: usize| {
+            let mut doc = Document::open(format!("{start}{}\n", piece.repeat(n / piece.len())).as_bytes()).unwrap();
+            let mut colors = Highlighter::new(for_file(file), doc.text());
+            colors.advance(doc.text(), usize::MAX);
+            doc.select(&[Selection::cursor(start.len() + piece.len())]);
+            (doc, colors)
+        };
+        clock::grows(&format!("{file} {start}{piece} {key}"), COLORED / 4, ready, |(doc, colors)| {
+            for is_undone in [false, true] {
+                let edits = if is_undone { doc.undo() } else { doc.insert(key, 0) };
+                colors.edited(&edits);
+                while !colors.advance(doc.text(), 500) {}
+            }
+        });
     }
 }
 
@@ -771,6 +976,27 @@ fn keys_far_along_a_line_put_in_what_they_do_at_its_start() {
             }
         }
     }
+    // In front of what ends code in a line, which is known of the line as it was.
+    for (file, start, piece, end) in [
+        ("a.html", "<script>", "f(\"a\", [b]); ", "</script> x"),
+        ("a.html", "<a b='c'><style>", "a { b: \"c\" } ", "</style> x"),
+        ("a.sql", "do $a$ ", "f('a', b); ", "$a$; x"),
+        ("a.sql", "do $a$ do $b$ ", "f('a', b); ", "$b$ $a$; x"),
+    ] {
+        let line = |count: usize| format!("{start}{}{end}\n", piece.repeat(count));
+        for at in 0..piece.len() + end.len() {
+            for key in ["\"", "'", "("] {
+                let far = typed(file, &line(3_000), start.len() + 2_999 * piece.len() + at, key);
+                assert_eq!(far, typed(file, &line(3), start.len() + 2 * piece.len() + at, key), "{file} {at} {key}");
+            }
+        }
+        // Code has no words of comments.
+        for count in [3, 3_000] {
+            let before = format!("{start}/* row */ {}ro", piece.repeat(count));
+            let (text, colors) = colored(file, &format!("{before}{end}\n"));
+            assert_eq!(complete(&text, &colors, before.len()).names, [], "{file} {start} {count}");
+        }
+    }
     let indented = format!("    {}{{\n", "a ".repeat(30_000));
     assert_eq!(typed("a.js", &indented, indented.len() - 1, "\n"), "\n        ");
     // A line that was not read yet is read as far as that takes no time.
@@ -905,6 +1131,32 @@ fn names_around_a_place_far_along_a_line_are_given() {
     assert!(line[from + 50_000..].starts_with("_farthest"), "{}", &line[from + 49_990..from + 50_010]);
     let names: Vec<_> = complete(&text, &colors, from).names.into_iter().map(|(name, _)| name).collect();
     assert_eq!(names, ["zz_farthest"]);
+    // One that goes on behind what is read is given as a whole on the same line, and not at all on another one.
+    let shapes = [
+        ("a.js", "z;", 1, 50_001, "zz_nearest"),
+        ("a.js", "/*z ", 3, 50_003, "zz_nearest"),
+        ("a.js", "// z ", 4, 50_004, "zzé日𝒳nearest"),
+        ("a.css", "z {}", 1, 50_001, "zz-nearest"),
+        ("a.js", "z\n", 1, 100_002, "zz_nearest"),
+        ("a.txt", "z\n", 1, 100_002, "zz_nearest"),
+        ("a.css", "z\n", 1, 100_002, "zz-nearest"),
+    ];
+    for (file, start, at, most, name) in shapes {
+        for behind in 0..=name.len() {
+            let blanks = " ".repeat(most - start.len() - name.len() + behind);
+            let (text, colors) = colored(file, &format!("{start}{blanks}{name};{}\n", " ".repeat(60_000)));
+            let names: Vec<_> = complete(&text, &colors, at).names.into_iter().map(|(name, _)| name).collect();
+            let is_seen = behind == 0 || !start.contains('\n');
+            assert_eq!(names, if is_seen { vec![name] } else { Vec::new() }, "{file} {start:?} {behind}");
+        }
+    }
+    // Such a part starts and ends around the place, whatever it is in.
+    let line = format!("{}/*{}*/ x;\n", "x + 1; ".repeat(20_000), "z".repeat(220_000));
+    let (text, colors) = colored("a.js", &line);
+    for at in [1, 50_000, 110_000, 219_000].map(|at| line.find('z').unwrap() + at) {
+        let found = complete(&text, &colors, at);
+        assert_eq!((found.part.start == at - 1, found.names.len()), (line[..at].ends_with("*z"), 0));
+    }
 }
 
 /// Whether a place is in a tag or in a script shows far in front of it.

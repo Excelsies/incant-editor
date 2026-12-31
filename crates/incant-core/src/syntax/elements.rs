@@ -4,6 +4,7 @@
 use super::Kind;
 use super::documents::entity;
 use super::lexer::{Class, JOINED_QUOTES, Lexer, Sink, State};
+use super::parts::up_to;
 
 // Frame tags, above every index of a quote and below those of `literals.rs`; value: how many elements are open.
 const TEXT: u8 = 11; // between two tags
@@ -90,20 +91,28 @@ impl Lexer {
         if !starts_name(line, at + 1) {
             return false;
         }
-        let near = &line[..line.len().min(at + NEAR)];
+        let look = up_to(line, at + NEAR);
+        let near = look.bytes;
         let name = self.tag_name_end(near, at + 1);
         let Some(end) = after_types(near, name) else { return false };
         let next = end + near[end..].iter().take_while(|b| b.is_ascii_whitespace()).count();
         match near.get(next) {
-            None | Some(b'{' | b'/') => true,
-            Some(b'>') if near.get(next + 1) == Some(&b'(') => {
+            None => !look.is_cut,
+            Some(b'{' | b'/') => true,
+            Some(b'>') if line.get(next + 1) == Some(&b'(') => {
                 let last = near.len() - 1;
                 sink.near.end_tag.find(next..last, |at| near[at..].starts_with(b"</")) < last
             }
             Some(b'>') => true,
             Some(_) => {
-                let word = &near[next..self.name_end(near, next)];
-                next > end && starts_name(near, next) && word != b"extends" && &near[at + 1..name] != b"const"
+                let last = self.name_end(near, next);
+                let word = &near[next..last];
+                let is_whole = last < near.len() || !look.is_cut;
+                is_whole
+                    && next > end
+                    && starts_name(near, next)
+                    && word != b"extends"
+                    && &near[at + 1..name] != b"const"
             }
         }
     }
@@ -127,7 +136,7 @@ impl Lexer {
     fn open_tag(&self, line: &[u8], at: usize, sink: &mut Sink) -> usize {
         sink.add(line, at, at + 1, Kind::Operator);
         let name = self.tag_name(line, at + 1, sink);
-        let end = after_types(&line[..line.len().min(name + NEAR)], name).unwrap_or(name);
+        let end = after_types(up_to(line, name + NEAR).bytes, name).unwrap_or(name);
         self.types(line, name, end, sink);
         end
     }

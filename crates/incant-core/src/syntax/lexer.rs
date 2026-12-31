@@ -2,8 +2,8 @@
 
 use super::batch::BATCH;
 use super::languages::{Dialect, Grammar, Interpolation, Language, fenced};
-use super::literals::{END, NAMED_FIRST, POD, after_character, is_text, is_word};
-use super::parts::{LOOK, Near, Parts, ahead, before};
+use super::literals::{END, LOWEST, POD, after_character, is_text};
+use super::parts::{LOOK, Near, Parts, ahead, before, near, up_to};
 use super::spans::Spans;
 use super::{COLORED, Kind, Token, dollars, elements};
 use crate::text::floor_char_boundary;
@@ -36,6 +36,8 @@ const WITH_CODE: u8 = 0x40;
 
 /// Bytes a placeholder in a string may take.
 const MAX_PLACEHOLDER: usize = 200;
+/// Bytes that a raw string of C++ may have between its quote and its bracket, and one more.
+const MAX_DELIMITER: usize = 17;
 
 impl State {
     /// Something from an earlier line goes on: a comment, a string, a tag or a code block.
@@ -256,7 +258,7 @@ pub(super) struct Sink<'a> {
     // Bytes in which a regular expression was looked for in vain, on top of those that cost nothing up to there.
     pub(super) looked: usize,
     pub(super) spans: Spans,
-    pub(super) parts: Parts,
+    pub(super) parts: Parts<'a>,
     pub(super) near: Near,
 }
 
@@ -365,6 +367,12 @@ impl Lexer {
     }
 
     pub(super) fn word(&self, text: &str) -> Option<Kind> {
+        self.known_word(text).map(|(_, kind)| kind)
+    }
+
+    /// The word of the language that `text` is, as the language writes it.
+    #[inline(always)]
+    pub(super) fn known_word(&self, text: &str) -> Option<(&'static str, Kind)> {
         if self.words.is_empty() {
             return None;
         }
@@ -373,7 +381,7 @@ impl Lexer {
         while self.slots[at] != 0 {
             let (word, kind) = self.words[self.slots[at] as usize - 1];
             if word == text || (fold && word.eq_ignore_ascii_case(text)) {
-                return Some(kind);
+                return Some((word, kind));
             }
             at = (at + 1) & (self.slots.len() - 1);
         }
@@ -453,7 +461,7 @@ impl Lexer {
             COMMENT => self.in_comment(line, from, at, value, state, sink),
             RAW => in_raw(line, from, at, value, state, sink),
             tag if elements::is_element(tag) => self.in_element(line, at, tag, value, state, sink),
-            tag if is_text(tag) || (NAMED_FIRST..=PARENS).contains(&tag) => {
+            tag if is_text(tag) || (LOWEST..=PARENS).contains(&tag) => {
                 self.in_literal(line, from, at, tag, value, state, sink)
             }
             _ => self.in_quote(line, from, at, tag, value, state, sink),
@@ -464,7 +472,7 @@ impl Lexer {
         let tag = joined(tag).map_or(tag, |(quote, _, _)| quote);
         self.language.quotes.get(tag as usize).is_some_and(|quote| {
             let continues = quote.escape == Some(b'\\')
-                && line.iter().rev().take(LOOK).take_while(|&&b| b == b'\\').count() % 2 == 1;
+                && before(line, line.len()).last_run(|b| b == b'\\').is_some_and(|length| length % 2 == 1);
             !quote.multiline && !continues
         })
     }
@@ -483,14 +491,14 @@ impl Lexer {
             return at;
         };
         let (close, open) = (comment.close.as_bytes()[0], comment.open.as_bytes()[0]);
-        while at < line.len() {
+        loop {
+            at = sink.next_mark(line, at, |b| b == close || b == open);
+            if at == line.len() {
+                break;
+            }
             if sink.leaves(from, at, Kind::Comment) {
                 state.set(depth);
                 return at;
-            }
-            if line[at] != close && line[at] != open {
-                at += 1;
-                continue;
             }
             let rest = &line[at..];
             if rest.starts_with(comment.close.as_bytes()) {
@@ -533,14 +541,14 @@ impl Lexer {
             style => style,
         };
         let leads = style.leads();
-        while at < line.len() {
+        loop {
+            // Most bytes of a string are none of the marks that mean something in it.
+            at = sink.next_mark(line, at, |b| b == close[0] || Some(b) == quote.escape || leads.contains(&b));
+            if at == line.len() {
+                break;
+            }
             if sink.leaves(from, at, Kind::String) {
                 return at;
-            }
-            // Most bytes of a string are none of the marks that mean something in it.
-            if line[at] != close[0] && Some(line[at]) != quote.escape && !leads.contains(&line[at]) {
-                at += 1;
-                continue;
             }
             let rest = &line[at..];
             let is_code = style == Interpolation::Backslash && rest.starts_with(b"\\(");
@@ -649,9 +657,9 @@ impl Lexer {
     /// Reads on behind the variable from `at` to `end` in a string of PHP: `$a->b`, and in braces also `{$a[$b]->c->d}`.
     /// Gives where the last name ends.
     fn properties(&self, line: &[u8], at: usize, end: usize, sink: &mut Sink) -> usize {
-        let near = &line[end..line.len().min(end + MAX_PLACEHOLDER)];
-        let close = near.iter().position(|b| b"}\"".contains(b)).filter(|&i| near[i] == b'}');
-        let last = close.filter(|_| at > 0 && line[at - 1] == b'{').map_or(end + 1, |length| end + length);
+        let is_braced = at > 0 && line[at - 1] == b'{';
+        let close = is_braced.then(|| closing_brace(line, end)).flatten();
+        let last = close.unwrap_or(end + 1);
         let (mut plain, mut next) = (end, end);
         while next < last {
             let arrow =
@@ -676,8 +684,7 @@ impl Lexer {
 
     /// Reads the names in the braces at `at`, as in `{name:>width$}`; nothing when there are none.
     fn placeholder(&self, line: &[u8], from: usize, at: usize, sink: &mut Sink) -> Option<usize> {
-        let near = &line[at..line.len().min(at + MAX_PLACEHOLDER)];
-        let end = at + near.iter().position(|b| b"}\"".contains(b)).filter(|&i| near[i] == b'}')?;
+        let end = closing_brace(line, at)?;
         let own = self.variable_end(line, at + 1).unwrap_or(at + 1);
         if !matches!(line[own + line[own..end].iter().take_while(|b| b.is_ascii_digit()).count()], b':' | b'}') {
             return None;
@@ -716,9 +723,7 @@ impl Lexer {
         if self.language.formats.is_empty() || line[at] != b'(' {
             return false;
         }
-        let before = before(line, at - 1);
-        let start = before.iter().rposition(|&b| !is_word(b)).map_or(0, |i| i + 1);
-        self.language.formats.iter().any(|name| name.as_bytes() == &before[start..])
+        before(line, at - 1).word().is_some_and(|word| self.language.formats.iter().any(|name| name.as_bytes() == word))
     }
 
     /// Makes a name of every word in strings and comments from `from` on. Code nested too deep to be read starts there,
@@ -921,7 +926,7 @@ impl Lexer {
         }
         let raw = lower.contains('r');
         if self.language.raw_delimiters && raw {
-            let open = line[end + 1..].iter().take(17).position(|&b| b == b'(')? + end + 1;
+            let open = near(line, end + 1, MAX_DELIMITER).bytes.iter().position(|&b| b == b'(')? + end + 1;
             let delimiter = hash(&line[end + 1..open], false) as u8;
             if line[end] != b'"' || !state.push(RAW, delimiter) {
                 return None;
@@ -1049,6 +1054,12 @@ impl Lexer {
     }
 }
 
+/// The brace that ends what stands in one from `at` on in a string.
+fn closing_brace(line: &[u8], at: usize) -> Option<usize> {
+    let near = near(line, at, MAX_PLACEHOLDER).bytes;
+    near.iter().position(|b| b"}\"".contains(b)).filter(|&i| near[i] == b'}').map(|i| at + i)
+}
+
 /// Reads `''$` or `'''` at `at` in a text of Nix, which stand for what is behind the first quotes, or for these.
 #[inline(never)]
 fn nix_escape(line: &[u8], from: usize, at: usize, sink: &mut Sink) -> Option<usize> {
@@ -1061,7 +1072,7 @@ fn nix_escape(line: &[u8], from: usize, at: usize, sink: &mut Sink) -> Option<us
 
 /// Whether a bracket follows the name that ends at `end`.
 pub(super) fn is_called(line: &[u8], end: usize) -> bool {
-    ahead(line, end).iter().find(|b| !matches!(b, b' ' | b'\t')) == Some(&b'(')
+    ahead(line, end).bytes.iter().find(|b| !matches!(b, b' ' | b'\t')) == Some(&b'(')
 }
 
 /// Passes markup up to the next tag that starts code.
@@ -1105,7 +1116,7 @@ fn in_raw(line: &[u8], from: usize, mut at: usize, delimiter: u8, state: &mut St
             return at;
         }
         at += 1;
-        let end = line[at..].iter().take(17).position(|&b| b == b'"');
+        let end = near(line, at, MAX_DELIMITER).bytes.iter().position(|&b| b == b'"');
         if let Some(end) = end
             && hash(&line[at..at + end], false) as u8 == delimiter
         {
@@ -1133,7 +1144,7 @@ pub(super) fn regex_end(line: &[u8], at: usize, sink: &mut Sink) -> Option<usize
     if !sink.may_look(at) {
         return None;
     }
-    let line = &line[..line.len().min(at + LOOK)];
+    let line = up_to(line, at + LOOK).bytes;
     let (mut i, mut set) = (at + 1, false);
     while i < line.len() {
         match line[i] {
@@ -1151,7 +1162,7 @@ pub(super) fn regex_end(line: &[u8], at: usize, sink: &mut Sink) -> Option<usize
 
 #[cfg(test)]
 mod tests {
-    use super::super::{languages, literals, spans};
+    use super::super::{languages, spans};
     use super::*;
 
     /// A frame with a number that means two things would be read as the wrong one.
@@ -1166,7 +1177,7 @@ mod tests {
                 dollars::is_code(tag),
                 tag == spans::SPAN,
                 tag == BATCH,
-                tag >= literals::LOWEST,
+                tag >= LOWEST,
             ];
             assert!(kinds.iter().filter(|&&is| is).count() <= 1, "{tag}: {kinds:?}");
         }

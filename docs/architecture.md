@@ -100,12 +100,12 @@ A `Language` is a table: comments, quotes, words and a few switches. One lexer r
 markup, Markdown, YAML, style details and diffs with the same states, and hands the code inside them to the lexer of its
 language. `literals.rs` reads what a table cannot say: sigils in Elixir, patterns in Perl and Ruby, texts up to a word
 in shells, PHP and Ruby, apostrophes in Haskell and the like. `dollars.rs` reads dollar quotes in SQL: a line in such
-code is first searched for the mark that ends it, and only what is in front of that is read as code. Each part of a long
-line searches for it again. `batch.rs` reads batch files command by command, as only its place says what a word is
-there. `elements.rs` reads the tags and text of JSX. Where a mark may mean two things it opens nothing, as a string that
-never ends costs more than one that is missed.
-The state at a line's start says which comments, strings and code inside strings are open, at most six deep; most
-strings share a place with the code in them, and so do two elements with code around another one.
+code is first searched for the mark that ends it, and only what is in front of that is read as code. A long line keeps
+how far it was searched, so that its next part does not do it again. `batch.rs` reads batch files command by command, as
+only its place says what a word is there. `elements.rs` reads the tags and text of JSX. Where a mark may mean two things
+it opens nothing, as a string that never ends costs more than one that is missed. The state at a line's start says which
+comments, strings and code inside strings are open, at most six deep; most strings share a place with the code in them,
+and so do two elements with code around another one.
 
 `Highlighter` keeps that state for every line. After an edit it reads on from the changed line and stops at the first
 line that starts as it did before. `advance` takes a number of lines, so a frontend spreads a large file over several
@@ -113,11 +113,14 @@ frames; until a line is reached its tokens are a guess. The engine reads only as
 
 A line over 8 KiB is read in parts. `parts.rs` keeps all that the lexer goes by at a place about every 8 KiB of it, also
 within long strings and comments. The tokens of a row in the middle are read on from the place before it, and are those
-that reading from the start gives. What a mark is goes by no more than 2,000 bytes on each side of it. So the places in
-front of an edit still hold, and those behind it do once reading on comes to one of them with everything as it was. A
-key in a line of 1 MB takes 2 to 3 ms then, and most of that is for going through the text. One that opens a string or
-the like is followed by reading up to all of the line, 15 to 60 ms for 1 MB, as the language goes. The reply to a key
-waits for half of a mebibyte of that; rows that need more are sent again. A step of `advance` ends within such a line.
+that reading from the start gives. What a mark is goes by no more than 2,000 bytes on each side of it. `Look` cuts a
+line there, never within a character, and says so, as a word is not known to end where only the looking does. So the
+places in front of an edit still hold, and those behind it do once reading on comes to one of them with everything as it
+was. A key in a line of 1 MB takes 2 to 4 ms then, and most of that is for going through the text. One that opens a
+string or the like is followed by reading up to all of the line: 15 to 60 ms for 1 MB, as the language goes, and up to
+100 ms where names in strings follow each other closely, as in a shell's `"$a $a`. The reply to a key waits for half of
+a mebibyte of that, in which a search for a mark counts too; rows that need more are sent again. A step of `advance`
+ends within such a line.
 
 Emphasis in Markdown may end on a later line, and is none when it does not. So `spans.rs` looks at the lines below, at
 most eight, before the state of the next line says that one goes on, and an edit makes that many lines above it be read
@@ -367,8 +370,9 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
   `references` take 50 to 100 ms there.
 - `read` reads all colors up to its last row in one go, and `blocks` those of the code in it: 50 to 60 ms for 1 MB, in
   long lines and short ones. Thirty lines of 1 MB in one block of code take 1.6 s and 550 MB.
-- Each reply reads a long line on from the place before its rows, 1 to 3 ms for a line of 1 MB. Where that is one word
-  or operator, or strings and code hold each other deeper than is read, it takes up to 30 ms.
+- Each reply reads a long line on from the place before its rows, 1 to 2 ms for a line of 1 MB. Where that is one word
+  or operator, or strings and code hold each other deeper than is read, it takes up to 30 ms. A key among many marks of
+  dollar quotes in SQL takes 10 to 20 ms where one or two of the quotes are open, and 70 to 160 ms with three to five.
 - An edit that touches most of a large laid out text counts it again in its own turn, about as long as a layout takes.
 - What goes by every cursor, hidden range or line is done in one go, and other documents wait for it: 100,000 cursors
   that move by rows, as many hidden ranges, or an edit that adds lines to millions of others.

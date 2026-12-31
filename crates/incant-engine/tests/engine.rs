@@ -624,6 +624,9 @@ fn a_key_in_a_long_line_reads_what_it_changes() {
     assert_eq!(known(host.ask(5, 1, &[&text("`")])), [true, false]);
     let (request, reply) = host.receive();
     assert_eq!((request, known(reply)), (0, vec![true, true]));
+    // One that is not shown is read for the row below it.
+    host.open(2, "a.js", &("x + 1; ".repeat(70_000) + "\nlet b\n"));
+    assert_eq!(known(host.ask(3, 2, &[&number(1), &number(1)])), [true]);
 }
 
 /// Lines without a language are read so fast that the rows of a whole screen come once.

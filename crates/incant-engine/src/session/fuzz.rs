@@ -89,6 +89,17 @@ const MARKUP: &[&str] = &[
     "<project default='foo'>\n", "<target name=\"foo\" depends='a, foo'/>\n", "<beans>", "<bean id='foo' parent=\"foo\" depends-on='foo a'/>\n", "<a refid='foo'/>", "<b x='foo, a'/>", "<i data-x=\"#a\">",
     "<a xmlns:android='http://schemas.android.com/apk/res/android' android:id='@+id/foo' b='@id/foo'/>\n", "</p>", "</project>", "\n", "<", ">", "\"", "'",
 ];
+/// What is looked at of a line to tell what it holds ends after so many bytes, and so do its parts, colors and searches.
+const LIMITS: &[usize] = &[17, 200, 1_000, 2_000, 2_000, 2_000, 2_000, 8_192, 20_000, 65_536];
+const LINE_LIMITS: usize = 7;
+/// What a name, a mark or a text of any length may follow.
+#[rustfmt::skip]
+const BEFORE_LONG: &[&str] = &[
+    "cat <<", "\nRUN a <<", "\n```sh\ncat <<-'", "$a = <<<", "x = <<~", "do $", "\ndelimiter ", "\ngoto ", "\n:",
+    "if defined ", "\nset ", "%", "&", "x = <", "x = <A<", "x = /", "R\"", "R\"(", "[", "{-", "{-#", "~s(", "$h{", "a:", "a.",
+    "\"$", "\"{", "\n", "\n# ", "\n```", "`", "*", "class ",
+    "<p id=\"", "<p id=", "<a href=\"#", "<label for='a ", "<style>#", "def \"",
+];
 #[rustfmt::skip]
 const PATTERNS: &[&str] = &[
     "a*", "(a|b)*c", "\\b", "^", "$", "\\n", "(?:a?){5}", "[^a-z]+", "(\\w+)\\s(\\w+)", "", "x{2,3}?", "\\s*$",
@@ -150,11 +161,23 @@ impl Random {
             if self.one_in(6) {
                 let (_, text) = self.of(&sources.files);
                 mixture.push_str(self.part(text, 200));
+            } else if self.one_in(20) {
+                mixture.push_str(&self.long_run(LIMITS));
             } else {
                 mixture.push_str(self.of::<&str>(PIECES));
             }
         }
         mixture
+    }
+
+    /// A word, a mark or blanks about as long as something is looked at, which may end in the middle of a character.
+    fn long_run(&mut self, limits: &[usize]) -> String {
+        let length = *self.of(limits) + 10 - self.below(21);
+        let letter = *self.of(&["x", "x", "é", "日", "😀", " ", "-", "\\", "é", "日", "😀", "ab "]);
+        let starts = if self.one_in(3) { PIECES } else { BEFORE_LONG };
+        let before = *self.of(starts);
+        let shift = "x".repeat(self.below(4));
+        before.to_owned() + &shift + &letter.repeat(length / letter.len()) + self.of::<&str>(PIECES)
     }
 
     /// A text of many lines, of long ones, or of both, which shows what takes far too long.
@@ -412,6 +435,11 @@ impl Round {
                 let bytes = LONG + random.below(3 * LONG);
                 let line = part.repeat(bytes / part.len());
                 (random.name(), [random.mixture(sources), line, random.mixture(sources)].join("\n"))
+            }
+            // Each of these limits is met in many ways.
+            _ if random.one_in(10) => {
+                let lines: Vec<_> = (0..40).map(|_| random.long_run(&LIMITS[..LINE_LIMITS])).collect();
+                (random.name(), lines.join("\n"))
             }
             0 => random.of(&sources.cases).clone(),
             1 => random.of(&sources.layouts).clone(),

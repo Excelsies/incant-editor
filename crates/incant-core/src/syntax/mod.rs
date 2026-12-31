@@ -311,7 +311,7 @@ impl Highlighter {
                 return self.is_plain || line < self.known;
             }
         }
-        long.tokens(&self.lexer, body, range.clone(), out);
+        long.tokens(&self.lexer, body, range.clone(), true, out);
         keep_in(range, out);
         self.is_plain || line < self.known
     }
@@ -319,6 +319,15 @@ impl Highlighter {
     /// The same without keeping what was read. Of a long line that is not known up to `range` nothing is read but a
     /// part.
     pub(crate) fn tokens_in(&self, line: usize, body: &str, range: Range<usize>, out: &mut Vec<Token>) -> bool {
+        self.tokens_of(line, body, range, true, out)
+    }
+
+    /// The same if `body` were the text of the line, which it is in front of the last character in `range`.
+    pub(crate) fn tokens_if(&self, line: usize, body: &str, range: Range<usize>, out: &mut Vec<Token>) -> bool {
+        self.tokens_of(line, body, range, false, out)
+    }
+
+    fn tokens_of(&self, line: usize, body: &str, range: Range<usize>, is_own: bool, out: &mut Vec<Token>) -> bool {
         if body.len() <= LONG_LINE {
             self.tokens(line, body, out);
         } else {
@@ -330,7 +339,7 @@ impl Highlighter {
             if range.end.min(body.len()) > long.known().saturating_add(PART) {
                 return false;
             }
-            long.tokens(&self.lexer, body, range.clone(), out);
+            long.tokens(&self.lexer, body, range.clone(), is_own, out);
         }
         keep_in(range, out);
         // Nothing of the line below goes into such a line.
@@ -347,21 +356,21 @@ impl Highlighter {
     }
 
     /// Reads the last line whose start is known to its end when it is a long one and not below `line`, by `left` bytes
-    /// at most, which are taken from it.
-    pub fn finish_line(&mut self, text: &Text, line: usize, left: &mut usize) {
+    /// at most, which are taken from it. Gives whether it may do something for the unknown lines below `line`.
+    pub fn finish_line(&mut self, text: &Text, line: usize, left: &mut usize) -> bool {
         let last = if self.is_plain { line } else { self.known - 1 };
         if last > line {
-            return;
+            return true;
         }
         let (start, end) = (text.line_start(last), text.line_end(last));
         if end - start <= LONG_LINE || *left == 0 {
-            return;
+            return false;
         }
         let lines = (end - start).min(COLORED).min(*left).div_ceil(ORDINARY_LINE);
         let used = |read: usize, left: usize| left.saturating_sub(read * ORDINARY_LINE);
         if !self.is_plain && self.known < self.states.len() {
             *left = used(self.read_lines(text, 1 + lines), *left);
-            return;
+            return true;
         }
         // Nothing below goes by it, so it is only read for what is asked about places in it.
         let state = self.whole_start(last);
@@ -370,6 +379,7 @@ impl Highlighter {
             let body = text.slice(start..text.clamp(end.min(start + COLORED)));
             *left = used(long.go_on(&self.lexer, &body, lines), *left);
         }
+        true
     }
 }
 
