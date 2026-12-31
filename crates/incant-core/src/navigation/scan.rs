@@ -2,7 +2,7 @@
 
 use super::quoted::{Name, SHOWN, are_names, settle};
 use super::words::{Words, follow, name_in};
-use super::{Finder, Symbol, SymbolKind, last_of, may_ignore_case, names_ignore_case, reader::OutlineReader};
+use super::{Finder, Symbol, SymbolKind, may_ignore_case, names_ignore_case, reader::OutlineReader};
 use crate::syntax::{Language, Lexer, Shape, State, Token};
 use crate::text::{find_byte, floor_char_boundary};
 use std::cell::LazyCell;
@@ -28,7 +28,9 @@ const PATIENCE: usize = 1024 * 1024;
 /// [`super::uses`] finds in a document, with what the outline says of them. In SQL a name may have its double quotes.
 pub fn scan(text: &str, language: &'static Language, name: &str, from: usize, most: usize) -> Vec<Found> {
     let mut found: Vec<Found> = Vec::new();
-    let Some(last) = last_of(may_ignore_case(language), text, name).filter(|_| !name.is_empty()) else { return found };
+    // A finder of its own, as it keeps the text.
+    let last = Finder::new(name).last_in(may_ignore_case(language), text);
+    let Some(last) = last.filter(|_| !name.is_empty()) else { return found };
     // Scripts and style sheets in markup declare nothing.
     let has_outline = !matches!(language.shape, Shape::None | Shape::Elements);
     let lexer = Lexer::new(language);
@@ -42,7 +44,7 @@ pub fn scan(text: &str, language: &'static Language, name: &str, from: usize, mo
         }
         let line = without_break(whole);
         let own = lexer.language_of(line, state);
-        let holds = found.len() < most && start + line.len() > from && finder.is_on(names_ignore_case(own), line);
+        let holds = found.len() < most && start + line.len() > from && finder.is_in(names_ignore_case(own), line);
         if holds || words.is_some() {
             state = follow(&lexer, line, state, &mut tokens);
         } else {

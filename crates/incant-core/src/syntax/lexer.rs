@@ -285,7 +285,7 @@ pub(super) struct Sink<'a> {
     pub(super) parts: Parts<'a>,
     pub(super) near: Near,
     /// Whether a keyword was read that may stand for a name.
-    pub(super) is_soft: bool,
+    pub(super) has_soft: bool,
 }
 
 impl<'a> Sink<'a> {
@@ -300,7 +300,7 @@ impl<'a> Sink<'a> {
             spans: Spans::default(),
             parts: Parts::default(),
             near: Near::default(),
-            is_soft: false,
+            has_soft: false,
         }
     }
 
@@ -383,7 +383,7 @@ impl Lexer {
         out.clear();
         let mut sink = Sink::new(Some(out));
         let next = self.read_document(line, state, &mut sink);
-        (next, sink.is_soft)
+        (next, sink.has_soft)
     }
 
     /// Only how the next line starts.
@@ -398,8 +398,8 @@ impl Lexer {
         match out {
             None => (self.skim(start, state), false),
             Some(out) => {
-                let (next, is_soft) = self.line_with_words(line, state, out);
-                (if start.len() < line.len() { self.skim(start, state) } else { next }, is_soft)
+                let (next, has_soft) = self.line_with_words(line, state, out);
+                (if start.len() < line.len() { self.skim(start, state) } else { next }, has_soft)
             }
         }
     }
@@ -411,7 +411,7 @@ impl Lexer {
     /// The same of `text`, which is in `line` up to `end`, for `sink`, which notes whether it may stand for a name.
     pub(super) fn word_in(&self, text: &str, line: &[u8], end: usize, sink: &mut Sink) -> Option<Kind> {
         let (_, kind, is_soft) = self.known_word(text)?;
-        sink.is_soft |= is_soft || self.language.dialect == Dialect::Script && may_be_member(line, end);
+        sink.has_soft |= is_soft || self.language.dialect == Dialect::Script && may_be_member(line, end);
         Some(kind)
     }
 

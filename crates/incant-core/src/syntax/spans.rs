@@ -206,7 +206,7 @@ impl Lexer {
         let mut sink = Sink::new(Some(out));
         sink.spans.goes_on = goes_on;
         self.read_document(line, state.as_read(), &mut sink);
-        sink.is_soft
+        sink.has_soft
     }
 
     /// How the next line starts, which is the first of those `below`; `first` is the first line of the text.
