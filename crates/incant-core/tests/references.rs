@@ -27,6 +27,9 @@ fn places(found: Vec<Reference>) -> Vec<Place> {
     found.into_iter().map(|place| (place.start, place.declares.is_some())).collect()
 }
 
+/// What is added to the number of a name that has other places which are not found.
+const LACKS: u32 = 1000;
+
 /// The text without its marks, the places of each name by its number, and those that are no names.
 fn unmark(marked: &str) -> (String, BTreeMap<u32, Vec<Place>>, Vec<usize>) {
     let (mut source, mut names, mut none) = (String::new(), BTreeMap::<u32, Vec<Place>>::new(), Vec::new());
@@ -37,8 +40,9 @@ fn unmark(marked: &str) -> (String, BTreeMap<u32, Vec<Place>>, Vec<usize>) {
         match mark {
             "-" => none.push(source.len()),
             _ => {
-                let number = mark.trim_start_matches('+').parse().unwrap();
-                names.entry(number).or_default().push((source.len(), mark.starts_with('+')));
+                let number: u32 = mark.trim_start_matches(['+', '?']).parse().unwrap();
+                let lacks = if mark.contains('?') { LACKS } else { 0 };
+                names.entry(number + lacks).or_default().push((source.len(), mark.contains('+')));
             }
         }
         rest = after;
@@ -64,8 +68,8 @@ fn conformance() {
                 let end = source_of[at..].char_indices().nth(12).map_or(source_of.len(), |(length, _)| at + length);
                 format!("{}:{:?}", doc.text().line_of(at) + 1, &source_of[at..end])
             };
-            let mut check = |at: usize, expected: Option<Vec<Place>>| {
-                let found = reader.find(doc.text(), at).map(places);
+            let mut check = |at: usize, all: bool, expected: Option<Vec<Place>>| {
+                let found = reader.find(doc.text(), at, all).map(places);
                 if found != expected {
                     let list = |all: Option<Vec<Place>>| {
                         all.map(|all| all.iter().map(|&(a, own)| format!("{}{own}", show(a))).collect::<Vec<_>>())
@@ -73,11 +77,18 @@ fn conformance() {
                     wrong.push(format!("{head}: {} is {:?}, not {:?}", show(at), list(expected), list(found)));
                 }
             };
-            for places in names.values() {
+            for (&number, places) in &names {
                 let all: Vec<_> = places.iter().map(|&(at, own)| (moved(at), own)).collect();
-                all.iter().for_each(|&(at, _)| check(at, Some(all.clone())));
+                let own: Vec<_> = all.iter().copied().filter(|&(_, own)| own).collect();
+                for &(at, _) in &all {
+                    check(at, true, (number < LACKS).then(|| all.clone()));
+                    check(at, false, Some(own.clone()));
+                }
             }
-            none.iter().for_each(|&at| check(moved(at), None));
+            for &at in &none {
+                check(moved(at), true, None);
+                check(moved(at), false, None);
+            }
         }
         cases += 1;
     }
@@ -103,7 +114,7 @@ fn values_and_code_have_no_name_in_common() {
         };
         for &(at, _) in names.values().flatten().filter(|(at, _)| !is_code(*at)) {
             assert_eq!(name_at(doc.text(), &highlighter, at), None, "{head}: {:?}", &source[at..]);
-            let end = reader.find(doc.text(), at).unwrap().into_iter().find(|place| place.start == at).unwrap().end;
+            let end = reader.name_at(at).unwrap().end;
             let starts = uses(doc.text(), &highlighter, &source[at..end]).into_iter().map(|place| place.start);
             let scanned = scan(&source, for_file(file), &source[at..end], 0, usize::MAX).into_iter().map(|p| p.start);
             assert!(starts.chain(scanned).all(is_code), "{head}: {:?}", &source[at..end]);
@@ -121,7 +132,7 @@ fn files_of_other_languages_have_no_such_names() {
         let (doc, highlighter) = open(file, source);
         let mut reader = ReferenceReader::new(&highlighter);
         assert!(reader.advance(doc.text(), &highlighter, 1), "{file} has nothing to read");
-        assert!((0..=source.len()).all(|at| reader.find(doc.text(), at).is_none()), "{file}");
+        assert!((0..=source.len()).all(|at| reader.find(doc.text(), at, true).is_none()), "{file}");
     }
 }
 
@@ -151,38 +162,39 @@ impl Random {
 }
 
 /// Pieces of a page, a schema, a build file, beans and a layout, before and behind what they hold. In them `@` is a
-/// name; it names what the letter behind it says, `-` when it names nothing.
+/// name; it names what the letter behind it says, `-` when it names nothing, and `u` when that cannot be known.
 #[rustfmt::skip]
 const KINDS: &[(&str, &str, &str, &[&str])] = &[
     ("a.html", "<!DOCTYPE html>\n", "", &[
         "<p id=\"@i\">", "<p\n  id=@i\n>", "<P ID='@i' title='@-' class=\"@-\">@-</P>", "<a href=\"#@i\">", "<a name=@i href=#@i>",
-        "<label for=\"@i\">", "<b aria-labelledby=\"@i @i\n @i\">", "<input name=\"@f\" id=\"@i\">", "<select name=@f form=@i></select>",
-        "<iframe name=\"@w\"></iframe>", "<a target=@w>", "<map name=\"@m\">", "<img usemap=\"#@m\">", "<meta name=\"@-\" content=\"@-\">",
-        "<script>let @- = \"@-\"; getElementById('@i').@-; x(\"#@-\") // @-\n</script>", "<style>#@i, .@- { fill: url(#@i); @-: @-; color: #abc }</style>",
+        "<label for=\"@i\">", "<b aria-labelledby=\"@i @i\n @i\">", "<input name=\"@-\" id=\"@i\">", "<select name=@- form=@i></select>",
+        "<iframe name=\"@-\"></iframe>", "<a target=@->", "<b data-x=\"@u\">", "<b x='a, #@u'>", "<b :id=\"@u.b\">", "<c:set id='@u'/>", "<map name=\"@m\">", "<img usemap=\"#@m\">", "<meta name=\"@-\" content=\"@-\">",
+        "<script>let @- = \"@-\"; document.getElementById('@i').@-; a.getElementById('@-'); x(\"#@-\") // @-\n</script>", "<style>#@i, .@- { fill: url(#@i); @-: @-; color: #abc }</style>",
         "<!-- <p id=\"@-\"> -->", "<textarea><p id=\"@-\"></textarea>", "<g fill=\"url(#@i)\" style='a: url( \"#@i\" )'/>",
-        "<button data-target=\"#@i, .@-\" onclick=\"getElementById('@i').@-('@-')\">", "\r\n", "@- ", "</p>", "<i @- @-=\"@-\">",
+        "<button data-target=\"#@i, .@-\" onclick=\"getElementById('@i').@-('@-')\">", "\r\n", "@- ", "</p>", "<i @- @-=\"x\">",
     ]),
     ("a.xsd", "<x:schema xmlns:x=\"http://www.w3.org/2001/XMLSchema\" xmlns:t=\"urn:t\" xmlns:u=\"urn:u\" targetNamespace=\"urn:t\">\n", "</x:schema>", &[
         "<x:element name=\"@e\" type=\"t:@t\"/>", "<x:complexType name='@t'><x:element name=\"@-\" type=\"t:@t\"/></x:complexType>",
         "<x:simpleType name=\"@t\"><x:union memberTypes=\"t:@t x:@-\n u:@T t:@t\"/></x:simpleType>\n", "<x:group name=\"@g\"><x:element ref=\"t:@e\"/></x:group>",
         "<x:complexType name=\"@t\"><x:group ref=\"t:@g\"/><x:attribute ref=\"t:@a\"/></x:complexType>", "<x:attribute name=\"@a\" type=\"x:@-\"/>",
-        "<x:element name=\"@e\" substitutionGroup=\"t:@e\"/>\n", "<!-- name=\"@-\" -->", "<x:element ref=\"u:@E\" fixed=\"@-\"/>", "<y name=\"@-\" type=\"t:@-\"/>",
+        "<x:element name=\"@e\" substitutionGroup=\"t:@e\"/>\n", "<!-- name=\"@-\" -->", "<x:element ref=\"u:@E\" fixed=\"@-\"/>", "<y name=\"@u\"/>", "<x:element name=\"@e\" u:a=\"t:@u\"/>",
     ]),
     ("build.xml", "<project name=\"x\">\n", "</project>", &[
-        "<target name=\"@t\" depends=\"@t, @t\" if=\"@-\"/>\n", "<target name='@t'><antcall target=\"@t\"/><echo>@-</echo></target>", "<property name=\"@-\" value=\"@-\"/>",
-        "<path refid=\"@i\"/>", "<path id=\"@i\"/>", "<javac classpathref=\"@i\" srcdir=\"@-\"/>", "<ant antfile=\"@-\" target=\"@-\"/>", "<echo message=\"${@-}\"/>",
+        "<target name=\"@t\" depends=\"@t, @t\" if=\"@-\"/>\n", "<target name='@t'><antcall target=\"@t\"/><echo>@-</echo></target>", "<property name=\"@-\" value=\"@u\"/>", "<arg value=\"@-\"/>",
+        "<path refid=\"@i\"/>", "<path id=\"@i\"/>", "<javac classpathref=\"@i\" srcdir=\"@-\"/>", "<ant antfile=\"@-\" target=\"@u\"/>", "<b loaderRef=\"@u\"/>", "<echo message=\"${toString:@u}\"/>", "<echo message=\"${@-}\"/>",
     ]),
     ("a.xml", "<beans>\n", "</beans>", &[
         "<bean id=\"@i\" class=\"@-\"><property name=\"@-\" ref=\"@i\"/></bean>\n", "<bean name=\"@i,@i\" parent='@i' depends-on=\"@i @i\"/>", "<ref bean=\"@i\"/>",
-        "<property name=\"@-\" value=\"@-\"/>", "<a:b id=\"@i\" c-ref=\"@i\" d=\"@-\"/>", "<alias name=\"@i\" alias=\"@i\"/>",
+        "<property name=\"@-\" value=\"@u\"/>", "<a:b id=\"@i\" c-ref=\"@i\"/>", "<a:b c=\"@u, x\"/>", "<bean class=\"#{@u.x}\"/>", "<alias name=\"@i\" alias=\"@i\"/>",
     ]),
     ("layout.xml", "<L xmlns:android=\"http://schemas.android.com/apk/res/android\">\n", "</L>", &[
-        "<B android:id=\"@+id/@i\" android:text=\"@string/@s\" a=\"@id/@i\"/>\n", "<B b=\"@+id/@i\" c=\"@color/@c\" d=\"@android:color/@-\" e='@-'/>", "<B a=\"@string/@s\" b=\"@-\"/>",
+        "<B android:id=\"@+id/@i\" android:text=\"@string/@s\" a=\"@id/@i\"/>\n", "<B b=\"@+id/@i\" c=\"@color/@c\" d=\"@android:color/@-\" e='@-'/>", "<B a=\"@string/@s\" b=\"@-\"/>", "<B a=\"@{@u.x}\"/>", "<B a=\"@com.v:id/@u\"/>",
     ]),
 ];
 
 /// In invented files whose every place is known, a name has exactly the places it was given, and with a new name in them
-/// it still has these, nothing else has changed, and no other name got or lost one.
+/// it still has these, nothing else has changed, and no other name got or lost one. Where its text may name something
+/// that is not known, it has none but its declarations.
 #[test]
 fn a_new_name_goes_to_the_places_of_the_old_one_and_no_others() {
     let mut random = Random(11);
@@ -190,7 +202,7 @@ fn a_new_name_goes_to_the_places_of_the_old_one_and_no_others() {
     for round in 0..1500 {
         let &(file, before, after, pieces) = &KINDS[round % KINDS.len()];
         let mut truth = BTreeMap::<(&str, char), Vec<usize>>::new();
-        let (mut source, mut none) = (before.to_owned(), Vec::new());
+        let (mut source, mut none, mut unknown) = (before.to_owned(), Vec::new(), Vec::new());
         for _ in 0..1 + random.below(12) {
             // `@+id/` and its like are of the file; a name is `@` and the letter of what it names before a mark.
             let mut rest = random.of(pieces);
@@ -198,7 +210,7 @@ fn a_new_name_goes_to_the_places_of_the_old_one_and_no_others() {
                 source.push_str(&rest[..at]);
                 let mut letters = rest[at + 1..].chars();
                 let thing = letters.next().unwrap();
-                if letters.next().is_some_and(char::is_alphabetic) || thing == '+' {
+                if letters.next().is_some_and(char::is_alphabetic) || matches!(thing, '+' | '{') {
                     source.push('@');
                     rest = &rest[at + 1..];
                     continue;
@@ -206,6 +218,7 @@ fn a_new_name_goes_to_the_places_of_the_old_one_and_no_others() {
                 let name = random.of(&["add", "b-1", "é", "total"]);
                 match thing {
                     '-' => none.push(source.len()),
+                    'u' => unknown.push(name),
                     _ => truth.entry((name, thing)).or_default().push(source.len()),
                 }
                 source.push_str(name);
@@ -217,16 +230,20 @@ fn a_new_name_goes_to_the_places_of_the_old_one_and_no_others() {
         let (doc, highlighter) = open(file, &source);
         let reader = read(&doc, &highlighter, 1 + random.below(3));
         let starts = |reader: &ReferenceReader, doc: &Document, at: usize| {
-            reader.find(doc.text(), at).map(|found| found.iter().map(|place| place.start).collect::<Vec<_>>())
+            reader.find(doc.text(), at, true).map(|found| found.iter().map(|place| place.start).collect::<Vec<_>>())
         };
         for (name, places) in &truth {
+            let expected = (!unknown.contains(&name.0)).then_some(places);
             for &at in places {
-                assert_eq!(starts(&reader, &doc, at).as_ref(), Some(places), "{name:?} at {at} in {file}: {source}");
+                assert_eq!(starts(&reader, &doc, at).as_ref(), expected, "{name:?} at {at} in {file}: {source}");
+                let own = reader.find(doc.text(), at, false).expect("its declarations");
+                assert!(own.iter().all(|place| places.contains(&place.start)), "{name:?} in {file}: {source}");
             }
         }
         for &at in &none {
             assert_eq!(starts(&reader, &doc, at), None, "{at} in {file}: {source}");
         }
+        truth.retain(|(name, _), _| !unknown.contains(name));
         let Some((&(name, _), places)) = truth.iter().nth(random.below(truth.len().max(1))) else { continue };
         let mut changed = source.clone();
         places.iter().rev().for_each(|&at| changed.replace_range(at..at + name.len(), "zq"));
@@ -254,7 +271,7 @@ fn random_markup_has_the_same_names_from_every_place() {
         "<p", "<a", "<label", "<x:element", "<target", "<bean", "<script", "</script>", "<style>", "</style>", "<textarea>", "</textarea>", "</a>", "</p>",
         ">", ">", "/>", " id=", " name=", " href=", " for=", " ref=", " type=", " depends=", " fill=", " data-target=", " onclick=", " a:b=", " xmlns:x=", "\"a\"",
         "'b'", "a", "\"#a\"", "'#b'", "\"a b\"", "'x:a, b '", "\"@id/a\"", "'url(#a) url(\"#b\")'", "\"getElementById('a')\"", "\"http://www.w3.org/2001/XMLSchema\"", "\"", "'", "\n", "\r\n",
-        " ", "b", "<!--", "-->", "<![CDATA[", "]]>", "<?a ", "?>", "<!a ", "getElementById(", ")", "#a", "{", "}", ";", "url(", "é", "\\", "@", "<project>", "<beans>", "<x:schema>",
+        " ", "b", "<!--", "-->", "<![CDATA[", "]]>", "<?a ", "?>", "<!a ", "document.", "getElementById(", ")", "#a", "{", "}", ";", "url(", "é", "\\", "@", "<project>", "<beans>", "<x:schema>",
     ];
     let mut random = Random(7);
     let mut found = 0;
@@ -272,15 +289,23 @@ fn random_markup_has_the_same_names_from_every_place() {
         let (doc, highlighter) = open(file, &source);
         let (whole, stepped) = (read(&doc, &highlighter, usize::MAX), read(&doc, &highlighter, 1));
         for at in (0..=source.len()).filter(|&at| source.is_char_boundary(at)) {
-            let places = whole.find(doc.text(), at);
-            assert_eq!(places, stepped.find(doc.text(), at), "{at} in {file}: {source:?}");
+            let places = whole.find(doc.text(), at, true);
+            assert_eq!(places, stepped.find(doc.text(), at, true), "{at} in {file}: {source:?}");
+            let own = whole.find(doc.text(), at, false);
+            assert_eq!(own, stepped.find(doc.text(), at, false), "{at} in {file}: {source:?}");
             let Some(places) = places else { continue };
+            let declared: Vec<_> = places.iter().filter(|place| place.declares.is_some()).cloned().collect();
+            assert_eq!(own, Some(declared), "{at} in {file}: {source:?}");
             assert!(places.windows(2).all(|pair| pair[0].end < pair[1].start), "{at} in {file}: {source:?}");
             let own = places.iter().find(|place| place.start <= at && at <= place.end).expect("its own place");
             let name = &source[own.start..own.end];
             for place in &places {
                 assert_eq!(&source[place.start..place.end], name, "{at} in {file}: {source:?}");
-                assert_eq!(whole.find(doc.text(), place.start).as_ref(), Some(&places), "{at} in {file}: {source:?}");
+                assert_eq!(
+                    whole.find(doc.text(), place.start, true).as_ref(),
+                    Some(&places),
+                    "{at} in {file}: {source:?}"
+                );
             }
             found += places.len();
         }
@@ -302,6 +327,13 @@ fn time_grows_with_the_input_and_not_with_its_square() {
         ("a.html", "<p data-target='#a#a'>"),
         ("a.html", "<p onclick=\"getElementById('a\">"),
         ("a.html", "getElementById('"),
+        ("a.html", "document.getElementById('a', "),
+        ("a.html", "this .window  .document\t. getElementById("),
+        ("a.html", "url(#a"),
+        ("a.html", "url( &quot;#a "),
+        ("a.html", "url('#a"),
+        ("a.html", "a.b:c "),
+        ("a.html", "@a #a "),
         ("a.html", "<label for='a a a a'>"),
         ("a.html", "<script></script id=a>"),
         ("a.xml", "<a id='a'/>"),
@@ -311,22 +343,30 @@ fn time_grows_with_the_input_and_not_with_its_square() {
         ("a.xml", "<a xmlns:a='a'/>"),
         ("a.xml", " style='url(#"),
         ("a.xml", "url(#a) "),
+        ("a.xml", "url(#a"),
+        ("a.xml", "< #a"),
+        ("a.xml", "<b #a "),
         ("a.xml", "<a:a"),
         ("a.xml", "<b:schema xmlns:b='http://www.w3.org/2001/XMLSchema'><b:element name='a' type='a'>"),
     ];
     for (file, piece) in pieces {
-        for head in ["<a>", "<script>getElementById('a'); ", "<style>", "<a style='", "<a onclick=\"", "<a aria-owns='"]
-        {
-            let head = if file == "a.xml" && head.starts_with("<s") { "<beans>" } else { head };
+        // An attribute is read once its tag ends.
+        for (head, tail) in [
+            ("<a>", ""),
+            ("<script>document.getElementById('a'); ", "</script>"),
+            ("<style>", "</style>"),
+            ("<a style='", "'>"),
+            ("<a style=\"", "\">"),
+            ("<a onclick=\"", "\">"),
+            ("<a aria-owns='", "'>"),
+            ("<a data-target=\"", "\">"),
+            ("<a x='", "'>"),
+        ] {
             let look = |(doc, highlighter): &mut (Document, Highlighter)| {
-                drop(read(doc, highlighter, 500).find(doc.text(), doc.text().len() / 2));
+                drop(read(doc, highlighter, 500).find(doc.text(), doc.text().len() / 2, true));
             };
-            clock::grows(
-                &format!("{file}: {head}{piece:?}"),
-                8_000,
-                |n| open(file, &(head.to_owned() + &piece.repeat(n))),
-                look,
-            );
+            let source = |n: usize| [head, &piece.repeat(n), tail].concat();
+            clock::grows(&format!("{file}: {head}{piece:?}"), 8_000, |n| open(file, &source(n)), look);
         }
     }
 }

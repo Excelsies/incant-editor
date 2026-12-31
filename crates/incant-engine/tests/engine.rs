@@ -194,6 +194,12 @@ fn references_are_the_places_of_a_name_in_values() {
     let mut error = |document: usize, at: usize| host.ask(62, document, &[&number(at), &[1]]).error();
     assert_eq!(error(1, 0), "there is no name here");
     assert_eq!(error(1, 60), "no such position");
+    // Another attribute may mean one of them, so only the declaration is told.
+    host.open(3, "a.html", "<i id=a><a href=#a><b x=a><i id=b><a href=#b>");
+    assert_eq!(host.ask(62, 3, &[&number(16), &[1]]).error(), "there is no name here");
+    let mut own = host.ask(62, 3, &[&number(17), &[0]]);
+    assert_eq!((own.byte(), own.byte(), own.text(), own.number(), own.number()), (3, 0, "a".into(), 1, 6));
+    assert_eq!(host.ask(62, 3, &[&number(32), &[1]]).byte(), 3);
     // One that takes several slices, and has more places than a reply holds.
     host.open(2, "a.xml", &format!("<a id='n'>\n{}</a>", "<b idref='n'/>\n".repeat(12_000)));
     let mut places = |from: usize| {

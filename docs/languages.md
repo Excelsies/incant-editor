@@ -82,7 +82,8 @@ described in the [architecture](architecture.md#syntax).
   as in `Total</b> of <i>all`.
 - Attributes and their values are no names to `follow`, `uses`, `scan` and `complete`, so `const total` in the script of
   a page has nothing to do with `id="total"` or `size="3"`. Who renames a property that is an attribute somewhere looks
-  for that with `find`. `complete` offers attributes in a tag, and words in a value as in any string.
+  for that with `find`. `complete` offers attributes in a tag, and words in a value as in any string. The words in
+  `<!DOCTYPE ...>` and `<?...?>`, such as the class in `<?import a.b.Card?>`, are no names either.
 - Scripts and style sheets in HTML declare nothing: `follow` gives the uses of a name there.
 - An element of HTML that needs no end tag, such as `<li>` and `<p>`, ends where the next one starts.
 
@@ -94,8 +95,8 @@ thing.
 - HTML: an element by `id` or `<a name>`, with `for`, `headers`, `list`, `form`, `itemref`, `popovertarget`,
   `commandfor`, `contextmenu`, the `aria-` attributes that take ids, `href="#total"`, `xlink:href`, `data-target`,
   `data-parent` and these with `data-bs-`, `url(#total)` in `style`, `fill` and the like, `#total` in the rules of a
-  `<style>`, and `getElementById("total")` in a `<script>` and in attributes such as `onclick`. Apart from these: fields
-  by `name`, a map with `usemap`, and a frame with `target` and `formtarget`.
+  `<style>`, and `document.getElementById("total")` in a `<script>` and in attributes such as `onclick`, also with
+  `this.`, `window.` or `self.` in front, and in attributes without `document`. A map with `usemap` is apart from these.
 - Any XML: an element by `id`, `xml:id`, `Id`, `ID` or `wsu:Id`, with `idref`, `idrefs`, `refid`, `linkend`,
   `linkends`, `URI="#total"`, and `href`, `aria-` and `url()` as in HTML. When several elements of the file have the
   same `id`, it is no name, as nothing says what each of them is; Ant and Spring are known.
@@ -108,18 +109,30 @@ thing.
 - Android: `@id/total` and all other resources, each kind apart, where the prefix `android` stands for its namespace.
   Those of Android itself and of other packages are no names.
 
+A name whose text also stands in the value of an attribute that is not known, or in one that a template makes, has no
+places but its declarations, as that may be a use: all of the value, a part of a list or a word in it, also behind `#`
+or a prefix and in front of the first dot. Such are `data-toggle="#total"`, `hx-target`, `v-model="total.sum"` and
+`:id="total"` in HTML, and `resultMap="total"`, `sourceRef`, `validator` and `begin="total.click"` in XML. In XML the
+script of a file counts as such a value, and so does `#total` in its style sheet. What is known to name something else
+does not count: `class`, `name`, `title`, `value` and the like in HTML and SVG, the attributes that schemas, services,
+XSLT and Spring have themselves, texts, files and properties in Ant, and what does not start with `@` in the files of
+Android. The `value` of a property may still name a bean or a target, and expressions such as `#{total.size}` in Spring,
+`${toString:total}` in Ant and `@{total.text}` in Android name what they start with, so all of these count.
+
 Other uses in the file are not found, and stay as they are when a host renames:
 
-- in scripts and style sheets: `$("#total")`, `querySelector("#total")`, `[id=total]`, `window.total`, a name that is put
-  together or has an escape in it; in XML all of a script or a style sheet, as in SVG
-- `page.html#total`, `#a%20b` for the `id` `a b`, a name that is the text of an element, one in an expression of XPath,
-  in `begin="total.click"`, or in what a template or a tag library makes, as in `id="${total}"` and
-  `<f:input id="total">`
+- in the scripts and style sheets of HTML, and in attributes such as `onclick`: `$("#total")`, `show("total")`,
+  `querySelector("#total")`, `[id=total]`, `window.total`, `frame.document.getElementById("total")`, a name that is put
+  together or has an escape in it
+- `page.html#total`, `#a%20b` for the `id` `a b`, `javascript:show('total')`, a name with an entity in it, such as
+  `&#116;otal`, one that is the text of an element, and one in an expression of XPath
+- all in comments, conditional ones too, in `<![CDATA[...]]>` outside of scripts and style sheets, and the elements in a
+  `<script type="text/template">`
 
-What others use only in such ways is in the outline, but is no name to `references`: properties of Ant, variables,
-parameters and keys of XSLT, elements inside of a type of a schema, operations, parts and services in WSDL, parts of
-Maven, `x:Name`, `x:Key` and `fx:id`, `property` and `column` of Hibernate, and the resources that Android has in files
-with `<resources>`.
+What others use only in such ways is in the outline, but is no name to `references`: fields of forms and frames by their
+`name`, properties of Ant, variables, parameters and keys of XSLT and `<xsl:mode name="total">`, elements inside of a
+type of a schema, operations, parts and services in WSDL, parts of Maven, `x:Name`, `x:Key` and `fx:id`, `property` and
+`column` of Hibernate, and the resources that Android has in files with `<resources>`.
 
 ## JavaScript and TypeScript
 

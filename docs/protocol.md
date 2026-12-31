@@ -108,9 +108,11 @@ its own name says more.
 `id` and what refers to it. It answers with the places in the document that name the same thing as the value at the
 position, and with 0 with those only that declare it: none when it is declared in another file, and several when the
 file declares it several times. The error `there is no name here` also comes where the engine cannot tell what a value
-names, or knows that something it cannot find uses it. These names hold within one file: a host does not `scan` a
-project for them, and to rename one it gives the places to `change places`. A new name then has exactly the places of
-the old one, unless the file had the new one already, for which a host looks with `find`. Some uses stay as they are,
+names. With 1 it comes besides when the text of the name stands where something may use it in a way the engine does not
+know, such as an attribute it has no rule for, so 0 may give the declaration where 1 gives an error. These names hold
+within one file: a host does not `scan` a project for them, and to rename one it gives the places of 1 to
+`change places`. A new name of letters, digits, `-` and `_` then has exactly the places of the old one, unless its text
+stood in the file already, for which a host looks with `find`. Some uses are not among the places and stay as they are,
 in the file and in others: `$("#total")`, `querySelector("#total")`, `page.html#total` and the rest of what
 [HTML and XML](languages.md#names-in-values) lists. So a host that renames warns of them, and offers to `find` the old
 name.

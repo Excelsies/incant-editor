@@ -186,8 +186,10 @@ list, with the innermost of each name, so that an end tag finds its start at onc
 
 `ReferenceReader` in `values.rs` finds the names in values, apart from the declarations. Its tables say for each element
 and attribute what kind of thing a value names, and in which namespace. Two places are the same name only when all of
-that is equal, so what no table has is no name rather than one too many. It reads the whole file in slices, with the
-elements that are open and the prefixes they declare, and takes 16 bytes for each name.
+that is equal, so what no table has is no name rather than one too many. A value that no table knows may still use one,
+so the hashes of its words are kept, and a name with one of them has no places but its declarations. The reader goes
+through the whole file in slices, with the elements that are open and the prefixes they declare, and takes 16 bytes for
+each name and 8 for each of these hashes.
 
 Functions, types and modules are scopes, and so are lambdas, up to where their expression ends, and objects written out
 in JavaScript, which have members as types do. Names in `namespace {` and `extern "C" {` belong to what is around them.

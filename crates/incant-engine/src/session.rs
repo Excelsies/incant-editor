@@ -1460,13 +1460,14 @@ impl Open {
         if at > text.len() {
             return Err("no such position".to_owned());
         }
-        let found = reader.and_then(|reader| reader.find(text, text.clamp(at))).ok_or(NO_NAME)?;
+        let at = text.clamp(at);
+        let reader = reader.ok_or(NO_NAME)?;
+        let found = reader.find(text, at, !declares).ok_or(NO_NAME)?;
         let mut frame = Frame::new(request, 3);
         frame.byte(u8::from(!declares));
-        frame.text(&found.first().map(|place| text.slice(place.start..place.end)).unwrap_or_default());
-        let wanted = found.iter().filter(|place| !declares || place.declares.is_some());
+        frame.text(&text.slice(reader.name_at(at).ok_or(NO_NAME)?));
         // Finding the line of each takes time, so only as many as a reply holds, and one that says there are more.
-        let wanted = wanted.filter(|place| place.start >= from.unwrap_or(0)).take(MAX_PLACES + 1);
+        let wanted = found.iter().filter(|place| place.start >= from.unwrap_or(0)).take(MAX_PLACES + 1);
         let place = |r: &Reference| (r.start, r.end, text.line_of(r.start), 0, r.declares.map_or(255, symbol_number));
         self.write_places(&mut frame, wanted.map(place).collect(), from);
         Ok(frame)

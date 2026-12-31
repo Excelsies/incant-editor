@@ -7,6 +7,7 @@ use super::{SymbolKind, hash};
 use crate::syntax::{Grammar, Highlighter, Kind, Token};
 use crate::text::Text;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 /// A place in the file that holds a name, and what it declares there.
@@ -23,8 +24,6 @@ enum Thing {
     /// An element, by its id; in Spring also by the names of a bean.
     Id,
     /// In HTML.
-    Field,
-    Frame,
     Map,
     /// Of Android, each kind apart.
     Resource,
@@ -71,13 +70,21 @@ enum Holds {
 type Rule = (bool, Thing, Holds);
 
 /// Namespaces that have a table of their own, each as its place here. The one without a name is the first.
-const NAMESPACES: [&str; 6] = [
+const NAMESPACES: [&str; 14] = [
     "",
     "http://www.w3.org/2001/XMLSchema",
     "http://schemas.xmlsoap.org/wsdl/",
     "http://www.w3.org/1999/XSL/Transform",
     "http://www.springframework.org/schema/beans",
     "http://schemas.android.com/apk/res/android",
+    "http://schemas.xmlsoap.org/wsdl/soap/",
+    "http://schemas.xmlsoap.org/wsdl/soap12/",
+    "http://schemas.xmlsoap.org/wsdl/http/",
+    "http://schemas.xmlsoap.org/wsdl/mime/",
+    "http://www.springframework.org/schema/p",
+    "http://www.springframework.org/schema/c",
+    "http://www.w3.org/2000/svg",
+    "http://www.w3.org/XML/1998/namespace",
 ];
 /// Bytes of a line that cost as much to read as the line itself.
 const LINE: usize = 60;
@@ -89,6 +96,12 @@ const SERVICE: u32 = 2;
 const STYLES: u32 = 3;
 const SPRING: u32 = 4;
 const ANDROID: u32 = 5;
+const SOAP: u32 = 6;
+const MIME: u32 = 9;
+const PROPERTIES: u32 = 10;
+const ARGUMENTS: u32 = 11;
+const DRAWING: u32 = 12;
+const XML: u32 = 13;
 /// The namespace of a prefix that nothing declares.
 const UNKNOWN: u32 = u32::MAX;
 
@@ -99,6 +112,8 @@ enum Root {
     Unread,
     Ant,
     Spring,
+    Styles,
+    Drawing,
     /// Resources of Android, whose names are used in the text of elements as well.
     Resources,
     Other,
@@ -116,6 +131,38 @@ enum Parent {
     Other,
 }
 
+/// Attributes of HTML and of drawings that name nothing which has a name here.
+#[rustfmt::skip]
+const PLAIN: &[&str] = &[
+    "abbr", "accept", "accept-charset", "accesskey", "action", "align", "allow", "alt", "async", "autocapitalize",
+    "autocomplete", "autofocus", "autoplay", "background", "bgcolor", "border", "cellpadding", "cellspacing", "charset",
+    "checked", "cite", "class", "color", "cols", "colspan", "content", "contenteditable", "controls", "coords", "d",
+    "data", "datetime", "decoding", "default", "defer", "dir", "dirname", "disabled", "download", "draggable",
+    "enctype", "face", "formaction", "formenctype", "formmethod", "formtarget", "frameborder", "height", "hidden",
+    "high", "href", "hreflang", "hspace", "http-equiv", "inputmode", "integrity", "is", "itemid", "itemprop",
+    "itemscope", "itemtype", "kind", "label", "lang", "language", "loading", "loop", "low", "max", "maxlength", "media",
+    "method", "min", "minlength", "multiple", "muted", "name", "nonce", "nowrap", "open", "optimum", "pattern", "ping",
+    "placeholder", "points", "poster", "preload", "readonly", "referrerpolicy", "rel", "required", "rev", "role",
+    "rows", "rowspan", "sandbox", "scope", "scrolling", "selected", "shape", "size", "sizes", "slot", "span",
+    "spellcheck", "src", "srclang", "srcset", "start", "step", "summary", "tabindex", "target", "text", "title",
+    "transform", "translate", "type", "valign", "value", "vspace", "width", "wrap",
+];
+
+/// Attributes of Ant that hold texts, files, properties and names of other things.
+#[rustfmt::skip]
+const PLAIN_IN_ANT: &[&str] = &[
+    "addproperty", "antfile", "arg1", "arg2", "basedir", "classname", "classpath", "description", "dest", "destdir",
+    "destfile", "dir", "encoding", "errorproperty", "excludes", "executable", "file", "fork", "if", "ifFalse",
+    "ifTrue", "includes", "jarfile", "line", "location", "message", "name", "outputproperty", "path", "prefix",
+    "property", "resource", "resultproperty", "src", "srcdir", "string", "suffix", "text", "todir", "tofile",
+    "type", "unless", "uri", "url", "value", "version",
+];
+
+/// Whether all of it holds no name that is found here, as in the `class` of a page.
+fn is_plain(attribute: &str) -> bool {
+    PLAIN.contains(&attribute) || attribute.starts_with("aria-")
+}
+
 /// The attributes that hold names in HTML, by element.
 fn in_html(element: &str, attribute: &str) -> Option<Rule> {
     use Holds::*;
@@ -130,8 +177,6 @@ fn in_html(element: &str, attribute: &str) -> Option<Rule> {
         "name" => match element {
             "a" => (true, Id, One),
             "map" => (true, Map, One),
-            "iframe" | "frame" | "object" => (true, Frame, One),
-            _ if is_field => (true, Field, One),
             _ => return None,
         },
         "for" if matches!(element, "label" | "output") => (false, Id, Words),
@@ -141,8 +186,6 @@ fn in_html(element: &str, attribute: &str) -> Option<Rule> {
         "popovertarget" | "commandfor" | "contextmenu" => (false, Id, One),
         "itemref" => (false, Id, Words),
         "usemap" => (false, Map, Fragment),
-        "target" if matches!(element, "a" | "area" | "form" | "base") => (false, Frame, One),
-        "formtarget" => (false, Frame, One),
         "data-target" | "data-bs-target" | "data-parent" | "data-bs-parent" => (false, Id, Selector),
         _ if attribute.starts_with("on") => (false, Id, Script),
         _ => return in_any(attribute),
@@ -184,6 +227,9 @@ fn in_xml(attribute: &str) -> Option<Rule> {
 fn in_schema(element: &str, attribute: &str, around: Parent) -> Option<Rule> {
     use Holds::*;
     use Thing::*;
+    if (element, attribute) == ("schema", "defaultAttributes") {
+        return Some((false, AttributeGroup, Prefixed));
+    }
     let part = match element {
         "element" => Element,
         "attribute" => Attribute,
@@ -299,7 +345,8 @@ fn in_url(value: &str, at: usize) -> Option<Range<usize>> {
     let quote =
         ["\"", "'", "&quot;", "&#39;", "&apos;"].into_iter().find(|quote| rest.starts_with(quote)).unwrap_or("");
     rest = rest[quote.len()..].trim_start().strip_prefix('#')?;
-    let end = if quote.is_empty() { rest.find([')', ' ', '\t', '\n'])? } else { rest.find(quote)? };
+    // A bracket is no part of a name, and one that follows starts the next search.
+    let end = if quote.is_empty() { rest.find(['(', ')', ' ', '\t', '\n'])? } else { rest.find(quote)? };
     let start = value.len() - rest.len();
     (rest[end + quote.len()..].trim_start().starts_with(')') && !rest[..end].contains(['{', '<', '\\']))
         .then_some(start..start + end)
@@ -312,13 +359,29 @@ struct Tag {
     mark: Mark,
     name: Range<usize>,
     attributes: Vec<(Range<usize>, Range<usize>)>,
-    // The attribute whose value comes next, and whether `=` was behind it.
+    // The attribute whose value comes next, and whether `=` was behind it. It has no name when a mark such as `@`
+    // changes what it means.
     attribute: Option<Range<usize>>,
     is_given: bool,
     // The quote of a value that goes on.
     quote: Option<u8>,
-    // Where a mark ended that is no part of an attribute's name but changes what it means, as in `@name`.
+    // Where the last of these marks ended.
     marked: usize,
+}
+
+/// What a script names in front of what it calls.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Owner {
+    #[default]
+    None,
+    /// `this`, `window` and `self`, and these with a dot.
+    Window,
+    OfWindow,
+    /// `document`, and that with a dot.
+    Document,
+    OfDocument,
+    /// Anything else with a dot.
+    OfOther,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -360,11 +423,20 @@ pub struct ReferenceReader {
     text: Option<&'static str>,
     // How much was read of `getElementById(` in a script, or of `url(` in a style sheet.
     called: u8,
-    // The value that was taken for a name in a script, unless something else than `)` follows.
+    // What `.` stands behind in a script, or would.
+    owner: Owner,
+    // Whether the last value was taken for a name in a script, unless something else than `)` or `,` follows.
     unsure: bool,
+    // Whether a style sheet is in the head of a block such as `@supports`, in which `#name` is a color.
+    in_condition: bool,
     // The names since the last `{` or `;` of a style sheet, and whether each is one even if no rule starts there.
     selected: Vec<(Value, bool)>,
     values: Vec<Value>,
+    // The hashes of words that may name anything in the file, as no table knows what they stand in.
+    unknown: Vec<u64>,
+    // XML: the script or style sheet that is read, and where the text starts that was not looked at yet.
+    code: Option<&'static str>,
+    code_from: usize,
     // XML: the outermost element, what the open ones are, and where they are open.
     root: Root,
     open: Vec<Parent>,
@@ -391,12 +463,17 @@ impl ReferenceReader {
             tag: Tag::default(),
             text: None,
             called: 0,
+            owner: Owner::default(),
             unsure: false,
+            in_condition: false,
             selected: Vec::new(),
             values: Vec::new(),
+            unknown: Vec::new(),
+            code: None,
+            code_from: 0,
             root: Root::default(),
             open: Vec::new(),
-            prefixes: HashMap::new(),
+            prefixes: HashMap::from([("xml".to_owned(), vec![XML])]),
             declared: Vec::new(),
             targets: Vec::new(),
             spaces: spaces.collect(),
@@ -425,10 +502,14 @@ impl ReferenceReader {
             }
             let before = self.lines.len();
             self.lines.push_str(&self.line);
+            self.code_from = before;
             highlighter.tokens(self.next_line, &self.line, &mut self.tokens);
             for at in 0..self.tokens.len() {
                 let t = self.tokens[at];
                 self.token(t.kind, before + t.start as usize..before + t.end as usize);
+            }
+            if self.code.is_some() && self.tag.mark == Mark::None {
+                self.take_code(self.lines.len());
             }
             self.next_line += 1;
             left = left.saturating_sub(1 + self.line.len() / LINE);
@@ -437,12 +518,15 @@ impl ReferenceReader {
     }
 
     /// The names that are the same as the one at `at`, or right before it, and this one, in order; nothing when there is
-    /// none. Call it once [`Self::advance`] says that the end was reached.
-    pub fn find(&self, text: &Text, at: usize) -> Option<Vec<Reference>> {
-        let next = self.values.partition_point(|value| value.start as usize <= at);
-        let own = self.values[..next].last().filter(|value| at <= value.end as usize)?;
+    /// none, or when some of them may be missing. Without `all` it gives those only that declare it. Call it once
+    /// [`Self::advance`] says that the end was reached.
+    pub fn find(&self, text: &Text, at: usize, all: bool) -> Option<Vec<Reference>> {
+        let own = self.own(at)?;
         let name = |value: &Value| text.slice(value.start as usize..value.end as usize);
         let own_name = name(own);
+        if all && self.unknown.contains(&whole_hash(&own_name)) {
+            return None;
+        }
         let is_same = |value: &&Value| {
             value.hash == own.hash && (value.thing, value.space) == (own.thing, own.space) && name(value) == own_name
         };
@@ -457,7 +541,17 @@ impl ReferenceReader {
             end: value.end as usize,
             declares: value.declares,
         };
-        Some(same.into_iter().map(place).collect())
+        Some(same.into_iter().filter(|value| all || value.declares.is_some()).map(place).collect())
+    }
+
+    /// The place of the name at `at`, or right before it.
+    pub fn name_at(&self, at: usize) -> Option<Range<usize>> {
+        self.own(at).map(|own| own.start as usize..own.end as usize)
+    }
+
+    fn own(&self, at: usize) -> Option<&Value> {
+        let next = self.values.partition_point(|value| value.start as usize <= at);
+        self.values[..next].last().filter(|value| at <= value.end as usize)
     }
 
     fn token(&mut self, kind: Kind, range: Range<usize>) {
@@ -482,6 +576,8 @@ impl ReferenceReader {
         let text = &self.lines[range.clone()];
         match kind {
             Kind::Punctuation if text.starts_with('<') => {
+                self.take_code(range.start);
+                let text = &self.lines[range.clone()];
                 self.tag = Tag {
                     mark: match text {
                         "<" => Mark::Start,
@@ -501,14 +597,19 @@ impl ReferenceReader {
                     _ => {}
                 }
                 self.tag.mark = Mark::None;
+                self.code_from = range.end;
             }
             Kind::Keyword if self.tag.name.is_empty() => self.tag.name = range,
             Kind::Property => {
-                self.tag.attribute = (range.start != self.tag.marked).then_some(range);
+                let is_marked = range.start == self.tag.marked;
+                self.tag.attribute = Some(if is_marked { range.end..range.end } else { range });
                 self.tag.is_given = false;
             }
             Kind::Operator if text == "=" => self.tag.is_given = true,
-            Kind::Operator => (self.tag.marked, self.tag.attribute) = (range.end, None),
+            Kind::Operator => {
+                (self.tag.marked, self.tag.attribute, self.tag.is_given) =
+                    (range.end, Some(range.end..range.end), false);
+            }
             Kind::String => self.value(range),
             _ => {}
         }
@@ -539,14 +640,18 @@ impl ReferenceReader {
         if self.is_html {
             let name = name.to_ascii_lowercase();
             for (attribute, value) in &attributes {
-                if let Some(rule) = in_html(&name, &lines[attribute.clone()].to_ascii_lowercase()) {
-                    self.take(&name, rule, &lines, value.clone(), 0);
+                let attribute = lines[attribute.clone()].to_ascii_lowercase();
+                match in_html(&name, &attribute) {
+                    Some(rule) => self.take(&name, rule, &lines, value.clone(), 0),
+                    None if is_plain(&attribute) => {}
+                    None => self.doubt(&lines[inner(&lines, value.clone())]),
                 }
             }
             // A drawing may close a title in its first tag.
             if !is_empty {
                 self.text = TEXT.iter().copied().find(|text| *text == name);
                 self.called = 0;
+                self.owner = Owner::default();
             }
         } else {
             self.start_xml(name, &attributes, &lines, is_empty);
@@ -572,6 +677,8 @@ impl ReferenceReader {
             self.root = match name {
                 "project" if namespace == NO_NAMESPACE => Root::Ant,
                 "resources" => Root::Resources,
+                _ if namespace == STYLES => Root::Styles,
+                _ if element == "svg" => Root::Drawing,
                 _ if element == "beans" && matches!(namespace, NO_NAMESPACE | SPRING) => Root::Spring,
                 _ => Root::Other,
             };
@@ -595,7 +702,7 @@ impl ReferenceReader {
                 break;
             }
             let (attribute, range) = (&lines[attribute.clone()], inner(value));
-            if is_android && lines[range.clone()].starts_with('@') {
+            if is_android && lines[range.clone()].starts_with('@') && !lines[range.clone()].contains('{') {
                 self.take_resource(attribute, lines, range);
                 continue;
             }
@@ -631,15 +738,88 @@ impl ReferenceReader {
                     _ => 0,
                 };
                 self.take(element, rule, lines, value.clone(), space);
+            } else if !self.is_other(namespace, element, attribute, &lines[range.clone()], is_android) {
+                self.doubt(&lines[range]);
             }
         }
         self.open.push(parent);
         if is_empty {
             self.end_element();
+        } else {
+            self.code = ["script", "style"].into_iter().find(|code| *code == element);
         }
     }
 
+    /// Whether an attribute that no rule is for is known to hold no name that is found here.
+    fn is_other(&self, namespace: u32, element: &str, attribute: &str, value: &str, is_android: bool) -> bool {
+        // In `{}` there may be anything, unless a format says what.
+        let is_plain_text = !value.contains('{');
+        if let Some((prefix, _)) = attribute.split_once(':') {
+            return match self.namespace(attribute) {
+                _ if prefix == "xmlns" => true,
+                XML => true,
+                PROPERTIES | ARGUMENTS | ANDROID => is_plain_text,
+                _ => is_android && is_plain_text,
+            };
+        }
+        match (self.root, namespace) {
+            _ if attribute == "xmlns" => true,
+            (_, SCHEMA | SERVICE | SOAP..=MIME) => true,
+            (_, STYLES) => attribute != "default-mode" && !matches!(element, "mode" | "accept" | "expose"),
+            // Expressions of XPath.
+            (Root::Styles, _) if !is_plain_text => true,
+            // A bean may get the name of another one as a text.
+            (Root::Spring, SPRING | NO_NAMESPACE) => attribute != "value" && !value.contains("#{"),
+            (Root::Ant, NO_NAMESPACE) if attribute == "value" => !matches!(element, "property" | "param"),
+            // `${toString:lib}` stands for what has the id.
+            (Root::Ant, NO_NAMESPACE) if PLAIN_IN_ANT.contains(&attribute) => {
+                !value.contains("${toString:") && !value.contains("refid:")
+            }
+            (Root::Styles | Root::Drawing, _) | (_, DRAWING) => is_plain(attribute),
+            _ => is_android && is_plain_text,
+        }
+    }
+
+    /// Notes that a value may name something, as well as each part of a list and each word in it.
+    fn doubt(&mut self, value: &str) {
+        let value = value.trim();
+        self.unknown.push(whole_hash(value));
+        for part in
+            parts(value, |c| c.is_whitespace() || matches!(c, ',' | ';')).filter(|part| part.len() < value.len())
+        {
+            self.unknown.push(whole_hash(&value[part]));
+        }
+        let ends = |c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'));
+        for word in value.split(ends).filter(|word| !word.is_empty()) {
+            let name = local(word);
+            let first = name.split('.').next().unwrap_or(name);
+            for (part, before) in [(word, value), (name, word), (first, name)] {
+                if part.len() < before.len() {
+                    self.unknown.push(whole_hash(part));
+                }
+            }
+        }
+    }
+
+    /// Notes what may be names in the script or style sheet of a file of XML, up to `end`.
+    fn take_code(&mut self, end: usize) {
+        let Some(code) = self.code else { return };
+        let lines = std::mem::take(&mut self.lines);
+        let text = &lines[std::mem::replace(&mut self.code_from, end)..end];
+        if code == "script" {
+            self.doubt(text);
+        } else {
+            // Of a style sheet only `#name`.
+            text.split('#').skip(1).for_each(|name| {
+                let end = name.find(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_'))).unwrap_or(name.len());
+                self.unknown.push(whole_hash(&name[..end]));
+            });
+        }
+        self.lines = lines;
+    }
+
     fn end_element(&mut self) {
+        self.code = None;
         self.open.pop();
         let depth = self.open.len() as u32;
         while let Some((_, prefix)) = self.declared.pop_if(|declared| declared.0 >= depth) {
@@ -669,9 +849,14 @@ impl ReferenceReader {
 
     /// Takes the name in `@+id/name` and the like. Those of Android itself and of other packages are none of this file.
     fn take_resource(&mut self, attribute: &str, lines: &str, range: Range<usize>) {
-        let Some((kind, name)) = resource(&lines[range.clone()]).filter(|(kind, _)| !kind.contains([':', '.'])) else {
+        let Some((kind, name)) = resource(&lines[range.clone()]) else { return };
+        // One of another package, unless that is the name of this one.
+        if kind.contains([':', '.']) {
+            if !kind.starts_with("android:") {
+                self.doubt(name);
+            }
             return;
-        };
+        }
         let space = self.space_of(&format!("@{kind}"));
         let declares = (attribute == "android:id").then_some(SymbolKind::Variable);
         self.add(range.end - name.len()..range.end, name, declares, Thing::Resource, space);
@@ -682,9 +867,20 @@ impl ReferenceReader {
         let (is_own, thing, holds) = rule;
         let mut range = inner(lines, range);
         let mut value = &lines[range.clone()];
-        // What a template or an expression makes is known when it runs.
+        // What a template or an expression makes is known when it runs. In XSLT it is made of XPath, which has no names
+        // of these.
         if holds != Holds::Script && holds != Holds::Url && value.contains(['{', '<']) {
+            if self.root != Root::Styles {
+                self.doubt(value);
+            }
             return;
+        }
+        // `data-target="total"` leaves the mark to the script, and only in a drawing does `filter` hold an address.
+        let is_foreign = !self.is_html && !matches!(self.root, Root::Drawing | Root::Styles);
+        if holds == Holds::Selector && !value.contains('#')
+            || holds == Holds::Url && is_foreign && !value.contains([':', '('])
+        {
+            return self.doubt(value);
         }
         if !self.is_html {
             range.start += value.len() - value.trim_start().len();
@@ -697,8 +893,6 @@ impl ReferenceReader {
             self.add(base + name.start..base + name.end, text, declares, thing, space);
         };
         match holds {
-            // `_blank` and its like are no frames.
-            Holds::One if thing == Thing::Frame && value.starts_with('_') => {}
             Holds::One => add(0..value.len(), space),
             Holds::Words | Holds::List | Holds::Commas => {
                 let is_end = |c: char| match c {
@@ -731,12 +925,15 @@ impl ReferenceReader {
             }
             Holds::Script => {
                 for (at, mark) in value.match_indices(LOOKS_UP) {
+                    if !is_of_document(&value[..at]) {
+                        continue;
+                    }
                     let rest = value[at + mark.len()..].trim_start();
                     let Some(rest) = rest.strip_prefix('(').map(str::trim_start) else { continue };
                     let Some(quote) = rest.chars().next().filter(|c| matches!(c, '"' | '\'')) else { continue };
                     let start = value.len() - rest.len() + 1;
                     let Some(end) = value[start..].find(quote).map(|end| start + end) else { continue };
-                    if value[end + 1..].trim_start().starts_with(')') && !value[start..end].contains('\\') {
+                    if value[end + 1..].trim_start().starts_with([')', ',']) && !value[start..end].contains('\\') {
                         add(start..end, space);
                     }
                 }
@@ -768,16 +965,30 @@ impl ReferenceReader {
         Value { start, end, hash: hash(&self.lines[range]), declares: None, thing: Thing::Id, space: 0 }
     }
 
-    /// Takes `"name"` in `getElementById("name")`.
+    /// Takes `"name"` in `document.getElementById("name")`.
     fn script(&mut self, kind: Kind, range: Range<usize>) {
         let text = &self.lines[range.clone()];
         let is_unsure = std::mem::take(&mut self.unsure);
-        if is_unsure && text != ")" && kind != Kind::Comment {
+        if kind == Kind::Comment {
+            self.unsure = is_unsure;
+            return;
+        }
+        if is_unsure && !matches!(text, ")" | ",") {
             self.values.pop();
         }
+        let owner = std::mem::take(&mut self.owner);
+        self.owner = match (text, owner) {
+            ("document", Owner::None | Owner::OfWindow) => Owner::Document,
+            ("this" | "window" | "self", Owner::None) => Owner::Window,
+            (".", Owner::Document) => Owner::OfDocument,
+            (".", Owner::Window) => Owner::OfWindow,
+            _ if text.ends_with('.') => Owner::OfOther,
+            _ => Owner::None,
+        };
         match (self.called, kind) {
-            (_, Kind::Comment) => self.unsure = is_unsure,
-            (_, Kind::Function | Kind::Property) if text == LOOKS_UP => self.called = 1,
+            (_, Kind::Function | Kind::Property) if text == LOOKS_UP => {
+                self.called = u8::from(owner == Owner::OfDocument);
+            }
             (1, Kind::Punctuation) if text == "(" => self.called = 2,
             (2, Kind::String) => {
                 self.called = 0;
@@ -806,13 +1017,17 @@ impl ReferenceReader {
                     self.selected.push((self.id_at(range.start + name.start + 1..range.start + name.end), true));
                 }
             }
-            Kind::Punctuation if text == "{" => self.end_selected(true),
+            _ if text.starts_with('@') => {
+                self.in_condition = !matches!(text, "@scope" | "@at-root" | "@nest");
+            }
+            Kind::Punctuation if text == "{" => self.end_selected(!self.in_condition),
             Kind::Punctuation if matches!(text, ";" | "}") => self.end_selected(false),
             _ => {}
         }
     }
 
     fn end_selected(&mut self, is_rule: bool) {
+        self.in_condition = false;
         self.values.extend(self.selected.drain(..).filter(|(_, is_sure)| is_rule || *is_sure).map(|(value, _)| value));
     }
 
@@ -824,6 +1039,23 @@ impl ReferenceReader {
             self.values.pop();
         }
     }
+}
+
+/// The hash of a word that is compared with names.
+fn whole_hash(name: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    name.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Whether what a script calls behind this is called on the document of the page, as in `window.document.`. In an
+/// attribute that is also what stands alone.
+fn is_of_document(before: &str) -> bool {
+    let is_whole = |before: &str| !before.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'));
+    let Some(owner) = before.trim_end().strip_suffix('.') else { return is_whole(before) };
+    let Some(before) = owner.trim_end().strip_suffix("document") else { return false };
+    let Some(owner) = before.trim_end().strip_suffix('.') else { return is_whole(before) };
+    ["this", "window", "self"].iter().any(|window| owner.trim_end().strip_suffix(window).is_some_and(is_whole))
 }
 
 /// Whether the name of a tag comes next.

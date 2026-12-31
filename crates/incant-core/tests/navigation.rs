@@ -480,6 +480,8 @@ fn headings_are_listed_by_their_text() {
         ("a.html", "<h1>A <b\n", "Module A\n"),
         ("a.html", "<h1>A</h1 <b>c", "Module A\n"),
         ("a.html", "<h1><script>a", ""),
+        // The end of a heading ends one of any level.
+        ("a.html", "<h2>A</h1>x<h1>B</h3>y</h1></h2><h4>D</H4>", "Module A\nModule B\nModule D\n"),
         (
             "pom.xml",
             "<project><artifactId>app</artifactId><dependency>\n<artifactId>\n lib </artifactId></dependency><profile>\

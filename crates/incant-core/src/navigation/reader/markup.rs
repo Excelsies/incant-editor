@@ -198,7 +198,9 @@ impl OutlineReader {
                 "<" => (self.elements.tag, self.elements.own) = (Some(at + 1), None),
                 "</" => {
                     let name = self.element(at + 1);
-                    if let Some(open) = self.elements.last_of(&[&name]) {
+                    let own = [&*name];
+                    let is_heading = self.is_html() && HEADINGS.contains(&own[0]);
+                    if let Some(open) = self.elements.last_of(if is_heading { HEADINGS } else { &own }) {
                         self.close(open);
                     }
                 }
