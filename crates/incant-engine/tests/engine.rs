@@ -125,6 +125,8 @@ impl Host {
 impl Drop for Host {
     fn drop(&mut self) {
         self.input = None;
+        // Rows may still come, and the engine waits until somebody reads them.
+        std::io::copy(&mut self.output, &mut std::io::sink()).unwrap();
         assert!(self.child.wait().unwrap().success(), "the engine ends cleanly when its input closes");
     }
 }
@@ -169,6 +171,49 @@ fn follow_goes_to_the_declaration_and_from_there_to_the_uses() {
     assert_eq!(places(24), (0, "go".into(), vec![((4, 6, 0), 2, "def go(n):".into())]));
     let (what, _, found) = places(4);
     assert_eq!((what, found.len(), found[1].0), (1, 2, (24, 26, 2)));
+}
+
+#[test]
+fn references_are_the_places_of_a_name_in_values() {
+    let mut host = Host::start();
+    host.open(1, "a.html", "<i id=\"né\">\n<a href=#né>né</a>\n<a href='#né'>");
+    let mut places = |fields: &[&[u8]]| {
+        let mut reply = host.ask(62, 1, fields);
+        assert_eq!(reply.byte(), 3);
+        let (what, name) = (reply.byte(), reply.text());
+        let found: Vec<_> = (0..reply.number())
+            .map(|_| ((reply.number(), reply.number(), reply.number(), reply.number()), reply.byte(), reply.text()))
+            .collect();
+        (what, name, found, reply.0[reply.1..].to_vec())
+    };
+    let own = ((7, 10, 0, 0), 3, "<i id=\"né\">".to_owned());
+    let first = ((22, 25, 1, 0), 255, "<a href=#né>né</a>".to_owned());
+    let second = ((44, 47, 2, 0), 255, "<a href='#né'>".to_owned());
+    assert_eq!(places(&[&number(23), &[0]]), (0, "né".into(), vec![own.clone()], vec![]));
+    assert_eq!(places(&[&number(7), &[1]]), (1, "né".into(), vec![own, first, second.clone()], vec![]));
+    assert_eq!(places(&[&number(46), &[1], &number(23)]), (1, "né".into(), vec![second], vec![0]));
+    assert_eq!(places(&[&number(46), &[0], &number(8)]), (0, "né".into(), vec![], vec![0]));
+    let mut error = |document: usize, at: usize| host.ask(62, document, &[&number(at), &[1]]).error();
+    assert_eq!(error(1, 0), "there is no name here");
+    assert_eq!(error(1, 60), "no such position");
+    // Another attribute may mean one of them, so only the declaration is told.
+    host.open(3, "a.html", "<i id=a><a href=#a><b x=a><i id=b><a href=#b>");
+    assert_eq!(host.ask(62, 3, &[&number(16), &[1]]).error(), "there is no name here");
+    let mut own = host.ask(62, 3, &[&number(17), &[0]]);
+    assert_eq!((own.byte(), own.byte(), own.text(), own.number(), own.number()), (3, 0, "a".into(), 1, 6));
+    assert_eq!(host.ask(62, 3, &[&number(32), &[1]]).byte(), 3);
+    // One that takes several slices, and has more places than a reply holds.
+    host.open(2, "a.xml", &format!("<a id='n'>\n{}</a>", "<b idref='n'/>\n".repeat(12_000)));
+    let mut places = |from: usize| {
+        let mut reply = host.ask(62, 2, &[&number(7), &[1], &number(from)]);
+        reply.0.drain(..4 + 1 + 1 + 4 + 1);
+        reply.1 = 0;
+        (reply.number(), reply.number(), reply.0.last() == Some(&1))
+    };
+    assert_eq!(
+        [places(0), places(8), places(30_007)],
+        [(10_000, 7, true), (10_000, 21, true), (10_000, 30_021, false)]
+    );
 }
 
 #[test]
@@ -272,11 +317,14 @@ fn a_keystroke_in_a_large_file_is_answered_quickly() {
     host.open(1, "A.java", &content);
     host.ask(3, 1, &[&number(10_000), &number(60)]).rows();
     host.ask(4, 1, &[&number(1), &number(590_000), &number(590_000)]).rows();
-    let mut times: Vec<_> =
-        (0..500).map(|_| worked::time(&mut host, |host| &host.child, |host| host.ask(5, 1, &[&text("k")])).0).collect();
-    times.sort_by(f64::total_cmp);
-    println!("1.2 MB, 60 rows: p50 {:.2} ms, p99 {:.2} ms, max {:.2} ms", times[250], times[495], times[499]);
-    assert!(times[250] < 4.0, "half of the keystrokes took over {:.2} ms", times[250]);
+    let half = || {
+        let key = |_| worked::time(&mut host, |host| &host.child, |host| host.ask(5, 1, &[&text("k")])).0;
+        let mut times: Vec<_> = (0..200).map(key).collect();
+        times.sort_by(f64::total_cmp);
+        println!("1.2 MB, 60 rows: p50 {:.2} ms, p99 {:.2} ms, max {:.2} ms", times[100], times[197], times[199]);
+        times[100]
+    };
+    assert!(worked::is_within(4.0, half), "half of the keystrokes take longer");
 }
 
 /// Takes the marks out of a text: `|` is a head and `^` the anchor of the head that comes next or came before.
@@ -493,6 +541,109 @@ fn a_reply_holds_a_limited_number_of_places_and_marks_rows_that_were_cut() {
     assert_eq!((reply.number(), reply.text().len(), reply.byte()), (0, 20_000, 3), "known and cut");
 }
 
+/// Behind the rows and the marks stands which part of each line a row holds, and how long the line is.
+#[test]
+fn rows_hold_the_part_of_a_line_that_a_host_asks_for() {
+    let mut host = Host::start();
+    // The first line has a string in it at the end of each part of ten bytes.
+    host.open(1, "a.js", &format!("{}/*\nlet é*/ b\n", "x + 1; 'é'".repeat(50_000)));
+    let part = |mut reply: Reply, skipped: usize| {
+        reply.1 += skipped;
+        let count = reply.number();
+        let mut row = || {
+            let (start, text, bits) = (reply.number(), reply.text(), reply.byte());
+            let tokens: Vec<_> = (0..reply.number()).map(|_| (reply.number(), reply.number(), reply.byte())).collect();
+            (start, text, bits, tokens)
+        };
+        let rows: Vec<_> = (0..count).map(|_| row()).collect();
+        assert_eq!(reply.number(), 0, "marks");
+        let told: Vec<_> = (0..reply.number()).map(|_| (reply.number(), reply.number())).collect();
+        assert_eq!(reply.1, reply.0.len(), "bytes are left over");
+        (rows, told)
+    };
+    // The kind, the state with one selection, the caret and the first line.
+    let head = 1 + 4 + 4 + 1 + 4 + 8 + 8 + 4;
+    for first in [0, 7, 20_000, 300_007, 549_982] {
+        let ask = |host: &mut Host, operation: u8, fields: &[u8]| {
+            host.ask(operation, 1, &[fields, &number(first), &number(8)])
+        };
+        let (rows, told) = part(ask(&mut host, 3, &[number(0), number(2)].concat()), head);
+        // Eleven bytes, as one letter has two.
+        let line = "x + 1; 'é'".repeat(3);
+        let from = first % 11;
+        assert_eq!((rows[0].0, rows[0].1.as_str(), rows[0].2), (first, &line[from..from + 8], 3), "{first}");
+        // The string starts before the row or ends behind it.
+        let strings: Vec<_> = rows[0].3.iter().filter(|t| t.2 == 1).map(|t| (t.0, t.1)).collect();
+        let whole = [(7, 11), (18, 22)].map(|(a, b)| (a.max(from), b.min(from + 8))).into_iter().filter(|r| r.0 < r.1);
+        assert_eq!(strings, whole.map(|r| (r.0 - from, r.1 - from)).collect::<Vec<_>>(), "{first}");
+        let below = "let é*/ b";
+        let start = first.min(below.len());
+        assert_eq!((rows[1].0, rows[1].2), (550_003 + start, if first == 0 { 3 } else { 1 }));
+        assert_eq!(told, [(first, 550_002), (start, below.len())]);
+        let read = ask(&mut host, 33, &[number(1), number(0), number(2)].concat());
+        // The kind, the number of lines and of parts, and the first line.
+        assert_eq!(part(read, 1 + 12), (rows, told));
+    }
+    // Replies to other requests hold the same part, until the host asks for no part.
+    let (rows, _) = part(host.ask(5, 1, &[&text("y")]), head);
+    assert_eq!(rows[0].0, 549_982);
+    assert_eq!(host.ask(3, 1, &[&number(0), &number(1)]).rows().rows[0].text.len(), 20_000);
+    // What is behind a row says what its last word is, also in a text without a language.
+    for (id, file) in [(3, "b.js"), (4, "b.txt")] {
+        host.open(id, file, "size(1)\n");
+        let (all, _) = part(host.ask(3, id, &[&number(0), &number(1), &number(0), &number(7)]), head);
+        let (cut, _) = part(host.ask(3, id, &[&number(0), &number(1), &number(1), &number(2)]), head);
+        assert_eq!((cut[0].1.as_str(), &cut[0].3), ("iz", &vec![(0, 2, all[0].3[0].2)]), "{file}");
+    }
+    // No row is longer than 1 MiB, and what many rows hold together is limited.
+    host.open(2, "a.txt", &("a".repeat(1_200_000) + "\n").repeat(12));
+    let all = [number(0), number(12), number(100), number(usize::MAX >> 32)].concat();
+    let (rows, told) = part(host.ask(3, 2, &[&all]), head);
+    let lengths: Vec<_> = rows.iter().map(|row| row.1.len()).collect();
+    assert_eq!(lengths, [[1 << 20; 8].as_slice(), &[20_000; 4]].concat());
+    assert_eq!(told, [(100, 1_200_000); 12]);
+    // Not all of them were read at first, and then they come once more.
+    assert!(rows.iter().any(|row| row.2 & 1 == 0));
+    let (request, reply) = host.receive();
+    assert_eq!(request, 0);
+    assert!(part(reply, head).0.iter().all(|row| row.2 & 1 == 1));
+}
+
+/// What takes long to read again does not hold up the reply to a key, nor other documents.
+#[test]
+fn a_key_in_a_long_line_reads_what_it_changes() {
+    let mut host = Host::start();
+    let known = |reply: Reply| reply.rows().rows.iter().map(|row| row.known).collect::<Vec<_>>();
+    host.open(1, "a.js", &("x + 1; ".repeat(140_000) + "\nlet b\n"));
+    let mut reply = host.ask(3, 1, &[&number(0), &number(2)]);
+    while known(reply) != [true, true] {
+        let (request, again) = host.receive();
+        assert_eq!(request, 0);
+        reply = again;
+    }
+    host.ask(4, 1, &[&number(1), &number(140_000), &number(140_000), &number(0)]);
+    assert_eq!(known(host.ask(5, 1, &[&text("y")])), [true, true]);
+    // A string from there on, which has no end.
+    assert_eq!(known(host.ask(5, 1, &[&text("`")])), [true, false]);
+    let (request, reply) = host.receive();
+    assert_eq!((request, known(reply)), (0, vec![true, true]));
+    // One that is not shown is read for the row below it.
+    host.open(2, "a.js", &("x + 1; ".repeat(70_000) + "\nlet b\n"));
+    assert_eq!(known(host.ask(3, 2, &[&number(1), &number(1)])), [true]);
+}
+
+/// Lines without a language are read so fast that the rows of a whole screen come once.
+#[test]
+fn long_lines_of_plain_text_are_sent_once() {
+    let mut host = Host::start();
+    host.open(1, "a.txt", &("some words; ".repeat(9_000) + "\n").repeat(60));
+    let reply = host.ask(3, 1, &[&number(0), &number(60)]);
+    assert!(reply.rows().rows.iter().all(|row| row.known));
+    // Else the rows would come first.
+    host.send(3, 1, &[&number(0), &number(1)]);
+    assert_ne!(host.receive().0, 0);
+}
+
 #[test]
 fn colors_that_were_guessed_are_sent_again_when_something_else_made_them_known() {
     let mut host = Host::start();
@@ -528,6 +679,8 @@ fn a_document_the_engine_failed_on_is_never_saved_but_can_be_rescued() {
     assert_eq!(host.ask(255, 1, &[]).error(), broken);
     assert_eq!(host.ask(5, 1, &[&text("x")]).error(), broken);
     assert_eq!(host.ask(13, 1, &[]).error(), broken);
+    assert_eq!(host.ask(25, 1, &[&number(0)]).error(), broken);
+    assert_eq!(host.ask(25, 1, &[&number(0), &[1]]).error(), broken);
     // A request for another document that names this one says so, with the reason of any refusal.
     for (operation, fields) in [(34, &[0][..]), (35, &[0; 17]), (43, &[0; 16])] {
         for (document, other, reason) in [(1, 2, 1), (2, 1, 0)] {

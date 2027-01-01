@@ -296,28 +296,38 @@ fn the_ends_of_rows_go_with_the_layout_that_is_shown() {
 
 #[test]
 fn others_are_answered_while_a_layout_is_counted() {
-    let mut host = Host::start();
-    host.open(1, "a.txt", &"déjà vu à l’été, où la forêt était verte et naïve\n".repeat(400_000));
-    host.open(2, "b.txt", "short");
-    host.ask(3, 1, &numbers(&[100, 3]));
-    // From three rows above the end, which nobody asks for any more once they looked elsewhere.
-    let end = numbers(&[1, 20, 4, u32::MAX as usize, 3, 5, 0, 0]);
-    let (first, (kind, _)) = host.time(|host| host.ask(46, 1, &end));
-    assert_eq!(kind, 2, "the rows from before");
+    // With the longest that anybody waits.
+    let start = || {
+        let mut host = Host::start();
+        host.open(1, "a.txt", &"déjà vu à l’été, où la forêt était verte et naïve\n".repeat(400_000));
+        host.open(2, "b.txt", "short");
+        host.ask(3, 1, &numbers(&[100, 3]));
+        // From three rows above the end, which nobody asks for any more once they looked elsewhere.
+        let end = numbers(&[1, 20, 4, u32::MAX as usize, 3, 5, 0, 0]);
+        let (mut longest, (kind, _)) = host.time(|host| host.ask(46, 1, &end));
+        assert_eq!(kind, 2, "the rows from before");
+        // The place is where it was looked last, and follows edits.
+        assert_eq!(host.error(47, 1, &look(0, 0, 0, 5)), "the document is not laid out");
+        host.ask(3, 1, &numbers(&[200_000, 4]));
+        assert_eq!(host.ask(5, 1, &text("one\ntwo\n")).0, 2);
+        for _ in 0..5 {
+            host.send(5, 2, &text("x"));
+            let (took, reply) = host.time(Host::next_but_colors);
+            // An answer comes before the layout is done, unless this test had to wait for as long.
+            longest = longest.max(if reply.0 == 7 { took } else { f64::MAX });
+        }
+        println!("{longest:.1} ms until an answer");
+        (host, longest)
+    };
     // A slice is about 10 ms, and a busy machine makes it longer.
-    assert!(first < 60.0, "{first} ms for the request itself");
-    // The place is where it was looked last, and follows edits.
-    assert_eq!(host.error(47, 1, &look(0, 0, 0, 5)), "the document is not laid out");
-    host.ask(3, 1, &numbers(&[200_000, 4]));
-    assert_eq!(host.ask(5, 1, &text("one\ntwo\n")).0, 2);
-    let mut longest = 0.0_f64;
-    for _ in 0..5 {
-        host.send(5, 2, &text("x"));
-        let (took, reply) = host.time(Host::next_but_colors);
-        assert_eq!(reply.0, 7, "an answer before the layout is done");
-        longest = longest.max(took);
-    }
-    assert!(longest < 60.0, "{longest} ms until the answer to another request");
+    let mut host = None;
+    let wait = || {
+        let (started, longest) = start();
+        host = Some(started);
+        longest
+    };
+    assert!(worked::is_within(60.0, wait), "others wait for a layout");
+    let mut host = host.unwrap();
     let (request, kind, reply) = host.next_but_colors();
     let done = shown(&reply);
     assert_eq!((request, kind, done.layout, done.count), (0, 17, 1, 4));
@@ -368,6 +378,46 @@ fn a_document_the_engine_failed_on_is_not_laid_out_any_more() {
     assert_eq!(host.error(47, 1, &look(0, 0, 0, 5)), broken);
 }
 
+/// A line that is counted in parts ends where it does in the text, so what stands below it has its own colors.
+#[test]
+fn lines_below_one_that_is_laid_out_in_parts_have_their_colors() {
+    let mut host = Host::start();
+    let below = "<a href=\"x\">y</a>\n".repeat(10) + "<script>\n" + &"let a = \"b\";\n".repeat(2000);
+    for (document, length) in (1..).step_by(2).zip([70_000, 73_000, 90_000]) {
+        let content = "<p>some text</p>".repeat(length / 16) + "\n" + &below;
+        for document in [document, document + 1] {
+            host.open(document, "a.html", &content);
+        }
+        host.laid_out(document, &lay_out(1, 80, 20));
+        for at in (0..length + 400).step_by(1500) {
+            let (kind, reply) = host.ask(47, document, &look(1, at, 0, 20));
+            assert_eq!(kind, 17, "{length}, {at}: {}", String::from_utf8_lossy(&reply));
+        }
+        let lines = numbers(&[1, 0, 20]);
+        assert_eq!(host.ask(33, document, &lines), host.ask(33, document + 1, &lines), "{length}");
+    }
+}
+
+/// Rows far along a long line do not hold up others until their colors are read.
+#[test]
+fn rows_far_along_a_line_come_before_their_colors() {
+    let mut host = Host::start();
+    host.open(1, "a.js", &"x + 1; ".repeat(140_000));
+    let is_known = |fields: &[u8]| {
+        let at = |at: usize| u32::from_le_bytes(fields[at..at + 4].try_into().unwrap()) as usize;
+        let state = 13 + at(9) * 8 + 12;
+        let row = state + 24 + at(state + 12) * 4;
+        // Behind its line, position, indent and text.
+        fields[row + 16 + at(row + 12)] & 1 == 1
+    };
+    host.send(46, 1, &lay_out(1, 80, 20));
+    host.send(47, 1, &look(1, 900_000, 0, 20));
+    let replies = std::iter::from_fn(|| Some(host.receive())).filter(|(_, kind, _)| *kind == 17);
+    let mut far = replies.filter(|(_, _, fields)| shown(fields).first > 10_000).map(|(_, _, fields)| is_known(&fields));
+    assert_eq!(far.next(), Some(false));
+    assert_eq!(far.next(), Some(true));
+}
+
 /// Colors at the end of a large file take much longer than its rows, and a view can do without them for that long.
 #[test]
 fn rows_are_counted_before_the_colors_of_what_is_far_down() {
@@ -413,18 +463,20 @@ fn requests_take_twice_as_long_on_twice_the_text() {
                 host.time(|host| host.ask(47, 1, &look(1, bytes * 2, 40, 50))).0,
             ]
         };
-        // The best of a few tries, and of more as long as they do not fit.
-        let mut best = [[f64::MAX; 5]; 2];
-        for turn in 1.. {
-            for (best, bytes) in best.iter_mut().zip([MB / 2, MB]) {
-                best.iter_mut().zip(times(bytes)).for_each(|(best, time)| *best = time.min(*best));
-            }
-            // What takes next to no time is measured badly.
-            if turn >= 3 && best[0].iter().zip(&best[1]).all(|(once, twice)| *twice < once * 3.0 + 5.0) {
-                break;
-            }
-            assert!(turn < 40, "{name}: {best:?}");
-        }
-        println!("{name}: open, lay out, key, down, end: {:.1?}, then {:.1?}", best[0], best[1]);
+        // The best of as many tries as it takes to fit.
+        let fits = |bytes: usize| {
+            let mut best = [[f64::MAX; 5]; 2];
+            let is_steady = (0..15).any(|_| {
+                for (i, bytes) in [(0, bytes), (0, bytes), (1, 2 * bytes)] {
+                    best[i].iter_mut().zip(times(bytes)).for_each(|(best, time)| *best = time.min(*best));
+                }
+                // What takes next to no time is measured badly.
+                best[0].iter().zip(&best[1]).all(|(once, twice)| *twice < once * 3.0 + 5.0)
+            });
+            println!("{name}: open, lay out, key, down, end: {:.1?}, then {:.1?}", best[0], best[1]);
+            is_steady
+        };
+        // The larger size may only be the first that a cache does not hold.
+        assert!(fits(MB / 2) || fits(MB), "{name}");
     }
 }

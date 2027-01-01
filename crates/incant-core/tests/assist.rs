@@ -1,4 +1,4 @@
-use incant_core::brackets::{Partner, REACH, bracket_at};
+use incant_core::brackets::{FAR_REACH, Pairing, Partner, REACH, bracket_at};
 use incant_core::complete::complete;
 use incant_core::document::{Document, LineEdit, Selection, Unit};
 use incant_core::folds::folds;
@@ -7,7 +7,7 @@ use incant_core::navigation::name_at;
 use incant_core::regex::{Matcher, Pattern};
 use incant_core::replace::{ReplaceError, Search, find_pattern};
 use incant_core::search::{Finding, find};
-use incant_core::syntax::{Highlighter, Language, fenced, for_file, languages};
+use incant_core::syntax::{COLORED, Highlighter, Language, fenced, for_file, languages};
 use incant_core::text::Text;
 use std::rc::Rc;
 
@@ -392,6 +392,51 @@ fn brackets_agree_with_a_plain_count() {
 }
 
 #[test]
+fn a_partner_is_found_at_any_distance() {
+    let word = "[a] \"}\" /* { */ b ";
+    let fill = |bytes: usize, size: usize| {
+        let line = word.repeat(size.div_ceil(word.len())) + "\n";
+        line.repeat(bytes / line.len())
+    };
+    let first = "{a} ".repeat(REACH);
+    let (short, long, one) = (fill(3 * FAR_REACH, 20), fill(3 * FAR_REACH, 20_000), word.repeat(20_000));
+    let blank = "\n".repeat(FAR_REACH);
+    // A part ends between two brackets of a line, or between two lines with one each.
+    let wide = format!("{{{}}}\n", "a ".repeat(2000)).repeat(3 * FAR_REACH / 4000);
+    let steps = format!("{{{0}\n}}{0}\n", "a ".repeat(1100)).repeat(3 * FAR_REACH / 4400);
+    for between in [&*short, &long, &one, &blank, &first, &wide, &steps, &format!("{short}{one}{blank}{long}{short}")] {
+        for end in ["}", ""] {
+            let source = format!("({{{between}\r\n é{end} [c]");
+            let text = Text::new(&source);
+            let mut colors = Highlighter::new(for_file("a.js"), &text);
+            let last = source.len() - 5;
+            for (at, partner) in [(1, last), (last, 1)] {
+                let found = |partner| if end.is_empty() { Partner::None } else { Partner::At(partner) };
+                let expected = (at == 1 || !end.is_empty()).then_some((at, found(partner)));
+                let mut pairing = Pairing::new(at);
+                let mut parts = 0;
+                let given = loop {
+                    if let Some(given) = pairing.advance(&text, &mut colors) {
+                        break given;
+                    }
+                    parts += 1;
+                    assert!(parts < 200, "{} bytes from {at}", source.len());
+                };
+                assert_eq!(given, expected, "{} bytes from {at}", source.len());
+            }
+        }
+    }
+    // Behind the last colors of a line nothing is known.
+    let text = Text::new(&format!("{{\n[{}", "a ".repeat(COLORED)));
+    let mut colors = Highlighter::new(for_file("a.js"), &text);
+    for at in [0, 2, COLORED + 10] {
+        let mut pairing = Pairing::new(at);
+        let given = (0..200).find_map(|_| pairing.advance(&text, &mut colors)).unwrap();
+        assert_eq!(given, (at < 3).then_some((at, Partner::Unknown)));
+    }
+}
+
+#[test]
 fn a_bracket_out_of_reach_is_not_called_single() {
     let known = |source: &str| {
         let text = Text::new(source);
@@ -405,9 +450,9 @@ fn a_bracket_out_of_reach_is_not_called_single() {
     };
     let far = format!("{{{}}}", "{a}\n".repeat(REACH));
     assert_eq!((at(&far, 0), at(&far, far.len() - 1)), (Some(Partner::Unknown), Some(Partner::Unknown)));
-    let long = format!("{{{}}}", "a".repeat(REACH * 4));
+    let long = format!("{{{}}}", "a".repeat(REACH * 9));
     assert_eq!((at(&long, 0), at(&long, long.len() - 1)), (Some(Partner::Unknown), Some(Partner::Unknown)));
-    let long = format!("{{\n{}\n}}", "a".repeat(REACH * 4));
+    let long = format!("{{\n{}\n}}", "a".repeat(REACH * 9));
     assert_eq!((at(&long, 0), at(&long, long.len() - 1)), (Some(Partner::Unknown), Some(Partner::Unknown)));
     let blank = format!("{{{}", "\n".repeat(REACH));
     assert_eq!(at(&blank, 0), Some(Partner::Unknown));
@@ -730,6 +775,20 @@ fn completing_a_long_name_among_short_lines_does_not_take_long() {
 }
 
 #[test]
+fn a_keyword_that_stands_for_a_name_is_one_in_a_part_of_a_long_line_too() {
+    for repeats in [1, 40_000] {
+        let source = "b; ".repeat(repeats) + "type = 1; ty";
+        let text = Text::new(&source);
+        let mut colors = Highlighter::new(for_file("a.ts"), &text);
+        colors.advance(&text, usize::MAX);
+        // A long line is read as far as it is shown.
+        assert!(colors.read_in(0, &source, 0..source.len(), &mut usize::MAX.clone(), &mut Vec::new()));
+        let names: Vec<_> = complete(&text, &colors, source.len()).names.into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["type"], "{repeats}");
+    }
+}
+
+#[test]
 fn replacing_keeps_to_the_room_there_is() {
     let search = Search { pattern: "a", match_case: true, whole_words: false, regex: false };
     let mut doc = Document::open(b"aaa").unwrap();
@@ -834,6 +893,33 @@ fn a_name_that_starts_out_of_reach_is_not_offered_in_part() {
 }
 
 /// The caret is where `‸` stands.
+#[test]
+fn a_name_of_sql_in_quotes_is_offered_whole_or_not_at_all() {
+    // Here texts in double quotes are names.
+    let (sql, names) = (for_file("a.sql"), "select \"b\".\"c\" from \"d\".\"e\"\n");
+    for (name, whole) in [("[abc]", "abc"), ("[abc de]", ""), ("\"abc\"", "abc"), ("\"abc de\"", "")] {
+        // In the line of the cursor, in the one below and in the one above, over the end of what is read of it.
+        for (lines, size) in [(0, 50_000), (1, 100_000), (2, 100_000)] {
+            let mut seen = 0;
+            for blanks in size - 25..size - 5 {
+                let far = format!(" , {}{name}, 1 {}", " ".repeat(blanks), "1 ".repeat(3_000));
+                let (offered, _) = match lines {
+                    0 => completed(sql, &format!("{names}select ab"), &far, "abc"),
+                    1 => completed(sql, &format!("{names}select ab"), &format!("\nselect 1{far}"), "abc"),
+                    _ => completed(sql, &format!("{names}select 1{far}\nselect ab"), "", "abc"),
+                };
+                assert!(offered.iter().all(|name| name == whole), "{name} behind {blanks} in {lines}: {offered:?}");
+                seen += offered.len();
+            }
+            assert_eq!(seen > 0, !whole.is_empty(), "{name} in {lines}");
+        }
+    }
+    // A name that is a word of the language needs its quotes.
+    let source = format!("{names}select \"null\", nulls, ");
+    assert_eq!(completed(sql, &format!("{source}nu"), "", "null").0, ["nulls"]);
+    assert!(completed(sql, &format!("{source}\"nu"), "\"", "null").0.contains(&"null".to_owned()));
+}
+
 fn completed_in_markdown(marked: &str) -> (String, Vec<String>) {
     let at = marked.find('‸').unwrap();
     let source = marked.replacen('‸', "", 1);
@@ -953,6 +1039,92 @@ fn starts(name: &str) -> impl Iterator<Item = &str> {
     name.char_indices().skip(1).map(|(at, _)| &name[..at])
 }
 
+#[test]
+fn words_that_no_program_can_declare_are_not_offered() {
+    let cases = [
+        (
+            "a.java",
+            "int a; long b; Object c = null; // null\nboolean d = false;",
+            "null false int long boolean",
+            "Object",
+        ),
+        ("a.kt", "val a: Int = null; b { it }", "null", "Int it"),
+        ("a.cs", "string a = null; dynamic b;", "string null", "dynamic"),
+        ("a.ts", "let a: string = null; let b = undefined;", "null", "string undefined"),
+        ("a.py", "a: list = None", "None", "list"),
+        ("a.go", "var a string = nil", "", "string nil"),
+        ("a.groovy", "int a = null\nit.b", "int null", "it b"),
+        ("a.c", "int a = NULL; size_t b;", "int", "NULL size_t"),
+        ("a.sql", "select Null, NULL, nodes from nodes;", "Null NULL", "nodes"),
+        ("a.md", "```java\nint a = null;\n```\n```ts\nlet b: int;\n```\n```java\n", "null", "int"),
+        ("a.html", "<p>null</p>\n<p>", "", "null"),
+    ];
+    for (file, text, never, always) in cases {
+        for word in never.split_whitespace().chain(always.split(' ')) {
+            for typed in ["", &word[..1]] {
+                let (offered, _) = completed(for_file(file), &format!("{text}\n{typed}"), "", "x");
+                let is_offered = offered.iter().any(|name| name == word);
+                assert_eq!(is_offered, always.split(' ').any(|name| name == word), "{file} {word}: {offered:?}");
+            }
+        }
+    }
+    // What belongs to something may have such a name, and is offered where that is named.
+    let members = [
+        ("a.proto", "message A { bool inf = 1; bool nan = 2; }", "inf nan", ""),
+        (
+            "a.ts",
+            "interface A { null: string; true?: B; false(): C }\nlet a = b ? undefined : null;",
+            "null true false",
+            "",
+        ),
+        ("a.js", "x = { true: 1 }; y == true ? false : null; f(false, null); null == a;", "true", "null false"),
+        (
+            "a.php",
+            "<?php class A { const NULL = 1; } match (1) { true => 1, false => null };",
+            "NULL",
+            "true false null",
+        ),
+        ("a.zig", "const A = struct { bool: u8, null: u8 }; const b: u8 = undefined;", "bool null", "undefined"),
+        ("a.java", "int a = null; a.b;", "b", "int null"),
+    ];
+    for (file, text, always, never) in members {
+        for word in always.split_whitespace().chain(never.split_whitespace()) {
+            for typed in ["", &word[..1]] {
+                let lead = if file == "a.php" { "a::" } else { "a." };
+                let (offered, _) = completed(for_file(file), &format!("{text}\n{lead}{typed}"), "", "x");
+                let is_offered = offered.iter().any(|name| name == word);
+                assert_eq!(is_offered, always.split(' ').any(|name| name == word), "{file} {word}: {offered:?}");
+                let (offered, _) = completed(for_file(file), &format!("{text}\n{typed}"), "", "x");
+                assert!(word == "b" || offered.iter().all(|name| name != word), "{file} {word}: {offered:?}");
+            }
+        }
+    }
+    for (typed, expected) in [("@s", &["string", "size"][..]), ("@", &["string", "f", "size"]), ("s", &["size"])] {
+        let source = format!("int size; void f(string @string) {{ {typed}");
+        let (offered, _) = completed(for_file("a.cs"), &source, "", "x");
+        assert_eq!(offered, expected, "{typed}");
+    }
+    // The nearer place of the same word is no name, so it does not say how far away that is.
+    for source in ["a = { true: 1 }; b.tea; c = true;\na.t", "a = { true: 1 };\nb.tea;\nc = true;\na.t"] {
+        assert_eq!(completed(for_file("a.js"), source, "", "x").0, ["tea", "true"]);
+    }
+    for (typed, expected) in [("t", &["tea"][..]), ("a.t", &["tea", "true"])] {
+        let source = format!("a.true = b.true(); tea;\n{typed}");
+        assert_eq!(completed(for_file("a.js"), &source, "", "x").0, expected);
+    }
+    let (offered, _) = completed(for_file("a.js"), "a = { true: 1 };\nswitch (b) { case true: }\na.t", "", "x");
+    assert_eq!(offered, ["true"]);
+    // Words that are not offered take no place of others.
+    let many: String = (0..60).map(|i| format!("n{i} ")).collect();
+    let source = format!("{many}\nint bool char double float long short void true false nullptr;\n");
+    assert_eq!(completed(for_file("a.cpp"), &source, "", "x").0.len(), 50);
+    // In a comment every word counts, also one that is nearer as code.
+    let (offered, _) = completed(for_file("a.java"), "// null and int\nint a = null;\n// ", "", "x");
+    assert!(["null", "int"].iter().all(|word| offered.iter().any(|name| name == word)), "{offered:?}");
+    let (offered, _) = completed(for_file("a.java"), "// null;\nint a = null;\n// ", "", "x");
+    assert!(offered.contains(&"null".to_owned()), "{offered:?}");
+}
+
 /// Documents that hold code of a language: their own language, what stands before the code and before each of its lines.
 fn documents_of(language: &'static Language) -> Vec<(&'static Language, String, &'static str)> {
     let mut all = vec![(language, String::new(), "")];
@@ -967,6 +1139,37 @@ fn documents_of(language: &'static Language) -> Vec<(&'static Language, String, 
         _ => {}
     }
     all
+}
+
+/// In the tag of an element attributes are offered, in a value the words of strings, and in the code of a page neither.
+#[test]
+fn attributes_are_offered_in_tags_only() {
+    let page = "<p row-kind=1 id='row-1' title='rows'></p><b id='row two'></b>\n";
+    let cases = [
+        ("a.html", "<i ro", ">", &["row-kind"][..], "ro"),
+        ("a.html", "<i\nro", ">", &["row-kind"], "ro"),
+        ("a.html", "<i a='b' ro", ">", &["row-kind"], "ro"),
+        ("a.html", "<i row-own=1 ro", ">", &["row-own", "row-kind"], "ro"),
+        ("a.html", "<i for='ro", "'>", &["row", "rows"], "ro"),
+        ("a.html", "<i headers='a ro", "'>", &["row", "rows"], "ro"),
+        ("a.html", "<i for='row-", "'>", &["row", "two", "rows"], ""),
+        ("a.html", "<i for=ro", ">", &["row", "rows"], "ro"),
+        ("a.html", "<i for=", ">", &[], ""),
+        ("a.html", "<i name='row tw", "'>", &["two"], "tw"),
+        ("a.html", "<script>ro", "</script>", &[], "ro"),
+        ("a.html", "<style>ro", "</style>", &[], "ro"),
+        ("a.xml", "<i ro", ">", &["row-kind"], "ro"),
+        ("a.xml", "<i ref='row-", "'>", &["row", "two", "rows"], ""),
+    ];
+    for (file, before, after, expected, part) in cases {
+        let source = format!("{page}{before}{after}");
+        let text = Text::new(&source);
+        let mut colors = Highlighter::new(for_file(file), &text);
+        colors.advance(&text, usize::MAX);
+        let found = complete(&text, &colors, page.len() + before.len());
+        let names: Vec<_> = found.names.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!((&source[found.part], &names[..]), (part, expected), "{file}: {before}");
+    }
 }
 
 /// Names that start with a mark in any language, found by trying all marks.
@@ -1035,6 +1238,13 @@ fn a_completion_fits_what_stands_before_it() {
         ("a.php", php, "", "$store", "; } }"),
         ("a.php", php, "self::$", "total", "; } }"),
         ("a.php", php, "$this->", "total", "; } }"),
+        ("a.java", "@Entry class A {}\n", "", "Entry", "\n"),
+        ("a.java", "class Entry {}\n", "@", "Entry", " class A {}\n"),
+        ("a.py", "@a.cached\n", "@", "cached", "\n"),
+        ("a.groovy", "def \"adds two\"() {}\n", "// ", "adds", "\n"),
+        ("a.groovy", "def total = 1\n", "def \"adds ", "total", "\"() {}\n"),
+        ("a.kt", "annotation class Entry\n", "@get:", "Entry", " val x = 1\n"),
+        ("a.md", "```ts\n@Entry class A {}\n", "", "Entry", "\n```\n"),
     ];
     for (file, declared, before, name, after) in cases {
         for start in starts(name) {
@@ -1058,6 +1268,10 @@ fn a_completion_fits_what_stands_before_it() {
         ("a.php", php, "self::$", "", "$store"),
         ("a.php", php, "self::", "$total; } }", "$store"),
         ("a.ex", "x = :size\n", "<<a::si", "", ":size"),
+        ("a.groovy", "def \"adds two\"() {}\n", "ad", "", "adds two"),
+        ("a.groovy", "def \"adds two\"() {}\n", "ad", "", "adds"),
+        ("a.java", "@Entry class A {}\n", "@", "", "@Entry"),
+        ("a.java", "@interface A {}\n", "@", "", "interface"),
     ];
     for (file, declared, before, after, name) in marked {
         let (offered, _) = completed(for_file(file), &format!("{declared}{before}"), after, name);

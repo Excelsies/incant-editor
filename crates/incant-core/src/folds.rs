@@ -3,9 +3,9 @@
 
 use crate::brackets::{is_bracket, opens, partner_of};
 use crate::markdown::blocks::{HtmlEnd, front_matter, html_start, is_definition, is_footnote};
+use crate::sort::by_key;
 use crate::syntax::{Grammar, Highlighter, Kind, Shape, State, Token, is_columns};
 use crate::text::Text;
-use std::cmp::Reverse;
 
 /// Brackets and elements open at once; deeper ones do not fold.
 const MAX_OPEN: usize = 10_000;
@@ -307,28 +307,35 @@ impl Reader {
 
     /// Follows brackets and tags.
     fn marks(&mut self, line: usize, body: &str, tokens: &[Token], html: bool) {
-        let bytes = body.as_bytes();
+        let word_of = |token: &Token| &body[token.start as usize..token.end as usize];
         for (i, token) in tokens.iter().enumerate() {
-            let word = &body[token.start as usize..token.end as usize];
             if token.kind == Kind::Keyword {
                 let before = i.checked_sub(1).map(|i| &tokens[i]).filter(|t| t.end == token.start);
-                let mark =
-                    before.filter(|t| t.kind == Kind::Punctuation).map(|t| &body[t.start as usize..t.end as usize]);
-                match mark {
-                    Some("<") if !(html && VOID.split(' ').any(|v| v.eq_ignore_ascii_case(word))) => {
-                        self.open(line, hash(word, html));
+                match before.filter(|t| t.kind == Kind::Punctuation).map(word_of) {
+                    Some("<") if !(html && VOID.split(' ').any(|v| v.eq_ignore_ascii_case(word_of(token)))) => {
+                        self.open(line, hash(word_of(token), html));
                         self.in_tag = true;
                     }
-                    Some("</") => self.close(line, hash(word, html)),
+                    Some("</") => self.close(line, hash(word_of(token), html)),
                     _ => {}
                 }
             } else if token.kind == Kind::Punctuation {
+                let word = word_of(token);
                 if word == ">" {
-                    if self.in_tag && token.start > 0 && bytes[token.start as usize - 1] == b'/' {
+                    if self.in_tag && body[..token.start as usize].ends_with('/') {
                         let mark = self.open.last().map_or(0, |o| o.mark);
                         self.close(line, mark);
                     }
                     self.in_tag = false;
+                }
+                // Code between dollar quotes in SQL.
+                if word.len() > 1 && word.starts_with('$') && word.ends_with('$') {
+                    let mark = hash(word, false);
+                    if self.opening(mark).is_some() {
+                        self.close(line, mark);
+                    } else {
+                        self.open(line, mark);
+                    }
                 }
                 // `${` opens as well.
                 for &byte in word.as_bytes().iter().filter(|b| is_bracket(**b)) {
@@ -355,15 +362,16 @@ impl Reader {
             self.skipped -= 1;
             return;
         }
-        for i in (0..self.open.len()).rev().take(MAX_UNCLOSED) {
-            let open = &self.open[i];
-            if open.mark == mark {
-                let first = open.line;
-                self.open.truncate(i);
-                self.add(first, line.max(1) - 1, FoldKind::Block);
-                return;
-            }
+        if let Some(at) = self.opening(mark) {
+            let first = self.open[at].line;
+            self.open.truncate(at);
+            self.add(first, line.max(1) - 1, FoldKind::Block);
         }
+    }
+
+    /// Which of those that are open a closing mark ends.
+    fn opening(&self, mark: u64) -> Option<usize> {
+        (0..self.open.len()).rev().take(MAX_UNCLOSED).find(|&at| self.open[at].mark == mark)
     }
 
     fn finish(mut self, end: usize) -> Vec<Fold> {
@@ -380,7 +388,7 @@ impl Reader {
         }
         // Of those that start on one line the longest stays; one that would leave the one around it is cut there.
         let mut folds = self.folds;
-        folds.sort_unstable_by_key(|f| (f.first, Reverse(f.last)));
+        by_key(&mut folds, |f| (f.first as u64) << 32 | u64::from(!(f.last as u32)));
         folds.dedup_by_key(|f| f.first);
         let mut around: Vec<usize> = Vec::new();
         folds.retain_mut(|fold| {

@@ -4,7 +4,7 @@ use crate::config::Style;
 use crate::document::{Document, LineEdit, Selection, outgrow};
 use std::ops::Range;
 
-/// Lines read to find out how a file is indented.
+/// Lines read to find out how a file is indented; of a longer one half are at its start and half in its middle.
 const SAMPLE: usize = 2000;
 const SAMPLE_BYTES: usize = 100_000;
 
@@ -28,6 +28,13 @@ pub enum LineAction {
 
 pub(crate) fn blanks(line: &str) -> usize {
     line.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count()
+}
+
+/// Whether a line starts with the mark of a comment. One of letters, such as `rem`, is a word and counts in any case.
+fn starts_with(line: &str, mark: &str) -> bool {
+    let is_word = mark.ends_with(|c: char| c.is_ascii_alphabetic());
+    line.get(..mark.len()).is_some_and(|start| start.eq_ignore_ascii_case(mark))
+        && !(is_word && line[mark.len()..].starts_with(|c| !matches!(c, ' ' | '\t')))
 }
 
 /// How many lines the runs before each one hold, and all of them at the end.
@@ -122,24 +129,29 @@ impl Document {
     }
 
     fn shown_indent_unit(&self) -> String {
-        let (mut tabs, mut spaces, mut steps, mut previous) = (0, 0, [0usize; 9], 0usize);
-        let (mut lines, mut line) = (self.text().lines_from(0), String::new());
-        for _ in 0..SAMPLE {
-            if lines.offset() > SAMPLE_BYTES || !lines.next_into(&mut line) {
-                break;
+        let (mut tabs, mut spaces, mut steps) = (0, 0, [0usize; 9]);
+        let (count, mut line) = (self.text().line_count(), String::new());
+        let parts: &[usize] = if count > SAMPLE || self.text().len() > SAMPLE_BYTES { &[0, count / 2] } else { &[0] };
+        for &first in parts {
+            let (mut lines, mut previous) = (self.text().lines_from(first), 0usize);
+            let end = lines.offset() + SAMPLE_BYTES / parts.len();
+            for _ in 0..SAMPLE / parts.len() {
+                if lines.offset() > end || !lines.next_into(&mut line) {
+                    break;
+                }
+                let width = blanks(&line);
+                if width == line.len() {
+                    continue;
+                }
+                tabs += usize::from(line.starts_with('\t'));
+                spaces += usize::from(line.starts_with(' '));
+                // Going back out may leave several steps at once, so only the way in counts.
+                let step = width.saturating_sub(previous);
+                if (2..=8).contains(&step) {
+                    steps[step] += 1;
+                }
+                previous = width;
             }
-            let width = blanks(&line);
-            if width == line.len() {
-                continue;
-            }
-            tabs += usize::from(line.starts_with('\t'));
-            spaces += usize::from(line.starts_with(' '));
-            // Going back out may leave several steps at once, so only the way in counts.
-            let step = width.saturating_sub(previous);
-            if (2..=8).contains(&step) {
-                steps[step] += 1;
-            }
-            previous = width;
         }
         if tabs > spaces {
             return "\t".to_owned();
@@ -216,7 +228,7 @@ impl Document {
                 let width = blanks(&text);
                 if width < text.len() {
                     indent = indent.min(width);
-                    all &= text[width..].starts_with(mark);
+                    all &= starts_with(&text[width..], mark);
                 }
             }
         }

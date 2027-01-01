@@ -3,40 +3,55 @@
 #[cfg(test)]
 mod fuzz;
 mod laid_out;
+mod typed;
 
 use crate::blocks::blocks;
 use crate::wire::{Fields, Frame};
-use incant_core::brackets::{Partner, bracket_at};
+use incant_core::brackets::{Pairing, Partner, bracket_at};
 use incant_core::changes::{Change, ChangeKind, changed_words, changes};
 use incant_core::complete::complete;
 use incant_core::config::{LineBreak, MAX_FILES, Style, TooMuch};
-use incant_core::document::{Document, LineEdit, LinesError, OpenError, Selection, StateId, Unit};
-use incant_core::encoding::{Encoder, Encoding, UTF_8};
+use incant_core::document::{Document, LineEdit, LinesError, OpenError, SavePoint, Selection, Unit};
+use incant_core::encoding::{Encoder, Encoding, UTF_8, by_content};
 use incant_core::files::{Class, identify};
 use incant_core::folds::{FoldKind, folds};
 use incant_core::format::has_formatter;
 use incant_core::lines::LineAction;
 use incant_core::marks::Mark;
 use incant_core::motion::{Motion, Pick};
-use incant_core::navigation::{self, Outline, OutlineReader, Symbol, SymbolKind, name_at, uses};
-use incant_core::opening::{Opening, Reloading};
+use incant_core::navigation::{
+    self, Outline, OutlineReader, Reference, ReferenceReader, Symbol, SymbolKind, has_types, name_at, name_to_ask, uses,
+};
+use incant_core::opening::{Opening, Reloading, text_of};
 use incant_core::replace::{ReplaceError, Search};
 use incant_core::search::Finding;
-use incant_core::syntax::{Highlighter, JUDGED, Kind, Language, for_content, for_file, is_header, languages};
+use incant_core::syntax::{
+    COLORED, Highlighter, JUDGED, Kind, LONG_LINE, Language, Token, for_content, for_file, languages, open_name,
+};
 use incant_core::text::{Text, floor_char_boundary};
 use laid_out::LaidOut;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
+use typed::{DAMAGED, Declared, MOVED, OTHER_VERSION, Question, Types, declared, write_found};
 
 /// Every operation there is.
-const OPERATIONS: [u8; 54] = [
+const OPERATIONS: [u8; 61] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32,
-    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
+    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
+    62,
 ];
+/// Bytes of a row for a host that does not say which part of a line it wants, the most of any row, and after how many in
+/// one reply each row has no more than the first.
 const MAX_ROW: usize = 20_000;
+const MAX_PART: usize = 1024 * 1024;
+const MAX_TEXT: usize = 8 * 1024 * 1024;
 const MAX_ROWS: usize = 2_000;
+/// Bytes of long lines that are read for the colors of the rows in one reply, about 15 ms. Rows that need more are sent
+/// again, so that other documents do not wait for them.
+const FOR_ROWS: usize = 512 * 1024;
 /// Places in one reply.
 const MAX_PLACES: usize = 10_000;
 /// The largest file that opens in one request, and the largest that opens in parts.
@@ -51,12 +66,19 @@ const MAX_OUTLINE: usize = 32 * 1024 * 1024;
 const BROKEN: &str = "the engine failed on this document; it can only be rescued or closed";
 const OTHER_BROKEN: &str = "the engine failed on the other document; it can only be rescued or closed";
 const CHANGED: &str = "the text changed";
+const NO_NAME: &str = "there is no name here";
 const REPLACED: &str = "a later request took its place";
 const CLOSED: &str = "the document was closed";
 /// What a host may want to tell apart, numbered from 1; every other error is a 0.
 const REASONS: [&str; 4] = [BROKEN, CHANGED, REPLACED, CLOSED];
 /// The reason that comes with a place in the text.
 const LACKS: u8 = 5;
+/// That of a file that is to be opened in parts, as its text would not be written in its encoding.
+const NOT_UTF_8: u8 = 6;
+/// The reason for the bytes of an index that this engine did not write, or that are damaged.
+const NOT_OURS: u8 = 7;
+/// The reason for a declaration that cannot be found again, as its file changed.
+const LOST: u8 = 8;
 /// The number of a save that is none, so that a rescued text never counts as saved.
 const NO_SAVE: usize = u32::MAX as usize;
 const NO_LINES: &str = "no such lines";
@@ -79,19 +101,23 @@ const SEARCH_SLICE: usize = 300_000;
 
 struct Open {
     doc: Document,
+    name: String,
     // Bytes that its text may have, which a host that opened it at once can also save at once.
     most: usize,
     highlighter: Highlighter,
-    is_header: bool,
+    // A name for a file whose content says what it is.
+    open_name: Option<&'static str>,
     // The text of a reload has another language than the one before, so that `undo` may bring that one back.
     changes_language: bool,
     first: usize,
     count: usize,
+    // The part of each line that rows hold, and whether the host asked for it.
+    columns: Columns,
     // The rows last sent held guessed colors.
     guessed: bool,
     // Most documents have no layout.
     laid_out: Option<Box<LaidOut>>,
-    saves: Vec<StateId>,
+    saves: Vec<SavePoint>,
     // The file as it is now, on its way.
     reload: Reload,
     // Requests that are answered once enough was read, the first one first.
@@ -101,21 +127,58 @@ struct Open {
     broken: bool,
 }
 
+/// The part of a line that a row holds.
+#[derive(Clone, Copy)]
+struct Columns {
+    first: usize,
+    count: usize,
+    // Replies end with where the parts start and how long the lines are.
+    are_told: bool,
+}
+
+impl Columns {
+    const START: Self = Self { first: 0, count: MAX_ROW, are_told: false };
+
+    /// The last fields of a request for rows, which hosts may leave out.
+    fn read(fields: &mut Fields) -> Result<Self, String> {
+        if fields.is_empty() {
+            return Ok(Self::START);
+        }
+        Ok(Self { first: fields.number()?, count: fields.number()?.min(MAX_PART), are_told: true })
+    }
+}
+
 /// A request that needs the whole file read.
 struct Job {
     request: usize,
     want: Want,
     reader: Option<OutlineReader>,
+    typed: Option<Question>,
+    /// Its place among what goes by the index, or 0 when it does not.
+    turn: u64,
+    references: Option<ReferenceReader>,
 }
 
 /// Where the places of a reply start, when the host says it. Such a reply says whether there are more behind them.
 type From = Option<usize>;
 
+impl Want {
+    /// Whether it asks for something that the index knows.
+    fn goes_by_types(&self) -> bool {
+        matches!(self, Self::Follow(_, _, Some(_)) | Self::Uses(_, _, Some(_)))
+    }
+}
+
 enum Want {
     Outline(From),
-    Follow(usize, From),
-    Uses(usize, From),
+    /// With the number of the document in the index when it goes by type.
+    Follow(usize, From, Option<u32>),
+    /// With the declaration when it goes by type.
+    Uses(usize, From, Option<Declared>),
+    /// The position, and whether only declarations are wanted.
+    References(usize, bool, From),
     Find(Box<Seek>),
+    Bracket(Pairing),
 }
 
 /// A search on its way.
@@ -186,6 +249,7 @@ pub struct Session {
     documents: HashMap<usize, Open>,
     coming: HashMap<usize, Coming>,
     saving: Option<Saving>,
+    types: Types,
     started: Instant,
 }
 
@@ -195,6 +259,7 @@ impl Session {
             documents: HashMap::with_capacity(64),
             coming: HashMap::with_capacity(64),
             saving: None,
+            types: Types::default(),
             started: Instant::now(),
         }
     }
@@ -204,6 +269,12 @@ impl Session {
         let mut fields = Fields(frame);
         let (request, operation, number) = (fields.number()?, fields.byte()?, fields.number()?);
         let now = self.started.elapsed().as_millis() as u64;
+        if matches!(operation, 56..=61) {
+            return Ok(self.ask_types(request, |types| types.take(request, operation, number as u32, &mut fields)));
+        }
+        if operation == 20 {
+            return Ok(self.scan(request, &mut fields).unwrap_or_else(|message| vec![error(request, &message)]));
+        }
         let done = catch_unwind(AssertUnwindSafe(|| self.run(request, operation, number, &mut fields, now)));
         let done = done.unwrap_or_else(|_| {
             if let Some(open) = self.documents.get_mut(&number) {
@@ -224,9 +295,46 @@ impl Session {
         }
         if let Some(open) = self.documents.get_mut(&number) {
             open.end_old_reload();
+            let is_new = |job: &&mut Job| job.turn == 0 && job.want.goes_by_types();
+            open.jobs.iter_mut().filter(is_new).for_each(|job| job.turn = self.types.turn());
             replies.extend(open.dropped.drain(..).map(|(request, why)| error(request, why)));
         }
         Ok(replies)
+    }
+
+    /// The uses of a name in a file that is not open, or those of a declaration.
+    fn scan(&mut self, request: usize, fields: &mut Fields) -> Result<Vec<Frame>, String> {
+        let (name, file, content, from) = (fields.text()?, fields.text()?, fields.bytes()?, from(fields)?);
+        let encoding = given_encoding(fields)?;
+        let Some(of) = declared(fields)? else {
+            let found = catch_unwind(|| scan(request, name, file, (content, encoding), from));
+            return found.unwrap_or_else(|_| Err(BROKEN.to_owned())).map(|frame| vec![frame]);
+        };
+        Ok(self.ask_types(request, |types| types.scan(request, file, (content, encoding), from.unwrap_or(0), of)))
+    }
+
+    fn ask_types(&mut self, request: usize, ask: impl FnOnce(&mut Types) -> Result<(), String>) -> Vec<Frame> {
+        let types = &mut self.types;
+        let mut replies = Vec::new();
+        match catch_unwind(AssertUnwindSafe(|| ask(types))) {
+            Ok(Ok(())) => {}
+            Ok(Err(message)) => replies.push(error(request, &message)),
+            Err(_) => replies.extend(self.types.fail()),
+        }
+        // What is all there is to do is done at once when it is short.
+        if self.types.is_first() && !self.documents.values().any(|o| o.waits(u64::MAX)) {
+            replies.extend(self.go_on_with_types(true));
+        }
+        while self.types.has_too_much() {
+            replies.extend(self.go_on(true));
+        }
+        replies
+    }
+
+    fn go_on_with_types(&mut self, at_once: bool) -> Vec<Frame> {
+        let types = &mut self.types;
+        let done = catch_unwind(AssertUnwindSafe(|| types.step(at_once)));
+        done.map_or_else(|_| self.types.fail(), |reply| reply.into_iter().collect())
     }
 
     /// The next part of a save. The host gets all of them before anything else, so the text stays as it is until then.
@@ -355,15 +463,16 @@ impl Session {
         fields: &mut Fields,
         now: u64,
     ) -> Result<Option<Frame>, String> {
-        if operation == 18 {
+        if matches!(operation, 18 | 25) {
             let open = self.documents.get_mut(&number).ok_or("no such document")?;
-            return open.find(request, fields);
+            return if operation == 18 { open.find(request, fields) } else { open.bracket(request, fields) };
         }
-        if matches!(operation, 10..=12) {
+        if matches!(operation, 10..=12 | 62) {
             let open = self.documents.get_mut(&number).ok_or("no such document")?;
             let want = match operation {
-                10 => Want::Follow(fields.number()?, from(fields)?),
-                11 => Want::Uses(fields.number()?, from(fields)?),
+                10 => Want::Follow(fields.number()?, from(fields)?, from(fields)?.map(|own| own as u32)),
+                11 => Want::Uses(fields.number()?, from(fields)?, declared(fields)?),
+                62 => Want::References(fields.number()?, fields.byte()? == 0, from(fields)?),
                 _ => Want::Outline(from(fields)?),
             };
             return open.begin(request, want).map(|()| None);
@@ -389,7 +498,7 @@ impl Session {
             let (name, encoding, length) = (fields.text()?, fields.text()?, fields.number()?);
             let part = fields.bytes()?;
             self.has_free(number)?;
-            let encoding = if encoding.is_empty() { None } else { Some(named(encoding)?) };
+            let encoding = chosen(encoding)?;
             if length > MAX_LARGE {
                 return Err(TOO_LARGE_FILE.to_owned());
             }
@@ -404,9 +513,6 @@ impl Session {
         }
         if operation == 2 && self.coming.remove(&number).is_some() {
             return Ok(Frame::new(request, 5));
-        }
-        if operation == 20 {
-            return scan(request, fields.text()?, fields.text()?, fields.bytes()?, from(fields)?);
         }
         if operation == 30 {
             return Ok(hello(request));
@@ -444,7 +550,8 @@ impl Session {
         match operation {
             2 => return Ok(Frame::new(request, 5)),
             3 => {
-                (open.first, open.count) = (fields.number()?, fields.number()?.min(MAX_ROWS));
+                let (first, count) = (fields.number()?, fields.number()?.min(MAX_ROWS));
+                (open.first, open.count, open.columns) = (first, count, Columns::read(fields)?);
                 open.view_laid_out();
             }
             4 => {
@@ -509,8 +616,8 @@ impl Session {
                 return Ok(frame);
             }
             14 => {
-                let state = *open.saves.get(fields.number()?).ok_or("no such save")?;
-                open.doc.saved(state);
+                let point = *open.saves.get(fields.number()?).ok_or("no such save")?;
+                open.doc.saved(point);
                 return Ok(Frame::new(request, 5));
             }
             15 => {
@@ -580,7 +687,6 @@ impl Session {
                 let extras = !fields.is_empty() && fields.byte()? & 1 != 0;
                 return blocks(request, open.doc.text(), open.highlighter.language(), lines, extras);
             }
-            25 => return open.bracket(request, fields.number()?),
             26 => {
                 let found = folds(open.doc.text(), &open.highlighter);
                 let mut frame = Frame::new(request, 9);
@@ -650,7 +756,7 @@ impl Session {
                 for _ in 0..fields.number()? {
                     parts.push((fields.number()?, fields.number()?));
                 }
-                return open.read(request, &parts);
+                return open.read(request, &parts, Columns::read(fields)?);
             }
             36 => {
                 let content = fields.bytes()?;
@@ -776,12 +882,14 @@ impl Session {
         frame.byte(u8::from(doc.line_break() == "\r\n"));
         let open = Open {
             doc,
+            name: name.to_owned(),
             most,
             highlighter,
-            is_header: is_header(name),
+            open_name: open_name(name),
             changes_language: false,
             first: 0,
             count: 0,
+            columns: Columns::START,
             guessed: false,
             laid_out: None,
             saves: Vec::new(),
@@ -818,21 +926,41 @@ impl Session {
                 return (open.dropped.drain(..).map(|(request, why)| error(request, why)).collect(), true);
             }
             let last = open.last_shown_line();
-            let known = open.highlighter.is_known(last);
-            return (known.then(|| open.rows(0, number)).into_iter().collect(), true);
+            let rows = open.highlighter.is_known(last).then(|| open.rows(0, number));
+            // Those of many long lines take several rounds, and are sent once.
+            return (rows.filter(|_| !open.guessed).into_iter().collect(), true);
         }
-        // Someone waits for a search, which is mostly shorter than what the others need.
-        let seeks = |o: &Open| o.jobs.iter().any(|job| matches!(job.want, Want::Find(_)));
-        let next = self.documents.iter().filter(|(_, o)| !o.jobs.is_empty()).max_by_key(|(_, o)| seeks(o));
-        let Some(open) = next.map(|(&number, _)| number).and_then(|number| self.documents.get_mut(&number)) else {
-            return (Vec::new(), false);
+        let is_done = !self.types.is_busy() && self.documents.values().all(|open| open.jobs.is_empty());
+        (if is_done { Vec::new() } else { self.go_on(false) }, !is_done)
+    }
+
+    /// Goes on with one of the requests that wait. What goes by the index does so in the order in which it came: a
+    /// question waits for the files before it, and those behind it wait for the question. Others wait for no file.
+    fn go_on(&mut self, at_once: bool) -> Vec<Frame> {
+        let due = self.types.due();
+        // Someone waits for a search, which is mostly shorter than what the others need, and that for a bracket is the
+        // shortest.
+        let rank = |o: &Open| match o.search().map(|at| &o.jobs[at].want) {
+            Some(Want::Bracket(_)) => 0,
+            Some(_) => 1,
+            None => 2,
         };
-        let done = catch_unwind(AssertUnwindSafe(|| open.step()));
-        let replies = done.map(|reply| reply.into_iter().collect()).unwrap_or_else(|_| {
+        let first = |o: &Open| o.jobs.iter().map(|job| job.turn).find(|&turn| turn < due);
+        let next = self.documents.iter().filter(|(_, o)| o.waits(due)).min_by_key(|(_, o)| (rank(o), first(o)));
+        let Some(open) = next.map(|(&number, _)| number).and_then(|number| self.documents.get_mut(&number)) else {
+            return self.go_on_with_types(at_once);
+        };
+        let types = &mut self.types;
+        // All that waited before are answered, also the one that the step took out.
+        let waiting: Vec<_> = open.jobs.iter().map(|job| job.request).collect();
+        let done = catch_unwind(AssertUnwindSafe(|| open.step(types, due)));
+        done.map(|reply| reply.into_iter().collect()).unwrap_or_else(|_| {
             open.fail();
-            open.dropped.drain(..).map(|(request, why)| error(request, why)).collect()
-        });
-        (replies, true)
+            open.dropped.clear();
+            let mut replies: Vec<_> = waiting.into_iter().map(|request| error(request, BROKEN)).collect();
+            replies.extend(self.types.fail());
+            replies
+        })
     }
 }
 
@@ -847,6 +975,20 @@ fn read_style(fields: &mut Fields) -> Result<Style, String> {
         }
     }
     Style::read(&files).map_err(|TooMuch| "the project's settings are too large".to_owned())
+}
+
+fn bracket_frame(request: usize, found: Option<(usize, Partner)>) -> Frame {
+    let (what, at, partner) = match found {
+        None => (0, 0, 0),
+        Some((at, Partner::At(partner))) => (1, at, partner),
+        Some((at, Partner::None)) => (2, at, 0),
+        Some((at, Partner::Unknown)) => (3, at, 0),
+    };
+    let mut frame = Frame::new(request, 8);
+    frame.byte(what);
+    frame.number(at);
+    frame.number(partner);
+    frame
 }
 
 fn style_frame(request: usize, style: Style) -> Frame {
@@ -873,9 +1015,18 @@ fn lines(fields: &mut Fields) -> Result<Range<usize>, String> {
 }
 
 fn error(request: usize, message: &str) -> Frame {
+    let reason = match message {
+        OTHER_VERSION | DAMAGED => NOT_OURS,
+        MOVED => LOST,
+        _ => REASONS.iter().position(|reason| *reason == message).map_or(0, |i| i as u8 + 1),
+    };
+    error_with(request, message, reason)
+}
+
+fn error_with(request: usize, message: &str, reason: u8) -> Frame {
     let mut frame = Frame::new(request, 0);
     frame.text(message);
-    frame.byte(REASONS.iter().position(|reason| *reason == message).map_or(0, |i| i as u8 + 1));
+    frame.byte(reason);
     frame
 }
 
@@ -900,14 +1051,23 @@ fn named(encoding: &str) -> Result<Encoding, String> {
     Encoding::named(encoding).ok_or_else(|| "no such encoding".to_owned())
 }
 
+/// The encoding a host says a file is in; none when it leaves that to the engine.
+fn chosen(encoding: &str) -> Result<Option<Encoding>, String> {
+    if encoding.is_empty() { Ok(None) } else { named(encoding).map(Some) }
+}
+
+/// The same as a field that older hosts do not send.
+fn given_encoding(fields: &mut Fields) -> Result<Option<Encoding>, String> {
+    if fields.is_empty() { Ok(None) } else { chosen(fields.text()?) }
+}
+
 /// The error for a text with a character that the encoding does not have, and where that is.
 fn lacks(request: usize, doc: &Document, encoding: Encoding, at: usize) -> Frame {
     let (line, start) = doc.text().line_at(at);
     let c = doc.text().slice(at..doc.text().clamp(at + 4)).chars().next().unwrap_or_default();
-    let mut frame = Frame::new(request, 0);
-    let code = u32::from(c);
-    frame.text(&format!("{} has no character U+{code:04X} (line {}, byte {})", encoding.name(), line + 1, at - start));
-    frame.byte(LACKS);
+    let (name, code, line) = (encoding.name(), u32::from(c), line + 1);
+    let message = format!("{name} has no character U+{code:04X} (line {line}, byte {})", at - start);
+    let mut frame = error_with(request, &message, LACKS);
     frame.number(at);
     frame
 }
@@ -930,7 +1090,9 @@ fn hello(request: usize) -> Frame {
     for language in languages {
         let has_comments = !language.line_comments.is_empty() || language.block_comment.is_some();
         frame.text(language.name);
-        frame.byte(u8::from(has_formatter(language.name)) | u8::from(has_comments) << 1);
+        frame.byte(
+            u8::from(has_formatter(language.name)) | u8::from(has_comments) << 1 | u8::from(has_types(language)) << 2,
+        );
     }
     frame
 }
@@ -990,22 +1152,14 @@ fn from(fields: &mut Fields) -> Result<From, String> {
 }
 
 /// The uses of `name` in a file that is not open. A use that declares the name has the kind of what it declares.
-fn scan(request: usize, name: &str, file: &str, content: &[u8], from: From) -> Result<Frame, String> {
+fn scan(request: usize, name: &str, file: &str, content: Content, from: From) -> Result<Frame, String> {
     let mut frame = Frame::new(request, 3);
     frame.byte(1);
     frame.text(name);
-    if content.len() > MAX_FILE {
+    if content.0.len() > MAX_FILE {
         return Err(TOO_LARGE_FILE.to_owned());
     }
-    let older;
-    let text = match std::str::from_utf8(content) {
-        Ok(text) if !content.contains(&0) => text.strip_prefix('\u{FEFF}').unwrap_or(text),
-        _ if name.is_empty() || (is_ascii_text(content, name) && !holds(file, content, name)) => "",
-        _ => {
-            older = decoded(content)?;
-            &older[..]
-        }
-    };
+    let text = &readable(file, content, &[name])?[..];
     let language = for_content(file, text.as_bytes());
     // One more than fits shows that there are more.
     let mut found = navigation::scan(text, language, name, from.unwrap_or(0), MAX_PLACES + 1);
@@ -1013,10 +1167,7 @@ fn scan(request: usize, name: &str, file: &str, content: &[u8], from: From) -> R
     found.truncate(MAX_PLACES);
     frame.number(found.len());
     for place in found {
-        [place.start, place.end, place.line, 0].into_iter().for_each(|n| frame.number(n));
-        frame.byte(place.declares.map_or(255, symbol_number));
-        let line = &text[place.around];
-        frame.text(&line[..floor_char_boundary(line, MAX_EXCERPT)]);
+        write_found(&mut frame, text, &place);
     }
     if from.is_some() {
         frame.byte(u8::from(more));
@@ -1024,29 +1175,14 @@ fn scan(request: usize, name: &str, file: &str, content: &[u8], from: From) -> R
     Ok(frame)
 }
 
-/// Whether the bytes of a name of ASCII characters are its own wherever a file holds it: in all encodings that have no
-/// zeros. Finding out which one a file is in takes far longer than looking for them.
-fn is_ascii_text(content: &[u8], name: &str) -> bool {
-    name.is_ascii() && !content.contains(&0)
-}
+/// The bytes of a file and the encoding that the host says they are in, if it does.
+type Content<'a> = (&'a [u8], Option<Encoding>);
 
-/// Whether a name of ASCII characters stands in a file, whatever its other characters are.
-fn holds(file: &str, content: &[u8], name: &str) -> bool {
-    navigation::holds(navigation::may_ignore_case(for_content(file, content)), &String::from_utf8_lossy(content), name)
-}
-
-/// The text of a file that is not in UTF-8, as it opens in parts.
-fn decoded(content: &[u8]) -> Result<String, String> {
-    let mut opening = Opening::new(None);
-    let mut left = content.len();
-    for part in content.chunks(PART) {
-        left -= part.len();
-        opening.push(part, left == 0).map_err(not_text)?;
-        if opening.len() > MAX_FILE {
-            return Err(TOO_LARGE_FILE.to_owned());
-        }
-    }
-    Ok(opening.finish().map_err(not_text)?.text().to_string())
+/// The text of a file that is not open, as [`text_of`] reads it.
+fn readable<'a>(file: &str, content: Content<'a>, names: &[impl AsRef<str>]) -> Result<Cow<'a, str>, String> {
+    let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
+    text_of(file, content.0, content.1, &names, MAX_FILE)
+        .map_err(|error| error.map_or_else(|| TOO_LARGE_FILE.to_owned(), not_text))
 }
 
 /// Texts to put in place of another one, at places given by their starts.
@@ -1080,7 +1216,7 @@ impl<'a> PlaceChange<'a> {
         let any_case = |text: &Text, at: usize| {
             navigation::may_ignore_case(colors.language()) && {
                 read_to_line(colors, text, text.line_of(at));
-                navigation::ignores_case_at(text, colors, at)
+                navigation::is_same_at(text, colors, at, self.old)
             }
         };
         doc.change_places(self.old, self.new, self.starts, any_case, room(doc, most), now).map_err(refusal)
@@ -1103,11 +1239,26 @@ fn room(doc: &Document, most: usize) -> usize {
 /// Changes places in a file that is not open, and gives all of it.
 fn rewrite(request: usize, fields: &mut Fields) -> Result<Frame, String> {
     let change = PlaceChange::read(fields)?;
-    let mut doc = read(fields.bytes()?)?;
+    let bytes = fields.bytes()?;
+    if bytes.len() > MAX_FILE {
+        return Err(TOO_LARGE_FILE.to_owned());
+    }
+    let mut doc = match Document::open(bytes) {
+        Err(error @ OpenError::NotUtf8(_)) => return Ok(error_with(request, &not_text(error), NOT_UTF_8)),
+        doc => doc.map_err(not_text)?,
+    };
     let file = if fields.is_empty() { "" } else { fields.text()? };
     let language = if file.is_empty() { for_file("") } else { language(file, doc.text()) };
     let mut colors = Highlighter::new(language, doc.text());
     change.make(&mut doc, &mut colors, MAX_FILE, 0)?;
+    // ASCII is the same in the encoding that the file names, but what is written now is not.
+    if bytes.is_ascii()
+        && let Some((encoding, _)) = by_content(bytes, true).filter(|(encoding, _)| encoding.is_older())
+        && !doc.text().chunks().all(str::is_ascii)
+    {
+        let message = format!("the file says that it is in {}: it has to be opened in parts", encoding.name());
+        return Ok(error_with(request, &message, NOT_UTF_8));
+    }
     content(request, 0, &doc, UTF_8)
 }
 
@@ -1211,9 +1362,10 @@ impl Open {
         self.drop_jobs(CHANGED);
     }
 
-    /// Whether a header is C or C++ may have changed with the whole of its text.
+    /// What only its content says of a file may have changed with the whole of its text.
     fn judge_again(&mut self) {
-        let now = if self.is_header { language("a.h", self.doc.text()) } else { return };
+        let Some(name) = self.open_name else { return };
+        let now = language(name, self.doc.text());
         if !std::ptr::eq(now, self.highlighter.language()) {
             self.highlighter = Highlighter::new(now, self.doc.text());
             self.changes_language = true;
@@ -1249,15 +1401,20 @@ impl Open {
         let line = text.line_of(caret);
         frame.number(line);
         frame.number(caret - text.line_start(line));
-        self.guessed = self.write_rows(&mut frame, self.first, self.count);
-        if !self.doc.marks().is_empty() {
+        let mut written = Written::new(FOR_ROWS);
+        self.write_rows(&mut frame, self.first, self.count, self.columns, &mut written);
+        self.guessed = written.guessed;
+        if self.columns.are_told || !self.doc.marks().is_empty() {
             write_marks(&mut frame, self.marks_in(self.first, self.count));
+        }
+        if self.columns.are_told {
+            written.write_columns(&mut frame);
         }
         frame
     }
 
     /// The rows of some parts of the text, with the marks in each.
-    fn read(&mut self, request: usize, parts: &[(usize, usize)]) -> Result<Frame, String> {
+    fn read(&mut self, request: usize, parts: &[(usize, usize)], columns: Columns) -> Result<Frame, String> {
         if parts.iter().fold(0usize, |all, part| all.saturating_add(part.1.max(1))) > MAX_ROWS {
             return Err("too many lines at once".to_owned());
         }
@@ -1269,44 +1426,66 @@ impl Open {
         let mut frame = Frame::new(request, 12);
         frame.number(count);
         frame.number(parts.len());
+        let mut written = Written::new(usize::MAX);
         for &(first, lines) in parts {
-            self.write_rows(&mut frame, first, lines);
+            self.write_rows(&mut frame, first, lines, columns, &mut written);
             write_marks(&mut frame, self.marks_in(first, lines));
+        }
+        if columns.are_told {
+            written.write_columns(&mut frame);
         }
         Ok(frame)
     }
 
-    /// Writes the first line and the rows from there, and gives whether colors in them are a guess.
-    fn write_rows(&self, frame: &mut Frame, first: usize, count: usize) -> bool {
+    /// Writes the first line and the rows from there.
+    fn write_rows(&mut self, frame: &mut Frame, first: usize, count: usize, columns: Columns, written: &mut Written) {
         let text = self.doc.text();
         let first = first.min(text.line_count() - 1);
         let last = first.saturating_add(count).min(text.line_count());
         frame.number(first);
         frame.number(last - first);
         let (mut line, mut tokens) = (String::new(), Vec::new());
-        let mut lines = text.lines_from(first);
-        let mut guessed = false;
+        let (mut lines, mut reads_on) = (text.lines_from(first), true);
         for at in first..last {
+            let most = if written.text < MAX_TEXT { columns.count } else { columns.count.min(MAX_ROW) };
+            let end = columns.first.saturating_add(most);
             let start = lines.offset();
-            lines.next_start(&mut line, MAX_ROW);
-            let cut = line.len() > MAX_ROW;
-            if cut {
-                line.truncate(floor_char_boundary(&line, MAX_ROW));
+            lines.next_start(&mut line, COLORED);
+            let length = if line.len() > COLORED { text.line_end(at) - start } else { line.len() };
+            line.truncate(floor_char_boundary(&line, COLORED));
+            let place = |at: usize| {
+                if at <= line.len() {
+                    floor_char_boundary(&line, at)
+                } else {
+                    text.clamp(start + at.min(length)) - start
+                }
+            };
+            // Nearly every row is one like that.
+            let is_whole = columns.first == 0 && line.len() <= most.min(LONG_LINE);
+            let row = if is_whole { 0..line.len() } else { place(columns.first)..place(end) };
+            let mut known = self.highlighter.is_known(at);
+            if !known && reads_on {
+                reads_on = self.highlighter.finish_line(text, at, &mut written.left);
+                known = self.highlighter.is_known(at);
             }
-            let known = self.highlighter.is_known(at);
-            guessed |= !known;
-            self.highlighter.tokens(at, &line, &mut tokens);
-            frame.number(start);
-            frame.text(&line);
-            frame.byte(u8::from(known) | u8::from(cut) << 1);
-            frame.number(tokens.len());
-            for t in &tokens {
-                frame.number(t.start as usize);
-                frame.number(t.end as usize);
-                frame.byte(token_number(t.kind));
+            if is_whole {
+                self.highlighter.colors(at, &line, &mut tokens);
+            } else {
+                known = self.highlighter.read_in(at, &line, row.clone(), &mut written.left, &mut tokens);
             }
+            written.guessed |= !known;
+            written.text += row.len();
+            if columns.are_told {
+                written.columns.push((row.start, length));
+            }
+            frame.number(start + row.start);
+            match line.get(row.clone()) {
+                Some(held) => frame.text(held),
+                None => frame.text(&text.slice(start + row.start..start + row.end)),
+            }
+            frame.byte(u8::from(known) | u8::from(row.end < length) << 1);
+            write_tokens(frame, &tokens, &row);
         }
-        guessed
     }
 
     /// The marks that touch a row.
@@ -1339,7 +1518,7 @@ impl Open {
             self.can_outline()?;
         }
         self.replace_job(&want);
-        self.jobs.push(Job { request, want, reader: None });
+        self.jobs.push(Job { request, want, reader: None, typed: None, turn: 0, references: None });
         Ok(())
     }
 
@@ -1364,42 +1543,90 @@ impl Open {
         match want {
             Want::Find(seek) if done => Ok(Some(seek.answer(request, self.doc.text()))),
             want => {
-                self.jobs.push(Job { request, want, reader: None });
+                self.jobs.push(Job { request, want, reader: None, typed: None, turn: 0, references: None });
                 Ok(None)
             }
         }
     }
 
-    /// Reads a slice for the first request that waits, and answers it when that was the last one.
-    fn step(&mut self) -> Option<Frame> {
+    /// Whether a request waits that comes before what is due for the index.
+    fn waits(&self, due: u64) -> bool {
+        self.jobs.iter().any(|job| job.turn < due)
+    }
+
+    /// The search to go on with: for a bracket, which is short, else for a pattern.
+    fn search(&self) -> Option<usize> {
+        let of = |is: fn(&Want) -> bool| self.jobs.iter().position(|job| is(&job.want));
+        of(|want| matches!(want, Want::Bracket(_))).or_else(|| of(|want| matches!(want, Want::Find(_))))
+    }
+
+    /// Reads a slice for the first request that waits and is not behind what is due for the index, and answers it when
+    /// that was the last one.
+    fn step(&mut self, types: &mut Types, due: u64) -> Option<Frame> {
         let text = self.doc.text();
-        for at in 0..self.jobs.len() {
-            let Want::Find(seek) = &mut self.jobs[at].want else { continue };
-            let done = seek.advance(text, SEARCH_SLICE);
+        if let Some(at) = self.search() {
+            let request = self.jobs[at].request;
+            let mut frame = None;
+            let done = match &mut self.jobs[at].want {
+                Want::Find(seek) => seek.advance(text, SEARCH_SLICE),
+                Want::Bracket(pairing) => {
+                    let found = pairing.advance(text, &mut self.highlighter);
+                    frame = found.map(|found| bracket_frame(request, found));
+                    Ok(frame.is_some())
+                }
+                _ => return None,
+            };
             if done == Ok(false) {
                 return None;
             }
-            let Job { request, want: Want::Find(seek), .. } = self.jobs.remove(at) else { return None };
-            return Some(done.map_or_else(|message| error(request, &message), |_| seek.answer(request, text)));
+            let want = self.jobs.remove(at).want;
+            if let (Want::Find(seek), Ok(_)) = (want, &done) {
+                frame = Some(seek.answer(request, text));
+            }
+            return frame.or_else(|| done.err().map(|message| error(request, &message)));
         }
         if !self.highlighter.advance(text, SLICE) {
             return None;
         }
-        let job = self.jobs.first_mut()?;
-        if !matches!(job.want, Want::Uses(..)) {
+        let next = self.jobs.iter().position(|job| job.turn < due)?;
+        let job = &mut self.jobs[next];
+        if job.typed.is_none() {
+            let (name, colors) = (&self.name, &self.highlighter);
+            job.typed = match job.want {
+                Want::Follow(_, _, Some(own)) if types.answers(colors.language()) => {
+                    Question::follow(own, name, colors, text)
+                }
+                Want::Uses(_, _, Some(of)) => Some(Question::uses(of, name, colors, text)),
+                _ => None,
+            };
+        }
+        if let (Some(question), Want::Follow(at, from, _) | Want::Uses(at, from, _)) = (&mut job.typed, &job.want) {
+            let done = question.step(types, job.request, (*at, *from), text, &self.highlighter)?;
+            let job = self.jobs.remove(next);
+            return Some(done.unwrap_or_else(|message| error(job.request, &message)));
+        }
+        if let Want::References(..) = job.want {
+            let reader = job.references.get_or_insert_with(|| ReferenceReader::new(&self.highlighter));
+            if !reader.advance(text, &self.highlighter, SLICE) {
+                return None;
+            }
+        } else if !matches!(job.want, Want::Uses(..)) {
             let reader = job.reader.get_or_insert_with(|| OutlineReader::new(text, &self.highlighter));
             if !reader.advance(text, &self.highlighter, SLICE) {
                 return None;
             }
         }
-        let job = self.jobs.remove(0);
+        let job = self.jobs.remove(next);
         // It is not kept: it takes more memory than the text.
         let outline = job.reader.map(OutlineReader::finish);
         let reply = match job.want {
             Want::Outline(from) => Ok(self.whole_outline(job.request, from, outline.as_ref())),
-            Want::Follow(at, from) | Want::Uses(at, from) => self.places(job.request, at, from, outline.as_ref()),
+            Want::Follow(at, from, _) | Want::Uses(at, from, _) => self.places(job.request, at, from, outline.as_ref()),
+            Want::References(at, declares, from) => {
+                self.references(job.request, at, declares, from, job.references.as_ref())
+            }
             // Answered above.
-            Want::Find(_) => return None,
+            Want::Find(_) | Want::Bracket(_) => return None,
         };
         Some(reply.unwrap_or_else(|message| error(job.request, &message)))
     }
@@ -1409,10 +1636,12 @@ impl Open {
         if at > text.len() {
             return Err("no such position".to_owned());
         }
-        let name = name_at(text, &self.highlighter, text.clamp(at)).ok_or("there is no name here")?;
+        let name = name_at(text, &self.highlighter, text.clamp(at)).ok_or(NO_NAME)?;
         let mut found = Vec::new();
         if let Some(outline) = outline {
-            found.extend(outline.definitions(text, &name).into_iter().map(|i| outline.symbols()[i].clone()));
+            found.extend(
+                outline.definitions(text, &self.highlighter, &name).into_iter().map(|i| outline.symbols()[i].clone()),
+            );
         }
         let mut frame = Frame::new(request, 3);
         let itself = found.iter().any(|s| s.start == name.start);
@@ -1422,19 +1651,47 @@ impl Open {
             self.write_places(&mut frame, found.iter().map(symbol_place).collect(), from);
             return Ok(frame);
         }
-        let name = text.slice(name);
-        let found = uses(text, &self.highlighter, &name);
+        let found = uses(text, &self.highlighter, &name_to_ask(text, &self.highlighter, name.clone()));
         frame.byte(1);
-        frame.text(&name);
+        frame.text(&text.slice(name));
         self.write_places(&mut frame, found.into_iter().map(|u| (u.start, u.end, u.line, 0, 255)).collect(), from);
         Ok(frame)
     }
 
-    /// Reads a slice more when the colors at `at` are still a guess.
-    fn read_to(&mut self, at: usize) {
-        if !self.highlighter.is_known(self.doc.text().line_of(at)) {
-            self.highlighter.advance(self.doc.text(), SLICE);
+    /// The declarations of a name in the value of an attribute, or all places that name the same.
+    fn references(
+        &self,
+        request: usize,
+        at: usize,
+        declares: bool,
+        from: From,
+        reader: Option<&ReferenceReader>,
+    ) -> Result<Frame, String> {
+        let text = self.doc.text();
+        if at > text.len() {
+            return Err("no such position".to_owned());
         }
+        let at = text.clamp(at);
+        let reader = reader.ok_or(NO_NAME)?;
+        let found = reader.find(text, at, !declares).ok_or(NO_NAME)?;
+        let mut frame = Frame::new(request, 3);
+        frame.byte(u8::from(!declares));
+        frame.text(&text.slice(reader.name_at(at).ok_or(NO_NAME)?));
+        // Finding the line of each takes time, so only as many as a reply holds, and one that says there are more.
+        let wanted = found.iter().filter(|place| place.start >= from.unwrap_or(0)).take(MAX_PLACES + 1);
+        let place = |r: &Reference| (r.start, r.end, text.line_of(r.start), 0, r.declares.map_or(255, symbol_number));
+        self.write_places(&mut frame, wanted.map(place).collect(), from);
+        Ok(frame)
+    }
+
+    /// Reads a slice more when the colors at `at` are still a guess, or all of a long line.
+    fn read_to(&mut self, at: usize) {
+        let text = self.doc.text();
+        let line = text.line_of(at);
+        if !self.highlighter.is_known(line) {
+            self.highlighter.advance(text, SLICE);
+        }
+        self.highlighter.finish_line(text, line, &mut COLORED.clone());
     }
 
     /// Reads up to the last selection where the comment to toggle depends on what is open there.
@@ -1447,22 +1704,26 @@ impl Open {
         }
     }
 
-    fn bracket(&mut self, request: usize, at: usize) -> Result<Frame, String> {
+    /// Looks nearby, and leaves the rest to `step` when the host wants the partner `far` away too.
+    fn bracket(&mut self, request: usize, fields: &mut Fields) -> Result<Option<Frame>, String> {
+        if self.broken {
+            return Err(BROKEN.to_owned());
+        }
+        let at = fields.number()?;
+        // An older host ends the request here.
+        let far = !fields.is_empty() && fields.byte()? & 1 != 0;
         if at > self.doc.text().len() {
             return Err("no such position".to_owned());
         }
         self.read_to(at);
-        let (what, at, partner) = match bracket_at(self.doc.text(), &self.highlighter, at) {
-            None => (0, 0, 0),
-            Some((at, Partner::At(partner))) => (1, at, partner),
-            Some((at, Partner::None)) => (2, at, 0),
-            Some((at, Partner::Unknown)) => (3, at, 0),
-        };
-        let mut frame = Frame::new(request, 8);
-        frame.byte(what);
-        frame.number(at);
-        frame.number(partner);
-        Ok(frame)
+        let found = bracket_at(self.doc.text(), &self.highlighter, at);
+        let want = Want::Bracket(Pairing::new(at));
+        self.replace_job(&want);
+        if far && matches!(found, Some((_, Partner::Unknown))) {
+            self.jobs.push(Job { request, want, reader: None, typed: None, turn: 0, references: None });
+            return Ok(None);
+        }
+        Ok(Some(bracket_frame(request, found)))
     }
 
     fn complete(&mut self, request: usize, at: usize) -> Result<Frame, String> {
@@ -1494,6 +1755,39 @@ impl Open {
 
     fn write_places(&self, frame: &mut Frame, places: Vec<Place>, from: From) {
         write_places(frame, self.doc.text(), places, from);
+    }
+}
+
+/// What some rows needed, and what is told of them after the last one.
+struct Written {
+    // Bytes of long lines that may still be read for their colors.
+    left: usize,
+    text: usize,
+    guessed: bool,
+    // Where the text of each row starts in its line, and how long that is.
+    columns: Vec<(usize, usize)>,
+}
+
+impl Written {
+    fn new(left: usize) -> Self {
+        Self { left, text: 0, guessed: false, columns: Vec::new() }
+    }
+
+    fn write_columns(&self, frame: &mut Frame) {
+        frame.number(self.columns.len());
+        for &(first, length) in &self.columns {
+            frame.number(first);
+            frame.number(length);
+        }
+    }
+}
+
+/// Writes the tokens of a line that touch a row, cut to that.
+fn write_tokens(frame: &mut Frame, tokens: &[Token], row: &Range<usize>) {
+    frame.number(tokens.len());
+    let (first, end) = (row.start as u32, row.end as u32);
+    for token in tokens {
+        frame.token(token.start.max(first) - first, token.end.min(end) - first, token_number(token.kind));
     }
 }
 

@@ -41,7 +41,9 @@ pub struct Text {
 }
 
 pub(crate) fn count_breaks(text: &[u8]) -> usize {
-    text.iter().filter(|&&b| b == b'\n').count()
+    // Bytes are added up as bytes, many at once, for as long as the sum fits in one.
+    let blocks = text.chunks(u8::MAX as usize);
+    blocks.map(|block| usize::from(block.iter().map(|&b| u8::from(b == b'\n')).sum::<u8>())).sum()
 }
 
 /// Where the text after line break `number` starts, counted from 1. When there are not that many, how many there are.
@@ -60,17 +62,14 @@ fn after_break(text: &str, number: usize) -> Result<usize, usize> {
     Err(number - left)
 }
 
-/// Where the first line break is. Most lines are short, and `str::find` takes longer to start than to pass over them.
-fn next_break(bytes: &[u8]) -> Option<usize> {
+/// Where `byte` is first. Most lines are short, and `str::find` takes longer to start than to pass over them.
+pub(crate) fn find_byte(bytes: &[u8], byte: u8) -> Option<usize> {
     let (blocks, rest) = bytes.as_chunks::<16>();
-    for (i, block) in blocks.iter().enumerate() {
-        // Each byte of a block at once, which the compiler makes one comparison of.
-        let found = block.iter().enumerate().fold(0u16, |found, (at, &b)| found | u16::from(b == b'\n') << at);
-        if found != 0 {
-            return Some(i * 16 + found.trailing_zeros() as usize);
-        }
-    }
-    rest.iter().position(|&b| b == b'\n').map(|at| blocks.len() * 16 + at)
+    // Each byte of a block at once, which the compiler makes one comparison of.
+    let found = blocks.iter().position(|block| block.iter().fold(false, |found, &b| found | (b == byte)));
+    let Some(at) = found else { return rest.iter().position(|&b| b == byte).map(|at| blocks.len() * 16 + at) };
+    let places = blocks[at].iter().enumerate().fold(0u16, |places, (i, &b)| places | u16::from(b == byte) << i);
+    Some(at * 16 + places.trailing_zeros() as usize)
 }
 
 /// The nearest character boundary of `text` at or before `at`; its end when that is past it.
@@ -452,7 +451,7 @@ impl<'a> Lines<'a> {
         let text = self.text;
         if text.sizes[self.chunk].breaks > 0
             && let rest = &text.chunks[self.chunk][self.local..]
-            && let Some(at) = next_break(rest.as_bytes())
+            && let Some(at) = find_byte(rest.as_bytes(), b'\n')
         {
             self.local += at + 1;
             self.offset += at + 1;
@@ -480,7 +479,7 @@ impl<'a> Lines<'a> {
             let rest = &self.text.chunks[self.chunk][self.local..];
             let takes = out.len() <= enough;
             if self.text.sizes[self.chunk].breaks > 0
-                && let Some(at) = rest.find('\n')
+                && let Some(at) = find_byte(rest.as_bytes(), b'\n')
             {
                 if takes {
                     out.push_str(&rest[..at]);
@@ -509,6 +508,25 @@ impl<'a> Lines<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn breaks_are_counted_however_many_there_are() {
+        assert_eq!((0..2000).find(|&many| count_breaks(&b"\na".repeat(many)) != many), None);
+        assert_eq!((0..2000).find(|&many| count_breaks(&vec![b'\n'; many]) != many), None);
+    }
+
+    #[test]
+    fn a_byte_is_found_at_every_place() {
+        for length in 0..50 {
+            let mut bytes = vec![b'a'; length];
+            assert_eq!(find_byte(&bytes, b'\n'), None, "{length}");
+            // From the end on, so that each one found has others behind it.
+            for at in (0..length).rev() {
+                bytes[at] = b'\n';
+                assert_eq!(find_byte(&bytes, b'\n'), Some(at), "{length}");
+            }
+        }
+    }
 
     #[test]
     fn boundaries_are_the_nearest_ones() {

@@ -49,8 +49,14 @@ The changes of a session with a note between the lines, and a merge request side
 
 ## What it does
 
-- **Colors** for 45 languages and file formats, from C, C++, Rust, Go, Java and TypeScript to Markdown, YAML and SQL.
-- **Finding code:** where a name is declared, all its uses in a file or a project, and an outline of a file.
+- **Colors** for 52 languages and file formats, from C, C++, Rust, Go, Java and TypeScript to Markdown, YAML and SQL.
+- **Finding code:** where a name is declared, all its uses in a file or a project, and an outline of a file, also of the
+  named elements and headings of XML and HTML. In these two, also what refers to an `id` and to other names in
+  attributes, within the file.
+- **Going by type** in Java, Kotlin and Groovy: `shelf.size()` leads to the `size` of a `Shelf`. A list of its uses has
+  every place with the name and says of each whether it means this one, another one, or is not known, as members in
+  Groovy never are. It is there to look through, not to rename by, as the engine is no compiler. An application asks for
+  it and gives the engine the files of the project.
 - **Editing** with several cursors, also one after another at the places that hold the same text: undo and redo,
   partners for brackets and quotes, indentation, moving, copying and commenting lines, and folding.
 - **Completion** with the names of the document, nearest first.
@@ -67,34 +73,36 @@ The changes of a session with a note between the lines, and a merge request side
   back or over.
 - **Markdown** as formatted blocks that an application draws natively, without a web view.
 - **Files of any size and encoding:** up to 1 GiB, and besides UTF-8 also UTF-16, UTF-32 and 40 older encodings, such as
-  windows-1252, KOI8-R and Shift_JIS. The encoding is found by the text, can be changed, and is kept when saving.
+  windows-1252, KOI8-R and Shift_JIS. The encoding is found by the bytes and by the name that a file gives itself, or
+  else by how the text reads. It can be changed, and is kept when saving.
 - **What a file is:** the engine tells pictures, PDFs, sounds, archives and more from text by their first bytes, so an
   application can show each in its own way.
 - **Marks:** an application or its plugins can tie notes or findings to a range of text. They follow it through edits,
   moved lines and reloads.
 
 What it does not do is listed under [Limits](docs/architecture.md#limits) and, for each language, in
-[Languages](docs/languages.md). It reads names, not types: it is not a language server.
+[Languages](docs/languages.md). It does not check code and knows nothing of libraries: it is not a language server.
 
 ### Languages
 
-- **Colors and declarations:** C, C++, C#, CSS, Dart, Elixir, Fish, GLSL, Go, Groovy, Haskell, Java, JavaScript,
+- **Colors and declarations:** Batch, C, C++, C#, CSS, Dart, Elixir, Fish, GLSL, Go, Groovy, Haskell, Java, JavaScript,
   Kotlin, Lua, Perl, PHP, PowerShell, Protobuf, Python, R, Ruby, Rust, SCSS (also Less), Shell, Sigil, SQL, Swift,
   Terraform, TypeScript and Zig.
-- **Colors:** CMake, Diff, Dockerfile, HTML (also Vue and Svelte), INI, JSON, JSON Lines, Makefile, Markdown, Meson,
-  Nix, TOML, XML and YAML.
+- **Colors:** CMake, CODEOWNERS, Diff, Dockerfile, Gherkin, HTML (also Vue and Svelte), INI, JSON, JSON Lines,
+  Makefile, Markdown, Mermaid, Meson, Nix, PlantUML, Properties, TOML, XML, YAML, and lists such as `.gitignore`.
 
-The uses of a name are found in both kinds, as far as a format has names. The engine goes by the name of the file, or by
-the interpreter that a script names in its first line; anything else is plain text.
+HTML and XML have an outline of their elements as well. The uses of a name are found in both kinds, as far as a format
+has names. The engine goes by the name of the file. When that says nothing, it goes by the interpreter that a script
+names in its first line, or by the start of XML or HTML; anything else is plain text.
 
 ## Light on resources
 
 | | |
 |---|---|
-| The program | 1.9 MB, needs only the system's C runtime |
-| Memory with a 1 MB source file open | about 4.5 MB, of which 2.5 MB is its own and the rest shared program code |
+| The program | 2.7 MB, needs only the system's C runtime |
+| Memory with a 1 MB source file open | about 5.5 MB, of which 3.5 MB is its own and the rest shared program code |
 | Memory with a 32 MB source file open | about 45 MB |
-| Memory with a 1 GB log open | about its size, and 5 s to open |
+| Memory with a 1 GB log open | about its size, and 4 s to open |
 | One keystroke in a 1 MB file, or in that log | less than 0.3 ms |
 | At rest | no processor time at all |
 
@@ -111,8 +119,30 @@ times for a project of 28,000 files with 171 MiB of code, mostly Java and Kotlin
 | in 5,200 files, at 19,000 places | 1.5 s | 0.5 s |
 | in 13,000 files, at 123,000 places | 2.3 s | 0.9 s |
 
-Each engine takes at most 6 MB for it. Half of the single files that have the name take 0.2 ms or less, and 99 of 100
+Each engine takes at most 7 MB for it. Half of the single files that have the name take 0.2 ms or less, and 99 of 100
 less than 2 ms. The files were in memory already, and the processor was a Core i7-10850H at about 3 GHz.
+
+Going by type needs an index of the project, which an application builds by giving the engine its files once. For a
+project of 20,600 files with 112 MiB of code, in Java, Kotlin and Groovy:
+
+| | |
+|---|---|
+| Building the index, with one engine | 2.1 s |
+| Giving it one file again, after a save | 0.1 ms, and 4 ms for the largest files |
+| Its memory | 19 MiB |
+| Storing it for the next start, in 15 MB | 0.05 s |
+| Reading it back instead of building it | 0.15 s, and as long to look at all files for changes |
+| Where a name is declared | less than 1 ms for half of the files, 10 ms for 99 of 100, reading the file included |
+| All uses by type of a name at 12,000 places, looking through 16,600 files with one engine | 2.7 s, where 1.7 s find them by name |
+| Names of the project's own for which that is known | 97 of 100 in Java, 91 of 100 in Kotlin |
+
+The last row was compared with what the compilers make of every name, in samples of 80,000 names in Java and 120,000 in
+Kotlin. In seven libraries of Java it is known for 83 to 99 of 100 names, the fewest where most code is in lambdas.
+Where the type is not known, the engine says so and gives all declarations by that name.
+
+A list of uses by type was compared with the compilers in twelve libraries as well. What it says to mean a declaration
+did so for 99.9 of 100 places in Java and Kotlin; about 30 of 100 are not known. [More on
+this](docs/architecture.md#how-often-a-verdict-is-right).
 
 ## How it fits into an application
 

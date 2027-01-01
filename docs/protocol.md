@@ -18,8 +18,8 @@ in bytes, then UTF-8. A list is its count, then its items. Positions are byte of
 mark; lines count from 0.
 
 The [README](../README.md#how-it-fits-into-an-application) has a small host in Python, and
-[conformance/frames.txt](../conformance/frames.txt) and [conformance/files.txt](../conformance/files.txt) spell out
-conversations byte by byte.
+[conformance/frames.txt](../conformance/frames.txt), [conformance/files.txt](../conformance/files.txt) and
+[conformance/types.txt](../conformance/types.txt) spell out conversations byte by byte.
 
 ## Requests
 
@@ -29,15 +29,15 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 |---|---|---|
 | 1 open | file name, content as a string | opened |
 | 2 close | | done |
-| 3 view | first line, line count | rows |
+| 3 view | first line, line count, optionally first byte and byte count | rows |
 | 4 select | list of anchor and head, list of selections at the end of a row | rows |
 | 5 insert | text | rows |
 | 6 line break | | rows |
 | 7 erase | direction `u8` (0 backward, 1 forward), unit `u8` (0 character, 1 word, 2 line) | rows |
 | 8 undo | | rows |
 | 9 redo | | rows |
-| 10 follow | position, first place or nothing | places |
-| 11 uses | position, first place or nothing | places |
+| 10 follow | position, first place or nothing, number of the file in the index or nothing | places, or places by type |
+| 11 uses | position, first place or nothing, a declaration in the index or nothing | places |
 | 12 outline | first place or nothing | places |
 | 13 save | | content |
 | 14 saved | save number | done |
@@ -46,19 +46,19 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 17 copy | | copied |
 | 18 find | text, options `u8` (bit 0: match case, bit 1: whole words, bit 2: regular expression, bit 3: say whether there are more) | places |
 | 19 lines | action `u8` (0 indent, 1 outdent, 2 toggle comment, 3 move up, 4 move down, 5 duplicate, 6 delete) | rows |
-| 20 scan | name, file name, content as a string, first place or nothing | places |
+| 20 scan | name, file name, content as a string, first place or nothing, encoding or nothing, a declaration in the index or nothing | places |
 | 21 rescue | | content |
 | 22 format | | rows |
 | 23 replace all | text | rows |
 | 24 blocks | first line, line count, options `u8` (bit 0: footnotes, alerts, titles and more colors in code) | blocks |
-| 25 bracket | position | bracket |
+| 25 bracket | position; optional: options `u8` (1: look far) | bracket |
 | 26 folds | | folds |
 | 27 type | text of one keystroke | rows |
 | 28 replace | text, options `u8` as in find, new text, scope `u8` (0 everywhere, 1 the selections) | rows |
 | 30 hello | | hello |
 | 31 mark | layer, list of start, end and id | rows |
 | 32 marks | layer | marks |
-| 33 read | list of first line and line count | lines |
+| 33 read | list of first line and line count, optionally first byte and byte count | lines |
 | 34 compare | the older document, options `u8` (bit 0: ignore blanks) | changes |
 | 35 changed words | the older document, first line and line count in it, first line and line count in the newer one, options `u8` as in compare | words |
 | 36 reload | content as a string | rows |
@@ -81,31 +81,69 @@ Each is a number the reply repeats (not 0), an operation (`u8`), a document numb
 | 53 encodings | | encodings |
 | 54 reload in parts | length of the file in bytes, its first part | done, or rows |
 | 55 end reload | | done |
+| 56 give file | file name, content as a string, encoding or nothing, a stamp of 8 bytes or nothing | done |
+| 57 take file back | | done |
+| 58 empty the index | | done |
+| 59 save index | | parts of a file |
+| 60 load index in parts | length in bytes, its first part | done, or files of the index |
+| 61 index part | the next part | done, or files of the index |
+| 62 references | position, what `u8` (0 the declaration, 1 all places), first place or nothing | places |
 
 ### Opening, viewing and saving
 
 `open` takes a document number that is not in use, and chooses the language by the file's name or extension. When those
-say nothing, the first line does, if it names an interpreter, as `#!/usr/bin/env python3`. A `.h` file is C or C++ by
-what is in it. `scan` goes by the same rules. The language stays as chosen until the document is closed, but `reload`
-looks at a `.h` file again, and so do `undo` and `redo` once a reload changed the language: a host that wants another
-one, as after a rename, opens the text again. Only UTF-8 opens this way, and no text with a zero byte in it.
+say nothing, the first line does, if it names an interpreter, as `#!/usr/bin/env python3`, and so does a text that
+starts with `<?xml`, `<!doctype html` or `<html`, and in a `.config` file with `<configuration`. A `.h` file is C or C++
+by what is in it. `scan` and `rewrite` go by the same rules. The language stays as chosen until the document is closed,
+but `reload` looks again at a file whose name leaves it open, and so do `undo` and `redo` once a reload changed the
+language: a host that wants another one, as after a rename, opens the text again. Only UTF-8 opens this way, and no text
+with a zero byte in it.
 
-`view` sets the lines that every later reply of rows holds, at most 2,000; before the first one, replies hold none.
-After `save`, the host writes the content and sends `saved`; edits made meanwhile stay unsaved.
+`view` sets the lines that every later reply of rows holds, at most 2,000; before the first one, replies hold none. A
+row is the first 20,000 bytes of its line. A host that shows longer ones asks for the part of every line that is in
+view, or a bit more, by its first byte and how many, at most 1,048,576; replies then say how long the lines are. That
+holds until the next `view`. In a reply with 8 MiB of text, further rows have 20,000 bytes at most. After `save`, the
+host writes the content and sends `saved`; edits made meanwhile stay unsaved.
 
 `follow` answers with the declarations of the name at the position, or with its uses when it is a declaration itself or
-is declared elsewhere. Uses are places in code: a name in a comment or in the text of a string is none, and neither is
-a word in the text of Markdown, or one in code that has no colors, or those of a string, by the
-[limits](languages.md#all-languages). Where code in strings is nested too deep to be read, words in quotes are among
-them as well, so a host that renames shows the list before it changes anything. `find` gives the other places of the
-name. `outline` gives every declaration but parameters and imports.
+is declared elsewhere. Uses are places in code: a name in a comment or in the text of a string is none, and neither is a
+value or the name of an attribute in HTML and XML, a word in the text of Markdown, or one in code that has no colors, or
+those of a string, by the [limits](languages.md#all-languages). Where code in strings is nested too deep to be read,
+words in quotes are among them as well, so a host that renames shows the list before it changes anything. `find` gives
+the other places of the name. `outline` gives every declaration but parameters and imports. In HTML and XML these are
+the elements that have a name, and headings: a heading has the kind of a module, an element that of a variable unless
+its own name says more.
+
+`references` is for the names that `follow` leaves out: those in the values of attributes in HTML and XML, such as an
+`id` and what refers to it. It answers with the places in the document that name the same thing as the value at the
+position, and with 0 with those only that declare it: none when it is declared in another file, and several when the
+file declares it several times. The error `there is no name here` also comes where the engine cannot tell what a value
+names. With 1 it comes besides when the text of the name stands where something may use it in a way the engine does not
+know, such as an attribute it has no rule for. So where 0 answers and 1 does not, there may be other uses, and a host
+can say this to the user; pages of Vue, Angular's reactive forms, Thymeleaf and htmx are often of that kind. These names
+hold within one file: a host does not `scan` a project for them, and to rename one it gives the places of 1 to
+`change places`. A new name of letters, digits, `-` and `_` that does not start with a digit then has exactly the places
+of the old one, unless its text stood in the file already, for which a host looks with `find`. Some uses are not among
+the places and stay as they are, in the file and in others: `$("#total")`, `querySelector("#total")`, `page.html#total`
+and the rest of what [HTML and XML](languages.md#names-in-values) lists. So a host that renames warns of them, and
+offers to `find` the old name.
+
+In SQL, places come without the marks around a name, as in `"total"`, `` `total` `` and `[total]`, and the same name may
+stand with them here and without them there. A new name needs marks when it has a blank or a dash, when it is a word of
+the language, and in many databases when it has a capital letter. So a host that renames looks at the byte in front of
+each place, and puts marks around the new name where it needs them and has none. In a file whose texts in double quotes
+[may be strings](languages.md#sql), none of them is among the places, but the name without them still is, so a host
+warns before a rename when the file has the name in double quotes and they are left out. `scan` takes a name with its
+double quotes too: `"Total"` finds only what is the same with them.
 
 ### Files of any kind, size and encoding
 
 `identify` needs no document and tells what a file is before it is opened, so that a host knows how to show it: as text
 in the editor, or as a picture, a PDF or something else with means of its own, as the engine draws none of these. The
 first 64 KiB are enough for that. The encoding of a text shows in its first letters beyond ASCII, so a host that asks
-for it gives more; no more than 1 MiB is looked at. A drawing in SVG is a text with a media type of its own.
+for it gives more; no more than 1 MiB is looked at. As long as there are none, the first one listed is the one that the
+file names, or UTF-8. That is provisional when these are not all of the bytes, as a letter that comes later may show
+another one. A drawing in SVG is a text with a media type of its own.
 
 `open in parts` and `part` open a file of up to 1 GiB, one part after another, each at most 256 MiB; parts of 1 to 4 MiB
 let other requests in between. The file may be cut anywhere. The last part is the one that completes the length, and its
@@ -113,21 +151,42 @@ reply says what was opened. Until then the number is taken, and `close` gives it
 shorter. When a part is refused, so is the file, and its number is free again. An empty file has one empty part.
 
 With an encoding given, the file is read in it. Without one it is told by a byte order mark, by the zeros of UTF-16 and
-UTF-32, or, when the first 64 KiB from the first letter beyond ASCII on are not UTF-8, by how well they read. That is a
-guess, right for most texts of a sentence or more: a host shows the encoding, and to read the file in another one, such
-as those that `identify` lists, it closes the document and opens the file again. `encodings` lists all there are. Their
-names count in any case.
+UTF-32, or, when the first 64 KiB from the first letter beyond ASCII on are not UTF-8 or there is no such letter at all,
+by the name that the file gives itself, as in `<?xml version="1.0" encoding="ISO-8859-2"?>`, `<meta charset="koi8-r">`,
+`@charset "koi8-r";` or `# coding: koi8-r`. The name counts when it is within the first 1,024 bytes and is that of an
+older encoding in which those 64 KiB are text. Where bytes behind them are not, the file is read again as if it had no
+name, up to 4 MiB of text; one with more is refused. `iso-8859-1` and `us-ascii` are then `windows-1252`, as in
+browsers. Without a name that counts, it goes by how well the text reads. A file of ASCII alone that names UTF-8, UTF-16
+or nothing is UTF-8. In one that names another encoding, what is typed is saved in that, as other programs read it so;
+it is known only with the last part. `open` takes such a file as UTF-8. How a text reads is a guess, right for most
+texts of a sentence or more: a host shows the encoding, and to read the file in another one, such as those that
+`identify` lists, it closes the document and opens the file again. `encodings` lists all there are. Their names count in
+any case.
 
-A document stays in its encoding: `save` and `save in parts` write it, `reload` and `reload in parts` read it, and
-`rescue` gives UTF-8 always. Another program may have written the file anew in UTF-8, which UTF-16 and most of the older
-encodings can read as other characters without an error. So before a host reloads a document that is not in UTF-8, it
-asks `identify`, and opens the file again when that says another one of UTF-8, UTF-16 and UTF-32. A file whose bytes
-would not all be written back as they were does not open. When the text has a character that the encoding lacks, a save
-gets an error with reason 5 and the place of the first one, and nothing is saved. `set encoding` then chooses another,
-for the text as it is; with an empty name it changes nothing and says what is set. This is an undo step, and so is a
-`reload` that changes the encoding, so a host that shows the encoding or the byte order mark asks again after `undo`,
-`redo` and `reload`. The byte order mark counts only in UTF-8, UTF-16 and UTF-32. A text near the limits may make a file
-in UTF-16 or UTF-32 that is too large to be opened again, so a host may refuse to save one over 1 GiB.
+`save` and `save in parts` write a document in its encoding, and `rescue` gives UTF-8 always. `reload` and `reload in
+parts` read the file in that encoding, too, once it is settled. It is when the host gave it, with `open in parts` or
+with `set encoding`, where it may be the one that is set already; when the bytes of the file showed it, by a byte order
+mark or by more than ASCII; and when `saved` says that more than ASCII was written in it. A text from `open` is settled
+as UTF-8. Any other encoding is only presumed, and a reload finds it anew as `open in parts` does.
+
+A person who sees wrong letters chooses another encoding. A host shows the one of the document, and offers those that
+`identify` lists for the file first and the others of `encodings` after them. With the choice it opens the file again,
+remembers it for that file, and gives it wherever the engine takes the bytes of the file again: to `open in parts`,
+`scan` and `give file`. An empty one, as none at all, leaves it to the engine. One that is unknown, or that the bytes
+cannot be, gets the same error from each. The others have no such field: `open` and `rewrite` read UTF-8 only,
+`identify` tells what a file may be, and `reload` and `reload in parts` go by the document. So a file with a choice is
+opened in parts, also when its bytes are UTF-8, and is changed as a document and not with `rewrite`, whose places would
+be others.
+
+Another program may have written the file anew in UTF-8, which UTF-16 and most of the older encodings can read as other
+characters without an error. So before a host reloads a document that is not in UTF-8, it asks `identify`, and opens the
+file again when that says another one of UTF-8, UTF-16 and UTF-32. A file whose bytes would not all be written back as
+they were does not open. When the text has a character that the encoding lacks, a save gets an error with reason 5 and
+the place of the first one, and nothing is saved. `set encoding` then chooses another, for the text as it is; with an
+empty name it changes nothing and says what is set. This is an undo step, and so is a `reload` that changes the
+encoding, so a host that shows the encoding or the byte order mark asks again after `undo`, `redo` and `reload`. The
+byte order mark counts only in UTF-8, UTF-16 and UTF-32. A text near the limits may make a file in UTF-16 or UTF-32 that
+is too large to be opened again, so a host may refuse to save one over 1 GiB.
 
 The parts of a save come one right after another, with the number of the request and at most about 1 MiB in each, and no
 other request is taken before the last one, for up to about 10 seconds at 1 GiB. The host writes them to a new file, and
@@ -141,11 +200,12 @@ be more or less than the text.
 
 `reload in parts` does what `reload` does with a file of up to 1 GiB, whose other parts follow as `part`. Until the last
 one is there the document stays as it is, and any request for it may come in between. One that changes it ends the
-reload, also when it is undone: the next part gets an error with reason 2, and the host begins again. A part that is
-refused ends it too, and so does `end reload`, which is no error when there is none. Another `reload in parts` takes the
-place of one that is not complete. The last part is answered once the file is compared and the text changed, and every
-other request waits for that: 5 to 20 seconds for 250 MiB with 2 million lines that all changed, and longer with a
-selection than without. A document that was reloaded in parts may grow like one that was opened in parts.
+reload, also when it is undone, and so does one that settles its encoding, as `saved` or `set encoding` may: the next
+part gets an error with reason 2, and the host begins again. A part that is refused ends it too, and so does `end
+reload`, which is no error when there is none. Another `reload in parts` takes the place of one that is not complete.
+The last part is answered once the file is compared and the text changed, and every other request waits for that: 5 to
+20 seconds for 250 MiB with 2 million lines that all changed, and longer with a selection than without. A document that
+was reloaded in parts may grow like one that was opened in parts.
 
 What the file has in common with the text up to the first difference is not held, so a log that grew takes a few times
 as much as it grew by. From there on the rest of the file is held beside the document until it is compared. When more
@@ -193,20 +253,24 @@ read them.
 
 A host reads replies while it sends: the engine takes no more requests while an answer waits to be read.
 
-Answers come in the order of the requests, except those of `follow`, `uses`, `outline` and `find`: the first three need
-the whole file read, and a search may take long. Both are done in slices while other requests are answered, so a host
-tells answers apart by their numbers. An edit of the document ends them with the error `the text changed`, and a later
-request of the same kind with `a later request took its place`. A `find` that is done within about 10 ms, as most are,
-is answered in its turn.
+Answers come in the order of the requests, except those of `follow`, `uses`, `outline`, `references`, `find` and a
+`bracket` that looks far: the first four need the whole file read, and a search may take long. All are done in slices
+while other requests are answered, so a host tells answers apart by their numbers. An edit of the document ends them
+with the error `the text changed`, and a later request of the same kind with `a later request took its place`. A `find`
+that is done within about 10 ms, as most are, is answered in its turn, and so is a `bracket` whose partner is near.
+
+What fills the [index](#going-by-type) and what asks it is done in slices too, and in the order in which it came: a
+question by type knows the files given before it and none given after it, also when it is about another document. All
+else waits for none of it.
 
 A position inside a code point or a line break counts as the one before it. One between the code points of a character,
 such as a letter and its accent, is taken as it is; from there, a step leads to the edge of that character. One past the
-end of the text counts as the end, but `follow`, `uses`, `bracket` and `complete` refuse it.
+end of the text counts as the end, but `follow`, `uses`, `references`, `bracket` and `complete` refuse it.
 
-A reply holds at most 10,000 places, in order. `follow`, `uses`, `outline` and `scan` may end with the first place that
-a host wants: then the reply holds only places that start there or behind it, and says whether there are more. A host
-that has to have all of them, as for renaming, sends 0, and while there are more asks again from one past the start of
-the last place, before anything else changes the document.
+A reply holds at most 10,000 places, in order. `follow`, `uses`, `outline`, `references` and `scan` may end with the
+first place that a host wants: then the reply holds only places that start there or behind it, and says whether there
+are more. A host that has to have all of them, as for renaming, sends 0, and while there are more asks again from one
+past the start of the last place, before anything else changes the document.
 
 `open` takes a file of up to 256 MiB and `open in parts` one of up to 1 GiB, also counted as UTF-8, and no edit makes a
 document larger than what the way it was opened allows. One request adds at most 64 MiB, over all cursors, less what it
@@ -214,20 +278,153 @@ takes away; what does not fit is refused, and so is text with a zero byte. `repl
 refused when there is more than 512 MiB of text between them. `reload` takes files of the same size as `open` and
 `reload in parts` as `open in parts`, and `undo` and `redo` bring back every text in the history whatever its size; the
 history takes 8 MiB, and besides that only its last step. What was undone keeps the text it had put in until the next
-edit, so it and the document take no more than the document and the history did before. `follow` and `outline` refuse a
-file over 32 MiB.
+edit, so it and the document take no more than the document and the history did before. `follow`, `outline` and
+`references` refuse a file over 32 MiB.
 
 ### Searching a project
 
 `scan` finds the uses of a name in a file that is not open; its document number means nothing. A use that declares the
-name has the kind of what it declares. A file that is not UTF-8 is read as `open in parts` reads it, and its places are
-those of its text in UTF-8. One that is no text gets an error, unless it has no zero byte and does not hold the bytes of
-a name in ASCII: then it has no uses, as every file has none of an empty name. To find all uses in a project, a host
-starts a second engine, so that typing does not wait, and sends it the files, a few at a time. The host ends that engine
-to cancel. It may leave out a file that does not hold the bytes of the name when that file is UTF-8, or when the name is
-ASCII and the file has no zero byte. In others, such as one in UTF-16, the name has other bytes. In a file of
-PowerShell, or a code block of it in Markdown, ASCII letters count in any case: `scan` for `Get-Size` finds `get-size`
-too. A host that cannot tell the language compares so in every file, and sends a few more.
+name has the kind of what it declares. A file that is not UTF-8 is read as `open in parts` reads it, in the encoding
+that is given or the one that its bytes tell, and its places are those of its text in UTF-8. One that is no text gets
+an error, unless it has no zero byte and does not hold the bytes of a name in ASCII: then it has no uses, as every file
+has none of an empty name. With an encoding given, a file that cannot be in it always gets an error. To find all uses
+in a project, a host starts a second engine, so that typing does not wait, and sends it the files, a few at a time. The
+host ends that engine to cancel. It may leave out a file that does not hold the bytes of the name when that file is
+UTF-8, or when the name is ASCII and the file has no zero byte. In others, such as one in UTF-16, the name has other
+bytes, and so it has in a file that a person chose an encoding for: a host sends all of those. The double quotes of a
+name do not count. In a file of Batch, PowerShell and SQL, or a code block of them in Markdown, ASCII letters count in
+any case: `scan` for `Get-Size` finds `get-size` too. A host that cannot tell the language compares so in every file,
+and sends a few more.
+
+### Going by type
+
+By name, `follow` on `shelf.size()` gives every `size` in the file. For Java, Kotlin and Groovy the engine can tell the
+type of what stands before the dot, once it has an index of the project. The index is empty and costs nothing until a
+host fills it, and nothing goes by type unless a host asks for it. `hello` says for which languages it can.
+
+`give file` puts a file into the index. The host chooses its number, which stands in the place of the document number
+and is not one, and may be any but 4294967295: files in the index are not open. A number given again replaces what was
+known, which a host does after a save or when a file changed on the disk. `take file back` forgets one and
+`empty the index` all of them. A file that cannot be read gets an error, others stay, and nothing is known of it any
+more: one in another language, one that is no text, one of 2 MiB or more. The index holds names and where things are
+declared, but no text and no paths, so a host keeps the list of its numbers and paths. A host gives files a few at a
+time, and before others those that the open documents are in. What is asked while files are missing is answered from
+those that are there: a place that may have to do with a type in a missing file is not known.
+
+The index is in the engine that was given the files. An open document need not be in it. A host that has one engine for
+typing and one for searching gives the files to the second, opens the text there to ask about it, and closes it again.
+
+A question brings the text of its own file along: a document as it is typed, or the content in `scan`. When the index
+knows that file by another text, it takes in the new one first, without a stamp. A host need not give a file before it
+asks about it, only the others that changed. In a text of 2 MiB or more `follow` goes by name, and no use is told
+apart.
+
+**A declaration.** `follow` goes by type when its last field is there, the number that the document has in the index or
+4294967295 when it has none. The reply is `places by type`, of a kind of its own:
+
+- **Known.** The declarations in the type of what stands before the dot, or in the nearest type above that has them. Of
+  several methods with the same name, those that take as many arguments as the call has. What makes an object, as in
+  `new Shelf(1)`, leads to the constructors that take the arguments, or to the type when none is written. As a verdict
+  below, this is what the engine reads from the code, seldom wrong but no proof.
+- **Outside.** What is declared in no file of the index, but in the Java runtime or a library. There are no places. A
+  type that an import names in a package without files in the index is one of a library. One that is in no package that
+  the engine knows is not known, as its file may be missing.
+- **Not known.** All declarations by that name in the index, none of them sure: first those that the types lead to when
+  the code does not prove them, as for all members in Groovy, then those of the document. Those that the language of the
+  document calls so count as well, as `size` of Kotlin for `getSize` in Java, and only those: a declaration is there when
+  the name asked for is one by which its uses are looked for in that language, as below. A name that it does not
+  have for what the types lead to is not known either: `B` in `import a.A as B`, or `getSize` for a field `size` of Java
+  without Lombok. The first place then says how many to leave out, as places in many files have no order of their own.
+
+A place has the number of its file, or 4294967295 for the document itself, and no line of text, as the engine has none.
+Last in it comes its mark, by which a host asks for the uses of what is declared there. It is 0 for a place without any:
+a variable, a parameter, a type parameter, what is declared in a function, in an anonymous class, in `object : Foo` or
+in the body of a constant of an enum, and all in a document that is not in the index. A constructor has a mark of its
+own; for all uses of its type, the host asks `follow` at the name of the type. The reply gives the other names that the
+declaration goes by as well: Kotlin calls `getSize` of Java `size`, and an import may give a type a name of its own.
+When it is not known, they are those of what the types lead to. When the index is empty or does not read the document's
+language, `follow` goes by name, with the reply `places` (kind 3), also when the last field is there.
+
+A last field is only found when those before it are there: a host that has nothing to say in one of them sends 0 for a
+number and an empty string for a name, as for the first place and the encoding.
+
+**Its uses.** `uses` and `scan` go by type when a declaration comes last: the number of its file in the index and its
+mark, then the number of the file that is looked through, or 4294967295 when the index does not have that. For a
+declaration in the document itself, where `follow` gives 4294967295 as the file of its place, the first is the number
+that the document has in the index. The name or position in the request does not count then.
+
+The reply leaves nothing out: it has every place that the same request gives by the names that the language of the file
+has for the declaration. Its own name is always one, in every language, and in Kotlin also in backticks. The others are
+looked for only where they can mean it: `size` for `getSize` of Java in files of Kotlin and Groovy, `getSize` and
+`setSize` for `size` of Kotlin in those of Java and Groovy, and `size` for `getSize` of Kotlin in those of Groovy, and
+in those of Kotlin when it overrides another one. For `size` of Groovy, and for a field of Java whose file uses Lombok,
+they are `getSize`, `setSize` and `isSize` in all three. What `follow` gives as known has the place that it was asked
+about among these. After the `u8` for more places it has a list with a verdict for each place, a `u8`: 1 when the place
+means this declaration, 2 when it means another one, 0 when that is not known, as it is for the name that an import
+gives (`B` in `import a.A as B`). A verdict is what the engine reads from the code. It is no proof as a compiler gives
+one, though it is seldom wrong ([how often](architecture.md#how-often-a-verdict-is-right)). So this is for looking
+through uses, not for renaming by type: a host that offers to rename shows the list first, with the verdicts, and the
+person decides which places to change. One that wants a short list takes out the places with a 2, and says so. As by
+name, 10,000 places fill a reply, whatever their verdicts are, and the first place asks for those behind them.
+
+A verdict goes by the files and the place alone, not by the first place or by what was asked before. Only the time for a
+request is limited, to about 2 s: behind the place at which it is over, which only made-up code reaches, all verdicts
+are 0. A request whose first place comes later gets that time anew, and may know more of these.
+
+Last comes a `u8` with what the places do not show. It is 0, or the sum of these, which are warnings to show with the
+list:
+
+| Value | What it says | What it warns of |
+|---|---|---|
+| 1 | The declaration overrides one that is in no file, such as `close` of `AutoCloseable`, or may do so, or a language calls it without its name: operators, `component1`, `iterator`, `invoke` and delegates of Kotlin, operators of Groovy, `value` of an annotation. Or it is a field in a file of Java that uses Lombok, which makes more from it than getters and setters. | There may be uses that no place shows. |
+| 2 | A type that has to do with the declaration or with a place in this file is in no file of the index. The file may be missing, refused or too large. | What hangs on it is not known until the host gives the file. |
+| 4 | It has no name of its own: a constructor, or a `companion object` without one, whose place is the word `object`. | Its places have the name of its type, or a word of the language. |
+
+- The constructors of a type and what they make are uses of the type. The uses of a constructor are only what calls it;
+  the name of the type elsewhere means another declaration.
+- A call through a type above or below the one that declares a method is not known when that type has the method as
+  well, as the object decides which of them runs. Neither is the same method in the types above, below and beside it,
+  below one that has it too: they belong together, from whichever the uses are asked for.
+- What stands before the dot is often not known. Then the use is not known either.
+- Groovy finds members while the code runs: a closure may ask another object, a list reads the member of each entry, and
+  a class may answer to any name. So a member in a file of Groovy always has a 0, but where it is declared. Types and
+  variables are told apart there as elsewhere.
+- Of `expect` and `actual` in Kotlin, and of types and functions that several files of a package declare alike, each has
+  uses of its own where the file says which, and those of the others are not known.
+- In files of other languages no place is known.
+- A name that an import gives, as `B` in `import a.A as B`, is no place of `A`: a host looks for `B` there. For `follow`
+  it is not known, with `A` as the first place.
+- A host leaves out a file only when it holds neither the name nor one of the other names that `follow` gives.
+
+A mark holds as long as its declaration does: when the file changes elsewhere, the same mark finds it in the new text.
+It goes by the name, what it is in, the parameters, and the name of the type that an extension of Kotlin is for. The
+type of what it gives is no part of it, and neither is what that name has in angle brackets or a `?` behind it:
+`int size()` that becomes `long size()` keeps its mark, and so does `List<Int>.size()` that becomes
+`List<String>?.size()`.
+When it is gone, one of these changed, or it stands next to another one just like it in a text that changed, the request
+gets an error with reason 8, and the host asks for the declaration again. A mark of 0, and a file that is not in the
+index, get an error with reason 0. Marks are for the same engine only, like a stored index, and a host does not keep
+them between two starts of different ones.
+
+**Between two starts.** A host may store the index, so that it gives only those files anew that changed since. With each
+file it gives a stamp, 8 bytes that mean nothing to the engine, such as the time and size of the file on the disk.
+`save index` answers with the bytes of the index in parts, with save number 4294967295. Unlike those of a document,
+other replies may come between them. `load index in parts` and `index part` take these bytes back, cut anywhere; parts
+of 1 to 4 MiB let other requests in between. They replace what was in the index, which is empty until the last part is
+there. The answer to that part names each file by its number, with its stamp, which is 8 zero bytes for a file that was
+given without one. The host then compares the stamps with the files on the disk, gives those that changed or are new,
+and takes back those that are gone.
+
+- The engine keeps no paths. The host stores its list of numbers and paths together with the index in one file, and
+  writes that anew as a whole before it takes the place of the old one, so that the two always belong together.
+- A text that is not saved yet is given without a stamp, or its file would seem to be known at the next start. What a
+  question brings along has none either, so the host gives such a file again.
+- The bytes are for the same engine only. Those of another version, also of one that merely reads files in another way,
+  and those that are damaged get an error with reason 7. The index is empty then, and the host gives all files.
+- A request that changes or saves the index before the last part is there gives up the loading, and what came is
+  forgotten. `empty the index` does it on purpose.
+
+If the engine fails on a file or a question, the index is empty afterwards, and the error says so.
 
 ### Typing and changing text
 
@@ -254,33 +451,40 @@ where none is called so. One new text may ask for nine different groups.
 
 `change places` puts the new text in place of the old one at every start given, as for renaming. The starts may come in
 any order, such as from `uses` and `scan`. Unless each of them holds the old text, byte for byte, and no two places
-share text, the request gets an error and nothing changes. In PowerShell, whose names ignore case, also in a code block
-of Markdown, ASCII letters may have another one than in the old text. An empty old text is refused. It is one undo step,
-and the selections and marks stay on their text, as a mark around the old text is around the new one. A cursor inside of
-it goes as with `replace`. `rewrite` does the same to a file that is not open and answers with all of it, with save
-number 0; its document number means nothing, and without a file name case matters in every file. Every byte beside the
-places stays, and starts count from behind a byte order mark, as those of `scan` do. New line breaks are those most
-lines of the file have. It takes UTF-8 only; a file in another encoding is opened in parts, changed with `change places`
-and saved.
+share text, the request gets an error and nothing changes. In Batch, PowerShell and SQL, whose names ignore case, also
+in a code block of Markdown, ASCII letters may have another one than in the old text where the name is the same. An
+empty old text is refused. It is one undo step, and the selections and marks stay on their text, as a mark around the
+old text is around the new one. A cursor inside of it goes as with `replace`. `rewrite` does the same to a file that is
+not open and answers with all of it, with save number 0; its document number means nothing, and without a file name case
+matters in every file. Every byte beside the places stays, and starts count from behind a byte order mark, as those of
+`scan` do. New line breaks are those most lines of the file have. It takes UTF-8 only: a file that is not gets an error
+with reason 6, and so does one of ASCII alone that names an older encoding when the new text is not ASCII. The host
+opens that one in parts, changes it with `change places` and saves it.
 
 A mark that belongs to a name, as in `#size` of JavaScript, `@limit` of Elixir, `r#type` of Rust or in backticks, is in
 the places of `follow`, `uses` and `scan`, so it is part of the old text, and a host puts it in the new one. In PHP,
-`$size` holds its dollar unless it is a property: `$this->size`, `A::$size` and its declaration all give `size`.
+`$size` holds its dollar unless it is a property: `$this->size`, `A::$size` and its declaration all give `size`. The
+mark of an annotation such as `@Name` is not part of the name, but `follow` and `uses` take a position in front of it.
 
 `complete` answers with the part of a name before the position and with the names of the document that start with it,
 nearest first and 50 at most, each with what it is at its nearest place. The name at the position itself does not count,
 but one that is the same elsewhere does. With nothing before the position all names fit, and in a number or behind a
 name of more than 1,000 bytes none do. A name is made of letters, marks, digits and `_`, and of what else the language
 has in one, such as `$` or `-`; a dash or a quotation mark ends it. Words of comments, strings and running text, in
-Markdown also those of headings, links and emphasis, are given only when the position is in one. Case matters. The
-search looks at most 1 MiB each way and ends sooner when about 10 ms are up, so far names may be missing. Keywords are
-not names; an application that offers them has a list of its own. `put name` takes the chosen one: at every cursor it
-replaces the part of a name before it, if `complete` would give one, and what is selected, as one undo step. What stands
-behind a cursor stays.
+Markdown also those of headings, links and emphasis, are given only when the position is in one, and attributes of HTML
+and XML only in a tag. Case matters, but not in Batch, PowerShell and SQL, where a name comes once, as it is written at
+its nearest place. The search looks at most 1 MiB each way and ends sooner when about 10 ms are up, so far names may be
+missing. Keywords are not names, and neither are words such as `null` and Java's `int`, which the language keeps for
+itself. Behind a dot, `->` or `::` such a word is given when a member may be called by it and stands in the document, as
+`true` in `{ true: 1 }`. An application that offers the others has a list of its own. `put name` takes the chosen one:
+at every cursor it replaces the part of a name before it, if `complete` would give one, and what is selected, as one
+undo step. What stands behind a cursor stays.
 
 `bracket` is meant for every move of the caret: it finds the bracket at the position, else the one just before it, and
-its partner, looking no further than about 32 KiB of colored lines. `folds` reads the whole text, so a host asks some
-time after typing stops.
+its partner, looking no further than about 32 KiB of colored lines; what is further away is not within reach. With
+option 1 the search goes on from there through the whole text, and the answer comes late. Then a partner is out of reach
+only where one of the two stands behind the first 1 MiB of a line, which have the colors, or a line that is longer lies
+between them. `folds` reads the whole text, so a host asks some time after typing stops.
 
 ### Formatting and project settings
 
@@ -335,7 +539,9 @@ error, and the settings stay as they were.
 A host adds what is its own through these; the engine knows no host by name and runs no code of one.
 
 `hello` needs no document and says which operations and languages this engine has. A host that may meet engines of
-several versions asks before it uses an operation that some of them lack.
+several versions asks before it uses an operation that some of them lack. An engine that lists operation 56 knows all
+fields described here; one that does not ignores some that are optional, without an error, so that uses then come
+without verdicts.
 
 A mark ties something of the host's, such as a note, a finding or what changed since a commit, to a range of text. The
 layer keeps the marks of one purpose apart, and the id means what the host wants. `mark` replaces all marks of a layer,
@@ -346,7 +552,8 @@ edit, it goes there, as long as one of them is on each side only once. They are 
 100,000.
 
 `read` gives rows without changing the view, for anything a host shows beside an editor, and reads colors as far as it
-needs. It gives at most 2,000 lines, with every part counted as one at least.
+needs. More than 2,000 lines, with every part counted as one at least, are refused. Of each line it gives the same part
+as `view` does.
 
 `compare` tells how the text of an older document became that of this one. Both are open documents, so both have colors,
 and either may be edited. Lines are compared with their breaks. `changed words` gives the ranges that differ in the
@@ -461,7 +668,7 @@ guess are sent again once they are known, and a layout that takes long to count 
 
 | Kind | Fields |
 |---|---|
-| 0 error | message, reason `u8` (0: refused, 1: the engine failed on this document, 2: the text changed, 3: a later request took its place, 4: the document was closed, 5: the encoding lacks a character); with reason 5, its position |
+| 0 error | message, reason `u8` (0: refused, 1: the engine failed on this document, 2: the text changed, 3: a later request took its place, 4: the document was closed, 5: the encoding lacks a character, 6: the file to `rewrite` has to be opened in parts, 7: the stored index does not fit, 8: the file of the declaration changed, `follow` has to be asked again); with reason 5, its position |
 | 1 opened | language name, line break `u8` (0 LF, 1 CRLF) |
 | 2 rows | document, line count, modified `u8`, list of anchor and head, caret line, caret column, first line, list of rows |
 | 3 places | what `u8` (0 declarations, 1 uses, 2 outline, 3 matches), name, list of places |
@@ -471,7 +678,7 @@ guess are sent again once they are known, and a layout that takes long to count 
 | 7 blocks | list of blocks, list of targets, and with bit 0 of the options a list of titles: number of the target, title |
 | 8 bracket | what `u8` (0 no bracket, 1 a pair, 2 no partner, 3 partner not within reach), position, partner |
 | 9 folds | list of folds |
-| 10 hello | version, list of operations, each `u8`, list of languages: name, abilities `u8` (bit 0: `format`, bit 1: comments to toggle, of either kind) |
+| 10 hello | version, list of operations, each `u8`, list of languages: name, abilities `u8` (bit 0: `format`, bit 1: comments to toggle, of either kind, bit 2: goes by type) |
 | 11 marks | list of marks |
 | 12 lines | line count, list of parts: first line, list of rows, list of marks |
 | 13 changes | list of changes, byte order marks `u8` (bit 0: the older file starts with one, bit 1: the newer one does) |
@@ -482,8 +689,10 @@ guess are sent again once they are known, and a layout that takes long to count 
 | 18 opened in parts | language name, line break `u8` as in opened, encoding, byte order mark `u8` |
 | 19 part of a file | save number, whether more follow `u8`, the part |
 | 20 encoding | its name, byte order mark `u8`, modified `u8` |
-| 21 identity | what `u8` (0 text, 1 picture, 2 PDF, 3 sound, 4 video, 5 archive, 6 font, 7 office document, 8 anything else), media type, width and height of a picture in pixels (0 not known), list of the encodings a text is likely to be in, the likeliest first |
+| 21 identity | what `u8` (0 text, 1 picture, 2 PDF, 3 sound, 4 video, 5 archive, 6 font, 7 office document, 8 anything else), media type, width and height of a picture in pixels (0 not known), list of the encodings a text is likely to be in, the one it names itself or else the likeliest first |
 | 22 encodings | list of names |
+| 23 places by type | name, what `u8` (0 not known, 1 known, 2 declared outside of the files), list of: file number, start, end, line, kind `u8`, `u8` (1 when what is 1, else 0), mark; whether there are more `u8`, list of other names |
+| 24 files of the index | list of file number and stamp of 8 bytes |
 
 When the engine failed on the other document that a request names, the message says so and the reason is 0, as 1 always
 means the document the request is for.
@@ -498,7 +707,7 @@ A fold is its first line, its last line and a kind `u8` (0 block, 1 comment, 2 i
 hides the lines after the first through the last. A closing bracket or tag stays in view below. Folds ascend, no two
 start on one line, and one that starts inside another ends in it.
 
-A row is its position, its text, a `u8` (bit 0: colors are known, bit 1: the text was cut at 20,000 bytes), and a list
+A row is its position, its text, a `u8` (bit 0: colors are known, bit 1: the line goes on behind the text), and a list
 of tokens: start, end, kind `u8`, in bytes from the row's start. What no token covers is plain text. A place is start,
 end, line, depth, kind `u8`, and the line's text up to 400 bytes. The depth of a declaration counts the types,
 functions, objects and modules around it; that of a use or a match is 0.
@@ -506,8 +715,14 @@ functions, objects and modules around it; that of a use or a match is 0.
 A laid out row is its line, its position, its indent in cells, its text, a `u8` (bit 0: colors are known, bit 1: the
 line goes on in the next row, bit 2: the row goes on from the one before), a list of tokens as in a row, and a list of
 characters, each its bytes `u8` and its cells `u8`. That list is empty when every character is one byte and one cell. A
-token that goes over a row's end is cut there. Only the first 20,000 bytes of a line have tokens. The list of marks
-holds those that touch one of the rows, and is there without any as well.
+token that goes over a row's end is cut there. Only the first 1 MiB of a line has tokens. The list of marks holds those
+that touch one of the rows, and is there without any as well.
+
+When `view` or `read` asked for a part of every line, a row's position is that of its text, which starts and ends at the
+edge of a code point, and tokens are cut to it. The list of marks is there without any as well, and the reply ends with
+a list with the number of rows as its count and two numbers for each, in the order of all rows: the byte of the line
+where its text starts, and how many the line has. An engine that does not know these fields gives rows from the first
+byte on, without that list. In a document that is laid out, `view` does not go by these fields until the layout ends.
 
 After the rows of a document that has marks comes the list of the marks that touch them. A mark is its layer, start, end
 and id, and a `u8` that is 1 when text inside it changed since `mark`.
@@ -554,8 +769,9 @@ an image is its description and may be empty. A line break in a string is a brea
 are blanks.
 
 A line of code is its string and a list of tokens as in a row. The language is the engine's name for it, or the word in
-the source when the engine does not know it. A row of a table is a list of texts, one for each cell; it may have fewer
-cells than there are columns, and the rest are empty.
+the source when the engine does not know it. A host that looks for one, such as `mermaid` for a drawing, compares it
+without regard to capitals, as a word that one version does not know can be a name in the next. A row of a table is a
+list of texts, one for each cell; it may have fewer cells than there are columns, and the rest are empty.
 
 Nothing in the reply is HTML. Tags and comments of the source are strings with bit 6, and a block of HTML is a paragraph
 of one such string. A host shows them as text or leaves them out, and never hands them to anything that interprets them;
@@ -582,8 +798,9 @@ have one.
 ## Failure
 
 A request that cannot be done, or that ends before its last field, gets an error and changes nothing, but that a file
-whose part is refused is not opened; bytes after the last field are ignored. A frame too short for its number, operation
-and document, or larger than 257 MiB, ends the engine with an exit status other than 0.
+whose part is refused is not opened; bytes after the last field are ignored. A host sends none, as a later engine may
+read them. A host takes a reason that it does not know for 0. A frame too short for its number, operation and document,
+or larger than 257 MiB, ends the engine with an exit status other than 0.
 
 To test what a host does when the engine fails on a document, start the engine with `INCANT_FAULT` set to anything:
 operation 255 then makes it fail on the document of the request.

@@ -70,21 +70,28 @@ impl Host {
         assert_eq!((self.rescued(document), self.ask(3, document, &numbers(&[0, 5]))), (before, rows));
     }
 
-    /// Milliseconds a request takes, the best of a few tries, each after `ready`. On a busy machine the engine waits for
-    /// others, which does not count.
-    fn time(&mut self, what: &str, operation: u8, document: usize, fields: &[u8], ready: &[(u8, Vec<u8>)]) -> f64 {
-        let tries = (0..5).map(|_| {
+    /// Holds a request to `limit` milliseconds in the best of a few tries, each after `ready`. On a busy machine the
+    /// engine waits for others, which does not count.
+    fn within(
+        &mut self,
+        what: &str,
+        operation: u8,
+        document: usize,
+        fields: &[u8],
+        ready: &[(u8, Vec<u8>)],
+        limit: f64,
+    ) {
+        let ask = || {
             for (operation, fields) in ready {
                 self.ask(*operation, document, fields);
             }
             let (time, (kind, reply)) =
                 worked::time(self, |host| &host.0, |host| host.ask(operation, document, fields));
             assert_ne!(kind, 0, "{what}: {}", String::from_utf8_lossy(&reply));
+            println!("{what}: {time:.2} ms of {limit}");
             time
-        });
-        let best = tries.min_by(f64::total_cmp).unwrap();
-        println!("{what}: {best:.2} ms");
-        best
+        };
+        assert!(worked::is_within(limit, ask), "{what}");
     }
 }
 
@@ -152,6 +159,31 @@ fn changes_of_places_are_refused_as_a_whole() {
     host.refuses_what_ends_early(42, 1, &[change("one", "x", &[0, 8]), text("one two one")].concat());
     let no_file = [change("one", "x", &[]), number(1).to_vec(), vec![0xFF]].concat();
     assert_eq!(host.error(42, 0, &no_file), "not UTF-8 text (byte 0)");
+}
+
+#[test]
+fn a_place_in_double_quotes_of_sql_is_changed_where_it_is_the_same_name() {
+    let mut host = Host::start();
+    let source = "create table a (total int, \"Total\" int); select a.\"TOTAL\"";
+    host.open(1, "a.sql", source);
+    let starts = [16, source.rfind("TOTAL").unwrap()];
+    let (fits, other) = (change("TOTAL", "sum", &starts), change("TOTAL", "sum", &[starts[0], 28, starts[1]]));
+    let closed = |fields: &[u8]| [fields, &text(source), &text("a.sql")].concat();
+    let refused = "the text at byte 28 is not the one to change";
+    assert_eq!(host.error(41, 1, &other), refused);
+    assert_eq!(host.error(42, 0, &closed(&other)), refused);
+    let changed = "create table a (sum int, \"Total\" int); select a.\"sum\"";
+    assert_eq!(host.ask(42, 0, &closed(&fits)), (4, [number(0).to_vec(), text(changed)].concat()));
+    assert_eq!(host.ask(41, 1, &fits).0, 2);
+    assert_eq!(host.rescued(1), changed);
+
+    // Nothing shows that names stand there.
+    let source = "select total, \"TOTAL\"";
+    host.open(2, "a.sql", source);
+    let fields = change("total", "sum", &[7, 15]);
+    let refused = "the text at byte 15 is not the one to change";
+    assert_eq!(host.error(41, 2, &fields), refused);
+    assert_eq!(host.error(42, 0, &[&fields[..], &text(source), &text("a.sql")].concat()), refused);
 }
 
 #[test]
@@ -230,12 +262,12 @@ fn changing_places_holds_up_nobody() {
     let starts: Vec<_> = content.match_indices("foo").map(|(at, _)| at).collect();
     let fields = change("foo", "other", &starts);
     // The first time changes, and the undo before each later one brings the text back.
-    assert!(host.time("change 34,000 places", 41, 1, &fields, &[(8, vec![])]) < SLOW);
-    assert!(host.time("rewrite 34,000 places", 42, 0, &[fields, text(&content)].concat(), &[(8, vec![])]) < SLOW);
+    host.within("change 34,000 places", 41, 1, &fields, &[(8, vec![])], SLOW);
+    host.within("rewrite 34,000 places", 42, 0, &[fields, text(&content)].concat(), &[(8, vec![])], SLOW);
     let line = "a ".repeat(500_000);
     host.open(2, "a.txt", &line);
     let fields = change("a", "bb", &(0..10_000).map(|i| i * 100).collect::<Vec<_>>());
-    assert!(host.time("change 10,000 places in one long line", 41, 2, &fields, &[(8, vec![])]) < SLOW);
+    host.within("change 10,000 places in one long line", 41, 2, &fields, &[(8, vec![])], SLOW);
 }
 
 #[test]
@@ -281,17 +313,16 @@ fn taking_lines_holds_up_nobody() {
     host.open(1, "A.java", &content);
     host.open(2, "A.java", &content.replace("count", "size"));
     let one = numbers(&[2, 8000, 3, 8000, 2]);
-    assert!(host.time("take 3 lines", 43, 1, &one, &[(8, vec![])]) < SLOW);
+    host.within("take 3 lines", 43, 1, &one, &[(8, vec![])], SLOW);
     let all = numbers(&[2, 0, 17_000, 0, 17_000]);
     host.ask(43, 1, &all);
-    assert!(host.time("take 17,000 lines that all differ", 43, 1, &all, &[(8, vec![])]) < 5.0 * SLOW);
+    host.within("take 17,000 lines that all differ", 43, 1, &all, &[(8, vec![])], 5.0 * SLOW);
     let cursors = selections((0..10_000).map(|i| (i * 59, i * 59)));
-    let time = host.time("take them below 10,000 cursors", 43, 1, &all, &[(8, vec![]), (4, cursors)]);
-    assert!(time < 20.0 * SLOW);
+    host.within("take them below 10,000 cursors", 43, 1, &all, &[(8, vec![]), (4, cursors)], 20.0 * SLOW);
     let line = "a ".repeat(500_000);
     host.open(3, "a.txt", &line);
     host.open(4, "a.txt", &line.replace('a', "b"));
-    assert!(host.time("take one long line", 43, 3, &numbers(&[4, 0, 1, 0, 1]), &[(8, vec![])]) < SLOW);
+    host.within("take one long line", 43, 3, &numbers(&[4, 0, 1, 0, 1]), &[(8, vec![])], SLOW);
 }
 
 #[test]
@@ -380,22 +411,22 @@ fn completing_holds_up_nobody() {
         let (content, at) = middle(&content, part);
         host.open(i, "a.js", &content);
         host.ask(3, i, &numbers(&[content[..at].matches('\n').count(), 60]));
-        assert!(host.time(&format!("complete, {what}"), 39, i, &number(at), &[]) < SLOW);
+        host.within(&format!("complete, {what}"), 39, i, &number(at), &[], SLOW);
     }
     for (i, mark) in ["(", "[", "<", "<a ", "[a", "&", "|", "{{"].into_iter().enumerate() {
         let line = mark.repeat(99_000 / mark.len());
         host.open(60 + i, "a.md", &format!("{line}a\n{line}\n{line}\n"));
         let at = number(line.len() + 1);
-        assert!(host.time(&format!("complete behind many {mark}"), 39, 60 + i, &at, &[]) < SLOW);
+        host.within(&format!("complete behind many {mark}"), 39, 60 + i, &at, &[], SLOW);
     }
     host.open(50, "A.java", &code());
     let cursors = selections((0..10_000).map(|i| (i * 59 + 15, i * 59 + 15)));
     let ready = [(8, vec![]), (4, cursors)];
-    assert!(host.time("put a name at 10,000 cursors", 40, 50, &text("total"), &ready) < 5.0 * SLOW);
+    host.within("put a name at 10,000 cursors", 40, 50, &text("total"), &ready, 5.0 * SLOW);
     host.open(51, "a.js", &"ab ".repeat(330_000));
     let cursors = selections((0..10_000).map(|i| (i * 99 + 2, i * 99 + 2)));
     let ready = [(8, vec![]), (4, cursors)];
-    assert!(host.time("and in one long line", 40, 51, &text("total"), &ready) < 5.0 * SLOW);
+    host.within("and in one long line", 40, 51, &text("total"), &ready, 5.0 * SLOW);
 }
 
 #[test]
@@ -422,7 +453,7 @@ fn tidying_holds_up_nobody_and_knows_strings_that_start_far_above() {
     for (i, (what, content)) in contents.into_iter().enumerate() {
         host.open(10 + i, "A.java", &content);
         host.ask(44, 10 + i, &[3]);
-        assert!(host.time(&format!("tidy, {what}"), 44, 10 + i, &[3], &[(8, vec![])]) < 5.0 * SLOW);
+        host.within(&format!("tidy, {what}"), 44, 10 + i, &[3], &[(8, vec![])], 5.0 * SLOW);
     }
 }
 
@@ -501,7 +532,7 @@ fn configuring_holds_up_nobody() {
         ("100 kB of names", "src/main/java/Foo.java", "[*.{java,kt,c,h}]\n".repeat(6_000)),
     ];
     for (what, path, content) in contents {
-        assert!(host.time(&format!("configure, {what}"), 45, 1, &settings(path, &content), &[]) < SLOW);
+        host.within(&format!("configure, {what}"), 45, 1, &settings(path, &content), &[], SLOW);
     }
 }
 
@@ -510,13 +541,13 @@ fn occurrence_and_go_hold_up_nobody() {
     let mut host = Host::start();
     host.open(1, "A.java", &code());
     let one = selections([(0, 6)].into_iter());
-    assert!(host.time("the next occurrence", 37, 1, &[0], &[(4, one)]) < SLOW);
+    host.within("the next occurrence", 37, 1, &[0], &[(4, one)], SLOW);
     let all = selections((0..17_000).map(|i| (i * 59, i * 59 + 6)));
-    assert!(host.time("no occurrence left of 17,000", 37, 1, &[0], &[(4, all)]) < SLOW);
+    host.within("no occurrence left of 17,000", 37, 1, &[0], &[(4, all)], SLOW);
     host.open(2, "a.txt", &("ab".to_owned() + &"a ".repeat(500_000)));
     let one = selections([(0, 2)].into_iter());
-    assert!(host.time("no occurrence in one long line", 37, 2, &[0], &[(4, one)]) < SLOW);
-    assert!(host.time("the end of a long line", 38, 2, &numbers(&[0, usize::MAX]), &[]) < SLOW);
+    host.within("no occurrence in one long line", 37, 2, &[0], &[(4, one)], SLOW);
+    host.within("the end of a long line", 38, 2, &numbers(&[0, usize::MAX]), &[], SLOW);
 }
 
 #[test]
@@ -529,7 +560,7 @@ fn editing_many_lines_holds_up_nobody() {
     let ready = [(8, vec![]), (4, lines)];
     host.ask(4, 1, &ready[1].1);
     for (what, action) in [("outdent", 1), ("move up", 3), ("move down", 4), ("duplicate", 5), ("delete", 6)] {
-        assert!(host.time(&format!("{what} 100,000 lines"), 19, 1, &[action], &ready) < SLOW);
+        host.within(&format!("{what} 100,000 lines"), 19, 1, &[action], &ready, SLOW);
     }
 }
 
@@ -541,6 +572,6 @@ fn a_long_name_is_looked_for_in_what_is_no_utf_8() {
     content.push(0xFF);
     for file in ["a.ps1", "a.go"] {
         let fields = [text(&name), text(file), number(content.len()).to_vec(), content.clone()].concat();
-        assert!(host.time(&format!("scan {file} for a long name"), 20, 0, &fields, &[]) < SLOW);
+        host.within(&format!("scan {file} for a long name"), 20, 0, &fields, &[], SLOW);
     }
 }

@@ -3,17 +3,21 @@
 use incant_core::complete::complete;
 use incant_core::config::Style;
 use incant_core::document::{Document, LineEdit, Selection, Unit};
+use incant_core::folds::folds;
 use incant_core::layout::Layout;
 use incant_core::lines::LineAction;
 use incant_core::motion::Motion;
+use incant_core::navigation::Outline;
 use incant_core::replace::Search;
-use incant_core::syntax::{Highlighter, for_file};
+use incant_core::syntax::{Highlighter, Language, for_file, languages};
 use incant_core::wrap::Wrap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 #[path = "support/clock.rs"]
 mod clock;
 
-use clock::{grows, within};
+use clock::{grows, time, within};
 
 fn open(text: &str) -> Document {
     Document::open(text.as_bytes()).unwrap()
@@ -178,10 +182,129 @@ fn completing() {
 
 #[test]
 fn coloring_marks_that_nothing_closes() {
-    for mark in ["(", "[", "<", "<a ", "[a", "&", "**a", "`a``"] {
+    for mark in ["(", "[", "<", "<a ", "[a", "&", "**a", "`a``", "*a", "[a](", "~~a ", "_a "] {
         let ready = |n: usize| (Highlighter::new(for_file("a.md"), open("").text()), mark.repeat(n));
         let ask = |(highlighter, line): &mut (Highlighter, String)| highlighter.tokens(0, line, &mut Vec::new());
         grows(&format!("many {mark}"), 20_000, ready, ask);
+    }
+}
+
+/// All that may mean something in a language: any mark by itself, those of more than one character, a letter and a blank.
+fn marks_of(language: &'static Language) -> Vec<String> {
+    let mut marks: Vec<_> =
+        (b' '..=b'~').filter(|b| !b.is_ascii_alphanumeric()).map(|b| char::from(b).into()).collect();
+    let quotes = language.quotes.iter().flat_map(|quote| [quote.open, quote.close]);
+    let comments = language.block_comment.iter().flat_map(|comment| [comment.open, comment.close]);
+    let words = ["a", "1", "@a ", "case ", "def ", "let ", "var "];
+    let known = quotes.chain(comments).chain(language.line_comments.iter().copied()).chain(words);
+    marks.extend(known.map(str::to_owned));
+    marks.sort_unstable();
+    marks.dedup();
+    marks
+}
+
+/// What a mark means is not looked up again from each one of a row, whatever language it is.
+#[test]
+fn reading_rows_of_any_marks() {
+    const N: usize = 1_000;
+    let read = |language: &'static Language, text: &str| {
+        let doc = open(text);
+        let mut highlighter = Highlighter::new(language, doc.text());
+        while !highlighter.advance(doc.text(), usize::MAX) {}
+        highlighter.tokens(0, text.lines().next().unwrap_or_default(), &mut Vec::new());
+        drop(folds(doc.text(), &highlighter));
+        drop(Outline::read(doc.text(), &highlighter));
+    };
+    // Timing all of them well would take long, and most take next to no time, or twice as much for twice the text. Some
+    // only do so once the text is longer than what is looked at from each mark.
+    let least = Duration::from_micros(550);
+    let check = |language: &'static Language, piece: &str| {
+        let ready = |n: usize| piece.repeat(n / piece.len());
+        let start = Instant::now();
+        read(language, &ready(N));
+        if start.elapsed() < least {
+            return;
+        }
+        let took = |n: usize| time(ready(n), |text| read(language, text));
+        let seems_to_grow = |n: usize, factor: f64| {
+            let mut half = Duration::MAX;
+            (0..3).all(|_| {
+                let whole = took(n);
+                whole > least && {
+                    half = half.min(took(n / 2)).min(took(n / 2));
+                    whole > half.mul_f64(factor)
+                }
+            })
+        };
+        if seems_to_grow(N, 2.1) && seems_to_grow(8 * N, 2.8) {
+            grows(&format!("{piece:?} in {}", language.name), 40 * N, ready, |text| read(language, text));
+        }
+    };
+    let next = AtomicUsize::new(0);
+    let work = || {
+        while let Some(language) = languages().get(next.fetch_add(1, Ordering::Relaxed)) {
+            let marks = marks_of(language);
+            for one in &marks {
+                for other in marks.iter().map(String::as_str).chain([""]) {
+                    // Which of two comes first says nothing in a row.
+                    if other <= one {
+                        check(language, &format!("{one}{other}"));
+                    }
+                    check(language, &format!("{one}{other}\n"));
+                }
+            }
+        }
+    };
+    std::thread::scope(|scope| (0..4).for_each(|_| drop(scope.spawn(work))));
+}
+
+#[test]
+fn reading_code_between_dollars() {
+    let numbered = |n: usize| (0..n).map(|i| format!("as $a{i}$ $b$ ")).collect::<String>();
+    for (what, line) in [
+        ("marks of code", &(|n: usize| "do $$ ".repeat(n)) as &dyn Fn(usize) -> String),
+        ("other marks", &numbered),
+        ("dollars", &|n| "$".repeat(5 * n)),
+        ("a name with dollars", &|n| "$a".repeat(3 * n)),
+        ("dollars behind a name", &|n| "a$$ ".repeat(n)),
+        ("names of loops", &|n| "for a, a, a, ".repeat(n) + &"a, ".repeat(n)),
+    ] {
+        let ready = |n: usize| (Highlighter::new(for_file("a.sql"), open("").text()), line(n));
+        let ask = |(highlighter, line): &mut (Highlighter, String)| highlighter.tokens(0, line, &mut Vec::new());
+        grows(what, 20_000, ready, ask);
+        for lines in [line, &|n| line(n).replace(' ', "\n")] {
+            let ready = |n: usize| colored_as("a.sql", open(&lines(n)));
+            grows(&format!("the outline of {what}"), 20_000, ready, |(doc, highlighter)| {
+                drop(Outline::read(doc.text(), highlighter));
+            });
+            let ready = |n: usize| colored_as("a.sql", open(&("{".repeat(n) + "\n" + &lines(n))));
+            grows(&format!("folds of {what}"), 20_000, ready, |(doc, highlighter)| {
+                drop(folds(doc.text(), highlighter));
+                drop(Outline::read(doc.text(), highlighter));
+            });
+        }
+    }
+}
+
+#[test]
+fn reading_a_line_of_batch() {
+    for (what, piece) in [
+        ("percent signs", "%"),
+        ("variables without an end", "%a:"),
+        ("letters that change a variable", "%%~nx"),
+        ("exclamation marks", "!a"),
+        ("quotes", "\""),
+        ("carets", "^"),
+        ("conditions", "if not a==b "),
+        ("names that are set", "set a & "),
+        ("calculations", "set /a (a+=1 & "),
+        ("blocks", "(set a "),
+        ("lists", "for %%i in ("),
+        ("marks", ".\\"),
+    ] {
+        let ready = |n: usize| (Highlighter::new(for_file("a.bat"), open("").text()), piece.repeat(n));
+        let ask = |(highlighter, line): &mut (Highlighter, String)| highlighter.tokens(0, line, &mut Vec::new());
+        grows(what, 20_000, ready, ask);
     }
 }
 

@@ -2,6 +2,7 @@
 //! a row ends is read again when it is asked for. Edits are followed by counting the lines they touch.
 
 use crate::document::LineEdit;
+use crate::sort::by_key;
 use crate::text::{Lines, Text, floor_char_boundary};
 use crate::wrap::{AHEAD, Count, Wrap};
 use std::borrow::Cow;
@@ -129,9 +130,7 @@ fn sum(rows: &[u8]) -> usize {
 
 /// Ranges in order, those that touch joined.
 fn joined(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
-    if !ranges.is_sorted_by_key(|r| r.start) {
-        ranges.sort_unstable_by_key(|r| r.start);
-    }
+    by_key(&mut ranges, |range| range.start as u64);
     let mut joined: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
     for range in ranges {
         match joined.last_mut() {
@@ -154,7 +153,7 @@ impl Layout {
             .enumerate()
             .map(|(order, &line)| Below { line: line.min(lines - 1), column: 0, row: None, order })
             .collect();
-        below.sort_by_key(|b| b.line);
+        by_key(&mut below, |b| b.line as u64);
         let mut shown = Vec::with_capacity(hidden.len() + 1);
         let mut from = 0;
         for range in &hidden {
@@ -401,7 +400,7 @@ impl Layout {
         }
         if !found.is_empty() {
             self.long.append(&mut found);
-            self.long.sort_by_key(|long| long.line);
+            by_key(&mut self.long, |long| long.line as u64);
         }
         if self.next < self.todo.len() {
             return false;
@@ -1139,7 +1138,8 @@ impl<'a> Rows<'a> {
         if self.layout.parts(self.place.line).is_empty() {
             return Cow::from(&self.body[..floor_char_boundary(&self.body, most)]);
         }
-        Cow::from(self.text.slice(self.start..self.text.clamp(self.start + most)))
+        let end = self.text.line_end(self.place.line).min(self.start + most);
+        Cow::from(self.text.slice(self.start..self.text.clamp(end)))
     }
 
     /// Where the row's last character starts in its text.

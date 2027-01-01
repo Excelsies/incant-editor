@@ -1,0 +1,201 @@
+//! Dollar quotes in SQL, as in `$$it's$$` and `$name$it's$name$`. Behind `as` and `do` they hold code, which ends at the
+//! first mark like the one it starts with, also where that stands in a quote or a comment.
+
+use super::Kind;
+use super::languages::Dialect;
+use super::lexer::{AFTER_JOINED, Class, DEPTH, Lexer, Sink, State, hash};
+use super::literals::{PLAIN, is_word, text_frame};
+use super::parts::ahead;
+use crate::text::find_byte;
+use std::ops::Range;
+
+// Frame tags, behind those of strings with code. A string between dollars is a text up to a word, see `literals.rs`.
+const CODE: u8 = AFTER_JOINED; // with 4 bits of the hash of the mark's name, whose rest is the value
+const TAGS: u8 = 16;
+pub(super) const EXPECTED: u8 = CODE + TAGS; // code may start here, or once a comment ends; value: one of the next three
+const DELIMITER: u8 = EXPECTED + 1; // `delimiter $$` makes a mark of it that ends statements
+pub(super) const AFTER_DOLLARS: u8 = DELIMITER + 1;
+
+const NEXT: u8 = 0; // a mark starts it
+const LANGUAGE: u8 = 1; // so does one, and `language` may come first
+const NAME: u8 = 2; // the name of the language comes first
+
+/// Frames that code leaves for what is in it: a comment behind `as`.
+const LEFT: usize = 2;
+
+/// Whether what follows a frame with this tag is read as code.
+pub(super) fn is_code(tag: u8) -> bool {
+    (CODE..AFTER_DOLLARS).contains(&tag)
+}
+
+/// What the frame of code remembers of its mark. One name in 4,096 passes for another.
+fn code_frame(name: &[u8]) -> (u8, u8) {
+    let hash = hash(name) % (u32::from(TAGS) << 8);
+    (CODE + (hash >> 8) as u8, hash as u8)
+}
+
+/// Where the mark at `at` ends, if there is one.
+fn mark_end(line: &[u8], at: usize) -> Option<usize> {
+    let name = ahead(line, at + 1).run(is_word)?;
+    let end = at + 1 + name;
+    (line.get(end) == Some(&b'$') && !line[at + 1].is_ascii_digit()).then_some(end + 1)
+}
+
+/// The first mark from `at` on that ends what `frame` stands for.
+pub(super) fn end_of(line: &[u8], at: usize, frame: (u8, u8)) -> Option<Range<usize>> {
+    let is_code = is_code(frame.0);
+    let mut from = at;
+    while let Some(start) = find_byte(&line[from..], b'$').map(|length| from + length) {
+        if let Some(end) = mark_end(line, start) {
+            let name = &line[start + 1..end - 1];
+            if frame == if is_code { code_frame(name) } else { text_frame(name, PLAIN) } {
+                return Some(start..end);
+            }
+            // The dollar at its end may start another one.
+            from = end - 1;
+        } else {
+            from = start + 1;
+        }
+    }
+    None
+}
+
+fn has_delimiter(state: &State) -> bool {
+    state.depth() > 0 && state.frame(0).0 == DELIMITER
+}
+
+/// What a line that changes the delimiter of a client makes it, as `delimiter $$` does.
+fn delimiter(line: &[u8]) -> Option<&[u8]> {
+    let start = line.iter().position(|b| !b.is_ascii_whitespace()).filter(|&at| line[at] | 0x20 == b'd')?;
+    let (word, rest) = line[start..].split_at_checked(b"delimiter".len())?;
+    let name = ahead(rest, 0).bytes.trim_ascii();
+    (word.eq_ignore_ascii_case(b"delimiter") && rest.first().is_some_and(u8::is_ascii_whitespace) && !name.is_empty())
+        .then_some(name)
+}
+
+impl Lexer {
+    /// The state behind what a whole line says before any of it is read. A part further along the line says nothing.
+    pub(super) fn at_start(&self, line: &str, mut state: State) -> State {
+        if self.language.dialect == Dialect::Sql
+            && (state.depth() == 0 || state.top().is_some_and(|frame| frame.0 == DELIMITER))
+            && let Some(name) = delimiter(line.as_bytes())
+        {
+            state = State::default();
+            if name.starts_with(b"$") {
+                state.push(DELIMITER, 0);
+            }
+        }
+        state
+    }
+
+    /// Reads SQL from `at` to the end of the line.
+    pub(super) fn in_dollars(&self, text: &str, at: usize, state: &mut State, sink: &mut Sink) {
+        self.in_code_from(text, at, 0, state, sink);
+    }
+
+    /// Reads `text` from `at` on, which ends the code in the frames from `first` on when it holds its mark.
+    fn in_code_from(&self, text: &str, at: usize, first: usize, state: &mut State, sink: &mut Sink) {
+        let is_open = |at: &usize| (CODE..CODE + TAGS).contains(&state.frame(*at).0);
+        let Some(depth) = (first..state.depth()).find(is_open) else { return self.read_on(text, at, state, sink) };
+        let (line, frame) = (text.as_bytes(), state.frame(depth));
+        let Some(end) = sink.search(line, at, (depth, frame), || end_of(line, at, frame)) else {
+            return self.in_code_from(text, at, depth + 1, state, sink);
+        };
+        self.in_code_from(&text[..end.start], at, depth + 1, state, sink);
+        if sink.parts.is_paused() {
+            return;
+        }
+        close(text, depth, end.clone(), state, sink);
+        self.read_on(text, end.end, state, sink);
+    }
+
+    /// Reads the dollar at `at`, where code may start behind `as` or `do`, or once a comment ends. Nothing for other
+    /// code, behind which none may start but for a language and its name.
+    #[cold]
+    pub(super) fn expect(&self, text: &str, at: usize, what: u8, state: &mut State, sink: &mut Sink) -> Option<usize> {
+        let line = text.as_bytes();
+        let is_comment = line[at..].starts_with(b"--") || line[at..].starts_with(b"/*");
+        if is_comment || self.class(line, at) == Class::Blank {
+            return None;
+        }
+        state.pop();
+        if line[at] == b'$' {
+            return Some(self.at_dollar(text, at, true, state, sink));
+        }
+        let is_name = self.class(line, at) == Class::Name;
+        match what {
+            NAME if is_name || matches!(line[at], b'\'' | b'"') => _ = state.push(EXPECTED, NEXT),
+            LANGUAGE if is_name && line[at..self.name_end(line, at)].eq_ignore_ascii_case(b"language") => {
+                state.push(EXPECTED, NAME);
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// Where the name ends that is read up to `end`: marks behind it, as in `end$$`, are none of it. Notes that code may
+    /// follow it.
+    pub(super) fn name_before_dollars(
+        &self,
+        line: &[u8],
+        at: usize,
+        end: usize,
+        state: &mut State,
+        sink: &Sink,
+    ) -> usize {
+        let word = &line[at..end];
+        let what = match () {
+            () if word.eq_ignore_ascii_case(b"as") => Some(NEXT),
+            () if word.eq_ignore_ascii_case(b"do") => Some(LANGUAGE),
+            () => None,
+        };
+        let is_expected = state.top().is_some_and(|frame| frame.0 == EXPECTED);
+        if let Some(what) = what.filter(|_| !is_expected && !sink.is_after_dot()) {
+            state.push(EXPECTED, what);
+        }
+        let dollars = word.iter().rev().take_while(|&&b| b == b'$').count();
+        if dollars > 1 || has_delimiter(state) { end - dollars } else { end }
+    }
+
+    /// Reads the dollar at `at`, which starts code where some is `expected`.
+    pub(super) fn at_dollar(&self, text: &str, at: usize, expected: bool, state: &mut State, sink: &mut Sink) -> usize {
+        let line = text.as_bytes();
+        let follows_name = at > 0 && is_word(line[at - 1]);
+        let Some(open) = mark_end(line, at).filter(|_| !follows_name && !has_delimiter(state)) else {
+            // The marks behind a name are no quote either.
+            let more = line[at..].iter().take_while(|&&b| b == b'$').count();
+            let end = if follows_name || has_delimiter(state) { at + more } else { at + 1 };
+            sink.add(line, at, end, Kind::Operator);
+            return end;
+        };
+        let name = &line[at + 1..open - 1];
+        let depth = state.depth();
+        let (tag, value) = code_frame(name);
+        if !expected || sink.outer + depth + 1 + LEFT > DEPTH || !state.push(tag, value) {
+            let (tag, value) = text_frame(name, PLAIN);
+            if state.push(tag, value) {
+                return self.in_literal(line, at, open, tag, value, state, sink);
+            }
+            sink.add(line, at, line.len(), Kind::String);
+            return line.len();
+        }
+        sink.add(line, at, open, Kind::Punctuation);
+        let frame = (tag, value);
+        let Some(end) = sink.search(line, open, (depth, frame), || end_of(line, open, frame)) else { return open };
+        self.read_on(&text[..end.start], open, state, sink);
+        if sink.parts.is_paused() {
+            // Nothing more of the line is read.
+            return line.len();
+        }
+        close(text, depth, end.clone(), state, sink);
+        end.end
+    }
+}
+
+/// Ends the code in the frame at `depth` with the mark at `end`, and all that is open in it.
+fn close(text: &str, depth: usize, end: Range<usize>, state: &mut State, sink: &mut Sink) {
+    while state.depth() > depth {
+        state.pop();
+    }
+    sink.add(text.as_bytes(), end.start, end.end, Kind::Punctuation);
+}

@@ -1,4 +1,5 @@
 use incant_core::markdown::{Block, BlockKind, Content, FOOTNOTE, IMAGE, LINK, MAX_BYTES, MAX_DEPTH, Markdown};
+use incant_core::syntax::Kind;
 use incant_core::text::Text;
 use std::ops::Range;
 
@@ -376,11 +377,19 @@ fn hostile_text_takes_time_in_proportion_to_its_length() {
 
 #[test]
 fn a_long_line_of_code_is_colored_in_part() {
-    let text = Text::new(&format!("```js\n{}\n```", "1 ".repeat(20_000)));
-    for (extras, colored) in [(false, 2_000), (true, 10_000)] {
+    let text = Text::new(&format!("```js\n{}\n```", "1 ".repeat(600_000)));
+    for (extras, colored) in [(false, 2_000), (true, 512 * 1024)] {
         let mut content = Content::default();
         Markdown::read(&text, 0..usize::MAX, extras).unwrap().content(0, &mut content);
-        assert_eq!((content.tokens.len(), content.text.len()), (colored, "JavaScript".len() + 40_000));
+        assert_eq!((content.tokens.len(), content.text.len()), (colored, "JavaScript".len() + 1_200_000));
+    }
+}
+
+#[test]
+fn a_keyword_in_a_line_of_code_over_8_kib_is_one_wherever_it_stands() {
+    for (bytes, kind) in [(8 * 1024, Kind::Name), (8 * 1024 + 1, Kind::Keyword)] {
+        let all = blocks(&format!("```ts\ntype = {}\n```\n", "a".repeat(bytes - 7)));
+        assert_eq!(all.0[0].1.tokens[0].kind, kind, "a line of {bytes} bytes");
     }
 }
 

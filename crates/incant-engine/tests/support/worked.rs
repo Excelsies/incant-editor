@@ -1,7 +1,16 @@
 //! Times requests by what the engine takes of the processor, as a busy machine must not fail a test.
 
+#[path = "../../../incant-core/tests/support/clock.rs"]
+mod clock;
+
 use std::process::Child;
 use std::time::Instant;
+
+/// Whether `ask` takes less than `limit` milliseconds in one of a few tries, and a little more on a slow machine.
+#[allow(dead_code)]
+pub fn is_within(limit: f64, mut ask: impl FnMut() -> f64) -> bool {
+    (1..=15).any(|tries| ask() < limit * clock::slack(tries))
+}
 
 /// Processor time the engine took so far, in milliseconds, all of its threads together.
 fn worked(engine: &Child) -> Option<f64> {

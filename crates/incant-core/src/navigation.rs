@@ -1,23 +1,37 @@
-//! Where a name is declared and where it is used in one file. It goes by names and scopes, not by types: members of
-//! the same name in different classes are all found.
+//! Where a name is declared and where it is used in one file. It goes by names and scopes: members of the same name in
+//! different classes are all found. `types` goes by types, over the files of a project.
 
+pub(crate) mod markup;
+mod quoted;
 mod reader;
+mod reserved;
 mod scan;
+mod types;
+mod values;
 mod words;
 
 pub use reader::OutlineReader;
 pub use scan::{Found, scan};
+pub use types::{
+    ALSO_ELSEWHERE, CodeReader, Family, FamilyReader, HAS_GAPS, IndexReader, IndexWriter, Kept, Knowledge,
+    MAX_TYPED_FILE, NO_FILE, NO_NAME, StoreError, TypeIndex, TypeReader, TypeSizes, TypedAnswer, TypedPlace, Verdict,
+    has_types,
+};
+pub use values::{Reference, ReferenceReader};
 
 use crate::syntax::{Grammar, Highlighter, Kind, Language, Shape};
 use crate::text::Text;
+use quoted::bare;
+pub(crate) use quoted::{Name, SHOWN, are_names, is_sql, settle};
 use reader::{Scope, ScopeKind};
+pub(crate) use reserved::{Role, is_reserved};
 use std::ops::Range;
-pub(crate) use words::tokens_of;
+pub(crate) use words::{behind_quotes, is_soft, name_in, names_of, names_of_part, show_names, tokens_in, tokens_of};
 
 /// Bytes of a line that show whether it is in a quote of Markdown.
 const MAX_HEAD: usize = 1000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SymbolKind {
     Module,
     Type,
@@ -55,6 +69,9 @@ pub struct Outline {
     scopes: Vec<Scope>,
 }
 
+/// What a class without a name starts with in Kotlin.
+const OBJECT: &str = "object";
+
 fn hash(name: &str) -> u16 {
     let name = name.trim_start_matches('$').bytes();
     // Some languages ignore case.
@@ -81,16 +98,25 @@ impl Outline {
 
     /// The declarations the name at `word` may refer to, as indexes into [`Self::symbols`]: the nearest one around it,
     /// or every member of that name after a dot. Empty when this file does not declare it.
-    pub fn definitions(&self, text: &Text, word: &Range<usize>) -> Vec<usize> {
+    pub fn definitions(&self, text: &Text, highlighter: &Highlighter, word: &Range<usize>) -> Vec<usize> {
+        // Scripts and style sheets in markup declare nothing.
+        if self.language.shape == Shape::Elements {
+            return Vec::new();
+        }
         let name = text.slice(word.clone());
+        let own = named(text, self.language, word.clone(), &name);
         let (owner_start, owner) = owner_before(text, word.start, self.language).unzip();
         let hash = hash(&name);
         // PHP declares `$name` and reads it as `$this->name`.
         let dollar = usize::from(owner.is_some() && self.language.name == "PHP" && !name.starts_with('$'));
         let named = |s: &Symbol| {
             let same = |skip: usize| {
-                s.end - s.start == name.len() + skip
-                    && is_same(self.language, &text.slice(s.start + skip..s.end), &name)
+                s.end - s.start == name.len() + skip && {
+                    let range = s.start + skip..s.end;
+                    let there = text.slice(range.clone());
+                    let there = named(text, self.language, range, &there);
+                    there.is_same(own, self.language) && !is_string(text, highlighter, there)
+                }
             };
             s.hash == hash && (same(0) || (dollar == 1 && same(1) && text.slice(s.start..s.start + 1) == "$"))
         };
@@ -132,7 +158,16 @@ impl Outline {
             let (start, end) = (scope(i).start as usize, scope(i).end as usize);
             start <= word.start && word.start < end.max(start + 1)
         };
-        let visible: Vec<_> = matching.iter().copied().filter(|&i| sees(i)).collect();
+        let mut visible: Vec<_> = matching.iter().copied().filter(|&i| sees(i)).collect();
+        // Kotlin: a parameter of a class is known before a property of the same name, but only while an object is made.
+        let of_class = |i: usize| {
+            let is_parameter = self.symbols[i].kind == SymbolKind::Parameter;
+            is_parameter && self.language.name == "Kotlin" && scope(i).kind == ScopeKind::Type
+        };
+        if let Some(class) = visible.iter().filter(|&&i| of_class(i)).map(|&i| self.symbols[i].scope).max() {
+            let is_known = self.makes_object(text, class, word.start);
+            visible.retain(|&i| if of_class(i) { is_known } else { !is_known || self.symbols[i].scope != class });
+        }
         let Some(nearest) = visible.iter().map(|&i| distance(i)).min() else { return Vec::new() };
         let near: Vec<_> = visible.into_iter().filter(|&i| distance(i) == nearest).collect();
         let variable = |i: usize| matches!(self.symbols[i].kind, SymbolKind::Variable | SymbolKind::Parameter);
@@ -142,6 +177,24 @@ impl Outline {
             return vec![*last.unwrap_or(&near[0])];
         }
         near
+    }
+
+    /// Whether `at` in the class of `scope` runs while an object of the class is made, and not in a method, an accessor or
+    /// a class inside. An object without a name that a property holds knows the same as the property.
+    fn makes_object(&self, text: &Text, scope: u32, at: usize) -> bool {
+        let is_around = |s: &Scope| s.parent == scope && s.start as usize <= at && at < s.end as usize;
+        // Scopes are in the order they start, and the class itself may be the first one.
+        let inside = self.scopes.iter().skip(scope as usize + 1).filter(|s| is_around(s));
+        let is_apart = |s: &Scope| match s.kind {
+            ScopeKind::Function => true,
+            ScopeKind::Type | ScopeKind::Enum => {
+                let start = s.start as usize;
+                let word = text.slice(start..text.clamp(start + OBJECT.len() + 1));
+                !word.strip_prefix(OBJECT).is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+            }
+            _ => false,
+        };
+        !inside.into_iter().any(is_apart)
     }
 
     /// Whether a declaration in Terraform is the one that the words before a name lead to: `var.a`, `local.a`,
@@ -165,6 +218,9 @@ impl Outline {
 
     fn is_member(&self, symbol: usize) -> bool {
         let s = &self.symbols[symbol];
+        if s.kind == SymbolKind::Parameter {
+            return false;
+        }
         let inside = self.has_members(s.scope as usize) || self.scopes[s.scope as usize].kind == ScopeKind::Module;
         s.kind == SymbolKind::Member || inside || matches!(s.kind, SymbolKind::Function | SymbolKind::Type)
     }
@@ -234,29 +290,56 @@ fn owner_before(text: &Text, at: usize, language: &Language) -> Option<(usize, S
     Some((start + name, body[name..].to_owned()))
 }
 
-/// The name at `at`, or just before it; nothing in comments, strings, numbers, marks and the text of Markdown.
+/// The name at `at`, or just before it; nothing in comments, strings, numbers, marks and the text of Markdown,
+/// nor in what may be a string.
 pub fn name_at(text: &Text, highlighter: &Highlighter, at: usize) -> Option<Range<usize>> {
     let line = text.line_of(at);
     let start = text.line_start(line);
     let mut tokens = Vec::new();
     let content = text.line(line);
-    tokens_of(highlighter, line, &content, &mut tokens);
-    let local = (at - start) as u32;
-    let is_php = highlighter.language_of(line, &content).name == "PHP";
-    let is_before_property = is_php && content.as_bytes().get(at - start) == Some(&b'$');
-    let mut names = tokens.iter().filter(|t| is_name(t.kind) && t.start <= local && local <= t.end);
-    // The dollar of a property in PHP is no part of its name, but belongs to it.
-    let marked = || tokens.iter().find(|t| is_name(t.kind) && t.start == local + 1).filter(|_| is_before_property);
-    names.next_back().or_else(marked).map(|t| start + t.start as usize..start + t.end as usize)
+    names_of(highlighter, line, &content, &mut tokens);
+    let language = highlighter.language_of(line, &content);
+    settle(language, &content, &mut tokens, || highlighter.has_quoted_names(text));
+    let local = at - start;
+    let mark = content.as_bytes().get(local);
+    let names = || tokens.iter().filter_map(|t| name_in(language, &content, t));
+    // The dollar of a property in PHP and the mark of an annotation are no part of the name, but belong to it.
+    let is_marked = mark == Some(&b'$') && language.name == "PHP" || mark == Some(&b'@') && has_annotations(language);
+    let marked = || names().find(|name| name.start == local + 1).filter(|_| is_marked);
+    let own = names().rfind(|name| name.start <= local && local <= name.end);
+    own.or_else(marked).map(|name| start + name.start..start + name.end)
 }
 
-/// Whether two words are the same name: PowerShell ignores case.
-fn is_same(language: &Language, one: &str, other: &str) -> bool {
-    one == other || (names_ignore_case(language) && one.eq_ignore_ascii_case(other))
+/// The name `name` that stands at `range`.
+fn named<'a>(text: &Text, language: &Language, range: Range<usize>, name: &'a str) -> Name<'a> {
+    let is_quote = |next: Option<(usize, char)>| next.is_some_and(|(_, c)| c == '"');
+    let is_quoted = is_sql(language)
+        && is_quote(text.chars_before(range.start).next())
+        && is_quote(text.chars_from(range.end).next());
+    Name { text: name, is_quoted }
+}
+
+/// Whether what looks like a name is a string of SQL.
+fn is_string(text: &Text, highlighter: &Highlighter, name: Name) -> bool {
+    name.is_quoted && !highlighter.has_quoted_names(text)
+}
+
+/// The name at `range` as [`uses`] and [`scan`] take it: in SQL with the double quotes around it.
+pub fn name_to_ask(text: &Text, highlighter: &Highlighter, range: Range<usize>) -> String {
+    let name = text.slice(range.clone());
+    let line = text.line_of(range.start);
+    let language = highlighter.language_of(line, &head(text, line));
+    if named(text, language, range, &name).is_quoted { format!("\"{name}\"") } else { name }
+}
+
+/// Whether `@Name` in a language stands for a name that is declared without the mark, be it called an annotation, an
+/// attribute or a decorator. In Elixir and style sheets the mark is a part of the name.
+fn has_annotations(language: &Language) -> bool {
+    language.annotations && language.grammar == Grammar::Code && !matches!(language.name, "Elixir" | "Zig")
 }
 
 pub fn names_ignore_case(language: &Language) -> bool {
-    language.name == "PowerShell"
+    matches!(language.name, "Batch" | "PowerShell" | "SQL")
 }
 
 /// The same of any line of a document. In Markdown code may be of every language.
@@ -264,47 +347,72 @@ pub fn may_ignore_case(language: &Language) -> bool {
     names_ignore_case(language) || language.grammar == Grammar::Markdown
 }
 
-/// The same of the line of `at`, once its colors are known.
-pub fn ignores_case_at(text: &Text, highlighter: &Highlighter, at: usize) -> bool {
+/// Whether what stands at `at` is the same name as `name`, which is as long and differs in the case of its letters. The
+/// colors of the line have to be known.
+pub fn is_same_at(text: &Text, highlighter: &Highlighter, at: usize, name: &str) -> bool {
     let line = text.line_of(at);
+    let language = highlighter.language_of(line, &head(text, line));
+    let range = at..at + name.len();
+    let there = text.slice(range.clone());
+    let there = named(text, language, range, &there);
+    there.is_same(Name { text: name, is_quoted: false }, language) && !is_string(text, highlighter, there)
+}
+
+/// The start of a line, which shows of what language it is.
+fn head(text: &Text, line: usize) -> String {
     let start = text.line_start(line);
-    let head = text.slice(start..text.clamp(text.line_end(line).min(start + MAX_HEAD)));
-    names_ignore_case(highlighter.language_of(line, &head))
+    text.slice(start..text.clamp(text.line_end(line).min(start + MAX_HEAD)))
 }
 
-/// The last place `name` stands at in `text`, be it code or not.
-fn last_of(any_case: bool, text: &str, name: &str) -> Option<usize> {
-    if any_case { in_any_case(text, name, |text, name| text.rfind(name)) } else { text.rfind(name) }
+/// Looks for one name in texts, be it code there or not. In any case both have small letters where ASCII has them:
+/// comparing at every place takes far longer for a long name. The double quotes of one do not count then, as it may
+/// stand without them.
+pub(crate) struct Finder<'a> {
+    name: &'a str,
+    small: String,
+    // The text looked at last, kept so that each line needs no new one.
+    text: String,
 }
 
-/// Whether `name` stands in a text, be it code or not. Looking for the last place takes longer.
-pub fn holds(any_case: bool, text: &str, name: &str) -> bool {
-    if any_case { in_any_case(text, name, |text, name| text.find(name)).is_some() } else { text.contains(name) }
+impl<'a> Finder<'a> {
+    pub(crate) fn new(name: &'a str) -> Self {
+        Self { name, small: bare(name).to_ascii_lowercase(), text: String::new() }
+    }
+
+    pub(crate) fn is_in(&mut self, any_case: bool, text: &str) -> bool {
+        if any_case { lower(&mut self.text, text).contains(&self.small) } else { text.contains(self.name) }
+    }
+
+    /// The last place it stands at. Looking for it takes longer.
+    fn last_in(&mut self, any_case: bool, text: &str) -> Option<usize> {
+        if any_case { lower(&mut self.text, text).rfind(&self.small) } else { text.rfind(self.name) }
+    }
 }
 
-/// Looks for a name in a text, both with small letters where ASCII has them. Comparing at every place takes far longer
-/// for a long name.
-fn in_any_case(text: &str, name: &str, look: impl Fn(&str, &str) -> Option<usize>) -> Option<usize> {
-    if text.len() < name.len() { None } else { look(&text.to_ascii_lowercase(), &name.to_ascii_lowercase()) }
+/// Puts `text` in `out`, with small letters.
+fn lower<'a>(out: &'a mut String, text: &str) -> &'a str {
+    out.clear();
+    out.push_str(text);
+    out.make_ascii_lowercase();
+    out
 }
 
-/// Every place `name` stands in code, in order.
+/// Every place `name` stands in code, in order. In SQL it may have its double quotes.
 pub fn uses(text: &Text, highlighter: &Highlighter, name: &str) -> Vec<Use> {
     let (mut found, mut line, mut tokens) = (Vec::new(), String::new(), Vec::new());
-    let mut lines = text.lines_from(0);
+    let (mut lines, mut finder) = (text.lines_from(0), Finder::new(name));
     let mut start = 0;
     for number in 0..text.line_count() {
         lines.next_into(&mut line);
         let language = highlighter.language_of(number, &line);
         // Most lines do not hold the name, and looking for it costs less than reading tokens.
-        if holds(names_ignore_case(language), &line, name) {
-            tokens_of(highlighter, number, &line, &mut tokens);
-            for t in &tokens {
-                let (from, to) = (t.start as usize, t.end as usize);
-                if is_name(t.kind) && is_same(language, &line[from..to], name) {
-                    found.push(Use { start: start + from, end: start + to, line: number });
-                }
-            }
+        if finder.is_in(names_ignore_case(language), &line) {
+            names_of(highlighter, number, &line, &mut tokens);
+            settle(language, &line, &mut tokens, || highlighter.has_quoted_names(text));
+            let name = Name::asked(language, name);
+            let names = tokens.iter().filter_map(|t| name_in(language, &line, t));
+            let same = names.filter(|at| Name::at(language, &line, at.clone()).is_same(name, language));
+            found.extend(same.map(|at| Use { start: start + at.start, end: start + at.end, line: number }));
         }
         start = lines.offset();
     }

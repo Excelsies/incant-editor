@@ -1,10 +1,15 @@
 //! Names of the document that start like the one at the cursor, and putting one of them there.
 
 use crate::document::{Document, Kind as Step, LineEdit, is_word, outgrows};
-use crate::navigation::{is_name, tokens_of};
-use crate::syntax::{Grammar, Highlighter, Kind, Language, Token};
+use crate::navigation::markup::is_at_attribute;
+use crate::navigation::{
+    Name, Role, is_name, is_reserved, is_sql, name_in, names_ignore_case, names_of, names_of_part, settle, tokens_in,
+    tokens_of,
+};
+use crate::syntax::{COLORED, Grammar, Highlighter, Kind, Language, MAX_SQL_NAME, Token};
 use crate::text::{MAX_CHAR, Text, ceil_char_boundary, floor_char_boundary};
 use crate::typing::is_in_words;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -12,14 +17,14 @@ use std::ops::Range;
 const MAX_NAMES: usize = 50;
 /// Bytes looked at before the position, and as many behind it.
 const REACH: usize = 1024 * 1024;
-/// Bytes of a line that are read, as for the colors of the lines below it.
+/// Bytes of a line that are read: around the position in its own line, and else from its start.
 const MAX_LINE: usize = 100_000;
 /// Steps of one search, about 10 ns each, so that nobody waits for it.
 const MAX_STEPS: usize = 600_000;
 /// Steps for a line, for a place where a name may be, and for each byte of a line whose tokens are read.
 const LINE: usize = 10;
 const PLACE: usize = 6;
-const COLORED: usize = 2;
+const READ: usize = 2;
 /// Bytes of a line that are searched, or of a part that is searched for, in one step.
 const SEARCHED: usize = 4;
 /// Bytes in front of a name that may be marks it has itself.
@@ -74,6 +79,22 @@ fn names_in(token: &str) -> impl Iterator<Item = Range<usize>> {
     })
 }
 
+/// Whether a name is a text in quotes that no code could hold, as in `def "adds two"()` of Groovy.
+fn is_sentence(line: &str, name: &Range<usize>) -> bool {
+    line[..name.start].ends_with(['"', '\'']) && line[name.clone()].contains(|c| !is_in_name(c) && c != '-')
+}
+
+/// Whether the token at `at` stands where something with a name of its own gives one to a part of itself: `null: 1`,
+/// `true() {` or `bool inf = 1;`.
+fn names_a_member(line: &str, tokens: &[Token], at: usize) -> bool {
+    let text = |at: usize| tokens.get(at).map_or("", |t| &line[t.start as usize..t.end as usize]);
+    let is_given = match (text(at + 1), text(at + 2)) {
+        (":" | "(", _) | ("?", ":") => true,
+        (next, after) => next == "=" && !matches!(after, "=" | ">"),
+    };
+    is_given && !matches!(at.checked_sub(1).map_or("", text), "?" | ":" | "=" | "(" | "case" | "return")
+}
+
 /// What may take the place of the part of a name before a position.
 pub struct Completion {
     pub part: Range<usize>,
@@ -87,22 +108,46 @@ struct Line {
     number: Option<usize>,
     start: usize,
     text: String,
+    // Where the last whole word of the text ends.
+    end: usize,
     tokens: Vec<Token>,
+    // The part that was read.
+    part: Range<usize>,
     is_text: bool,
     language: Option<&'static Language>,
 }
 
 impl Line {
+    /// Reads what is around `at`. Places in one line come in order.
     fn go_to(&mut self, text: &Text, highlighter: &Highlighter, at: usize) {
         let number = text.line_of(at);
-        if self.number != Some(number) {
+        let is_new = self.number != Some(number);
+        if is_new {
             (self.number, self.start) = (Some(number), text.line_start(number));
-            text.lines_from(number).next_start(&mut self.text, MAX_LINE);
-            self.text.truncate(floor_char_boundary(&self.text, MAX_LINE));
-            tokens_of(highlighter, number, &self.text, &mut self.tokens);
+            text.lines_from(number).next_start(&mut self.text, COLORED);
+            let language = *self.language.insert(highlighter.language_of(number, &self.text));
+            self.end = start_of(&self.text, COLORED, is_sql(language)).len();
+            self.text.truncate(floor_char_boundary(&self.text, COLORED));
             self.is_text = highlighter.is_text(number, &self.text);
-            self.language = Some(highlighter.language_of(number, &self.text));
         }
+        let local = (at - self.start).min(self.end);
+        if !is_new && (self.text.len() <= MAX_LINE || local <= self.part.end) {
+            return;
+        }
+        let Some(language) = self.language else { return };
+        if self.text.len() <= MAX_LINE {
+            self.part = 0..self.text.len();
+            names_of(highlighter, number, &self.text, &mut self.tokens);
+        } else {
+            // A word in front that is cut is left out, and one behind is read to its end or until it is too long.
+            let start = floor_char_boundary(&self.text, local.saturating_sub(MAX_LINE / 2));
+            let start = start + if start == 0 { 0 } else { self.text[start..local].find(ends_word).unwrap_or(0) };
+            let end = floor_char_boundary(&self.text, local + MAX_LINE / 2);
+            let rest = &self.text[end..floor_char_boundary(&self.text, end + MAX_NAME + MAX_CHAR)];
+            self.part = start..self.end.min(end + rest.find(ends_word).unwrap_or(rest.len()));
+            names_of_part(highlighter, number, &self.text, self.part.clone(), &mut self.tokens);
+        }
+        settle(language, &self.text, &mut self.tokens, || highlighter.has_quoted_names(text));
     }
 
     /// Where the part of a name before `at`, a place in this line, starts: `at` itself when there is none, and nothing
@@ -110,6 +155,13 @@ impl Line {
     fn part(&self, text: &Text, at: usize) -> Option<usize> {
         let start = self.name_before(text, at).filter(|start| at - start <= MAX_NAME)?;
         Some(self.with_mark(start - self.start, at - self.start) + self.start)
+    }
+
+    /// Whether a place in this line is read as a part of a name.
+    fn is_name(&self, range: Range<usize>) -> bool {
+        let (start, end) = (range.start - self.start, range.end - self.start);
+        let next = self.tokens.partition_point(|t| (t.end as usize) < end);
+        self.tokens.get(next).is_some_and(|t| t.start as usize <= start && is_name(t.kind))
     }
 
     /// The same, where a name that is too long starts anywhere that shows it.
@@ -120,7 +172,10 @@ impl Line {
         if local <= self.text.len() {
             let next = self.tokens.partition_point(|t| (t.end as usize) < local);
             // A keyword may be the start of a name.
-            let named = |t: &&Token| (t.start as usize) < local && (is_name(t.kind) || t.kind == Kind::Keyword);
+            let named = |t: &&Token| {
+                let is_named = is_name(t.kind) || t.kind == Kind::Keyword;
+                (t.start as usize) < local && is_named && !is_sentence(&self.text, &(t.start as usize..t.end as usize))
+            };
             if let Some(token) = self.tokens.get(next).filter(named) {
                 let start = ceil_char_boundary(&self.text, local.saturating_sub(reach)).max(token.start as usize);
                 let name = &self.text[start..local];
@@ -179,16 +234,21 @@ impl Line {
 
 /// The nearest place of a name.
 struct Found {
+    // As it is written there.
+    name: String,
     // Bytes between it and the position.
     far: usize,
     kind: Kind,
     // The characters that ended the name where it was seen, as those do so everywhere. A name may have marks in it, so
     // the letters alone do not tell where it ends.
     ends: String,
+    // It is a word such as `null`, which is only kept so that its places are not read again.
+    is_reserved: bool,
 }
 
 /// Looks for names from a position outward.
 struct Search<'a> {
+    text: &'a Text,
     highlighter: &'a Highlighter,
     at: usize,
     part: String,
@@ -196,6 +256,17 @@ struct Search<'a> {
     before: String,
     // Whether words of comments, strings and running text count as well.
     words: bool,
+    // Whether what belongs to something is looked for, as behind a dot.
+    members: bool,
+    // Whether the names of attributes count as well.
+    attributes: bool,
+    // Whether names are the same in any case.
+    any_case: bool,
+    // The language where it is SQL, whose names in quotes may hold what no other name does, and whether the part is in
+    // double quotes there.
+    sql: Option<&'static Language>,
+    is_quoted: bool,
+    // By their letters, which are small ones where case does not count.
     found: HashMap<String, Found>,
     // Names as far away as this are not among the nearest.
     limit: usize,
@@ -210,8 +281,18 @@ impl Search<'_> {
 
     /// Takes the name at `range` of a line that starts at `start`.
     fn take(&mut self, line: &str, range: Range<usize>, start: usize, kind: Kind) {
+        self.take_word(line, range, start, kind, false);
+    }
+
+    /// The same of a word that may be no name.
+    fn take_word(&mut self, line: &str, range: Range<usize>, start: usize, kind: Kind, is_reserved: bool) {
         let name = &line[range.clone()];
-        if name.len() > MAX_NAME || !name.starts_with(self.part.as_str()) {
+        let starts = if self.any_case {
+            name.as_bytes().get(..self.part.len()).is_some_and(|start| start.eq_ignore_ascii_case(self.part.as_bytes()))
+        } else {
+            name.starts_with(self.part.as_str())
+        };
+        if name.len() > MAX_NAME || !starts || !self.is_same_here(line, range.clone()) {
             return;
         }
         let (from, to) = (start + range.start, start + range.end);
@@ -221,20 +302,44 @@ impl Search<'_> {
             return;
         }
         let next = line[range.end..].chars().next().unwrap_or('\n');
-        if let Some(known) = self.found.get_mut(name) {
+        let letters = self.letters(name);
+        if let Some(known) = self.found.get_mut(letters.as_ref()) {
             if !known.ends.contains(next) {
                 known.ends.push(next);
             }
-            if far < known.far {
+            if (is_reserved, far) < (known.is_reserved, known.far) {
                 (known.far, known.kind) = (far, kind);
+                if known.name != name {
+                    name.clone_into(&mut known.name);
+                }
             }
+            known.is_reserved &= is_reserved;
         } else {
-            self.found.insert(name.to_owned(), Found { far, kind, ends: next.to_string() });
+            let found = Found { name: name.to_owned(), far, kind, ends: next.to_string(), is_reserved };
+            self.found.insert(letters.into_owned(), found);
         }
         // Not at every name, as a line may have many.
         if self.found.len() > 2 * MAX_NAMES {
             self.forget_far_ones();
         }
+    }
+
+    /// Whether the name at `range` of a line would be the same where the part is.
+    fn is_same_here(&self, line: &str, range: Range<usize>) -> bool {
+        let Some(language) = self.sql else { return true };
+        let text = &line[range.clone()];
+        !text.contains([' ', '-'])
+            && (self.words
+                || Name { text, is_quoted: self.is_quoted }.is_same(Name::at(language, line, range), language))
+    }
+
+    /// What names that are the same have in common.
+    fn letters<'n>(&self, name: &'n str) -> Cow<'n, str> {
+        if (Name { text: name, is_quoted: self.is_quoted }).is_mixed() { name.into() } else { self.folded(name) }
+    }
+
+    fn folded<'n>(&self, text: &'n str) -> Cow<'n, str> {
+        if self.any_case { text.to_ascii_lowercase().into() } else { text.into() }
     }
 
     /// Whether the marks that a name starts with stand before the part already, so that they would be there twice.
@@ -245,8 +350,8 @@ impl Search<'_> {
 
     /// Keeps the nearest names only.
     fn forget_far_ones(&mut self) {
-        if self.found.len() >= MAX_NAMES {
-            let mut all: Vec<_> = self.found.values().map(|name| name.far).collect();
+        let mut all: Vec<_> = self.found.values().filter(|name| !name.is_reserved).map(|name| name.far).collect();
+        if all.len() >= MAX_NAMES {
             self.limit = *all.select_nth_unstable(MAX_NAMES - 1).1 + 1;
             self.found.retain(|_, name| name.far < self.limit);
         }
@@ -261,7 +366,9 @@ impl Search<'_> {
         let next = rest[end..].chars().next().unwrap_or('\n');
         let far = self.distance(start + at, start + at + end);
         far < self.limit
-            && self.found.get(&rest[..end]).is_none_or(|known| known.far > far || !known.ends.contains(next))
+            && self.found.get(self.letters(&rest[..end]).as_ref()).is_none_or(|known| {
+                known.far > far || !known.ends.contains(next) || (known.is_reserved && (self.words || self.members))
+            })
     }
 
     /// Whether a line may hold a name to take. Finding that out costs less than reading tokens.
@@ -271,7 +378,7 @@ impl Search<'_> {
             return false;
         }
         self.steps += (line.len() + self.part.len()) / SEARCHED;
-        let part = self.part.clone();
+        let part = self.folded(&self.part).into_owned();
         if part.is_empty() {
             let mut inside = false;
             return line.char_indices().any(|(at, c)| {
@@ -284,7 +391,8 @@ impl Search<'_> {
         let marks = self.highlighter.language().grammar == Grammar::Markdown;
         let goes_on = |c: char| is_in_name(c) && !(marks && c == '_');
         let inside = |at: usize| part.starts_with(is_in_name) && line[..at].chars().next_back().is_some_and(goes_on);
-        line.match_indices(&part).any(|(at, _)| !inside(at) && self.is_news(line, at, start))
+        let letters = self.folded(line);
+        letters.match_indices(&part).any(|(at, _)| !inside(at) && self.is_news(line, at, start))
     }
 
     /// Takes the names of a line, given its first `MAX_LINE` bytes at most.
@@ -293,39 +401,67 @@ impl Search<'_> {
             return;
         }
         let mut tokens = std::mem::take(&mut self.tokens);
-        tokens_of(self.highlighter, number, line, &mut tokens);
-        self.take_all(line, start, &tokens, self.highlighter.is_text(number, line));
+        let read = if self.attributes { tokens_of } else { names_of };
+        read(self.highlighter, number, line, &mut tokens);
+        let language = self.highlighter.language_of(number, line);
+        settle(language, line, &mut tokens, || self.highlighter.has_quoted_names(self.text));
+        self.take_all(language, line, 0..line.len(), start, &tokens, self.highlighter.is_text(number, line));
         self.tokens = tokens;
     }
 
-    /// Takes the names among the tokens of a line.
-    fn take_all(&mut self, line: &str, start: usize, tokens: &[Token], is_text: bool) {
-        self.steps += COLORED * line.len();
-        let (mut end, mut next) = (0, 0);
+    /// Takes the names among the tokens of `part` of a line.
+    fn take_all(
+        &mut self,
+        language: &Language,
+        line: &str,
+        part: Range<usize>,
+        start: usize,
+        tokens: &[Token],
+        is_text: bool,
+    ) {
+        self.steps += READ * part.len();
+        let (mut end, mut next) = (part.start, 0);
         for (i, token) in tokens.iter().enumerate() {
             // In the text of a document a color may cover a sentence, or a part of a word.
             if is_text && token.kind == Kind::Annotation {
                 continue;
             }
-            let range = token.start as usize..token.end as usize;
+            let range = (token.start as usize).max(part.start)..(token.end as usize).min(part.end);
             if self.words {
                 self.take_words(line, end..range.start, start, Kind::Name, &tokens[next..i]);
             }
-            if is_name(token.kind) {
+            let name = name_in(language, line, token);
+            // `@string` in C#, where `@s` is typed: until it is a keyword, the mark is no part of it.
+            let is_marked = language.name == "C#" && self.before.ends_with('@');
+            let name =
+                name.map(|name| name.start + usize::from(is_marked && line[name.clone()].starts_with('@'))..name.end);
+            let is_sentence = name.as_ref().is_some_and(|name| is_sentence(line, name));
+            if let Some(range) = name.filter(|_| !is_sentence) {
                 for name in names_in(&line[range.clone()]) {
-                    self.take(line, range.start + name.start..range.start + name.end, start, token.kind);
+                    let name = range.start + name.start..range.start + name.end;
+                    let (may_be_own, is_member) = match token.kind {
+                        Kind::Type | Kind::Constant => (true, self.members && names_a_member(line, tokens, i)),
+                        // `row.null`
+                        Kind::Property | Kind::Function => (!self.members, false),
+                        // `"null"` of SQL is a name only with its quotes.
+                        _ => (self.sql.is_some() && !self.is_quoted, false),
+                    };
+                    let role = if is_member { Role::Member } else { Role::Plain };
+                    let is_reserved = may_be_own && is_reserved(language, &line[name.clone()], role);
+                    self.take_word(line, name, start, token.kind, is_reserved);
                 }
                 // PHP declares a property as `$name`, and with it a variable where it is a parameter as well.
                 if self.part.starts_with('$') && line[..range.start].ends_with('$') {
                     self.take(line, range.start - 1..range.end, start, token.kind);
                 }
-            } else if self.words && matches!(token.kind, Kind::Comment | Kind::String) {
-                self.take_words(line, range.clone(), start, token.kind, &[]);
+            } else if self.words && (is_sentence || matches!(token.kind, Kind::Comment | Kind::String)) {
+                let kind = if is_sentence { Kind::String } else { token.kind };
+                self.take_words(line, range.clone(), start, kind, &[]);
             }
             (end, next) = (range.end, i + 1);
         }
         if self.words {
-            self.take_words(line, end..line.len(), start, Kind::Name, &tokens[next..]);
+            self.take_words(line, end..part.end, start, Kind::Name, &tokens[next..]);
         }
         self.forget_far_ones();
     }
@@ -354,25 +490,60 @@ impl Search<'_> {
     }
 }
 
+/// Whether neither a word nor a name of any language goes on with a character.
+fn ends_word(c: char) -> bool {
+    !is_in_name(c) && c != '-'
+}
+
+/// The first `most` bytes of a line, without a name that may go on behind them.
+fn start_of(line: &str, most: usize, is_sql: bool) -> &str {
+    let end = floor_char_boundary(line, most);
+    if is_sql && end < line.len() {
+        // `[a b]` is one name.
+        let near = floor_char_boundary(line, end.saturating_sub(MAX_SQL_NAME));
+        if let Some(open) = line[near..end].rfind('[').filter(|&open| !line[near + open..end].contains(']')) {
+            return &line[..near + open];
+        }
+    }
+    let goes_on = |c: char| !ends_word(c);
+    if line[end..].starts_with(goes_on) { line[..end].trim_end_matches(goes_on) } else { &line[..end] }
+}
+
 /// The part of a name before `at` and the names of the document that start with it.
 pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion {
     let at = text.clamp(at);
     let mut line = Line::default();
     line.go_to(text, highlighter, at);
     let Some(from) = line.part(text, at) else { return Completion { part: at..at, names: Vec::new() } };
+    let before = text.slice(text.clamp(from.saturating_sub(MAX_LEAD)).max(line.start)..from);
+    let sql = line.language.filter(|language| is_sql(language));
+    let is_quoted = sql.is_some() && before.ends_with('"') && line.is_name(from..at);
+    let words = is_in_words(text, highlighter, at) && !is_quoted;
+    let own = text.line_of(at);
+    let attributes = !words && is_at_attribute(highlighter, own, &line.text, from - line.start);
+    if attributes {
+        tokens_in(highlighter, own, &line.text, line.part.clone(), &mut line.tokens);
+    }
     let mut search = Search {
+        text,
         highlighter,
         at,
         part: text.slice(from..at),
-        before: text.slice(text.clamp(from.saturating_sub(MAX_LEAD)).max(line.start)..from),
-        words: is_in_words(text, highlighter, at),
+        members: [".", "->", "::"].iter().any(|mark| before.trim_ascii_end().ends_with(mark)),
+        is_quoted,
+        before,
+        words,
+        attributes,
+        any_case: line.language.is_some_and(names_ignore_case),
+        sql,
         found: HashMap::new(),
         limit: usize::MAX,
         tokens: Vec::new(),
         steps: 0,
     };
-    let own = text.line_of(at);
-    search.take_all(&line.text, line.start, &line.tokens, line.is_text);
+    if let Some(language) = line.language {
+        search.take_all(language, &line.text, line.part.clone(), line.start, &line.tokens, line.is_text);
+    }
     let first = text.clamp(at.saturating_sub(REACH)).min(line.start);
     let before = text.slice(first..line.start);
     let mut left = before.as_str();
@@ -395,15 +566,16 @@ pub fn complete(text: &Text, highlighter: &Highlighter, at: usize) -> Completion
                 continue;
             }
             let line = own[start..].strip_suffix('\r').unwrap_or(&own[start..]);
-            search.read(above, &line[..floor_char_boundary(line, MAX_LINE)], first + start);
+            search.read(above, start_of(line, MAX_LINE, sql.is_some()), first + start);
         } else {
             let start = lines.offset();
             lines.next_start(&mut body, MAX_LINE);
-            search.read(below, &body[..floor_char_boundary(&body, MAX_LINE)], start);
+            search.read(below, start_of(&body, MAX_LINE, sql.is_some()), start);
             below += 1;
         }
     }
-    let mut names: Vec<_> = search.found.into_iter().map(|(name, at)| (at.far, name, at.kind)).collect();
+    let names = search.found.into_values().filter(|at| !at.is_reserved);
+    let mut names: Vec<_> = names.map(|at| (at.far, at.name, at.kind)).collect();
     names.sort_unstable_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
     names.truncate(MAX_NAMES);
     Completion { part: from..at, names: names.into_iter().map(|(_, name, kind)| (name, kind)).collect() }

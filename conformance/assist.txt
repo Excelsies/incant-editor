@@ -70,6 +70,25 @@ go|);
 ---
 go(|);
 
+=== a.sql partners in code between dollar quotes
+: type (
+: type '
+do $$
+  perform a|
+$$;
+---
+do $$
+  perform a('|')
+$$;
+
+=== a.sql no partner in a string between dollar quotes
+: type (
+select $$ a|
+$$;
+---
+select $$ a(|
+$$;
+
 === a.js no partner in a string
 : type (
 s = "a|";
@@ -382,6 +401,16 @@ a = | + |;
 ---
   go(
     |a, b)
+
+=== a.bat a line break behind the bracket of a block
+: type (
+: type ⏎
+: type echo %%i
+for %%i in (a) do |
+---
+for %%i in (a) do (
+    echo %%i|
+)
 
 === a.js a line break elsewhere keeps the indentation
 : type ⏎
@@ -711,6 +740,52 @@ function go(a, {
 11-14 block
 12-13 block
 15-16 block
+
+=== a.sql code between dollar quotes and brackets in it fold
+: folds
+create function f() returns int as $a$
+begin
+  perform g(
+    1,
+    $b$ (
+    $b$);
+end
+$a$ language plpgsql;
+comment on function f() is $$
+  it
+$$;
+---
+0-6 block
+2-4 block
+
+=== a.bat blocks fold, and brackets in what is given do not
+: folds
+if a==b (
+  echo (: %%i (
+  for %%i in (
+    c d
+  ) do (
+    echo e
+  )
+) else echo (
+---
+0-6 block
+2-3 block
+4-5 block
+
+=== a.xml an element that ends itself folds alone
+: folds
+<a>
+  <b/>
+  c
+  </b>
+  <d
+    e="f"
+  />
+</a>
+---
+0-6 block
+4-5 block
 
 === a.js one import is no group
 : folds
@@ -1413,6 +1488,40 @@ names 11-13, total name
 let Total, total; T|
 ---
 names 18-19, Total type
+
+=== a.sql case does not matter, and each name comes once
+: complete
+create table Total (x int, "tone" int, "Top" int, "To Do" int); select TOTAL, tow, 'top';
+select to|
+---
+names 97-99, tow name, TOTAL name, tone name
+
+=== a.sql between double quotes come names that are the same there
+: complete
+create table total (Tone int, "Top" int, "TOP" int, TOW int);
+select a."to|" from b
+---
+names 72-74, TOW name, TOP name, Top name, total function
+
+=== a.sql between double quotes come all words where they hold strings
+: complete
+select Tone, "Top", 'tow' from b where a = "to|"
+---
+names 44-46, tow string, Top string, Tone name
+
+=== a.sql strings in double quotes are no names
+: complete
+select "token";
+select tone, "top", to|
+---
+names 36-38, tone name
+
+=== a.ps1 case does not matter behind a mark of a name
+: complete
+Get-Size; $Gem = 1
+get|
+---
+names 19-22, Get-Size name
 
 === a.js words of comments and strings are not names
 : complete

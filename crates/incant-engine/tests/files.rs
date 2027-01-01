@@ -303,7 +303,7 @@ fn a_reload_in_parts_ends_with_a_part_that_is_refused_or_another_text() {
     };
     let none = "no parts are due for this document";
     assert_eq!(refused(host.error(54, 1, &again(1, b"a"))), "no such document");
-    host.open(1, "a", "", b"a file\n", 9);
+    host.open(1, "a", "UTF-8", b"a file\n", 9);
     assert_eq!(refused(host.error(50, 1, &bytes(b"a"))), none);
     assert_eq!(host.ask(55, 1, &[]), (DONE, vec![]), "there may be none");
     assert_eq!(refused(host.error(54, 1, &again((1 << 30) + 1, b"a"))), "the file is too large");
@@ -395,6 +395,120 @@ fn a_file_is_written_in_its_encoding() {
 }
 
 #[test]
+fn a_file_of_ascii_alone_is_in_the_encoding_that_it_names() {
+    let mut host = Host::start();
+    let file = b"# coding: latin-1\nsize = 1\n";
+    // Before the last part nobody knows.
+    assert_eq!(host.open(1, "a.py", "", file, 5), ("Python".into(), 0, "windows-1252".into(), 0));
+    host.ask(4, 1, &[number(1), number(18), number(22)].concat());
+    host.ask(5, 1, &text("größe"));
+    let saved = b"# coding: latin-1\ngr\xF6\xDFe = 1\n";
+    assert_eq!(host.save(1, 0).1, saved);
+    // A reload stays in it, and what is not open is found in it.
+    host.ask(36, 1, &bytes(file));
+    assert_eq!(host.encoding(1, "", false), ("windows-1252".into(), 0, 0));
+    let scanned = |host: &mut Host, content: &[u8]| {
+        let (kind, reply) = host.ask(20, 0, &[text("größe"), text("a.py"), bytes(content)].concat());
+        assert_eq!(kind, 3);
+        Fields(&reply[5 + "größe".len()..]).number()
+    };
+    assert_eq!((scanned(&mut host, saved), scanned(&mut host, file)), (1, 0));
+    host.ask(4, 1, &[number(1), number(18), number(22)].concat());
+    host.ask(5, 1, &text("日"));
+    assert_eq!(host.error(13, 1, &[]).1, 5);
+    // `open` takes text, which is saved as UTF-8.
+    host.ask(1, 2, &[text("a.py"), bytes(file)].concat());
+    assert_eq!(host.encoding(2, "", false).0, "UTF-8");
+    // `rewrite` gives a file in ASCII, or none.
+    let change = |new: &str, file: &[u8]| {
+        [&text("size")[..], &text(new), &number(1), &number(18), &bytes(file), &text("a.py")].concat()
+    };
+    let (kind, reply) = host.ask(42, 0, &change("width", file));
+    assert_eq!((kind, &reply[8..]), (4, &b"# coding: latin-1\nwidth = 1\n"[..]));
+    let refused = "the file says that it is in windows-1252: it has to be opened in parts";
+    assert_eq!(host.error(42, 0, &change("größe", file)), (refused.to_owned(), 6, vec![]));
+    assert_eq!(host.error(42, 0, &change("größe", saved)), ("not UTF-8 text (byte 20)".to_owned(), 6, vec![]));
+    for other in ["# coding: utf-8  \nsize = 1\n", "# coding: utf-16 \nsize = 1\n", "# coding: latin-1\nsize = 'é'"] {
+        let (kind, reply) = host.ask(42, 0, &change("größe", other.as_bytes()));
+        assert_eq!((kind, &reply[8..]), (4, other.replace("size", "größe").as_bytes()));
+    }
+}
+
+/// Places count in the text, whatever bytes the file has for it.
+#[test]
+fn names_in_values_are_found_in_the_encoding_that_a_page_names() {
+    let mut host = Host::start();
+    let page = |charset: &str| format!("<meta charset={charset}>\n<i id='Имя'><a href='#Имя'>\n");
+    let xml = "<?xml version='1.0' encoding='koi8-r'?>\n<a id='Имя'/><b idref='Имя'/>\n".to_owned();
+    // Those of Cyrillic in both encodings.
+    let bytes_in = |text: &str, letters: [u8; 3]| -> Vec<u8> {
+        text.chars().map(|c| "Имя".chars().position(|own| own == c).map_or(c as u32 as u8, |at| letters[at])).collect()
+    };
+    let (windows, koi) = ([0xC8, 0xEC, 0xFF], [0xE9, 0xCD, 0xD1]);
+    let files = [
+        ("a.html", page("windows-1251"), "windows-1251", windows),
+        ("a.html", page("koi8-r"), "KOI8-R", koi),
+        ("a.xml", xml, "KOI8-R", koi),
+    ];
+    for (document, (name, text, encoding, letters)) in files.into_iter().enumerate() {
+        let file = bytes_in(&text, letters);
+        assert_eq!(host.open(document, name, "", &file, 7).2, encoding);
+        let places: Vec<_> = text.match_indices("Имя").map(|(at, _)| at).collect();
+        for &at in &places {
+            let (kind, reply) = host.ask(62, document, &[&number(at)[..], &[1]].concat());
+            assert_eq!(kind, 3, "{name} in {encoding}");
+            let mut fields = Fields(&reply);
+            assert_eq!((fields.byte(), fields.text(), fields.number()), (1, "Имя", 2));
+            for &place in &places {
+                assert_eq!((fields.number(), fields.number()), (place, place + "Имя".len()));
+                // Both are in the second line, and only the first one declares it.
+                let (line, _, kind) = (fields.number(), fields.number(), fields.byte());
+                assert_eq!((line, kind == 255), (1, place != places[0]));
+                fields.text();
+            }
+        }
+        // A new name goes to both, and into the file in its encoding.
+        assert_eq!(host.save(document, 0).1, file);
+    }
+}
+
+/// Another program may write a file of ASCII anew in UTF-8, whatever its first line goes on to say.
+#[test]
+fn a_reload_finds_the_encoding_that_no_letter_has_shown() {
+    let mut host = Host::start();
+    let old = [&b"# coding: latin-1\n"[..], &b"size = 1\n".repeat(10_000)].concat();
+    let new = [&old[..], "é".as_bytes()].concat();
+    let again = |host: &mut Host, file: &[u8]| {
+        let (first, last) = file.split_at(70_000);
+        assert_eq!(host.ask(54, 1, &[&number(file.len())[..], &bytes(first)].concat()).0, 5);
+        assert_eq!(host.ask(50, 1, &bytes(last)).0, ROWS);
+    };
+    host.open(1, "a.py", "", &old, 50_000);
+    for in_parts in [true, false] {
+        // An empty name only asks.
+        assert_eq!(host.encoding(1, "", false).0, "windows-1252");
+        if in_parts {
+            again(&mut host, &new)
+        } else {
+            _ = host.ask(36, 1, &bytes(&new))
+        }
+        assert_eq!(host.encoding(1, "", false), ("UTF-8".into(), 0, 0));
+        host.ask(4, 1, &[number(1), number(0), number(0)].concat());
+        host.ask(5, 1, &text("ü"));
+        assert_eq!(host.save(1, 0).1, ["ü".as_bytes(), &new].concat());
+        host.ask(8, 1, &[]);
+        host.ask(8, 1, &[]);
+    }
+    // Once a letter was saved, the file shows it.
+    host.ask(5, 1, &text("ü"));
+    let (kind, saved) = host.ask(13, 1, &[]);
+    assert_eq!(kind, 4);
+    host.ask(14, 1, &saved[..4]);
+    again(&mut host, &new);
+    assert_eq!(host.encoding(1, "", false), ("windows-1252".into(), 0, 0));
+}
+
+#[test]
 fn a_host_asks_what_a_file_is() {
     let mut host = Host::start();
     let mut ask = |start: &[u8]| {
@@ -424,11 +538,119 @@ fn a_host_asks_what_a_file_is() {
     assert_eq!(ask(&["a", &"é".repeat(1 << 19)].concat().into_bytes()).4, "UTF-8");
     let likely = ask(b"Der M\xFCller k\xE4me gern").4;
     assert!(likely.starts_with("windows-1252 "), "{likely}");
+    let named = ask(b"<?xml version='1.0' encoding='KOI8-R'?><a>Der M\xFCller k\xE4me gern</a>").4;
+    assert!(named.starts_with("KOI8-R windows-1252 "), "{named}");
     // Every name in the list is one that a file opens in.
     let (kind, reply) = host.ask(53, 0, &[]);
     let all = Fields(&reply).texts();
     assert!(kind == 22 && all.len() == 45 && all[0] == "UTF-8" && all.contains(&"IBM437"), "{all:?}");
     for (i, name) in all.iter().enumerate() {
         assert_eq!(host.open(i, "a", name, b"", 1).2, **name);
+    }
+}
+
+/// Where the places of a reply are: start, end and line.
+fn places(reply: &(u8, Vec<u8>)) -> Vec<[usize; 3]> {
+    assert_eq!(reply.0, 3, "{}", reply.1.escape_ascii());
+    let mut fields = Fields(&reply.1);
+    fields.byte();
+    fields.text();
+    let mut places = Vec::new();
+    for _ in 0..fields.number() {
+        places.push([fields.number(), fields.number(), fields.number()]);
+        fields.number();
+        fields.byte();
+        fields.text();
+    }
+    places
+}
+
+/// `scan` of a file whose encoding the host says finds what `uses` finds in the document opened with it.
+#[test]
+fn a_file_is_searched_in_the_encoding_that_is_given() {
+    let mut host = Host::start();
+    let (_, all) = host.ask(53, 0, &[]);
+    let names =
+        ["größe", "șir", "размер", "μέγεθος", "サイズ", "尺寸", "크기", "ขนาด", "גודל", "حجم", "dydžis", "ħobż", "ŵy"];
+    for encoding in Fields(&all).texts() {
+        let mut count = 0;
+        for name in names {
+            let line = format!("int {name} = size; // {name}\n\t{name} = {name} + size;\n");
+            host.ask(1, 1, &[text("a.java"), text(&line.repeat(20))].concat());
+            let (kind, _) = host.ask(52, 1, &[&text(encoding)[..], &[0]].concat());
+            let file = host.save(1, 0).1;
+            host.ask(2, 1, &[]);
+            if kind == 0 {
+                continue;
+            }
+            count += 1;
+            host.open(1, "a.java", encoding, &file, 1000);
+            for (name, uses, at) in [(name, 60, 4), ("size", 40, 4 + name.len() + 3)] {
+                let own = places(&host.ask(11, 1, &number(at)));
+                assert_eq!(own.len(), uses, "{encoding}: {name}");
+                let scan =
+                    |given: &str| [text(name), text("a.java"), bytes(&file), number(0).to_vec(), text(given)].concat();
+                assert_eq!(places(&host.ask(20, 0, &scan(encoding))), own, "{encoding}: {name}");
+                assert_eq!(places(&host.ask(20, 0, &scan(&encoding.to_lowercase()))), own, "{encoding}: {name}");
+                // An empty one leaves it to the engine, as none does.
+                let old = scan("");
+                assert_eq!(host.ask(20, 0, &old), host.ask(20, 0, &old[..old.len() - 4]), "{encoding}: {name}");
+            }
+            host.ask(2, 1, &[]);
+        }
+        assert!(count > 0 && (count == names.len() || !encoding.starts_with("UTF")), "{encoding}: {count} names");
+    }
+}
+
+#[test]
+fn what_an_encoding_cannot_be_is_refused_when_it_is_given() {
+    let mut host = Host::start();
+    let scan = |name: &str, file: &[u8], given: &str| {
+        [text(name), text("a.java"), bytes(file), number(0).to_vec(), text(given)].concat()
+    };
+    let as_opened =
+        |host: &mut Host, file: &[u8], given: &str| host.error(49, 5, &first("a", given, file.len(), file)).0;
+    assert_eq!(as_opened(&mut host, b"a", "no-such"), host.error(20, 0, &scan("a", b"a", "no-such")).0);
+    let give = |file: &[u8], given: &str| [text("A.java"), bytes(file), text(given)].concat();
+    assert_eq!(as_opened(&mut host, b"a", "no-such"), host.error(56, 1, &give(b"a", "no-such")).0);
+    // Without the encoding, the first two have no `total`, and the last one is another text.
+    for (file, given) in [
+        (&b"size \xFF\xFE"[..], "UTF-8"),
+        (b"size \xFF", "windows-874"),
+        (b"size", "UTF-32LE"),
+        (b"a\xE4", "Shift_JIS"),
+    ] {
+        let refused = as_opened(&mut host, file, given);
+        assert_eq!(host.error(20, 0, &scan("total", file, given)).0, refused, "{given}");
+        assert_eq!(host.error(56, 1, &give(file, given)).0, refused, "{given}");
+    }
+}
+
+/// By type as well: files of the index and those that are searched, with names that other bytes would hide.
+#[test]
+fn the_index_reads_a_file_in_the_encoding_that_is_given() {
+    let mut host = Host::start();
+    let old = |text: &str| text.chars().map(|c| u8::try_from(u32::from(c)).unwrap()).collect::<Vec<u8>>();
+    let utf_16 = |text: &str| text.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>();
+    let shelf = "class Shelf { int größe; }";
+    let used = "class Use { int a(Shelf b) { return b.größe; } }";
+    let at = used.find("größe").unwrap();
+    for (encoding, shelf, file) in [("ISO-8859-1", old(shelf), old(used)), ("utf-16be", utf_16(shelf), utf_16(used))] {
+        assert_eq!(host.ask(56, 3, &[text("Shelf.java"), bytes(&shelf), text(encoding)].concat()), (DONE, vec![]));
+        assert_eq!(host.ask(1, 5, &[text("Use.java"), text(used)].concat()).0, 1);
+        let (kind, reply) = host.ask(10, 5, &[number(at), number(0), number(NO_SAVE)].concat());
+        let mut fields = Fields(&reply);
+        assert_eq!((kind, fields.text(), fields.byte(), fields.number()), (23, "größe", 1, 1));
+        assert_eq!((fields.number(), fields.number()), (3, 18));
+        (0..2).for_each(|_| _ = fields.number());
+        (0..2).for_each(|_| _ = fields.byte());
+        let mark = fields.number();
+        host.ask(2, 5, &[]);
+        let of = [number(3), number(mark), number(NO_SAVE)].concat();
+        let fields = [text(""), text("Use.java"), bytes(&file), number(0).to_vec(), text(encoding), of].concat();
+        let reply = host.ask(20, 0, &fields);
+        assert_eq!(places(&reply), [[at, at + "größe".len(), 0]], "{encoding}");
+        // It is sure, and there is nothing more to tell.
+        assert!(reply.1.ends_with(&[1, 0]), "{encoding}");
     }
 }

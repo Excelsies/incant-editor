@@ -54,6 +54,11 @@ fn a_document_is_edited() {
 }
 
 #[test]
+fn files_are_gone_through_by_type() {
+    play("types.txt");
+}
+
+#[test]
 fn a_file_comes_and_goes_in_parts() {
     play("files.txt");
 }

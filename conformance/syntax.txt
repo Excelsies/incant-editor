@@ -1,4 +1,4 @@
-How source text is read. Each case is a file name and a title, the source, a line of three dashes, and the
+How source text is colored. Each case is a file name and a title, the source, a line of three dashes, and the
 expected tokens: a kind, one blank, and the exact text. Punctuation and operators are left out.
 
 === A.java java
@@ -136,6 +136,261 @@ Keyword FROM
 Name t
 Comment -- c
 
+=== a.sql code stands between dollar quotes behind as
+create function total(id int) returns int AS $$
+begin
+  return 'a''b' || $1; -- it's
+end $$ language plpgsql; select 'x'
+---
+Keyword create
+Keyword function
+Function total
+Name id
+Type int
+Keyword returns
+Type int
+Keyword AS
+Keyword begin
+Keyword return
+String 'a''b'
+Number 1
+Comment -- it's
+Keyword end
+Keyword language
+Name plpgsql
+Keyword select
+String 'x'
+
+=== a.sql code stands behind do and its language
+do $body$ select 1 $body$; Do Language plpgsql $$ select 2 $$; do language 'plpgsql' $$ select 3 $$;
+---
+Keyword do
+Keyword select
+Number 1
+Keyword Do
+Keyword Language
+Name plpgsql
+Keyword select
+Number 2
+Keyword do
+Keyword language
+String 'plpgsql'
+Keyword select
+Number 3
+
+=== a.sql comments and lines may stand before the code
+create function a() as -- the body
+/* it's
+here */ -- and here
+
+$_$
+select 1
+$_$
+---
+Keyword create
+Keyword function
+Function a
+Keyword as
+Comment -- the body
+Comment /* it's
+Comment here */
+Comment -- and here
+Keyword select
+Number 1
+
+=== a.sql dollar quotes hold text elsewhere
+comment on table a is $$it's$$; select $x$ $$ $y$ it's
+select $x$, f($$as$$) as b, a.as $$select$$, a.do $$it's$$
+---
+Name comment
+Keyword on
+Keyword table
+Name a
+Keyword is
+String $$it's$$
+Keyword select
+String $x$ $$ $y$ it's
+String select $x$
+Function f
+String $$as$$
+Keyword as
+Name b
+Name a
+Property as
+String $$select$$
+Name a
+Property do
+String $$it's$$
+
+=== a.sql code comes at once behind as, or nowhere
+select 1 as b, $$select$$; select 2 as
+  -- c
+  d, $$ do $$
+---
+Keyword select
+Number 1
+Keyword as
+Name b
+String $$select$$
+Keyword select
+Number 2
+Keyword as
+Comment -- c
+Name d
+String $$ do $$
+
+=== a.sql the first mark ends the code, also in a quote and a comment
+do $$ select 'a$$; select 1; do $$ -- b $$; select 2; do $$ /* c
+d $$; select 3; do $a$ select $b$ e $a$; select 4
+---
+Keyword do
+Keyword select
+String 'a
+Keyword select
+Number 1
+Keyword do
+Comment -- b 
+Keyword select
+Number 2
+Keyword do
+Comment /* c
+Comment d 
+Keyword select
+Number 3
+Keyword do
+Keyword select
+String $b$ e 
+Keyword select
+Number 4
+
+=== a.sql quotes with other marks inside of code
+do $$ begin
+  execute $q$ select 'a
+  it's $q$ || $r$b$r$;
+  create function f() as $f$ select "c" $f$;
+end $$; select 1
+---
+Keyword do
+Keyword begin
+Keyword execute
+String $q$ select 'a
+String   it's $q$
+String $r$b$r$
+Keyword create
+Keyword function
+Function f
+Keyword as
+Keyword select
+String "
+Name c
+String "
+Keyword end
+Keyword select
+Number 1
+
+=== a.sql a dollar may end one mark and start the next, or be all of a delimiter
+do $$ select $a$$; select 1
+delimiter $ -- it's
+delimiters
+select a$
+delimiter ;
+select $$b$$ /*
+delimiter $
+*/
+---
+Keyword do
+Keyword select
+Name a
+Keyword select
+Number 1
+Name delimiter
+Comment -- it's
+Name delimiters
+Keyword select
+Name a
+Name delimiter
+Keyword select
+String $$b$$
+Comment /*
+Comment delimiter $
+Comment */
+
+=== a.sql a dollar in a name or before a number opens nothing
+select a$b$c, v$x, $1, $2$3, ${d}, $e, f$$$ from t; -- it
+---
+Keyword select
+Name a$b$c
+Name v$x
+Number 1
+Number 2
+Number 3
+Name d
+Name e
+Name f
+Keyword from
+Name t
+Comment -- it
+
+=== a.sql a client's delimiter opens nothing
+DELIMITER $$
+create procedure p()
+begin select 'it'; end$$
+create procedure q() begin select 10$$
+
+  delimiter ;
+do $$ select 1 $$;
+---
+Name DELIMITER
+Keyword create
+Keyword procedure
+Function p
+Keyword begin
+Keyword select
+String 'it'
+Keyword end
+Keyword create
+Keyword procedure
+Function q
+Keyword begin
+Keyword select
+Number 10
+Name delimiter
+Keyword do
+Keyword select
+Number 1
+
+=== a.sql a language with the name of a keyword leads to code once
+do language as $a$select 1$a$ $b$it's$b$
+---
+Keyword do
+Keyword language
+Keyword as
+Keyword select
+Number 1
+String $b$it's$b$
+
+=== a.md dollar quotes in a code block
+```sql
+do $$
+select 'a' -- b
+$$; comment $x$
+it's $x$; select 1
+```
+a
+---
+Directive ```
+Annotation sql
+Keyword do
+Keyword select
+String 'a'
+Comment -- b
+Name comment
+String $x$
+String it's $x$
+Keyword select
+Number 1
+Directive ```
+
 === a.sh shell comments need a blank before them
 echo ${#a} b#c # d
 ---
@@ -144,6 +399,38 @@ Name a
 Name b
 Name c
 Comment # d
+
+=== a.py a backslash in a raw string takes the quote with it, and both are text
+a = r'\'(b)' + rf"\"{c}\\" + d; e = r'''\''' \
+f'''
+---
+Name a
+String r'\'(b)'
+String rf"\"
+Name c
+String \\"
+Name d
+Name e
+String r'''\''' \
+String f'''
+
+=== a.py a backslash in a raw string takes no brace with it
+a = rf"\{{(?P<a>b)\}}" + rf"\{c}\\{d}\é{e}"; f = rf"""\{{
+""" + g
+---
+Name a
+String rf"\{{(?P<a>b)\}}"
+String rf"\
+Name c
+String \\
+Name d
+String \é
+Name e
+String "
+Name f
+String rf"""\{{
+String """
+Name g
 
 === a.py shell comments need a blank before them
 f()# c
@@ -332,6 +619,106 @@ String # text
 String h: 1
 Property i
 String http://x/y#z
+
+=== a.yaml a text without quotes goes on in the lines beyond its key
+a: one
+  | two
+  > 'three
+  "four
+
+  [five, # six
+  seven: true
+b: c
+|
+  d
+- e
+  - yes
+ # f
+  - 1
+- &g
+  h
+  *i
+---
+Property a
+String one
+String | two
+String > 'three
+String "four
+String [five,
+Comment # six
+Property seven
+Constant true
+Property b
+String c
+String d
+String e
+String - yes
+Comment # f
+Number 1
+Annotation &g
+String h
+String *i
+
+=== a.yaml a text in brackets does not go on
+a: {b: c
+      'd': 1}
+---
+Property a
+Property b
+String c
+String 'd'
+String 1}
+
+=== a.yaml a bracket that ends a list on a line of its own is no text
+a:
+  - [
+    b,
+  ]
+  - 1
+c:
+  - {
+    'd': "e",
+  }
+  - 3
+---
+Property a
+String b,
+String ]
+Number 1
+Property c
+String 'd'
+String "e"
+String ,
+String }
+Number 3
+
+=== a.yaml a text without a key goes on up to the end of the document
+one
+two 'three
+...
+  'four': "five
+  six"
+seven: [
+  "a",
+  {b: 1},
+  [c],
+]
+---
+String one
+String two 'three
+Directive ...
+String 'four'
+String "five
+String six"
+Property seven
+String "a"
+String ,
+Property b
+Number 1
+String ,
+String c
+String ,
+String ]
 
 === a.md headings, lists, emphasis and links
 # One *two*
@@ -1377,17 +1764,86 @@ Name b
 Name c
 Directive ```
 
-=== a.kt a string that ends with its line, and the code in it
+=== a.kt code in a string goes on over lines, and the string after it
 "${a("${b
-c } d "e"
+c } d
+e }" + "f ${g.h { if (i) {
+j }} } k" + l
 ---
 String "
 Function a
 String "
 Name b
 Name c
+String  d
+Name e
+String "
+String "f 
+Name g
+Property h
+Keyword if
+Name i
+Name j
+String  k"
+Name l
+
+=== a.groovy code in a string goes on over lines
+a = "b ${c.d {
+  it }} e" + 'f
+g = "h ${"i $j
+k}l" + m
+---
+Name a
+String "b 
+Name c
+Property d
+Constant it
+String  e"
+String 'f
+Name g
+String "h 
+String "i 
+Name j
+Name k
+String l"
+Name m
+
+=== a.cs code in a string goes on over lines
+a = $"b {c(
+d)} e" + f;
+---
+Name a
+String $"b 
+Function c
 Name d
-String "e"
+String  e"
+Name f
+
+=== a.dart code in a string goes on over lines
+a = "b ${c(
+d)} e" + f;
+---
+Name a
+String "b 
+Function c
+Name d
+String  e"
+Name f
+
+=== a.py code in a string goes on over lines
+a = f"b {c(
+d)} e" + f
+"g {
+h
+---
+Name a
+String f"b 
+Function c
+Name d
+String  e"
+Name f
+String "g {
+Name h
 
 === a.js strings five deep over several lines
 `${`${`${`${`
@@ -2087,7 +2543,7 @@ Type T
 String 'i'
 Keyword class
 Type J
-Keyword get
+Name get
 Type K
 Name l
 Keyword return
@@ -2605,3 +3061,1273 @@ Name a
 Number 10
 Number 5
 Name b-1
+
+=== a.bat a word is what its place in a command makes it
+@echo off & rem it's "a if
+IF NOT exist rem\a (echo if set 5 nul) else goto set
+remove rem.exe set
+dir if /b 5 >nul 2>&1 && cd.. || cd\a
+echo on it & echo on
+rem.exe "a" & c:\%d%\e.exe 5 & f.exe
+if g==h (set i) else set j=k
+---
+Keyword echo
+Constant off
+Comment rem it's "a if
+Keyword IF
+Keyword NOT
+Keyword exist
+Keyword echo
+Keyword else
+Keyword goto
+Function set
+Function remove
+Keyword dir
+Number 5
+Constant nul
+Number 2
+Number 1
+Keyword cd
+Keyword cd
+Keyword echo
+Keyword echo
+Constant on
+Keyword rem
+String "a"
+Name d
+Number 5
+Function f.exe
+Keyword if
+Keyword set
+Keyword else
+Keyword set
+Name j
+
+=== a.bat variables, percent signs and what is set
+echo %a% "%b:x=y% %1" !c! %~dp0 %* %%d%% 100%% %%~nxe %%f\g %~f1 %%~dps.txt
+echo 5% of 6% Hi! %a b% %h
+set "a=b" & set c = d%e% & set f
+set %1_x=y & set "g%h%i=j"
+set /p j="k" & set /p l=<m
+---
+Keyword echo
+Name a
+String "
+Name b
+Escape :x=y
+String  
+Constant %1
+String "
+Name c
+Constant %~dp0
+Constant %*
+Name d
+Escape %%
+Escape %%
+Name e
+Name f
+Constant %~f1
+Name s
+Keyword echo
+Keyword set
+String "
+Name a
+String b"
+Keyword set
+Name c
+Name e
+Keyword set
+Keyword set
+Constant %1
+Keyword set
+String "
+Name h
+String j"
+Keyword set
+Name j
+String "k"
+Keyword set
+Name l
+
+=== a.bat calculations and conditions
+set /a a+=1, b=(c-0x1F)*%d% %% e, "f=g<<2" & echo h
+set /a i = !j! + k) else 1
+if /i not "%a%"=="b c" if %d%==(e) if (%1)==() if defined f if ERRORLEVEL 1 echo g==h
+if h lss 5 (set i=j) else if defined %k% call :l m
+---
+Keyword set
+Name a
+Number 1
+Name b
+Name c
+Number 0x1F
+Name d
+Name e
+String "
+Name f
+Name g
+Number 2
+String "
+Keyword echo
+Keyword set
+Name i
+Name j
+Name k
+Number 1
+Keyword if
+Keyword not
+String "
+Name a
+String "
+String "b c"
+Keyword if
+Name d
+Keyword if
+Constant %1
+Keyword if
+Keyword defined
+Name f
+Keyword if
+Keyword ERRORLEVEL
+Number 1
+Keyword echo
+Keyword if
+Keyword lss
+Number 5
+Keyword set
+Name i
+Keyword else
+Keyword if
+Keyword defined
+Name k
+Keyword call
+Function l
+
+=== a.bat labels
+:: a
+  :b c : d
+:
+:%e%
+echo :f & goto :g
+goto:eof
+goto h%i%
+goto j-k.l
+call :m "n" %o% & call set p=q & call r.bat s
+---
+Comment :: a
+Function b
+Comment  c : d
+Comment :
+Comment :%e%
+Keyword echo
+Keyword goto
+Function g
+Keyword goto
+Constant :eof
+Keyword goto
+Name i
+Keyword goto
+Function j-k.l
+Keyword call
+Function m
+String "n"
+Name o
+Keyword call
+Keyword set
+Name p
+Keyword call
+Function r.bat
+
+=== a.bat blocks, lists and lines that go on
+for /f "tokens=*" %%a in ('b ^| c "d)"') do echo in do %%a) & e
+for %%f in (g
+ 5 do) do (
+ echo a^)b (c) d
+ echo e ^
+ set f) else (
+) set g=h
+echo i ) set j=k
+echo a^
+b ^& c ^" d
+if a==b ^
+( echo c )
+---
+Keyword for
+String "tokens=*"
+Name a
+Keyword in
+Escape ^|
+String "d)"
+Keyword do
+Keyword echo
+Name a
+Function e
+Keyword for
+Name f
+Keyword in
+Number 5
+Keyword do
+Keyword echo
+Escape ^)
+Function d
+Keyword echo
+Escape ^
+Keyword set
+Name g
+Keyword echo
+Keyword echo
+Escape ^
+Escape ^&
+Escape ^"
+Keyword if
+Escape ^
+Keyword echo
+
+=== a.md a fence of Batch, whose blocks end with it
+```cmd
+if a==b (
+ echo c ^
+```
+d
+```bat
+echo d
+---
+Directive ```
+Annotation cmd
+Keyword if
+Keyword echo
+Escape ^
+Directive ```
+Directive ```
+Annotation bat
+Keyword echo
+
+=== a.bat a caret at the end keeps the place in a command
+if "%1"=="x" ^
+goto a
+b && ^
+set c=2
+if ^
+not ^
+exist ^
+d ^
+goto e
+if /i %f% ^
+equ g if defined ^
+h set ^
+i=1 & set /a j=1,^
+k=2 & for %%l in (m) ^
+do ^
+echo n ^
+if & if /é==b set /日 o=1
+---
+Keyword if
+String "
+Constant %1
+String "
+String "x"
+Escape ^
+Keyword goto
+Function a
+Function b
+Escape ^
+Keyword set
+Name c
+Keyword if
+Escape ^
+Keyword not
+Escape ^
+Keyword exist
+Escape ^
+Escape ^
+Keyword goto
+Function e
+Keyword if
+Name f
+Escape ^
+Keyword equ
+Keyword if
+Keyword defined
+Escape ^
+Keyword set
+Escape ^
+Name i
+Keyword set
+Name j
+Number 1
+Escape ^
+Name k
+Number 2
+Keyword for
+Name l
+Keyword in
+Escape ^
+Keyword do
+Escape ^
+Keyword echo
+Escape ^
+Keyword if
+Keyword set
+Name /日 o
+
+=== a.kt the last three of a run of quotes end a string
+val a = """say "hi""""; val b = """"c"""""""; val d = """"""""; e
+f = """
+"g"""" + h
+---
+Keyword val
+Name a
+String """say "hi""""
+Keyword val
+Name b
+String """"c"""""""
+Keyword val
+Name d
+String """"""""
+Name e
+Name f
+String """
+String "g""""
+Name h
+
+=== a.groovy up to five quotes end a string
+a = """b"""" + '''c''''' + e
+---
+Name a
+String """b""""
+String '''c'''''
+Name e
+
+=== a.toml up to five quotes end a string
+a = """b"""""
+c = ''''d''''
+---
+Name a
+String """b"""""
+Name c
+String ''''d''''
+
+=== a.java the first three quotes end a string
+a = """
+b"""" + c";
+---
+Name a
+String """
+String b"""
+String " + c"
+
+=== a.py the first three quotes end a string
+a = """b"""" + c"
+---
+Name a
+String """b"""
+String " + c"
+
+=== a.swift the first three quotes end a string
+a = """
+b"""" + c"
+---
+Name a
+String """
+String b"""
+String " + c"
+
+=== a.cs as many quotes as open a string end it
+a = """b "c" ""d"" \""" + e + """"f """ g"""" + h;
+i = """"
+ """ j
+ """" + k + """l{m}""";
+n = @"o\" + @"p""q" + @"""r""" + s;
+---
+Name a
+String """b "c" ""d"" \"""
+Name e
+String """"f """ g""""
+Name h
+Name i
+String """"
+String  """ j
+String  """"
+Name k
+String """l{m}"""
+Name n
+String @"o\"
+String @"p""q"
+String @"""r"""
+Name s
+
+=== a.cs with more than four dollars, four braces open code
+a = $$$$"""{{{b}}} {{{{c}}}}""" + $$$$$$"""{b} {{{b}}} {{{{c}}}}""";
+---
+Name a
+String $$$$"""{{{b}}} {{{
+Name c
+String }}}"""
+String $$$$$$"""{b} {{{b}}} {{{
+Name c
+String }}}"""
+
+=== a.cs as many braces as a string has dollars open code
+a = $"{b}{{c}}{{{d}}}" + $"""{e.F("g")} "h" """ + $$"""{i}{{j}}{{{k}}}""" + $$$""""{{l}}""" {{{m}}}"""";
+n = $@"o\{p}""q" + @$"r
+{s}" + x;
+---
+Name a
+String $"
+Name b
+String {{c}}{{
+Name d
+String }}"
+String $"""
+Name e
+Function F
+String "g"
+String  "h" """
+String $$"""{i}{
+Name j
+String }{{
+Name k
+String }}"""
+String $$$""""{{l}}""" {{
+Name m
+String }}""""
+Name n
+String $@"o\
+Name p
+String ""q"
+String @$"r
+Name s
+String "
+Name x
+
+=== a.py two braces in a string are text
+f"{{a}} {b} {{{c}}} {{{{d}}}}" + e
+---
+String f"{{a}} 
+Name b
+String  {{
+Name c
+String }} {{{{d}}}}"
+Name e
+
+=== a.properties a key, what divides it, and a value in which no mark opens anything
+# one
+  ! two = three
+key = a # b ; c ! d "e
+server.port:8080
+name don't = x
+ path\ of\=it  =  c:\\d\u00e9f\n true
+= g
+empty
+h:# i
+---
+Comment # one
+Comment ! two = three
+Property key
+Name a
+Name b
+Name c
+Name d
+Name e
+Property server
+Property port
+Number 8080
+Property name
+Name don
+Name t
+Name x
+Property path
+Escape \ 
+Property of
+Escape \=
+Property it
+Name c
+Escape \\
+Name d
+Escape \u00e9
+Name f
+Escape \n
+Constant true
+Name g
+Property empty
+Property h
+Name i
+
+=== a.properties a semicolon opens no comment
+;a = 1
+---
+Property a
+Number 1
+
+=== a.properties a backslash at the end of a line goes on, one after another does not
+a = b, \
+  # c, \
+\
+  d = e
+f = g \\
+# h \
+i\
+  j\
+  = k \
+
+l m
+---
+Property a
+Name b
+Escape \
+Name c
+Escape \
+Escape \
+Name d
+Name e
+Property f
+Name g
+Escape \\
+Comment # h \
+Property i
+Escape \
+Property j
+Escape \
+Name k
+Escape \
+Property l
+Name m
+
+=== a.ini an exclamation mark is no comment
+a = b !c
+! d
+; e
+---
+Name a
+Name b
+Name c
+Name d
+Comment ; e
+
+=== a.groovy strings in slashes, and what divides
+a = /b\/c "d" $e.f ${g + "h"} \d/ + i / j / k
+l.m(/[n/, / o/) =~ ~/p/; return /q/; (r) /s/ t++ / u / v
+w = it / 2; w = this / 'x' / y; w /= z / 'a'
+b = /c
+ 'd'/ + e
+/f/ + 'g'
+h
+  / 'i' + /j\\/ + k
+  /l - 1
+m = / n
+o = /p\/
+ q/ + r
+---
+Name a
+String /b
+Escape \/
+String c "d" 
+Name e
+Property f
+String  
+Name g
+String "h"
+String  \d/
+Name i
+Name j
+Name k
+Name l
+Function m
+String /[n/
+String / o/
+String /p/
+Keyword return
+String /q/
+Name r
+Name s
+Name t
+Name u
+Name v
+Name w
+Constant it
+Number 2
+Name w
+Keyword this
+String 'x'
+Name y
+Name w
+Name z
+String 'a'
+Name b
+String /c
+String  'd'/
+Name e
+String /f/
+String 'g'
+Name h
+String 'i'
+String /j\\/
+Name k
+Name l
+Number 1
+Name m
+Name n
+Name o
+String /p
+Escape \/
+String  q/
+Name r
+
+=== a.groovy two backslashes before a slash end a string, unless another slash follows
+a = /b\\/ + c
+d = /e\\/f/ + g
+---
+Name a
+String /b\\/
+Name c
+Name d
+String /e\
+Escape \/
+String f/
+Name g
+
+=== a.groovy strings between dollars and slashes
+a = $/b "c" / $$ $/ $/$ $d.e ${f}
+g /$ + h
+---
+Name a
+String $/b "c" / 
+Escape $$
+String  
+Escape $/
+String  
+Escape $/$
+String  
+Name d
+Property e
+String  
+Name f
+String g /$
+Name h
+
+=== a.groovy a name behind a name in a string is its member
+"$a.b.c() $d.1 $e. f ${g}.h $i.class" + "$j.k?.l"
+---
+String "
+Name a
+Property b
+Property c
+String () 
+Name d
+String .1 
+Name e
+String . f 
+Name g
+String .h 
+Name i
+Property class
+String "
+String "
+Name j
+Property k
+String ?.l"
+
+=== a.kt a dot behind a name in a string is text
+"$a.b"
+---
+String "
+Name a
+String .b"
+
+=== a.html marks of comments around a script and a style sheet
+<script><!-- it's
+let a = 1; // <!-- b
+  <!-- it's
+/* c
+<!-- d */ if (a <!--b) e;
+--> it's
+</script>
+<script>--> it's </script><b>
+<style>
+<!--
+.c { color: red }
+--> .d {}
+</style>
+<style><!-- .e {} </style>
+---
+Keyword script
+Comment <!-- it's
+Keyword let
+Name a
+Number 1
+Comment // <!-- b
+Comment <!-- it's
+Comment /* c
+Comment <!-- d */
+Keyword if
+Name a
+Name b
+Name e
+Comment --> it's
+Keyword script
+Keyword script
+Comment --> it's 
+Keyword script
+Keyword b
+Keyword style
+Comment <!--
+Type .c
+Property color
+Name red
+Comment -->
+Type .d
+Keyword style
+Keyword style
+Comment <!--
+Type .e
+Keyword style
+
+=== a.html elements that hold text and no tags
+<title>a <b> &amp; <!-- c</TITLE ><b>
+<textarea d="e"><i>
+"f" </textareas> &lt; </textarea
+><xmp>&amp;<u></xmp><noembed><u></noembed><title/><b>
+<plaintext><b></plaintext>
+<b>
+---
+Keyword title
+Escape &amp;
+Keyword TITLE
+Keyword b
+Keyword textarea
+Property d
+String "e"
+Escape &lt;
+Keyword textarea
+Keyword xmp
+Keyword xmp
+Keyword noembed
+Keyword noembed
+Keyword title
+Keyword b
+Keyword plaintext
+
+=== a.jsp tags in a title are read
+<title><c:out value="a"/></title>
+---
+Keyword title
+Keyword c:out
+Property value
+String "a"
+Keyword title
+
+=== a.xml a title is an element like others
+<title><b/></title>
+---
+Keyword title
+Keyword b
+Keyword title
+
+=== a.sh backticks in strings hold code
+a="b `c "$d" 'e"' | f` g"; h="it`s"
+i="\`j` k" # l
+m="`n "o` p" 'q'
+r "`s # t` u"; v "$(r "`s`")" `t "u"`
+cat <<X
+ it's `v "w"` y`
+X
+---
+Name a
+String "b 
+Name c
+String "
+Name d
+String "
+String 'e"'
+Name f
+String  g"
+Name h
+String "it`s"
+Name i
+String "
+Escape \`
+String j` k"
+Comment # l
+Name m
+String "
+Name n
+String "o
+String  p"
+String 'q'
+Name r
+String "
+Name s
+Comment # t
+String  u"
+Name v
+String "
+Name r
+String "
+Name s
+String "
+String "
+Name t
+String "u"
+Name cat
+String <<X
+String  it's 
+Name v
+String "w"
+String  y`
+String X
+
+=== a.dockerfile backticks in a text are a part of it
+RUN <<X
+echo "`a`"
+X
+---
+Keyword RUN
+String <<X
+String echo "`a`"
+String X
+
+=== a.kt keywords that are names where they stand
+data class A(val value: Int, open val data: B)
+value = data.actual + open + value(1)
+internal
+inner open fun f(enum: C) {}
+---
+Keyword data
+Keyword class
+Function A
+Keyword val
+Name value
+Type Int
+Keyword open
+Keyword val
+Name data
+Type B
+Name value
+Name data
+Property actual
+Name open
+Function value
+Number 1
+Keyword internal
+Keyword inner
+Keyword open
+Keyword fun
+Function f
+Name enum
+Type C
+
+=== a.java keywords that are names where they stand
+sealed interface A permits B {}
+record C(D record, E permits) { var var = record.f; g(var, yield); yield = var; var = yield; }
+int h = switch (i) { default -> { yield 1; } };
+---
+Keyword sealed
+Keyword interface
+Type A
+Keyword permits
+Type B
+Keyword record
+Function C
+Type D
+Name record
+Type E
+Name permits
+Keyword var
+Name var
+Name record
+Property f
+Function g
+Name var
+Name yield
+Name yield
+Name var
+Name var
+Name yield
+Type int
+Name h
+Keyword switch
+Name i
+Keyword default
+Keyword yield
+Number 1
+
+=== a.dart keywords that are names where they stand
+late required = 1;
+f(required this.a, set: b) => on.c(part, get);
+d() async { library = e; }
+int get operator => factory;
+e() async => 1;
+---
+Keyword late
+Name required
+Number 1
+Function f
+Keyword required
+Keyword this
+Property a
+Name set
+Name b
+Name on
+Function c
+Name part
+Name get
+Function d
+Keyword async
+Name library
+Name e
+Type int
+Keyword get
+Keyword operator
+Name factory
+Function e
+Keyword async
+Number 1
+
+=== a.html a keyword in a script is a name where it stands for one
+<script>
+from = type.a; import b from "c";
+</script>
+---
+Keyword script
+Name from
+Name type
+Property a
+Keyword import
+Name b
+Keyword from
+String "c"
+Keyword script
+
+=== a.md a keyword in a code block is a name where it stands for one
+# type = a
+> ```ts
+> type = a
+> ```
+---
+Keyword # type = a
+Directive ```
+Annotation ts
+Name type
+Name a
+Directive ```
+
+=== a.sql a letter opens a string with escapes only in front of a single quote
+select E'a\'b' + e"c\"d"
+---
+Keyword select
+String E'a
+Escape \'
+String b'
+Name e
+String "c\"
+Name d
+String "
+
+=== a.sql brackets behind a value choose one of a list
+select a[b-1], c [d-1], array[e-1], array [f-1], values[g-1], (h)[i-1], [j-1] from [k-1]
+---
+Keyword select
+Name a
+Name b
+Number 1
+Name c
+Name d
+Number 1
+Name array
+Name e
+Number 1
+Name array
+Name f
+Number 1
+Keyword values
+Name g
+Number 1
+Name h
+Name i
+Number 1
+Name j-1
+Keyword from
+Name k-1
+
+=== a.sql names in quotes and brackets, and strings
+select "a b".c, `d`.`e`, "f"(g), "h""i", "", "1-2", "j; k", " l" from [m n].[o], dbo.[p] as [q]
+where r[s] = array[t] and u [v] and [1] > array [w] and [x, y] and "z
+a"
+---
+Keyword select
+String "
+Name a b
+String "
+Property c
+String `
+Name d
+String `
+String `
+Property e
+String `
+String "
+Function f
+String "
+Name g
+String "h""i"
+String ""
+String "1-2"
+String "j; k"
+String " l"
+Keyword from
+Name m n
+Property o
+Name dbo
+Property p
+Keyword as
+Name q
+Keyword where
+Name r
+Name s
+Name array
+Name t
+Keyword and
+Name u
+Name v
+Keyword and
+Number 1
+Name array
+Name w
+Keyword and
+Name x
+Name y
+Keyword and
+String "z
+String a"
+
+=== a.sql a backslash takes the quote with it only behind an e
+E'it\'s ''a' || 'b\' || e'c
+\'d' || note'e\' || f
+---
+String E'it
+Escape \'
+String s ''a'
+String 'b\'
+String e'c
+Escape \'
+String d'
+Name note
+String 'e\'
+Name f
+
+=== a.md emphasis over 3,000 bytes, on a line and over its end
+**some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and end** x
+*some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and b
+c* d
+---
+Constant **some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and end**
+Annotation *some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and some words of a long paragraph and b
+Annotation c*
+
+=== .gitignore a comment starts in front of everything else
+# a 'b
+a#b/*.c #d
+!e.txt
+---
+Comment # a 'b
+Name a
+Name b
+Property c
+Name d
+Name e
+Property txt
+
+=== CODEOWNERS a comment behind a name
+/a.b/ @c/d # e
+---
+Name a
+Property b
+Annotation @c
+Name d
+Comment # e
+
+=== Makefile.in rules
+a: b # c
+---
+Name a
+Name b
+Comment # c
+
+=== a.feature steps are running text behind their first word
+@a
+Scenario Outline: it's a rule #1
+  Given "b c" and <d> # e
+  # When f
+  """
+  Given g
+  """
+  Then | 1 |
+---
+Annotation @a
+Keyword Scenario
+Name Outline
+Name it
+Name s
+Name a
+Name rule
+Number 1
+Keyword Given
+String "b c"
+Name and
+Name d
+Name e
+Comment # When f
+String """
+String   Given g
+String   """
+Keyword Then
+Number 1
+
+=== a.puml words and comments at the start of a line
+@startuml
+' it's a class
+class A /' b
+c '/ {
+A -> B : start the class, don't
+@enduml
+---
+Annotation @startuml
+Comment ' it's a class
+Keyword class
+Name A
+Comment /' b
+Comment c '/
+Name A
+Name B
+Name start
+Name the
+Name class
+Name don
+Name t
+Annotation @enduml
+
+=== a.md diagrams in code blocks
+```mermaid
+%% a
+graph TD
+  A["b c"] --> end1 %% d
+```
+```gherkin
+Given a
+```
+```plantuml
+actor A
+```
+---
+Directive ```
+Annotation mermaid
+Comment %% a
+Keyword graph
+Name TD
+Name A
+String "b c"
+Name end1
+Name d
+Directive ```
+Directive ```
+Annotation gherkin
+Keyword Given
+Name a
+Directive ```
+Directive ```
+Annotation plantuml
+Keyword actor
+Name A
+Directive ```
+
+=== a.sh backticks behind a backslash in a command
+a="b `c \`d "e"\` f` g"
+---
+Name a
+String "b 
+Name c
+Escape \`
+Name d
+String "e"
+Escape \`
+Name f
+String  g"
+
+=== a.sh backticks are read as deep as a string in them can be
+"$(a "$(a "$(a "`x "y"`")")")" z
+"$(a "$(a "$(a "$(a "`x "y"`")")")")" z
+"$(a "$(a "$(a "$(a "b `x`-c")")")")" z
+---
+String "
+Name a
+String "
+Name a
+String "
+Name a
+String "
+Name x
+String "y"
+String "
+String "
+String "
+String "
+Name z
+String "
+Name a
+String "
+Name a
+String "
+Name a
+String "
+Name a
+String "`
+Name x
+String  "
+Name y
+String "`"
+String "
+String "
+String "
+String "
+Name z
+String "
+Name a
+String "
+Name a
+String "
+Name a
+String "
+Name a
+String "b `
+Name x
+String `-
+Name c
+String "
+String "
+String "
+String "
+String "
+Name z
+
+=== a.js where numbers end
+[1e5, 1.5e-3, 2E+7, 0x1e-2, 0XE+1, 1_000n, 7.a, 10-5, 1+2, 3e-x, 4$, 8.];
+---
+Number 1e5
+Number 1.5e-3
+Number 2E+7
+Number 0x1e
+Number 2
+Number 0XE
+Number 1
+Number 1_000n
+Number 7
+Property a
+Number 10
+Number 5
+Number 1
+Number 2
+Number 3e
+Name x
+Number 4
+Name $
+Number 8

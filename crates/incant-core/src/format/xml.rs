@@ -113,9 +113,6 @@ pub(super) fn format(layout: &mut Layout) -> Result<(), Fault> {
             last = Last::Token;
             from = end + 1;
         } else {
-            if depth == 0 && rooted {
-                return fault(at, "there is a second element after the first");
-            }
             rooted = true;
             if let Some(parent) = tags.open.last_mut() {
                 let beside = parent.holds_element && last == Last::Token && at > from && breaks == 0;

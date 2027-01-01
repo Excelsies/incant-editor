@@ -44,6 +44,11 @@ impl<'a> Fields<'a> {
         Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize)
     }
 
+    pub fn eight(&mut self) -> Result<[u8; 8], String> {
+        let bytes = self.take(8)?;
+        Ok(std::array::from_fn(|at| bytes[at]))
+    }
+
     /// Whether nothing is left, as when a host leaves out what it does not know of.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -84,12 +89,26 @@ impl Frame {
         u32::from_le_bytes([self.0[4], self.0[5], self.0[6], self.0[7]]) as usize
     }
 
+    /// Whether no other part of the answer comes behind this one.
+    #[cfg(test)]
+    pub fn is_last(&self) -> bool {
+        self.0[8] != 19 || self.0[13] == 0
+    }
+
     pub fn byte(&mut self, value: u8) {
         self.0.push(value);
     }
 
     pub fn number(&mut self, value: usize) {
         self.0.extend_from_slice(&(value as u32).to_le_bytes());
+    }
+
+    /// Two numbers and a byte.
+    pub fn token(&mut self, start: u32, end: u32, kind: u8) {
+        let mut token = [kind; 9];
+        token[..4].copy_from_slice(&start.to_le_bytes());
+        token[4..8].copy_from_slice(&end.to_le_bytes());
+        self.0.extend_from_slice(&token);
     }
 
     pub fn text(&mut self, value: &str) {

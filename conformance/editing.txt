@@ -189,6 +189,24 @@ x|
 ---
 # x|
 
+=== a.bat comments of Batch are a word that works between brackets: lines 2
+if a==b (
+  ^rem ote.exe
+  remote.exe|
+)
+---
+if a==b (
+  rem ^rem ote.exe
+  rem remote.exe|
+)
+
+=== a.bat they are taken out in any case: lines 2
+  ^REM a
+rem|
+---
+  ^a
+|
+
 === a.css lines without a mark of their own are wrapped at their least indent: lines 2
   ^a {
 
@@ -1197,6 +1215,32 @@ ${d␠
 }␠
 ␠B
 c = 1
+
+=== a.sql blanks between dollar quotes go in code and stay in a string: tidy 1
+|do $$  
+begin  
+  execute $a$ b  
+  c  
+  $a$;  
+end  
+$$;  
+---
+|do $$
+begin
+  execute $a$ b  
+  c  
+  $a$;
+end
+$$;
+
+=== a.sql a comment in code between dollar quotes: lines 2
+do $$
+  sel^ect 1|;
+$$;
+---
+do $$
+  -- sel^ect 1|;
+$$;
 
 === a.sh blank lines of a text that nothing ends stay: tidy 3
 |cat <<A

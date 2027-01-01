@@ -338,6 +338,41 @@ error: there is no formatter for HTML
   </c>
 </a>
 
+=== a.xml several outermost elements
+<?xml version="1.0"?>
+<a>
+  <b/></a><c/> <!-- d -->
+
+
+<a> e </a>
+---
+<?xml version="1.0"?>
+<a>
+  <b/>
+</a>
+<c/> <!-- d -->
+
+<a> e </a>
+
+=== a.xml a document type behind an element
+<a/>
+<!DOCTYPE b>
+<b/>
+---
+error: line 2: a declaration belongs before the element
+
+=== a.xml text between outermost elements
+<a/>b<a/>
+---
+error: line 1: there is text outside of the element
+
+=== a.xml a declaration behind an element
+<a/>
+<?xml version="1.0"?>
+<a/>
+---
+error: line 2: the XML declaration belongs at the start
+
 === a.xml a wrong end tag
 <a>
   <b>

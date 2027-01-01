@@ -1,6 +1,7 @@
 use incant_core::document::{Document, LineEdit, Selection, Unit};
 use incant_core::syntax::{
-    Grammar, Highlighter, JUDGED, Kind, Lexer, State, Token, fenced, for_content, for_fence, for_file, languages,
+    Grammar, Highlighter, JUDGED, Kind, Lexer, Shape, State, Token, fenced, for_content, for_fence, for_file,
+    languages, open_name,
 };
 use incant_core::text::Text;
 
@@ -18,7 +19,7 @@ impl Random {
     }
 }
 
-/// Tokens as `kind:text`, punctuation and operators left out, lines joined.
+/// Tokens as a host shows them, punctuation and operators left out, lines joined.
 fn read(file: &str, source: &str) -> Vec<String> {
     let text = Text::new(source);
     let mut highlighter = Highlighter::new(for_file(file), &text);
@@ -26,7 +27,7 @@ fn read(file: &str, source: &str) -> Vec<String> {
     let (mut tokens, mut out) = (Vec::new(), Vec::new());
     for at in 0..text.line_count() {
         let line = text.line(at);
-        highlighter.tokens(at, &line, &mut tokens);
+        highlighter.read_in(at, &line, 0..line.len(), &mut usize::MAX.clone(), &mut tokens);
         let shown = tokens.iter().filter(|t| !matches!(t.kind, Kind::Punctuation | Kind::Operator));
         out.extend(shown.map(|t| format!("{:?} {}", t.kind, &line[t.start as usize..t.end as usize])));
     }
@@ -37,16 +38,240 @@ fn read(file: &str, source: &str) -> Vec<String> {
 #[test]
 fn conformance() {
     let data = include_str!("../../../conformance/syntax.txt");
-    let mut count = 0;
+    let (mut count, mut wrong) = (0, Vec::new());
     for case in data.split("\n=== ").skip(1) {
         let (head, body) = case.split_once('\n').unwrap();
         let (source, expected) = body.split_once("\n---\n").unwrap();
         let expected: Vec<_> = expected.trim_end_matches('\n').lines().collect();
         let file = head.split(' ').next().unwrap();
-        assert_eq!(read(file, source), expected, "{head}: {source}");
+        let found = read(file, source);
+        if found != expected {
+            let same = found.iter().zip(&expected).take_while(|(found, expected)| found == expected).count();
+            wrong.push(format!("{head}: behind {same} tokens {:?}, not {:?}", &found[same..], &expected[same..]));
+        }
         count += 1;
     }
+    assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
     assert!(count >= 25, "only {count} cases were found");
+}
+
+/// Files and what the word between bars is in each line below them: a keyword, or a name with a mark in front.
+const WORDS: &str = r#"
+a.cs
+|get|
+|set| // a
+|init|
+|get|;
+|get| ;
+|get| => a;
+|get| {
+|where|
+|yield|
+|partial|
+|record|
+|required|
+|async|
+f(a, |async|
+from a in b |where| !a.c select a
+case A a |when| !a.b:
+case A a |when| -a > 1:
+|yield| return a;
++ a(|record|, b)
++ |record| = 1;
++ a = |record|
++ |async| => 1
++ a = |when|;
++ (|where|)
++ |value|
+a.cpp
+|module|;
+|module|; // a
+|module| :private;
+export |module| a:b;
+|import|
+|import| <a>;
++ |module| = 1;
++ |module|.a();
++ f(|module|);
++ a = |import|
++ return |module|;
+a.dart
+|library|;
+|library| a;
+int |get| a
+|get|
+|required|
++ |library| = 1;
++ a(|library|);
++ a = |library|;
++ |part|.a
+a.java
+|record|
+class A |permits|
+class A<B> |permits|
+public |sealed|
+|sealed| @A class B {}
+|yield|
+|var|
++ |record|.a()
++ |record|(a)
++ a = |record|
++ a -> |record|
++ f(a, |with|
++ return |record|;
++ |yield| = 1;
+a.kt
++ if (a) null else |value|
+|data|
+public |data|
+|data| // a
+|value|
+|open| @A fun b()
+class A<|out|
+f(|open|
+|out|
++ a = |data|
++ return |value|
++ a(b, |data|
++ a ?: |data|
++ |data|.a
++ |open|(a)
++ |value| { a }
+a.proto
+|syntax| = "proto3";
+|edition| = "2023";
+|syntax| =
+|message| A {
++ string |message| = 1;
++ |syntax| = 1;
++ int32 |syntax| = 2;
+a.py
+|match| x:
+|case| x
+|type| x = 1
+|match| (a,
+|match| (a):
+|case| {
+|case| (1, 2): a
+|match|
+|type| A = b
+|case| -1:
+|match| *a, b:
++ |match|(a,
++ |match|(a)
++ |match| = 1
++ |match| += 1
++ |match| -= 1
++ |case| += 1
++ |match| *= 2
++ |match| **= 2
++ |case|[1] = a
++ |type| = a
++ |type|(a)
++ a = |type|
+a.swift
+|open|
+public |open|
+|lazy|
+|required| init()
+|open| // a
++ |open|(a)
++ a = |open|
++ |actor|.a()
++ return |lazy|
+a.ts
+|get|
+|static|
+|type|
+public |static|
+export |type|
+a |as|
+for (const a |of| -b
+a: |keyof|
+x |of| !y
+export |abstract|
+|declare| // a
++ a = |type|
++ a => |type|
++ f(|from|
++ { |get|, a }
++ |type| = 1
++ return |of|
++ { |delete| : a }
++ { |class|: a }
+a.js
+|static|
+export |async|
+a = |async| () => 1
+case |typeof| a:
+|default|: 1
++ { |if|: 1 }
++ |from| - 1
++ a = |async|.b
+a.sh
++ |in|=3
++ echo $|in|
+"#;
+
+/// Only what proves that a keyword is a name where it stands makes it one, also in a code block, quoted or not.
+#[test]
+fn keywords_are_names_where_that_is_sure() {
+    let (mut file, mut count, mut wrong) = ("", 0, Vec::new());
+    for source in WORDS.lines().filter(|line| !line.is_empty()) {
+        let Some((before, rest)) = source.split_once('|') else {
+            file = source;
+            continue;
+        };
+        let (word, after) = rest.split_once('|').unwrap();
+        let name = before.strip_prefix("+ ");
+        let before = name.unwrap_or(before);
+        let line = [before, word, after].concat();
+        let word = &file[2..];
+        for (file, whole, mark) in [
+            (file, line.clone(), ""),
+            ("a.md", format!("```{word}\n{line}\n```"), ""),
+            ("a.md", format!("> ```{word}\n> {line}\n> ```"), "> "),
+        ] {
+            let text = Text::new(&whole);
+            let mut highlighter = Highlighter::new(for_file(file), &text);
+            assert!(highlighter.advance(&text, usize::MAX));
+            let number = usize::from(file == "a.md");
+            let (line, start) = (format!("{mark}{line}"), mark.len() + before.len());
+            let mut tokens = Vec::new();
+            highlighter.colors(number, &line, &mut tokens);
+            let kind = tokens.iter().find(|token| token.start as usize == start).map(|token| token.kind);
+            let is_name = matches!(kind, Some(Kind::Name | Kind::Function));
+            if if name.is_some() { !is_name } else { kind != Some(Kind::Keyword) } {
+                wrong.push(format!("{file} {mark}{source}: {kind:?}"));
+            }
+            count += 1;
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
+    assert!(count > 300, "only {count} lines were found");
+}
+
+/// Beyond them, the words around a keyword may be missing.
+#[test]
+fn a_keyword_in_a_line_over_8_kib_is_one_wherever_it_stands() {
+    for (bytes, kind) in [(8 * 1024, Kind::Name), (8 * 1024 + 1, Kind::Keyword)] {
+        let line = format!("type = {}", "a".repeat(bytes - 7));
+        let text = Text::new(&line);
+        let mut highlighter = Highlighter::new(for_file("a.ts"), &text);
+        highlighter.advance(&text, usize::MAX);
+        let mut tokens = Vec::new();
+        highlighter.colors(0, &line, &mut tokens);
+        assert_eq!(tokens[0].kind, kind, "a line of {bytes} bytes");
+    }
+}
+
+#[test]
+fn a_name_in_double_quotes_of_sql_has_128_bytes_at_most() {
+    for (bytes, is_name) in [(128, true), (129, false)] {
+        let name = "a".repeat(bytes);
+        let tokens = read("a.sql", &format!("select \"{name}\""));
+        assert_eq!(tokens.contains(&format!("Name {name}")), is_name, "{bytes} bytes");
+    }
 }
 
 /// What a line starts in is a number, and that of a text up to a word depends on the word.
@@ -56,14 +281,62 @@ fn every_word_ends_a_text_in_a_script() {
         for word in (0..300).map(|i| format!("END{i}")) {
             let close = if plain { "'" } else { "" };
             let script = format!("cat {open}{word}{close}\nif it\'s for me\nfi\n{word}\necho\n");
-            for (file, source) in [("a.sh", script.clone()), ("a.md", format!("a\n\n```sh\n{script}```\n"))] {
+            let quoted = format!("> ```sh\n{script}```\n").replace('\n', "\n> ");
+            let block = format!("a\n\n```sh\n{script}```\n");
+            for (file, source) in [("a.sh", script), ("a.md", block), ("a.md", quoted)] {
                 let tokens = read(file, &source);
-                let body = tokens.iter().filter(|t| t.contains("s for me") || t.as_str() == "String fi").count();
+                let body = tokens.iter().filter(|t| t.contains("s for me") || t.ends_with(" fi")).count();
                 assert_eq!(body, 2, "{file} {source:?}: {tokens:?}");
-                assert!(!tokens.iter().any(|t| t.starts_with("Keyword")), "{file} {source:?}: {tokens:?}");
+                let is_wrong = |t: &String| t.starts_with("Keyword") || t.starts_with("String") && t.ends_with("echo");
+                assert!(!tokens.iter().any(is_wrong), "{file} {source:?}: {tokens:?}");
             }
         }
     }
+}
+
+#[test]
+fn every_mark_ends_code_and_text_between_dollars() {
+    for name in (0..300).map(|i| format!("m{i}")).chain([String::new(), "é_1".to_owned()]) {
+        let lines = [
+            format!("do ${name}$"),
+            "select 'a', $o$x$o$ -- $other$ '".to_owned(),
+            format!("/* ${name}$ select $$b$$ is ${name}_$c"),
+            format!("select ${name}$; if ${name}_$"),
+        ];
+        let script = lines.join("\n") + "\n";
+        for (file, source) in [("a.sql", script.clone()), ("a.md", format!("```sql\n{script}```\n"))] {
+            let tokens = read(file, &source);
+            let code: Vec<_> = tokens.iter().skip_while(|token| *token != "Keyword do").take(11).collect();
+            let expected = [
+                "Keyword do",
+                "Keyword select",
+                "String 'a'",
+                "String $o$x$o$",
+                "Comment -- $other$ '",
+                "Comment /* ",
+                "Keyword select",
+                "String $$b$$",
+                "Keyword is",
+                &format!("String ${name}_$c"),
+                &format!("String {}", lines[3]),
+            ];
+            assert_eq!(code, expected, "{file} {source:?}");
+        }
+    }
+}
+
+#[test]
+fn code_between_dollars_is_read_four_deep() {
+    let source = "do $a$ do $b$ do $c$ do $d$ do $e$ select $e$ $d$ $c$ $b$ $a$ select";
+    let tokens = read("a.sql", source);
+    assert_eq!(tokens[tokens.len() - 2..], ["String $e$ select $e$", "Keyword select"], "{tokens:?}");
+    assert_eq!(
+        read("a.sql", &source.replace(' ', "\n"))[5..],
+        ["String $e$", "String select", "String $e$", "Keyword select"]
+    );
+    // In a document there is room for two.
+    let tokens = read("a.md", &format!("```sql\n{source}\n```\n"));
+    assert!(tokens.contains(&"String $c$ do $d$ do $e$ select $e$ $d$ $c$".to_owned()), "{tokens:?}");
 }
 
 #[test]
@@ -90,6 +363,15 @@ fn file_names_choose_the_language() {
         ("prod.auto.tfvars", "Terraform"),
         (".terraform.lock.hcl", "Terraform"),
         ("a.proto", "Protobuf"),
+        ("a.exe.manifest", "XML"),
+        (".classpath", "XML"),
+        ("a.dtd", "XML"),
+        ("a.jspx", "XML"),
+        ("a.jsp", "HTML"),
+        ("a.tag", "HTML"),
+        ("a.BAT", "Batch"),
+        ("a.cmd", "Batch"),
+        ("log4j.properties", "Properties"),
     ] {
         assert_eq!(for_file(file).name, language, "{file}");
     }
@@ -100,6 +382,7 @@ fn code_blocks_go_by_names_and_extensions() {
     let of = |word: &str| for_fence(word).and_then(|at| fenced().nth(at)).map(|l| l.name);
     for (words, language) in [
         ("ps1 pwsh powershell PowerShell", "PowerShell"),
+        ("bat batch cmd dos", "Batch"),
         ("tf hcl terraform", "Terraform"),
         ("proto protobuf", "Protobuf"),
         ("hs haskell", "Haskell"),
@@ -225,6 +508,49 @@ fn a_script_is_known_by_its_interpreter() {
 }
 
 #[test]
+fn markup_is_known_by_its_first_characters() {
+    let of = |name: &str, start: &str| for_content(name, start.as_bytes()).name;
+    for (start, language) in [
+        ("<?xml version='1.0'?>", "XML"),
+        ("<?xml\nversion='1.0'?><!DOCTYPE html>", "XML"),
+        ("\u{feff} \r\n\t<?xml version='1.0'?>", "XML"),
+        ("<!doctype html>", "HTML"),
+        ("<!DOCTYPE HTML PUBLIC '-//W3C//DTD HTML 4.01//EN'>", "HTML"),
+        ("\n<HTML lang='en'>", "HTML"),
+        ("<html>", "HTML"),
+        ("<?xml", "Plain Text"),
+        ("<?xml-stylesheet href='a'?>", "Plain Text"),
+        ("<?XML version='1.0'?>", "Plain Text"),
+        ("<!doctype htmlx>", "Plain Text"),
+        ("<!doctype svg>", "Plain Text"),
+        ("<html5>", "Plain Text"),
+        ("<a>", "Plain Text"),
+        ("a <?xml version='1.0'?>", "Plain Text"),
+        ("#!/bin/sh\n<html>", "Shell"),
+    ] {
+        assert_eq!(of("a.unknown", start), language, "{start:?}");
+        assert_eq!([of("a.txt", start), of("a.php", start)], ["Plain Text", "PHP"]);
+    }
+    assert_eq!(of("a.html", "<?xml version='1.0'?>"), "HTML");
+    // Settings of .NET, whose name other files have as well.
+    for (start, language) in [
+        ("<?xml version='1.0'?>", "XML"),
+        ("\u{feff}\n<configuration>", "XML"),
+        ("<configuration a='b'>", "XML"),
+        ("<configurations>", "Plain Text"),
+        ("CONFIG_X=y", "Plain Text"),
+    ] {
+        for name in ["web.config", "b/App.CONFIG"] {
+            assert_eq!(of(name, start), language, "{start:?}");
+            assert_eq!(of(open_name(name).unwrap(), start), language, "{start:?} again");
+        }
+    }
+    assert_eq!(of("config", "<configuration>"), "Plain Text");
+    let behind = |blanks: usize| of("a", &(" ".repeat(blanks) + "<html>"));
+    assert_eq!([behind(JUDGED - 6), behind(JUDGED - 5)], ["HTML", "Plain Text"]);
+}
+
+#[test]
 fn a_long_or_broken_first_line_is_looked_at_only_in_part() {
     let far = format!("#!{}/bin/sh", " ".repeat(300));
     assert_eq!(for_content("a", far.as_bytes()).name, "Plain Text");
@@ -287,6 +613,8 @@ fn every_language_covers_any_text() {
         ">",
         "<!--",
         "-->",
+        "<title>",
+        "</title>",
         "&amp;",
         "```",
         "```js",
@@ -338,13 +666,46 @@ fn every_language_covers_any_text() {
         "\\(",
         "`a`",
         "#\"",
+        "$x$",
+        " as ",
+        " do ",
+        "language ",
+        "delimiter $$",
+        "delimiter ;",
+        "%",
+        "%%~n",
+        "%a:",
+        "!",
+        "^",
+        "&",
+        "set /a ",
+        "set \"",
+        "if ",
+        "for ",
+        "goto ",
+        "set /",
+        "if /",
+        "%~",
+        "set /é=",
+        "set /😀 a=",
+        "if /日",
+        "if /é defined ",
+        "%~é%",
+        "%%~日",
+        "!😀!",
+        "^é",
+        "$é$",
+        "$日",
+        "😀",
+        "…",
     ];
     let mut random = Random(77);
     for language in languages() {
         // Running text has no token.
         let document = matches!(language.grammar, Grammar::Markup | Grammar::Markdown | Grammar::Diff)
             || language.tagged
-            || language.elements;
+            || language.elements
+            || language.shape == Shape::Labels;
         let lexer = Lexer::new(language);
         let (mut state, mut tokens) = (State::default(), Vec::<Token>::new());
         for _ in 0..4000 {
@@ -425,6 +786,23 @@ fn elements_have_less_room_in_the_code_of_documents() {
         // With more than eight open elements, each depth takes a place of its own.
         let found = [0, 7, 8].map(|inside| deepest(file, start, inside));
         assert_eq!(found, [plain, plain, plain / 2 + 1], "{file}");
+    }
+}
+
+#[test]
+fn a_rule_of_markdown_is_three_or_more_of_one_mark_alone() {
+    for (line, is_rule) in [
+        ("***", true),
+        ("---", true),
+        ("___", true),
+        (" _ _  __ ", true),
+        ("__", false),
+        ("_-_", false),
+        ("___ a", false),
+        ("+++", false),
+    ] {
+        let found = read("a.md", &format!("a\n\n{line}\n"));
+        assert_eq!(found.contains(&format!("Directive {}", line.trim())), is_rule, "{line}: {found:?}");
     }
 }
 
@@ -520,8 +898,38 @@ fn colors_of_documents_after_edits_equal_colors_from_scratch() {
     );
     // Front matter is told by the first lines, so most edits have to be there.
     edits_in("a.md", &["---\n", "---\n", "...\n", "\n", "*a", "b* ", "x\n", "```\n", "> "], 60);
+    let sql = [
+        "$$",
+        "$$",
+        "$a$",
+        "$b$",
+        " as ",
+        " as\n",
+        "do ",
+        "language ",
+        "x",
+        "/*",
+        "*/",
+        "--",
+        "'",
+        "\"",
+        "\n",
+        "\n",
+        "delimiter $$\n",
+        "\ndelimiter ;\n",
+        "$",
+        "$1",
+        "\r\n",
+    ];
+    edits_in("a.sql", &sql, 100);
+    edits_in("a.md", &["```sql\n", "```\n", "> ", "$$", "$a$", " as ", "do ", "/*", "'", "\n", "\n", "--"], 40);
     edits_in("a.pl", &["<<A;", "\n", "\n", "A\n", "=pod\n", "=cut\n", "q{", "}", "s{", "\"", "$x ", "# "], 20);
     edits_in("a.ps1", &["@\"\n", "\"@\n", "$(", ")", "\"", "\n", "\n", "<#", "#>", "'", "$x "], 20);
+    let batch = [
+        "(", ")", "^\n", "^", "\n", "\n", "for ", "in ", "do ", "\"", "%a%", "%%i", "& ", "if ", "set a=", ":b\n",
+        "echo ",
+    ];
+    edits_in("a.bat", &batch, 40);
     edits_in("a.yaml", &["a: |\n", "  ", "\n", "\n", "b: ", "- ", "\"", "'", "x"], 20);
 }
 
@@ -674,6 +1082,11 @@ fn a_long_line_of_opening_marks_is_read_once() {
         ("a.ps1", "\"$("),
         ("a.ps1", "@\" "),
         ("a.tf", "\"${"),
+        ("a.sql", "do $$"),
+        ("a.sql", "as $a$ $b$ do $c$ "),
+        ("a.sql", "$a"),
+        ("a.sql", "$a$"),
+        ("a.sql", "as "),
     ];
     for (file, piece) in hostile {
         let text = Text::new(&piece.repeat(300_000 / piece.len()));
@@ -693,7 +1106,7 @@ fn a_long_line_of_opening_marks_is_read_once() {
 #[test]
 fn many_lines_of_opening_marks_take_time_in_proportion() {
     for piece in ["*a _b [c `", "*a", "`", "``", "[", "*a [b _c ~~d ", "> *a", "*a `*`"] {
-        for length in [1, 8, 90, 990] {
+        for length in [1, 8, 90, 990, 3990] {
             let line = piece.repeat((length / piece.len()).max(1)) + "\n";
             let ready = |n: usize| {
                 let text = Text::new(&line.repeat(n / line.len()));
@@ -708,11 +1121,11 @@ fn many_lines_of_opening_marks_take_time_in_proportion() {
 
 #[test]
 fn emphasis_goes_on_for_some_lines_of_some_length() {
-    for (lines, length, found) in [(7, 5, true), (8, 5, false), (1, 1000, true), (1, 1001, false)] {
+    for (lines, length, found) in [(7, 5, true), (8, 5, false), (1, 4000, true), (1, 4001, false)] {
         let source = format!("*a\n{}b*", ("x".repeat(length) + "\n").repeat(lines));
         assert_eq!(!read("a.md", &source).is_empty(), found, "{lines} lines of {length}");
     }
-    for (length, found) in [(1000, true), (1001, false)] {
+    for (length, found) in [(4000, true), (4001, false)] {
         let source = format!("*{}\nb* c", "x".repeat(length - 1));
         assert_eq!(!read("a.md", &source).is_empty(), found, "{length}");
         let source = format!("*a\n{}* c", "x".repeat(length - 3));
@@ -784,7 +1197,7 @@ fn braces_in_a_long_string_do_not_take_long() {
 fn long_lines_count_as_many() {
     let text = Text::new(&("x ".repeat(30_000) + "\n").repeat(20));
     let mut highlighter = Highlighter::new(for_file("a.js"), &text);
-    assert!(!highlighter.advance(&text, 500));
+    assert!(!highlighter.advance(&text, 700));
     assert!(highlighter.is_known(1) && !highlighter.is_known(3));
 }
 
