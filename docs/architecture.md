@@ -258,7 +258,7 @@ index had to do with another file in between, as names may have other numbers th
 A type that several files of a package declare is one type for a place in any other file, and has the members of all of
 them. What these files lead to stays one for all in the same way. Where they do not say the same of it, as when they let
 it inherit from different types, or only one of them has a member that another one may inherit, it is not known which is
-meant. So it makes no difference in which order files came.
+meant. So it makes no difference in which order files came, except in the rare cases that the limits name.
 
 A name starts as not known. It is known only when each step to it is one of the forms that the reader has a rule for,
 and the text and the index prove it; a form without a rule, or with two readings, leaves it so, and what is not known
@@ -528,6 +528,10 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
 - A name that only an import or a compiler gives is not known, and is no place of what it means: `B` in
   `import a.A as B`, `INSTANCE` of an `object`, and what `@get:JvmName` says.
 - Types declared in a function are known in their own file only.
+- Where files of one package declare the same type in different ways, two rare cases are left. With a `typealias` for the
+  type, or a type that inherits from itself, the order in which files came can decide whether a use is not known or
+  counts as one of another declaration. In Kotlin, a name in a class below that type can count as the one in the
+  `companion object` of one of these files, though the others have none.
 - The index takes no file of 2 MiB or more.
 - A question does at most 2 million steps for a name, and 120 million for all uses in one file; each takes up to 20 ns.
   In a project of 20,000 files no name took more than 120,000, and no file more than 18 million. What is not told by
