@@ -460,7 +460,7 @@ fn a_step_takes_as_long_in_any_code() {
             (reader.finish(), code(name, &text), index)
         };
         clock::within(&what, 250, ready, |(family, code, index)| {
-            index.judge(code, 0, family, uses.iter().cloned(), &mut 4_000_000);
+            (0..2).for_each(|_| _ = index.judge(code, 0, family, uses.iter().cloned(), &mut 2_000_000));
         });
     }
 }

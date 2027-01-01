@@ -444,18 +444,29 @@ impl TypeIndex {
             *amount = code.reader.draft.member_count().min(most / 2);
         }
         self.with(code, file, |code| {
-            let mut verdicts = Vec::new();
+            let (mut verdicts, mut has_gaps, mut used) = (Vec::new(), false, 0);
+            let (work, has_gap) = (code.finder.work, &code.finder.has_gap);
             for place in places {
-                code.finder.work.renew(WORK);
+                work.renew(WORK);
+                has_gap.set(false);
                 let verdict = family.judge(code, place);
-                verdicts.push(if code.finder.work.is_done() { Verdict::Possible } else { verdict });
-                *amount += 1 + WORK - code.finder.work.left();
+                let verdict = if work.is_done() { Verdict::Possible } else { verdict };
+                work.go_on();
+                let steps = 1 + WORK - work.left();
+                *amount += steps;
+                used += steps;
+                // What was found for the places before this one saved some of its time. When that might not have been
+                // enough without them, it is asked about again by itself, so that it does not go by them.
+                if used > WORK && steps <= WORK && !verdicts.is_empty() {
+                    break;
+                }
+                has_gaps |= verdict == Verdict::Possible && has_gap.get();
+                verdicts.push(verdict);
                 if *amount >= most {
                     break;
                 }
             }
-            let is_unsure = verdicts.contains(&Verdict::Possible);
-            (verdicts, is_unsure && code.finder.has_gap.get())
+            (verdicts, has_gaps)
         })
     }
 }

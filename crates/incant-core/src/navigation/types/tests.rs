@@ -790,6 +790,25 @@ fn family_of(index: &mut TypeIndex, file: u32, start: usize, amount: usize) -> F
     reader.finish()
 }
 
+/// What all places of a file are, as many at once as there may be, and whether a file is missing.
+fn judged_all(
+    index: &mut TypeIndex,
+    code: &CodeReader,
+    file: u32,
+    family: &Family,
+    places: &[Range<usize>],
+) -> (Vec<Verdict>, bool) {
+    let (mut verdicts, mut is_gap) = (Vec::new(), false);
+    while verdicts.len() < places.len() {
+        let left = places[verdicts.len()..].iter().cloned();
+        let (some, has_gap) = index.judge(code, file, family, left, &mut usize::MAX.clone());
+        assert!(!some.is_empty());
+        verdicts.extend(some);
+        is_gap |= has_gap;
+    }
+    (verdicts, is_gap)
+}
+
 /// What each `«` is to the declaration behind `»`.
 #[track_caller]
 fn judged(files: &[(&str, &str)], wanted: &[Verdict]) {
@@ -1569,10 +1588,9 @@ fn a_type_that_was_not_looked_for_everywhere_is_not_known() {
     }
     let mut reader = FamilyReader::new(&mut index, 0, first.find("size").expect("a name")).expect("a field");
     while !reader.advance(&mut index, usize::MAX) {}
-    let uses = user.match_indices("size").map(|(at, name)| at..at + name.len());
+    let uses: Vec<_> = user.match_indices("size").map(|(at, name)| at..at + name.len()).collect();
     let code = code("U.java", user);
-    let verdicts = index.judge(&code, NO_FILE, &reader.finish(), uses.clone(), &mut usize::MAX.clone());
-    assert_eq!(verdicts.0, [Possible, Possible]);
+    assert_eq!(judged_all(&mut index, &code, NO_FILE, &reader.finish(), &uses).0, [Possible, Possible]);
     for name in uses {
         assert_eq!(index.ask(&code, NO_FILE, name).knowledge, Knowledge::Unknown);
     }
@@ -1606,8 +1624,8 @@ fn a_type_above_that_was_not_looked_for_is_not_known() {
             "class X extends T59999 implements Runnable{more} {{ int f(X x) {{ return x.size() + x.size(); }} }}"
         );
         put(&mut index, 1, &user);
-        let uses = user.match_indices("size").map(|(at, name)| at..at + name.len());
-        let (verdicts, _) = index.judge(&code("A.java", &user), 1, &family, uses, &mut 1_000_000_000);
+        let uses: Vec<_> = user.match_indices("size").map(|(at, name)| at..at + name.len()).collect();
+        let (verdicts, _) = judged_all(&mut index, &code("A.java", &user), 1, &family, &uses);
         assert_eq!(verdicts, [Possible, Possible], "{more}");
     }
 }
@@ -1642,6 +1660,220 @@ fn a_name_that_takes_longer_than_a_slice_counts_in_full() {
     let parts: usize = (0..20).map(|from| steps(100, from).1).sum();
     // What was found out once is not looked for again in the same slice.
     assert!(told == 20 && whole > 20 * 10_000 && parts.abs_diff(whole) < whole / 100, "{told}: {parts} of {whole}");
+}
+
+/// Asks for the uses of what is declared at `start` by each name there is like it: one by one, and then from each place
+/// on, forward and backward, as many at once as there may be. Gives what each of them is, in the order of the text.
+#[track_caller]
+fn alike(name: &str, text: &str, start: usize, others: &[&str]) -> Vec<Verdict> {
+    let mut index = TypeIndex::new();
+    assert!(index.give(0, name, for_file(name), text));
+    (1..).zip(others).for_each(|(file, other)| put(&mut index, file, other));
+    let family = family_of(&mut index, 0, start, 50_000);
+    let code = CodeReader::of(name, for_file(name), text).expect("a file");
+    let own = family.name().to_owned();
+    let is_part = |c: char| c.is_alphanumeric() || c == '_';
+    let all: Vec<_> = text
+        .match_indices(&own)
+        .map(|(at, _)| at..at + own.len())
+        .filter(|at| !text[..at.start].ends_with(is_part) && !text[at.end..].starts_with(is_part))
+        .collect();
+    let mut told = |places: &[Range<usize>]| judged_all(&mut index, &code, 0, &family, places);
+    let (alone, gaps): (Vec<_>, Vec<_>) = all.iter().map(|at| told(std::slice::from_ref(at))).unzip();
+    let alone = alone.concat();
+    let back = |from: usize| all[..from].iter().rev().cloned().collect::<Vec<_>>();
+    for from in 0..all.len() {
+        assert_eq!(told(&all[from..]), (alone[from..].to_vec(), gaps[from..].contains(&true)), "from {from} on");
+        let (mut verdicts, has_gap) = told(&back(from + 1));
+        verdicts.reverse();
+        assert_eq!((verdicts, has_gap), (alone[..=from].to_vec(), gaps[..=from].contains(&true)), "from {from} back");
+    }
+    alone
+}
+
+/// Names that lead to each other, each through the next one, and uses by each of them: how many links it takes until
+/// nothing is known does not go by what was asked before.
+#[test]
+fn what_was_asked_before_changes_no_answer() {
+    let numbers = |count: usize| 0..=count;
+    let of = |count: usize, one: &dyn Fn(usize) -> String| numbers(count).map(one).collect::<String>();
+    let alias = |count: usize| {
+        let uses = of(count, &|i| format!("fun f(a: T{i}) = a.size()\n"));
+        of(count, &|i| format!("typealias T{i} = T{}\n", i + 1))
+            + &format!("class T{} {{ fun size() = 1 }}\n{uses}", count + 1)
+    };
+    let above = |count: usize| {
+        let types = of(count, &|i| format!("class A{i} extends A{}.B implements J {{ }}\n", i + 1));
+        let last = format!("class A{} {{ static class B extends A{0} {{ int size() {{ return 1; }} }} }}\n", count + 1);
+        let uses = of(count, &|i| format!("void f(A{i} a) {{ a.size(); }}\n"));
+        format!("interface J {{ }}\n{last}{types}class Use {{ {uses} }}\n")
+    };
+    let inside = |count: usize| {
+        let (open, close) = ("new T() { int size() { return 1; } T a = ".repeat(count), "; }".repeat(count));
+        format!("class T {{ int size() {{ return 0; }} T a = {open}a{close}; int b = a.size() + size(); }}")
+    };
+    let blocks = |count: usize| {
+        let open: String = (0..count).map(|i| format!("with(a{i}) {{ val a{} = b; size()\n", i + 1)).collect();
+        format!("class T {{ val b = T(); fun size() = 1 }}\nfun f(a0: T) {{ {open}{} }}", "}".repeat(count))
+    };
+    let mut told = [[0; 3]; 4];
+    for count in (8..24).chain(36..46) {
+        let files =
+            [("A.kt", alias(count)), ("A.java", above(count)), ("A.java", inside(count)), ("A.kt", blocks(count))];
+        for ((name, text), told) in files.iter().zip(&mut told) {
+            let verdicts = alike(name, text, text.find("size").expect("a name"), &[]);
+            verdicts.iter().for_each(|&verdict| told[verdict as usize] += 1);
+        }
+    }
+    // Some are known in each of them, and some are behind too many others.
+    assert!(told[..3].iter().all(|told| told[0] > 0 && told[1] > 0), "{told:?}");
+}
+
+/// Types that lead to themselves, in whatever order they are asked for.
+#[test]
+fn circles_are_the_same_from_wherever_they_are_entered() {
+    let circles = [
+        (
+            "A.java",
+            "class A extends B.X { int »size; } class B extends C.Y { static class X { int z; } } \
+                    class C extends A { static class Y extends A { } } class D extends B.Z { } \
+                    class U { int f(A a, B b, C c, D d, B.X x) { return d.size + a.size + b.size + c.size + x.size; } \
+                    int g(C c, B b, A a) { return c.size + b.size + a.size; } }",
+        ),
+        (
+            "A.kt",
+            "typealias A = B.C\nclass B : A() { class C : D() { val »size = 1 } }\nopen class D : B.E() { val b = 1 }\n\
+                  fun f(a: A, b: B, c: B.C, d: D) = a.size + b.size + c.size + d.size\n\
+                  fun g(d: D, c: B.C, b: B, a: A) = d.size + c.size + b.size + a.size\n",
+        ),
+        (
+            "B.kt",
+            "open class F { class P { val »size = 1 } }\nclass A { companion object : F() { class Q : P() }\n\
+                  fun f(p: P, q: Q) = p.size + q.size\nfun g(q: Q, p: P) = q.size + p.size }\n\
+                  fun h(p: A.P, q: A.Q) = q.size + p.size\n",
+        ),
+        (
+            "C.kt",
+            "typealias A = B\ntypealias B = C\ntypealias C = A\nclass D : A() { val »size = 1 }\n\
+                  fun f(a: A, b: B, c: C, d: D) = a.size + b.size + c.size + d.size + c.size + b.size\n",
+        ),
+    ];
+    for (name, marked) in circles {
+        let start = marked.find('»').expect("a declaration");
+        alike(name, &marked.replace('»', ""), start, &[]);
+    }
+}
+
+/// Two files declare `X`: for one of them it is its own, and for all others it may be either.
+#[test]
+fn a_type_of_two_files_is_the_same_whoever_names_it_first() {
+    let text = "package p; class Base { int size; void f(X x, Y y) { x.size++; y.size++; x.size++; } }";
+    let others = [
+        "package p; class X extends Base { static class In extends Base { } } class Y extends X.In { }",
+        "package p; class X { int size; }",
+    ];
+    let verdicts = alike("A.java", text, text.find("size").expect("a name"), &others);
+    assert_eq!(verdicts, [Meant, Other, Meant, Other]);
+}
+
+/// Where a name is given up, what led there is not taken for an answer to the next one.
+#[test]
+fn what_is_given_up_is_given_up_each_time() {
+    let text =
+        "package p; class A extends Pot { int size; void f(A a) { int b = a.size; b = a.size; b = this.size; } }";
+    let others = vec!["package p; class Pot { }"; 150];
+    let verdicts = alike("A.java", text, text.find("size").expect("a name"), &others);
+    assert_eq!(verdicts, [Meant, Possible, Possible, Possible]);
+}
+
+/// A name that takes nearly as long as one may, next to others: how much is left for it does not go by these.
+#[test]
+fn what_is_found_in_time_does_not_go_by_what_was_asked_before() {
+    let stars = |count: usize| (0..count).map(|n| format!("import s{n}.*; ")).collect::<String>();
+    let above = |count: usize| (0..count).map(|n| format!("I{n}")).collect::<Vec<_>>().join(", ");
+    let mut told = [0; 3];
+    for count in (10..130).step_by(8) {
+        let text = format!(
+            "package p; {}interface Far extends {} {{ void size(); }} class Near {{ void size() {{}} \
+             void f(Near a, Far b) {{ a.size(); b.size(); a.size(); b.size(); b.size(); }} }}",
+            stars(1000),
+            above(count)
+        );
+        let verdicts = alike("A.java", &text, text.find("size").expect("a name"), &[]);
+        verdicts.iter().for_each(|&verdict| told[verdict as usize] += 1);
+    }
+    assert!(told[0] > 0 && told[1] > 0, "{told:?}");
+}
+
+/// How many steps it takes to tell all uses of the first `size` in a file, each of them by itself.
+fn steps_alone(name: &str, text: &str, others: &[&str]) -> Vec<usize> {
+    let mut index = TypeIndex::new();
+    assert!(index.give(0, name, for_file(name), text));
+    (1..).zip(others).for_each(|(file, other)| put(&mut index, file, other));
+    let family = family_of(&mut index, 0, text.find("size").expect("a name"), 50_000);
+    let code = CodeReader::of(name, for_file(name), text).expect("a file");
+    let mut steps = |at: usize| {
+        let mut amount = 1;
+        index.judge(&code, 0, &family, std::iter::once(at..at + 4), &mut amount);
+        amount
+    };
+    // The first one puts in what the file declares.
+    steps(text.find("size").expect("a name"));
+    text.match_indices("size").map(|(at, _)| steps(at)).collect()
+}
+
+/// Each lambda is asked for what it is called on, and that hangs on all lambdas around it.
+#[test]
+fn lambdas_in_each_other_are_looked_at_once_for_each_depth() {
+    let most = |count: usize| {
+        let (open, close) = ("size { a -> ".repeat(count), "}".repeat(count));
+        let text = format!("class T {{ fun size(a: T) = 1; val size = {open}a{close} }}");
+        steps_alone("A.kt", &text, &[]).into_iter().max().expect("a use")
+    };
+    let (once, twice) = (most(50), most(100));
+    assert!(twice < once * 2, "{once} steps for 50, {twice} for 100");
+}
+
+/// What is given up early leaves its time to others.
+#[test]
+fn a_name_that_is_given_up_counts_as_what_it_took() {
+    let (open, close) = ("try (".repeat(50), ")".repeat(50));
+    let text = format!("class A {{ int size; void f(int b) {{ {open}b{close} size++; }} }}");
+    let steps = steps_alone("A.java", &text, &[]);
+    assert!(steps.iter().all(|&steps| steps < 10_000), "{steps:?}");
+}
+
+/// The types of a large file are noted when one of them is asked for, for all questions to come.
+#[test]
+fn a_question_that_comes_first_takes_no_more_steps() {
+    let many: String = (0..5_000).map(|i| format!("class X{i} {{ }} ")).collect();
+    let many = format!("package p; class Far {{ static class In {{ }} }} {many}");
+    let text = "package p; class A { int size; void f(Far.In a, Far.In b) { a.size++; b.size++; } }";
+    let steps = steps_alone("A.java", text, &[&many]);
+    assert!(steps[1] > 5_000 && steps[1].abs_diff(steps[2]) < 100, "{steps:?}");
+}
+
+/// Whether a file is missing is said for the places that hang on it, not for others.
+#[test]
+fn a_missing_file_counts_for_its_own_places() {
+    let text = "package p; import q.Gone; class A { int size; void f(A a, Object o, Gone g, Near n) \
+                { g.size++; o.b().size++; a.size++; n.size(); n.b().size++; } } class Near extends Gone implements Far \
+                { int size() { return 1; } } interface Far extends Farther { } interface Farther { }";
+    let mut index = TypeIndex::new();
+    put(&mut index, 1, "package q; class Other { }");
+    put(&mut index, 0, text);
+    let family = family_of(&mut index, 0, text.find("size").expect("a name"), 100);
+    let code = code("A.java", text);
+    let at = |text_of: &str| text.find(text_of).map(|at| at + text_of.len() - 4..at + text_of.len()).expect("a use");
+    let mut told =
+        |uses: &[&str]| index.judge(&code, 0, &family, uses.iter().map(|own| at(own)), &mut usize::MAX.clone());
+    assert_eq!(told(&["g.size"]), (vec![Possible], true));
+    assert_eq!(told(&["b().size"]), (vec![Possible], false));
+    assert_eq!(told(&["a.size", "b().size"]), (vec![Meant, Possible], false));
+    // What it inherits from does not matter for this one.
+    assert_eq!(told(&["n.size", "o.b().size"]), (vec![Other, Possible], false));
+    assert_eq!(told(&["n.size", "n.b().size"]), (vec![Other, Possible], true));
+    assert_eq!(told(&["b().size", "a.size", "g.size"]), (vec![Possible, Meant, Possible], true));
 }
 
 /// What inherits from a type is not looked for to the end either, and then any other type may have to do with it.

@@ -1,5 +1,6 @@
 //! Finds types by their names and members by the types they are in, as the languages do it.
 
+use super::memory::{Depth, Memory};
 use super::names::Name;
 use super::read::one_param;
 use super::record::{ANY_COUNT, Import, Member, MemberKind, Record, Tongue, Type, TypeKind, is_same};
@@ -125,10 +126,12 @@ pub(super) struct Finder<'a> {
     /// The slot of the file that asks.
     pub(super) own: u32,
     pub(super) work: &'a Work<'a>,
-    // What was looked up, and where that is.
-    lines: RefCell<(Map, Vec<Rc<Line>>)>,
-    heads: RefCell<(Map, Vec<Named>)>,
-    links: Cell<usize>,
+    // What was looked up.
+    lines: Memory<Rc<Line>>,
+    heads: Memory<Named>,
+    links: Depth,
+    // The files with very many types that were asked about.
+    large: RefCell<Map>,
     /// Whether something would be known if more files were there.
     pub(super) has_gap: Cell<bool>,
     /// Whether to take what is most likely when it is not certain what a name leads to.
@@ -247,9 +250,10 @@ impl<'a> Finder<'a> {
             index,
             own,
             work,
-            lines: RefCell::default(),
-            heads: RefCell::default(),
-            links: Cell::new(0),
+            lines: Memory::default(),
+            heads: Memory::default(),
+            links: Depth::new(MAX_LINKS),
+            large: RefCell::default(),
             has_gap: Cell::new(false),
             is_loose: false,
         }
@@ -312,11 +316,12 @@ impl<'a> Finder<'a> {
 
     /// The same in a file with very many types, whose names are noted once for all questions.
     fn type_in(&self, file: u32, outer: usize, name: Name) -> Option<usize> {
-        let (tops, record) = (self.tops(), self.record(file));
-        if !tops.has_noted(file) {
+        let record = self.record(file);
+        // It counts for each finder, as what is left for others must not go by who was the first to ask.
+        if self.large.borrow_mut().insert((u64::from(file), 0), 0).is_none() {
             self.work.spend(record.type_count());
         }
-        tops.type_in(&record, file, outer, name)
+        self.tops().type_in(&record, file, outer, name)
     }
 
     /// The type `name` of a package, in the file `near` when that declares it.
@@ -512,36 +517,10 @@ impl<'a> Finder<'a> {
         })
     }
 
-    /// What a name leads to, which is looked for once only.
+    /// What a name leads to. All that asks itself again does so through here or [`Self::line`].
     fn once(&self, key: (u64, Name), find: impl FnOnce() -> Named) -> Named {
         self.work.look(LOOKUP);
-        let known = self.heads.borrow().0.get(&key).copied();
-        if let Some(known) = known {
-            return self.heads.borrow().1[known as usize];
-        }
-        // What leads to itself, as types do that inherit from each other in a circle, ends here.
-        let own = {
-            let mut heads = self.heads.borrow_mut();
-            heads.1.push(Named::Unknown);
-            let own = heads.1.len() - 1;
-            heads.0.insert(key, own as u32);
-            own
-        };
-        let found = self.linked(find).unwrap_or(Named::Unknown);
-        self.heads.borrow_mut().1[own] = found;
-        found
-    }
-
-    /// What is found one step further away. All that asks itself again does so through here, and it ends when nothing of
-    /// the work is left. What was not looked at to the end may be another one.
-    fn linked<T>(&self, find: impl FnOnce() -> T) -> Option<T> {
-        if self.links.get() > MAX_LINKS || !self.work.spend(1) {
-            return None;
-        }
-        self.links.set(self.links.get() + 1);
-        let found = find();
-        self.links.set(self.links.get() - 1);
-        (!self.work.is_done()).then_some(found)
+        self.heads.find((&self.links, self.work, &self.has_gap), key, || Named::Unknown, find)
     }
 
     /// The type that a path such as `Outer.Inner` or `com.example.Outer` leads to in a file, in the type numbered `outer`
@@ -758,25 +737,13 @@ impl<'a> Finder<'a> {
     }
 
     pub(super) fn line(&self, ty: Ty) -> Rc<Line> {
-        let known = self.lines.borrow().0.get(&(ty.key(), 0)).copied();
-        if let Some(known) = known {
-            let line = Rc::clone(&self.lines.borrow().1[known as usize]);
-            // Most go over it.
-            self.work.look(LOOKUP + line.types.len());
-            return line;
-        }
-        // What asks for it before it is found, as `class A extends B.C` does when `B` inherits from `A`, ends here.
-        let own = {
-            let mut lines = self.lines.borrow_mut();
-            let own = lines.1.len();
-            lines.1.push(Rc::new(Line { types: vec![ty], classes: 1, is_known: false, ..Line::default() }));
-            lines.0.insert((ty.key(), 0), own as u32);
-            own
-        };
-        if let Some(line) = self.linked(|| Rc::new(self.find_line(ty))) {
-            self.lines.borrow_mut().1[own] = line;
-        }
-        Rc::clone(&self.lines.borrow().1[own])
+        // What asks for itself, as `class A extends B.C` does when `B` inherits from `A`, ends with this.
+        let cut = || Rc::new(Line { types: vec![ty], classes: 1, is_known: false, ..Line::default() });
+        let state = (&self.links, self.work, &self.has_gap);
+        let line = self.lines.find(state, (ty.key(), u32::from(ty.is_shared)), cut, || Rc::new(self.find_line(ty)));
+        // Most go over it.
+        self.work.look(LOOKUP + line.types.len());
+        line
     }
 
     fn find_line(&self, ty: Ty) -> Line {

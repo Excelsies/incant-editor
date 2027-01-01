@@ -248,6 +248,12 @@ type of an expression: a local by its type or its value, a call by what the meth
 name on. `find.rs` finds a type by its written name the way the languages do, through the types around it, imports, the
 package and what each language imports by itself, and members through the types above.
 
+`memory.rs` keeps what was found for one place for the places behind it, together with how many questions it led to,
+each asked for the one before. As these have a limit, an answer is taken again only where it would be found again
+without the memory: one that is whole where it is not too deep, and one that was cut short at the same depth only. A
+place for which the time may not have been enough without what was kept is asked about once more by itself. So what a
+place means does not go by the places before it.
+
 A name starts as not known. It is known only when each step to it is one of the forms that the reader has a rule for,
 and the text and the index prove it; a form without a rule, or with two readings, leaves it so, and what is not known
 makes the rest of a chain so. A name is said to be another's only when it is known to be. A type that no file declares
@@ -519,16 +525,17 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
 - The index takes no file of 2 MiB or more.
 - A question does at most 2 million steps for a name, and 120 million for all uses in one file; each takes up to 20 ns.
   In a project of 20,000 files no name took more than 120,000, and no file more than 18 million. What is not told by
-  then is not known, and its place is in the list all the same. One name is asked about in one go: ordinary ones take
-  well below a millisecond, and the worst made-up code up to 0.05 s. So does what a file near 2 MiB declares, when a
-  question puts it into the index: up to 0.25 s. All uses in the worst file take about 2 s, in turn with other requests,
-  and so does looking for the types above and below that a declaration has to do with; when these are more, uses are not
-  told apart. A chain has at most 100,000 names, and a name at most 1,000 bytes. Nothing is known of a type that more
-  than 100 files declare alike, of a name behind more than 40 others that stand for each other or are found through what
-  a type inherits, as in `class A extends B.C`, of a name in more than 8 loops, `try (...)` or `catch (...)` that stand
-  in the parentheses of each other, and of a parameter behind the first 100 words of a list. In Kotlin, `T` counts as
-  the parameter of `fun <T> a() = ...` up to the end of what is around it when more than 200 words and groups in
-  brackets follow the `=`.
+  then is not known, and its place is in the list all the same; how many places are looked at before the time for a file
+  is over goes by the place that a request starts from. One name is asked about in one go: ordinary ones take well below
+  a millisecond, and the worst made-up code up to 0.05 s. So does what a file near 2 MiB declares, when a question puts
+  it into the index: up to 0.25 s. All uses in the worst file take about 2 s, in turn with other requests, and so does
+  looking for the types above and below that a declaration has to do with; when these are more, uses are not told apart.
+  A chain has at most 100,000 names, and a name at most 1,000 bytes. Nothing is known of a type that more than 100 files
+  declare alike, of a name behind more than 40 others that stand for each other or are found through what a type
+  inherits, as in `class A extends B.C`, of a member or function that is named in more than about 15 lambdas of Kotlin
+  in each other, of a name in more than 8 loops, `try (...)` or `catch (...)` that stand in the parentheses of each
+  other, and of a parameter behind the first 100 words of a list. In Kotlin, `T` counts as the parameter of
+  `fun <T> a() = ...` up to the end of what is around it when more than 200 words and groups in brackets follow the `=`.
 - A name that is declared very often is looked for by going through all files, up to 10,000 places for each reply.
 
 ### Text and caret

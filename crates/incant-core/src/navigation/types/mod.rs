@@ -7,6 +7,7 @@
 mod code;
 mod family;
 mod find;
+mod memory;
 mod names;
 mod outside;
 mod read;
@@ -64,6 +65,8 @@ pub fn has_types(language: &Language) -> bool {
 /// [`Finder`](find::Finder) hands out of the index does. So nothing goes over either without taking of this.
 struct Work<'a> {
     left: Cell<usize>,
+    // What was left when a question was given up.
+    rest: Cell<usize>,
     words: Option<&'a Words>,
     // The looks at words that are taken off.
     seen: Cell<usize>,
@@ -75,7 +78,7 @@ const LOOKS: usize = 8;
 impl<'a> Work<'a> {
     fn new(steps: usize, words: Option<&'a Words>) -> Self {
         let seen = Cell::new(words.map_or(0, Words::looks));
-        Self { left: Cell::new(steps * LOOKS), words, seen }
+        Self { left: Cell::new(steps * LOOKS), rest: Cell::new(0), words, seen }
     }
 
     /// False when nothing is left.
@@ -101,8 +104,14 @@ impl<'a> Work<'a> {
         !self.look(0)
     }
 
+    /// Ends the question at hand, to which there is no answer however much is left.
     fn give_up(&self) {
-        self.left.set(0);
+        self.rest.set(self.rest.get().max(self.left.replace(0)));
+    }
+
+    /// Goes on behind a question that was given up, with what was left then.
+    fn go_on(&self) {
+        self.left.set(self.left.get().max(self.rest.replace(0)));
     }
 
     fn renew(&self, steps: usize) {

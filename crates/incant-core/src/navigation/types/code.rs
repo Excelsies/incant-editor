@@ -1,6 +1,7 @@
 //! What a name in the code of a file means, by the types of what stands before it.
 
 use super::find::{Finder, Hit, Named, Ty, Want, all_names, names_in};
+use super::memory::{Depth, Memory};
 use super::names::Name;
 use super::outside::{has_every_object, has_every_value, is_plain};
 use super::read::{
@@ -10,11 +11,11 @@ use super::read::{
 use super::record::{Import, MemberKind, Tongue, TypeKind, Written, is_same};
 use super::scope::{Implicit, Local, NONE, Scopes, Source, has_context};
 use super::tops::SCOPED;
-use super::{CodeReader, Map, TypeIndex, Work, last_name};
+use super::{CodeReader, TypeIndex, Work, last_name};
 use crate::navigation::SymbolKind;
 use crate::navigation::words::Words;
 use crate::syntax::Kind;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::ops::Range;
 
 /// How many names a chain may have, and how many values may lead to each other.
@@ -121,8 +122,8 @@ pub(super) struct Code<'a> {
     // What the file declares outside of functions, by where the names start: types, and behind them members.
     declared: &'a [(u64, u32)],
     // What the lambdas are for that were asked about, by where they open.
-    receivers: RefCell<(Map, Vec<Option<Value>>)>,
-    depth: Cell<usize>,
+    receivers: Memory<Option<Value>>,
+    depth: Depth,
 }
 
 impl<'a> Code<'a> {
@@ -151,8 +152,8 @@ impl<'a> Code<'a> {
             tongue,
             locals,
             declared,
-            receivers: RefCell::default(),
-            depth: Cell::new(0),
+            receivers: Memory::default(),
+            depth: Depth::strict(MAX_VALUES),
         }
     }
 
@@ -838,13 +839,7 @@ impl<'a> Code<'a> {
     }
 
     fn nested<T>(&self, find: impl FnOnce() -> T) -> Option<T> {
-        if self.depth.get() > MAX_VALUES || !self.finder.work.spend(1) {
-            return None;
-        }
-        self.depth.set(self.depth.get() + 1);
-        let found = find();
-        self.depth.set(self.depth.get() - 1);
-        Some(found)
+        self.depth.enter(self.finder.work, find)
     }
 
     /// The meaning and the value of the chain of names that ends at a word.
@@ -1097,21 +1092,23 @@ impl<'a> Code<'a> {
             Implicit::Lambda(open) => open,
             Implicit::Context => return Some(Value::Unknown),
         };
-        let known = self.receivers.borrow().0.get(&(open as u64, 0)).copied();
-        if let Some(known) = known {
-            return self.receivers.borrow().1[known as usize].clone();
-        }
-        let mut found = self.nested(|| self.receiver_of(open)).unwrap_or(Some(Value::Unknown));
-        if let (Some(Value::Type(ty)), Tongue::Kotlin) = (&found, self.tongue) {
-            // `with(Foo) { }` gives the object, or the companion of the class.
-            let is_object = self.finder.type_of(*ty).kind == TypeKind::Object;
-            let own = if is_object { Some(*ty) } else { self.finder.companion(*ty) };
-            found = Some(own.map_or(Value::Unknown, Value::Of));
-        }
-        let mut receivers = self.receivers.borrow_mut();
-        let own = receivers.1.len() as u32;
-        receivers.0.insert((open as u64, 0), own);
-        receivers.1.push(found.clone());
+        // It is the same for all that is asked about in the lambda.
+        let behind_text = self.scopes.behind_text.replace(usize::MAX);
+        let state = (&self.depth, self.finder.work, &self.finder.has_gap);
+        let found = self.receivers.find(
+            state,
+            (open as u64, 0),
+            || Some(Value::Unknown),
+            || {
+                let found = self.receiver_of(open);
+                let (Some(Value::Type(ty)), Tongue::Kotlin) = (&found, self.tongue) else { return found };
+                // `with(Foo) { }` gives the object, or the companion of the class.
+                let is_object = self.finder.type_of(*ty).kind == TypeKind::Object;
+                let own = if is_object { Some(*ty) } else { self.finder.companion(*ty) };
+                Some(own.map_or(Value::Unknown, Value::Of))
+            },
+        );
+        self.scopes.behind_text.set(behind_text);
         found
     }
 
@@ -1585,6 +1582,7 @@ impl<'a> Code<'a> {
 
     /// What the name at a place means, when looking for that does not take too long.
     pub(super) fn meaning_of(&self, name: Range<usize>) -> Meaning {
+        self.depth.start();
         let found = match self.w.position(name.start) {
             Some(word) => self.meaning(word),
             None => {

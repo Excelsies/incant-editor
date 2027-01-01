@@ -108,11 +108,6 @@ impl Tops {
             || (self.sorted.binary_search(&top).is_ok() && self.changed.binary_search(&slot).is_err())
     }
 
-    /// Whether [`Self::type_in`] has gone over the types of a file.
-    pub(super) fn has_noted(&self, slot: u32) -> bool {
-        self.large.borrow().contains_key(&(READ, slot))
-    }
-
     /// The first type of a name right in a file, or in its type numbered `outer` from 1. All of them are noted for the
     /// next question.
     pub(super) fn type_in(&self, record: &Record, slot: u32, outer: usize, name: Name) -> Option<usize> {
