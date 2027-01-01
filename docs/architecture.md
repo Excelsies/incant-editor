@@ -255,6 +255,11 @@ place for which the time may not have been enough without what was kept is asked
 place means does not go by the places before it. A request keeps it from one slice to the next, and lets it go when the
 index had to do with another file in between, as names may have other numbers then.
 
+A type that several files of a package declare is one type for a place in any other file, and has the members of all of
+them. What these files lead to stays one for all in the same way. Where they do not say the same of it, as when they let
+it inherit from different types, or only one of them has a member that another one may inherit, it is not known which is
+meant. So it makes no difference in which order files came.
+
 A name starts as not known. It is known only when each step to it is one of the forms that the reader has a rule for,
 and the text and the index prove it; a form without a rule, or with two readings, leaves it so, and what is not known
 makes the rest of a chain so. A name is said to be another's only when it is known to be. A type that no file declares
