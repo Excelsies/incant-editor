@@ -83,6 +83,9 @@ struct Far {
 
 const UNKNOWN: Found = (Meaning::Unknown, Value::Unknown);
 
+/// What lambdas are for, by where they open.
+pub(super) type Receivers = Memory<Option<Value>>;
+
 /// Part of `a.b(c)[0].d`.
 #[derive(Clone, Copy, Debug)]
 struct Link {
@@ -121,8 +124,7 @@ pub(super) struct Code<'a> {
     locals: &'a [(u64, u32)],
     // What the file declares outside of functions, by where the names start: types, and behind them members.
     declared: &'a [(u64, u32)],
-    // What the lambdas are for that were asked about, by where they open.
-    receivers: Memory<Option<Value>>,
+    pub(super) receivers: Receivers,
     depth: Depth,
 }
 
@@ -152,7 +154,7 @@ impl<'a> Code<'a> {
             tongue,
             locals,
             declared,
-            receivers: Memory::default(),
+            receivers: Receivers::default(),
             depth: Depth::strict(MAX_VALUES),
         }
     }

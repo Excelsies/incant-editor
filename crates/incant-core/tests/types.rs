@@ -5,7 +5,8 @@ mod support {
 }
 
 use incant_core::navigation::{
-    CodeReader, FamilyReader, IndexReader, IndexWriter, Knowledge, NO_FILE, TypeIndex, TypeReader, TypedAnswer, Verdict,
+    CodeReader, FamilyReader, IndexReader, IndexWriter, Kept, Knowledge, NO_FILE, TypeIndex, TypeReader, TypedAnswer,
+    Verdict,
 };
 use incant_core::syntax::for_file;
 use support::clock;
@@ -178,7 +179,8 @@ fn ask_both(index: &mut TypeIndex, text: &str, declared: (u32, usize)) -> (Typed
     let mut reader = FamilyReader::new(index, declared.0, declared.1).expect("a declaration");
     while !reader.advance(index, 1000) {}
     let at = text.rfind('a').unwrap();
-    let (verdicts, _) = index.judge(&code, NO_FILE, &reader.finish(), std::iter::once(at..at + 1), &mut 1);
+    let (verdicts, _) =
+        index.judge(&code, NO_FILE, &reader.finish(), std::iter::once(at..at + 1), &mut 1, &mut Kept::default());
     (answer, verdicts[0])
 }
 
@@ -356,7 +358,14 @@ fn aliases_that_lead_to_each_other_twice_are_looked_at_once() {
             let mut reader = FamilyReader::new(index, 0, aliases(0, 0).find("a()").unwrap()).expect("a declaration");
             while !reader.advance(index, 1000) {}
             let at = user.rfind('a').unwrap();
-            let (verdicts, _) = index.judge(&code, NO_FILE, &reader.finish(), std::iter::once(at..at + 1), &mut 1);
+            let (verdicts, _) = index.judge(
+                &code,
+                NO_FILE,
+                &reader.finish(),
+                std::iter::once(at..at + 1),
+                &mut 1,
+                &mut Kept::default(),
+            );
             assert_eq!(verdicts, [Verdict::Meant], "{more}");
         };
         clock::within("aliases", 50, ready, |(index, _)| ask(index));
@@ -460,7 +469,9 @@ fn a_step_takes_as_long_in_any_code() {
             (reader.finish(), code(name, &text), index)
         };
         clock::within(&what, 250, ready, |(family, code, index)| {
-            (0..2).for_each(|_| _ = index.judge(code, 0, family, uses.iter().cloned(), &mut 2_000_000));
+            (0..2).for_each(|_| {
+                _ = index.judge(code, 0, family, uses.iter().cloned(), &mut 2_000_000, &mut Kept::default())
+            });
         });
     }
 }

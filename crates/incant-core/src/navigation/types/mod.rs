@@ -18,7 +18,7 @@ mod store;
 mod tests;
 mod tops;
 
-pub use family::{ALSO_ELSEWHERE, Family, FamilyReader, HAS_GAPS, NO_NAME, Verdict};
+pub use family::{ALSO_ELSEWHERE, Family, FamilyReader, HAS_GAPS, Kept, NO_NAME, Verdict};
 pub use store::{IndexReader, IndexWriter, StoreError};
 
 use super::SymbolKind;
@@ -175,6 +175,8 @@ pub struct TypeIndex {
     names: Names,
     version: u64,
     lent: Option<Lent>,
+    // How often something was lent. Each time, names and files may get other numbers.
+    lends: u64,
 }
 
 impl Default for TypeIndex {
@@ -245,6 +247,7 @@ impl TypeIndex {
             names: Names::new(),
             version: 0,
             lent: None,
+            lends: 0,
         }
     }
 
@@ -477,6 +480,7 @@ impl TypeIndex {
             };
             self.tops.change(slot);
             self.lent = Some(Lent { reader: read.number, slot, old, declared, locals });
+            self.lends += 1;
         }
         self.settle();
     }
@@ -510,10 +514,10 @@ impl TypeIndex {
     }
 
     /// Asks with what `read` knows of a file in the place of what the index does.
-    fn with<T>(&mut self, read: &CodeReader, file: u32, ask: impl FnOnce(&Code) -> T) -> T {
+    fn with<T>(&mut self, read: &CodeReader, file: u32, ask: impl FnOnce(&mut Code) -> T) -> T {
         self.lend(read, file);
         let work = Work::new(WORK, Some(&read.words));
-        ask(&Code::new(self, read, &work))
+        ask(&mut Code::new(self, read, &work))
     }
 
     /// Adds the declarations in files that are not `own` that `language` calls `name`, whatever type they are in. Looks

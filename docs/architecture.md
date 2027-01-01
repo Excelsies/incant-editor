@@ -252,7 +252,8 @@ package and what each language imports by itself, and members through the types 
 each asked for the one before. As these have a limit, an answer is taken again only where it would be found again
 without the memory: one that is whole where it is not too deep, and one that was cut short at the same depth only. A
 place for which the time may not have been enough without what was kept is asked about once more by itself. So what a
-place means does not go by the places before it.
+place means does not go by the places before it. A request keeps it from one slice to the next, and lets it go when the
+index had to do with another file in between, as names may have other numbers then.
 
 A name starts as not known. It is known only when each step to it is one of the forms that the reader has a rule for,
 and the text and the index prove it; a form without a rule, or with two readings, leaves it so, and what is not known

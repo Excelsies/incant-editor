@@ -1,5 +1,5 @@
 use super::super::tests::{made, name_from, numbers, told};
-use super::super::{CodeReader, FamilyReader};
+use super::super::{CodeReader, FamilyReader, Kept};
 use super::*;
 use crate::navigation::types::names::MAX_NAME;
 use crate::syntax::for_file;
@@ -71,7 +71,8 @@ fn answers(index: &mut TypeIndex, files: &[(u32, String, String)]) -> Vec<String
             let Some(mut reader) = FamilyReader::new(index, *file, declared.start) else { continue };
             while !reader.advance(index, 1000) {}
             let mut left = usize::MAX;
-            let verdicts = index.judge(&code, *file, &reader.finish(), names.iter().cloned(), &mut left);
+            let verdicts =
+                index.judge(&code, *file, &reader.finish(), names.iter().cloned(), &mut left, &mut Kept::default());
             all.push(format!("{verdicts:?}"));
         }
         let mut places = Vec::new();

@@ -798,11 +798,11 @@ fn judged_all(
     family: &Family,
     places: &[Range<usize>],
 ) -> (Vec<Verdict>, bool) {
-    let (mut verdicts, mut is_gap) = (Vec::new(), false);
+    let (mut verdicts, mut is_gap, mut kept) = (Vec::new(), false, Kept::default());
     while verdicts.len() < places.len() {
         let left = places[verdicts.len()..].iter().cloned();
-        let (some, has_gap) = index.judge(code, file, family, left, &mut usize::MAX.clone());
-        assert!(!some.is_empty());
+        // In parts, so that what is kept goes from one to the next.
+        let (some, has_gap) = index.judge(code, file, family, left, &mut 2_000, &mut kept);
         verdicts.extend(some);
         is_gap |= has_gap;
     }
@@ -839,7 +839,8 @@ fn judged(files: &[(&str, &str)], wanted: &[Verdict]) {
         names.iter().for_each(|n| assert!(names_of_it.iter().any(|known| known == &text[n.clone()]), "{n:?}"));
         let mut done = 0;
         while done < names.len() {
-            let (some, _) = index.judge(&code, file, &family, names[done..].iter().cloned(), &mut 1);
+            let (some, _) =
+                index.judge(&code, file, &family, names[done..].iter().cloned(), &mut 1, &mut Kept::default());
             assert_eq!(some.len(), 1);
             done += some.len();
             verdicts.extend(some);
@@ -1281,7 +1282,8 @@ fn every_form_is_told_as_it_is() {
                     while !reader.advance(&mut index, usize::MAX) {}
                     let family = reader.finish();
                     let is_named = family.names(for_file(file.name)).iter().any(|own| own == text);
-                    let verdict = index.judge(code, at, &family, [name.clone()].into_iter(), &mut 1).0[0];
+                    let verdict =
+                        index.judge(code, at, &family, [name.clone()].into_iter(), &mut 1, &mut Kept::default()).0[0];
                     let is_itself = (at, name.start) == (own, place.start);
                     let is_known = answer.knowledge == Knowledge::Known;
                     if is_known && !(is_named || is_itself) || verdict == Other {
@@ -1301,7 +1303,9 @@ fn every_form_is_told_as_it_is() {
                 if !family.names(for_file(file.name)).iter().any(|known| known == &file.text[name.clone()]) {
                     continue;
                 }
-                let verdict = index.judge(&codes[at as usize], at, &family, [name].into_iter(), &mut 1).0[0];
+                let verdict = index
+                    .judge(&codes[at as usize], at, &family, [name].into_iter(), &mut 1, &mut Kept::default())
+                    .0[0];
                 let (mark, rest) = mark.split_at(mark.find(['~', '^']).unwrap_or(mark.len()));
                 let is_meant = mark.trim_end_matches('?').split('|').any(|meant| meant == own);
                 let is_right = match verdict {
@@ -1652,7 +1656,7 @@ fn a_name_that_takes_longer_than_a_slice_counts_in_full() {
     let code = CodeReader::of("A.groovy", for_file("A.groovy"), &user).expect("a file");
     let uses = || user.match_indices("> a").take(20).map(|(at, _)| at + 2..at + 3);
     let mut steps = |mut amount: usize, from: usize| {
-        let (verdicts, _) = index.judge(&code, 0, &family, uses().skip(from), &mut amount);
+        let (verdicts, _) = index.judge(&code, 0, &family, uses().skip(from), &mut amount, &mut Kept::default());
         (verdicts.len(), amount)
     };
     assert_eq!(steps(1, 0).0, 1);
@@ -1776,6 +1780,36 @@ fn a_type_of_two_files_is_the_same_whoever_names_it_first() {
     assert_eq!(verdicts, [Meant, Other, Meant, Other]);
 }
 
+/// A question about another file may come between two parts of an answer. The names of both may get other numbers then.
+#[test]
+fn what_is_kept_is_not_for_another_reading_of_the_file() {
+    let mut index = TypeIndex::new();
+    let base = "package p; class Base { int size; }";
+    put(&mut index, 0, base);
+    let family = family_of(&mut index, 0, base.find("size").expect("a name"), 100);
+    let text = "package p; class U { void f(P p, Q q, R r) { int b = p.size; b = q.size; b = r.size; b = p.size; } } \
+                class P extends Base { } class Q { int size; } class R extends Q { }";
+    let uses: Vec<_> = text.match_indices(".size").map(|(at, _)| at + 1..at + 5).collect();
+    for (first, more) in (0..=uses.len()).flat_map(|first| (0..16).map(move |more| (first, more))) {
+        // Somebody else may have asked about this file again by then.
+        let (more, is_back) = (more / 2, more % 2 == 1);
+        let of = |name: &str| (0..more).map(|i| format!(" int {name}{i};")).collect::<String>();
+        let (own, other) =
+            (code("U.java", &format!("{text} class More {{{}}}", of("a"))), code("V.java", "class Base { int size; }"));
+        let mut kept = Kept::default();
+        let mut told = |index: &mut TypeIndex, uses: &[Range<usize>]| {
+            index.judge(&own, NO_FILE, &family, uses.iter().cloned(), &mut usize::MAX.clone(), &mut kept).0
+        };
+        let mut verdicts = told(&mut index, &uses[..first]);
+        index.ask(&other, NO_FILE, 6..10);
+        if is_back {
+            index.ask(&own, NO_FILE, uses[0].clone());
+        }
+        verdicts.extend(told(&mut index, &uses[first..]));
+        assert_eq!(verdicts, [Meant, Other, Other, Meant], "{first} {more} {is_back}");
+    }
+}
+
 /// Where a name is given up, what led there is not taken for an answer to the next one.
 #[test]
 fn what_is_given_up_is_given_up_each_time() {
@@ -1814,7 +1848,7 @@ fn steps_alone(name: &str, text: &str, others: &[&str]) -> Vec<usize> {
     let code = CodeReader::of(name, for_file(name), text).expect("a file");
     let mut steps = |at: usize| {
         let mut amount = 1;
-        index.judge(&code, 0, &family, std::iter::once(at..at + 4), &mut amount);
+        index.judge(&code, 0, &family, std::iter::once(at..at + 4), &mut amount, &mut Kept::default());
         amount
     };
     // The first one puts in what the file declares.
@@ -1853,6 +1887,25 @@ fn a_question_that_comes_first_takes_no_more_steps() {
     assert!(steps[1] > 5_000 && steps[1].abs_diff(steps[2]) < 100, "{steps:?}");
 }
 
+/// Each of two names may be told in time, and one that hangs on what both do may not be.
+#[test]
+fn what_others_found_gives_a_name_no_more_time() {
+    let stars: String = (0..1_000).map(|n| format!("import s{n}.*; ")).collect();
+    let above = |name: &str, count: usize| (0..count).map(|n| format!("{name}{n}")).collect::<Vec<_>>().join(", ");
+    let mut told = [0; 3];
+    for count in (10..130).step_by(8) {
+        let text = format!(
+            "package p; {stars}interface X extends {} {{ void size(); }} interface Y extends {} {{ }} \
+             interface Z extends X, Y {{ }} class U {{ void f(X a, Y b, Z c) {{ a.size(); b.size(); c.size(); }} }}",
+            above("I", count),
+            above("J", count)
+        );
+        let verdicts = alike("A.java", &text, text.find("size").expect("a name"), &[]);
+        verdicts.iter().for_each(|&verdict| told[verdict as usize] += 1);
+    }
+    assert!(told[0] > 0 && told[1] > 0, "{told:?}");
+}
+
 /// Whether a file is missing is said for the places that hang on it, not for others.
 #[test]
 fn a_missing_file_counts_for_its_own_places() {
@@ -1865,8 +1918,10 @@ fn a_missing_file_counts_for_its_own_places() {
     let family = family_of(&mut index, 0, text.find("size").expect("a name"), 100);
     let code = code("A.java", text);
     let at = |text_of: &str| text.find(text_of).map(|at| at + text_of.len() - 4..at + text_of.len()).expect("a use");
-    let mut told =
-        |uses: &[&str]| index.judge(&code, 0, &family, uses.iter().map(|own| at(own)), &mut usize::MAX.clone());
+    let mut told = |uses: &[&str]| {
+        let uses: Vec<_> = uses.iter().map(|own| at(own)).collect();
+        judged_all(&mut index, &code, 0, &family, &uses)
+    };
     assert_eq!(told(&["g.size"]), (vec![Possible], true));
     assert_eq!(told(&["b().size"]), (vec![Possible], false));
     assert_eq!(told(&["a.size", "b().size"]), (vec![Meant, Possible], false));
