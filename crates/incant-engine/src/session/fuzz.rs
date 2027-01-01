@@ -12,7 +12,7 @@ use super::*;
 use incant_core::brackets::REACH;
 use incant_core::document::HISTORY_BYTES;
 use incant_core::layout::LONG;
-use incant_core::syntax::{Language, Token, for_file};
+use incant_core::syntax::{COLORED, Language, Token, for_file};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Read, Seek};
@@ -1467,7 +1467,10 @@ impl Round {
         });
         let mut fields = Fields(&reply.fields);
         let given = (fields.byte()?, fields.number()?, fields.number()?);
-        if given == wanted.unwrap_or((0, 0, 0)) || !far && given.0 == 3 && content.len() > REACH / 32 {
+        // A far one does not either in a line that goes on behind its colors, or past one.
+        let is_long = |i| content.line_end(i) - content.line_start(i) > COLORED;
+        let may_miss = if far { (0..content.line_count()).any(is_long) } else { content.len() > REACH / 32 };
+        if given == wanted.unwrap_or((0, 0, 0)) || given.0 == 3 && may_miss {
             return Ok(());
         }
         Err(format!("the bracket is {given:?} and not {wanted:?}"))

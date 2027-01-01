@@ -7,6 +7,7 @@
 mod code;
 mod family;
 mod find;
+mod memory;
 mod names;
 mod outside;
 mod read;
@@ -17,7 +18,7 @@ mod store;
 mod tests;
 mod tops;
 
-pub use family::{ALSO_ELSEWHERE, Family, FamilyReader, HAS_GAPS, NO_NAME, Verdict};
+pub use family::{ALSO_ELSEWHERE, Family, FamilyReader, HAS_GAPS, Kept, NO_NAME, Verdict};
 pub use store::{IndexReader, IndexWriter, StoreError};
 
 use super::SymbolKind;
@@ -64,6 +65,8 @@ pub fn has_types(language: &Language) -> bool {
 /// [`Finder`](find::Finder) hands out of the index does. So nothing goes over either without taking of this.
 struct Work<'a> {
     left: Cell<usize>,
+    // What was left when a question was given up.
+    rest: Cell<usize>,
     words: Option<&'a Words>,
     // The looks at words that are taken off.
     seen: Cell<usize>,
@@ -75,7 +78,7 @@ const LOOKS: usize = 8;
 impl<'a> Work<'a> {
     fn new(steps: usize, words: Option<&'a Words>) -> Self {
         let seen = Cell::new(words.map_or(0, Words::looks));
-        Self { left: Cell::new(steps * LOOKS), words, seen }
+        Self { left: Cell::new(steps * LOOKS), rest: Cell::new(0), words, seen }
     }
 
     /// False when nothing is left.
@@ -101,8 +104,14 @@ impl<'a> Work<'a> {
         !self.look(0)
     }
 
+    /// Ends the question at hand, to which there is no answer however much is left.
     fn give_up(&self) {
-        self.left.set(0);
+        self.rest.set(self.rest.get().max(self.left.replace(0)));
+    }
+
+    /// Goes on behind a question that was given up, with what was left then.
+    fn go_on(&self) {
+        self.left.set(self.left.get().max(self.rest.replace(0)));
     }
 
     fn renew(&self, steps: usize) {
@@ -166,6 +175,8 @@ pub struct TypeIndex {
     names: Names,
     version: u64,
     lent: Option<Lent>,
+    // How often something was lent. Each time, names and files may get other numbers.
+    lends: u64,
 }
 
 impl Default for TypeIndex {
@@ -236,6 +247,7 @@ impl TypeIndex {
             names: Names::new(),
             version: 0,
             lent: None,
+            lends: 0,
         }
     }
 
@@ -468,6 +480,7 @@ impl TypeIndex {
             };
             self.tops.change(slot);
             self.lent = Some(Lent { reader: read.number, slot, old, declared, locals });
+            self.lends += 1;
         }
         self.settle();
     }
@@ -501,10 +514,10 @@ impl TypeIndex {
     }
 
     /// Asks with what `read` knows of a file in the place of what the index does.
-    fn with<T>(&mut self, read: &CodeReader, file: u32, ask: impl FnOnce(&Code) -> T) -> T {
+    fn with<T>(&mut self, read: &CodeReader, file: u32, ask: impl FnOnce(&mut Code) -> T) -> T {
         self.lend(read, file);
         let work = Work::new(WORK, Some(&read.words));
-        ask(&Code::new(self, read, &work))
+        ask(&mut Code::new(self, read, &work))
     }
 
     /// Adds the declarations in files that are not `own` that `language` calls `name`, whatever type they are in. Looks

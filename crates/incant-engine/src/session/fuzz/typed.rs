@@ -2,7 +2,7 @@
 
 use super::*;
 pub(super) use crate::session::typed::FAILED;
-use incant_core::navigation::{NO_FILE, TypeIndex, has_types, name_at};
+use incant_core::navigation::{HAS_GAPS, NO_FILE, TypeIndex, has_types, name_at};
 use incant_core::syntax::for_content;
 
 /// Pieces of code with types and members that have few names.
@@ -62,8 +62,16 @@ const NESTED: &[(&str, &str)] = &[
     ("when (val foo = ", ") { }"), ("switch (foo) { case bar -> ", "}"), ("if (bar instanceof Foo foo && ", ")"),
 ];
 
-/// A file that asks for much: names that lead to many others each, or code that is many levels deep.
+/// A file that asks for much: names that lead to many others each, or through many others to one, or code that is many
+/// levels deep.
 fn hard(random: &mut Random) -> (String, String) {
+    if random.one_in(3) {
+        // From some number of links on, nothing is known of the first ones.
+        let count = 30 + random.below(30);
+        let names: String = (0..count).map(|i| format!("typealias A{i} = A{}\n", i + 1)).collect();
+        let uses: String = (0..count).map(|i| format!("fun bar(bar: A{i}) = bar.foo()\n")).collect();
+        return ("Foo.kt".to_owned(), format!("{names}class A{count} {{ fun foo() = 1 }}\n{uses}"));
+    }
     if random.one_in(2) {
         let (open, close) = *random.of(NESTED);
         let count = 1 + random.below(100);
@@ -141,6 +149,17 @@ impl Stored {
         fields.extend(part);
         fields
     }
+}
+
+/// The most words of a text that are asked about at once, and the most places that each may lead to. With all of them,
+/// a round takes minutes when a long text is full of names that are not known.
+const MOST_WORDS: usize = 40;
+const MOST_PLACES: usize = 4;
+
+/// At most `most` of some things, from all over them.
+fn some<T>(all: Vec<T>, most: usize, random: &mut Random) -> impl Iterator<Item = T> + use<T> {
+    let step = all.len().div_ceil(most).max(1);
+    all.into_iter().skip(random.below(step)).step_by(step)
 }
 
 /// A place in a reply to `follow` by type.
@@ -265,7 +284,7 @@ impl Round {
         }
     }
 
-    /// Gives a few files to the index and asks what each word of the document means, when its language has types.
+    /// Gives a few files to the index and asks what the words of the document mean, when its language has types.
     pub(super) fn ask_of_all(&mut self) -> Result<(), String> {
         let current = self.text();
         if !has_types(self.session.documents[&EDITED[self.own]].highlighter.language()) || current.len() > 2000 {
@@ -285,7 +304,8 @@ impl Round {
         }
         let is_part = |c: char| c.is_alphanumeric() || c == '_';
         let starts = |&(at, c): &(usize, char)| is_part(c) && !current[..at].ends_with(is_part);
-        current.char_indices().filter(starts).try_for_each(|(at, _)| self.ask_by_type(at))
+        let words = current.char_indices().filter(starts).map(|(at, _)| at).collect();
+        some(words, MOST_WORDS, &mut self.random).try_for_each(|at| self.ask_by_type(at))
     }
 
     /// Asks by type what a name means, and then for the uses of what that leads to.
@@ -328,12 +348,17 @@ impl Round {
         let others = others.collect::<Result<Vec<_>, _>>()?;
         let open = &self.session.documents[&document];
         let asked = name_at(open.doc.text(), &open.highlighter, at.min(current.len())).map(|name| name.start);
+        let mut to_ask = Vec::new();
         for place in places {
             let text = match self.given.get(&place.file) {
                 _ if place.file == NO_FILE => &current,
                 Some((_, text)) => text,
                 None => return Err(format!("a place in file {}, which nobody gave", place.file)),
             };
+            // That of a document may start with a byte order mark, which places in a file do not count.
+            if text.starts_with('\u{feff}') {
+                continue;
+            }
             let is_there = text.get(place.start..place.end).is_some();
             if !is_there || text[..place.start].matches('\n').count() != place.line {
                 return Err(format!("{name} is not at {} in line {}", place.start, place.line));
@@ -346,11 +371,14 @@ impl Round {
                 if what == 1 && !is_named && !matches!(&declared[..], "object" | "constructor") {
                     return Err(format!("{name} leads to {declared}, which is none of its names {others:?}"));
                 }
-                self.check_uses(file, &place, (own, asked.filter(|_| what == 1 && name != "object")))?;
-                self.older = Some((file, place.mark, declared));
+                to_ask.push((file, place, declared));
             } else if place.file != NO_FILE {
                 return Err(format!("{name} at {} of file {file} has no mark", place.start));
             }
+        }
+        for (file, place, declared) in some(to_ask, MOST_PLACES, &mut self.random) {
+            self.check_uses(file, &place, (own, asked.filter(|_| what == 1 && name != "object")))?;
+            self.older = Some((file, place.mark, declared));
         }
         Ok(())
     }
@@ -361,27 +389,40 @@ impl Round {
         let (document, (path, content), start) = (EDITED[self.own], self.given[&file].clone(), place.start);
         let declared = [number(file as usize), number(place.mark), number(file as usize)].concat();
         let fields = [&text("")[..], &text(&path), &text(&content), &number(0), &text(""), &declared].concat();
+        self.session.types.has_run_out = false;
         let reply = self.ask(20, document, &fields)?;
-        let (found, verdicts) = Self::read_uses(&reply)?;
+        let (found, verdicts, has_gaps) = Self::read_uses(&reply)?;
         let name = &content[start..place.end];
         self.check_all(&path, &content, name, &found)?;
-        // What has no name of its own is found nowhere.
+        // What has no name of its own is found nowhere, and what comes behind the time for a file is not known.
         let is_named = name.chars().any(char::is_alphanumeric) && name != "object";
-        if is_named && !found.iter().zip(&verdicts).any(|(&at, &verdict)| at == start && verdict == 1) {
+        let has_run_out = self.session.types.has_run_out;
+        let is_told = |verdict: u8| verdict == 1 || (verdict == 0 && has_run_out);
+        if is_named && !found.iter().zip(&verdicts).any(|(&at, &verdict)| at == start && is_told(verdict)) {
             return Err(format!("the declaration at {start} of file {file} is no use of itself: {found:?}"));
         }
-        // Those from one on are the rest of them.
-        if let Some(&second) = found.get(1) {
-            let fields = [&text("")[..], &text(&path), &text(&content), &number(second), &text(""), &declared].concat();
+        // Those from one on are the rest of them, whatever was asked before. Only the time for a file may end at
+        // another place.
+        let mut starts = vec![1, found.len() / 2, found.len().saturating_sub(1)];
+        starts.sort_unstable();
+        starts.dedup();
+        for from in starts {
+            let Some(&first) = found.get(from).filter(|_| from > 0) else { continue };
+            let fields = [&text("")[..], &text(&path), &text(&content), &number(first), &text(""), &declared].concat();
             let reply = self.ask(20, document, &fields)?;
-            if Self::read_uses(&reply)? != (found[1..].to_vec(), verdicts[1..].to_vec()) {
-                return Err(format!("other uses from {second} on"));
+            let (rest, own, has_own) = Self::read_uses(&reply)?;
+            let has_run_out = self.session.types.has_run_out;
+            let is_same = |(one, other)| one == other || (has_run_out && (one == 0 || other == 0));
+            let are_same =
+                own.len() == verdicts.len() - from && own.into_iter().zip(verdicts[from..].to_vec()).all(is_same);
+            if rest != found[from..] || !are_same || (has_own && !has_gaps && !has_run_out) {
+                return Err(format!("other uses from {first} on"));
             }
         }
         // The document's own ones, which may be of another language.
         let fields = [&number(0)[..], &number(0), &number(file as usize), &number(place.mark), &number(own)].concat();
         let reply = self.ask(11, document, &fields)?;
-        let (found, verdicts) = Self::read_uses(&reply)?;
+        let (found, verdicts, _) = Self::read_uses(&reply)?;
         if let Some(asked) = asked
             && !found.iter().zip(&verdicts).any(|(&at, &verdict)| at == asked && verdict != 2)
         {
@@ -425,8 +466,8 @@ impl Round {
         Ok(())
     }
 
-    /// Where the uses start, and their verdicts.
-    fn read_uses(reply: &Reply) -> Result<(Vec<usize>, Vec<u8>), String> {
+    /// Where the uses start, their verdicts, and whether a file is missing.
+    fn read_uses(reply: &Reply) -> Result<(Vec<usize>, Vec<u8>, bool), String> {
         let mut fields = Fields(&reply.fields);
         if reply.kind != 3 || fields.byte()? != 1 {
             return Err(format!("uses get {} {}", reply.kind, reply.fields.escape_ascii()));
@@ -447,6 +488,10 @@ impl Round {
             return Err(format!("the verdicts {verdicts:?}"));
         }
         let notes = fields.byte()?;
-        if fields.is_empty() && notes < 8 { Ok((found, verdicts)) } else { Err(format!("{notes} follows the uses")) }
+        if fields.is_empty() && notes < 8 {
+            Ok((found, verdicts, notes & HAS_GAPS != 0))
+        } else {
+            Err(format!("{notes} follows the uses"))
+        }
     }
 }

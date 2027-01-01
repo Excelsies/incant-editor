@@ -1,14 +1,15 @@
 //! Tells which uses of a name mean one declaration. A call goes to the method of the type that is there when it runs, so
 //! one through a type above or below may do so as well, and all that declare the method anew belong together.
 
-use super::code::{Code, Meaning, Place};
-use super::find::{Finder, Named, Ty, all_names, names_in};
+use super::code::{Code, Meaning, Place, Receivers};
+use super::find::{Finder, Found, Named, Ty, all_names, names_in};
 use super::names::Name;
 use super::outside::{is_called_by, may_have};
 use super::record::{ANY_COUNT, Member, MemberKind, Tongue, TypeKind, is_same};
 use super::{CodeReader, Map, TypeIndex, WORK, Work, last_name, tongue_of};
 use crate::sort::sort;
 use crate::syntax::Language;
+use std::mem::take;
 use std::ops::Range;
 
 /// What a reply says of a declaration besides its uses. Each is a bit.
@@ -425,10 +426,22 @@ impl FamilyReader {
     }
 }
 
+/// What was found out for some places of a file. It makes no difference to what is found for others but in time.
+#[derive(Default)]
+pub struct Kept {
+    found: Found,
+    receivers: Receivers,
+    steps: usize,
+    // What the index had lent by then.
+    lends: u64,
+}
+
 impl TypeIndex {
     /// Tells of places at which one of the names of a declaration stands in the code of a file whether they mean it, in
     /// their order, and whether some would be known if no file were missing. Stops when that took about `amount` steps,
-    /// but tells of one at least, which may take far more; `amount` then is what it took.
+    /// which one place alone may by far; `amount` then is what it took. The next places may go on with what is `kept`,
+    /// which is let go when the index had to do with other files in between. With nothing kept, it tells of one place
+    /// at least.
     /// `file` is the number of the file in the index, or [`NO_FILE`](super::NO_FILE).
     pub fn judge(
         &mut self,
@@ -437,25 +450,47 @@ impl TypeIndex {
         family: &Family,
         places: impl Iterator<Item = Range<usize>>,
         amount: &mut usize,
+        kept: &mut Kept,
     ) -> (Vec<Verdict>, bool) {
-        let most = std::mem::take(amount);
-        if self.lent.as_ref().is_none_or(|lent| lent.reader != code.number) {
+        let most = take(amount);
+        let lends = self.lends;
+        self.lend(code, file);
+        if self.lends != lends {
             // It starts with putting in what the file declares, for which some uses have to be told apart as well.
             *amount = code.reader.draft.member_count().min(most / 2);
         }
+        if self.lends != kept.lends {
+            *kept = Kept { lends: self.lends, ..Kept::default() };
+        }
         self.with(code, file, |code| {
-            let mut verdicts = Vec::new();
+            code.finder.found = take(&mut kept.found);
+            code.receivers = take(&mut kept.receivers);
+            let (mut verdicts, mut has_gaps) = (Vec::new(), false);
+            let (work, has_gap) = (code.finder.work, &code.finder.has_gap);
             for place in places {
-                code.finder.work.renew(WORK);
+                work.renew(WORK);
+                has_gap.set(false);
                 let verdict = family.judge(code, place);
-                verdicts.push(if code.finder.work.is_done() { Verdict::Possible } else { verdict });
-                *amount += 1 + WORK - code.finder.work.left();
+                let verdict = if work.is_done() { Verdict::Possible } else { verdict };
+                work.go_on();
+                let steps = 1 + WORK - work.left();
+                *amount += steps;
+                // What was found for the places before this one saved some of its time. When that might not have been
+                // enough without them, it is asked about again by itself, so that it does not go by them.
+                if kept.steps > 0 && kept.steps + steps > WORK && steps <= WORK {
+                    *kept = Kept { lends: kept.lends, ..Kept::default() };
+                    return (verdicts, has_gaps);
+                }
+                kept.steps += steps;
+                has_gaps |= verdict == Verdict::Possible && has_gap.get();
+                verdicts.push(verdict);
                 if *amount >= most {
                     break;
                 }
             }
-            let is_unsure = verdicts.contains(&Verdict::Possible);
-            (verdicts, is_unsure && code.finder.has_gap.get())
+            kept.found = take(&mut code.finder.found);
+            kept.receivers = take(&mut code.receivers);
+            (verdicts, has_gaps)
         })
     }
 }

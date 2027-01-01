@@ -7,7 +7,7 @@ use super::{
 use crate::wire::{Fields, Frame};
 use incant_core::encoding::Encoding;
 use incant_core::navigation::{
-    self, CodeReader, Family, FamilyReader, Found, HAS_GAPS, IndexReader, IndexWriter, Knowledge, MAX_TYPED_FILE,
+    self, CodeReader, Family, FamilyReader, Found, HAS_GAPS, IndexReader, IndexWriter, Kept, Knowledge, MAX_TYPED_FILE,
     NO_FILE, StoreError, TypeIndex, TypeReader, TypedAnswer, TypedPlace, Use, Verdict, has_types, name_at,
 };
 use incant_core::sort::by_key;
@@ -65,6 +65,7 @@ struct Judging {
     /// Whether some of them would be known if no file were missing.
     has_gaps: bool,
     left: usize,
+    kept: Kept,
 }
 
 /// A request that is answered in its turn.
@@ -144,11 +145,23 @@ pub(super) struct Types {
     family: Option<(u32, u32, Rc<Family>)>,
     /// An index that comes in parts. There are no files while it does.
     coming: Option<IndexReader>,
+    /// Whether the time for a file was over before all of its uses were looked at.
+    #[cfg(test)]
+    pub(super) has_run_out: bool,
 }
 
 impl Judging {
     fn new(of: Declared) -> Self {
-        Self { of, version: None, reader: None, family: None, verdicts: Vec::new(), has_gaps: false, left: MAX_STEPS }
+        Self {
+            of,
+            version: None,
+            reader: None,
+            family: None,
+            verdicts: Vec::new(),
+            has_gaps: false,
+            left: MAX_STEPS,
+            kept: Kept::default(),
+        }
     }
 
     /// Finds out what the declaration is. Nothing when that takes longer.
@@ -195,11 +208,15 @@ impl Judging {
         {
             let mut steps = STEPS.min(self.left);
             let next = uses[self.verdicts.len()..].iter().cloned();
-            let (verdicts, has_gaps) = types.index.judge(code, self.of.own, family, next, &mut steps);
+            let (verdicts, has_gaps) = types.index.judge(code, self.of.own, family, next, &mut steps, &mut self.kept);
             self.verdicts.extend(verdicts);
             self.has_gaps |= has_gaps;
             self.left = self.left.saturating_sub(steps);
             return self.verdicts.len() == uses.len();
+        }
+        #[cfg(test)]
+        if self.left == 0 && self.verdicts.len() < uses.len() {
+            types.has_run_out = true;
         }
         self.verdicts.resize(uses.len(), Verdict::Possible);
         true

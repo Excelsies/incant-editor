@@ -367,6 +367,10 @@ through uses, not for renaming by type: a host that offers to rename shows the l
 person decides which places to change. One that wants a short list takes out the places with a 2, and says so. As by
 name, 10,000 places fill a reply, whatever their verdicts are, and the first place asks for those behind them.
 
+A verdict goes by the files and the place alone, not by the first place or by what was asked before. Only the time for a
+request is limited, to about 2 s: behind the place at which it is over, which only made-up code reaches, all verdicts
+are 0. A request whose first place comes later gets that time anew, and may know more of these.
+
 Last comes a `u8` with what the places do not show. It is 0, or the sum of these, which are warnings to show with the
 list:
 

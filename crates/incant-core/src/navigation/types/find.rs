@@ -1,5 +1,6 @@
 //! Finds types by their names and members by the types they are in, as the languages do it.
 
+use super::memory::{Depth, Memory};
 use super::names::Name;
 use super::read::one_param;
 use super::record::{ANY_COUNT, Import, Member, MemberKind, Record, Tongue, Type, TypeKind, is_same};
@@ -11,6 +12,8 @@ use std::rc::Rc;
 
 /// Stands for a name where something is kept of an alias itself.
 const ALIAS: Name = Name::MAX;
+/// The same for a type that several files declare.
+const SHARED: Name = Name::MAX - 1;
 /// How many names may lead to each other, as those of aliases do, and types that are found through what others inherit.
 const MAX_LINKS: usize = 40;
 /// Looks that it is worth to find something in a table.
@@ -118,6 +121,15 @@ impl<'a> Seen<'a> {
     }
 }
 
+/// What a [`Finder`] looked up.
+#[derive(Default)]
+pub(super) struct Found {
+    lines: Memory<Rc<Line>>,
+    heads: Memory<Named>,
+    // The files with very many types that were asked about.
+    large: RefCell<Map>,
+}
+
 /// Answers questions about types. Whatever it is asked takes of the work that is left, and what it says when nothing is
 /// left counts as not known.
 pub(super) struct Finder<'a> {
@@ -125,10 +137,8 @@ pub(super) struct Finder<'a> {
     /// The slot of the file that asks.
     pub(super) own: u32,
     pub(super) work: &'a Work<'a>,
-    // What was looked up, and where that is.
-    lines: RefCell<(Map, Vec<Rc<Line>>)>,
-    heads: RefCell<(Map, Vec<Named>)>,
-    links: Cell<usize>,
+    pub(super) found: Found,
+    links: Depth,
     /// Whether something would be known if more files were there.
     pub(super) has_gap: Cell<bool>,
     /// Whether to take what is most likely when it is not certain what a name leads to.
@@ -247,9 +257,8 @@ impl<'a> Finder<'a> {
             index,
             own,
             work,
-            lines: RefCell::default(),
-            heads: RefCell::default(),
-            links: Cell::new(0),
+            found: Found::default(),
+            links: Depth::new(MAX_LINKS),
             has_gap: Cell::new(false),
             is_loose: false,
         }
@@ -312,11 +321,12 @@ impl<'a> Finder<'a> {
 
     /// The same in a file with very many types, whose names are noted once for all questions.
     fn type_in(&self, file: u32, outer: usize, name: Name) -> Option<usize> {
-        let (tops, record) = (self.tops(), self.record(file));
-        if !tops.has_noted(file) {
+        let record = self.record(file);
+        // It counts for each finder, as what is left for others must not go by who was the first to ask.
+        if self.found.large.borrow_mut().insert((u64::from(file), 0), 0).is_none() {
             self.work.spend(record.type_count());
         }
-        tops.type_in(&record, file, outer, name)
+        self.tops().type_in(&record, file, outer, name)
     }
 
     /// The type `name` of a package, in the file `near` when that declares it.
@@ -364,6 +374,13 @@ impl<'a> Finder<'a> {
         if twins.is_empty() { vec![ty] } else { twins }
     }
 
+    /// What a type leads to that several files declare, when it is a type of its own file: that is one for all of them.
+    fn spread(&self, named: Named) -> Named {
+        let Named::Type(ty) = named else { return named };
+        let twins = self.twins(Ty { is_shared: true, ..ty });
+        Named::Type(if twins.len() > 1 { twins[0] } else { Ty { is_shared: false, ..ty } })
+    }
+
     /// The same type in all files that declare it, and in Kotlin all that may be parts of it.
     pub(super) fn parts(&self, ty: Ty) -> Vec<Ty> {
         self.twins(Ty { is_shared: ty.is_shared || self.record(ty.file).tongue() == Tongue::Kotlin, ..ty })
@@ -403,9 +420,14 @@ impl<'a> Finder<'a> {
         self.children(ty).find(|(_, t)| is_it(t)).map(|(ty, _)| ty)
     }
 
+    /// The same in the first of all files that declare it with such a type.
+    fn child_of_any(&self, ty: Ty, name: Name) -> Option<Ty> {
+        self.twins(ty).into_iter().find_map(|ty| self.child(ty, name))
+    }
+
     /// The companion of Kotlin of a type itself.
     pub(super) fn companion(&self, ty: Ty) -> Option<Ty> {
-        self.child(ty, COMPANION)
+        self.child_of_any(ty, COMPANION)
     }
 
     /// The type `name` in another one or in what that inherits from. `Outside` says that there is none.
@@ -414,7 +436,20 @@ impl<'a> Finder<'a> {
             return Named::Outside;
         }
         let line = self.line(ty);
-        let found = line.types.iter().find_map(|&ty| self.twins(ty).into_iter().find_map(|ty| self.child(ty, name)));
+        let mut all = line.types.iter().enumerate();
+        let found = all.find_map(|(at, &ty)| self.child_of_any(ty, name).map(|found| (at, ty, found)));
+        let found = match found {
+            // Where one file declares it and another one does not, that may mean one further up.
+            Some((at, ty, _))
+                if ty.is_shared
+                    && self.twins(ty).into_iter().any(|ty| self.child(ty, name).is_none())
+                    && (!line.is_known
+                        || line.types[at + 1..].iter().any(|&ty| self.child_of_any(ty, name).is_some())) =>
+            {
+                return Named::Unknown;
+            }
+            found => found.map(|found| found.2),
+        };
         match found {
             Some(ty) => Named::Type(ty),
             None if self.is_loose && line.is_known => Named::Outside,
@@ -500,48 +535,34 @@ impl<'a> Finder<'a> {
         Some(own)
     }
 
-    /// What stands behind an alias, or the same.
+    /// What stands behind an alias, or the same. What several files declare is not known when it is not the same kind
+    /// of type in all of them, as how to look for its members goes by that.
     pub(super) fn real(&self, named: Named) -> Named {
         let Named::Type(ty) = named else { return named };
-        if self.type_of(ty).kind != TypeKind::Alias {
-            return named;
-        }
-        self.once((ty.key(), ALIAS), || {
+        let is_alias = self.type_of(ty).kind == TypeKind::Alias;
+        let behind = |ty: Ty| {
             let name = self.record(ty.file).supers(ty.at).next().map_or(0, |alias| alias.0);
             if name == 0 { Named::Unknown } else { self.path(ty.file, self.type_of(ty).outer, self.text(name)) }
+        };
+        if !ty.is_shared {
+            return if is_alias { self.once((ty.key(), ALIAS), || behind(ty)) } else { named };
+        }
+        self.once((ty.key(), SHARED), || {
+            let kind = |ty: Ty| (self.record(ty.file).tongue(), self.type_of(ty).kind);
+            let twins = self.twins(ty);
+            if twins.iter().any(|&other| kind(other) != kind(ty)) {
+                return Named::Unknown;
+            }
+            let mut all = twins.iter().map(|&other| if is_alias { self.spread(behind(other)) } else { named });
+            let first = all.next().unwrap_or(Named::Unknown);
+            if all.all(|other| other == first) { first } else { Named::Unknown }
         })
     }
 
-    /// What a name leads to, which is looked for once only.
+    /// What a name leads to. All that asks itself again does so through here or [`Self::line`].
     fn once(&self, key: (u64, Name), find: impl FnOnce() -> Named) -> Named {
         self.work.look(LOOKUP);
-        let known = self.heads.borrow().0.get(&key).copied();
-        if let Some(known) = known {
-            return self.heads.borrow().1[known as usize];
-        }
-        // What leads to itself, as types do that inherit from each other in a circle, ends here.
-        let own = {
-            let mut heads = self.heads.borrow_mut();
-            heads.1.push(Named::Unknown);
-            let own = heads.1.len() - 1;
-            heads.0.insert(key, own as u32);
-            own
-        };
-        let found = self.linked(find).unwrap_or(Named::Unknown);
-        self.heads.borrow_mut().1[own] = found;
-        found
-    }
-
-    /// What is found one step further away. All that asks itself again does so through here, and it ends when nothing of
-    /// the work is left. What was not looked at to the end may be another one.
-    fn linked<T>(&self, find: impl FnOnce() -> T) -> Option<T> {
-        if self.links.get() > MAX_LINKS || !self.work.spend(1) {
-            return None;
-        }
-        self.links.set(self.links.get() + 1);
-        let found = find();
-        self.links.set(self.links.get() - 1);
-        (!self.work.is_done()).then_some(found)
+        self.found.heads.find((&self.links, self.work, &self.has_gap), key, || Named::Unknown, find)
     }
 
     /// The type that a path such as `Outer.Inner` or `com.example.Outer` leads to in a file, in the type numbered `outer`
@@ -662,6 +683,10 @@ impl<'a> Finder<'a> {
                         found => return sure(found, is_unsure),
                     }
                 }
+                // All that is left to look at leads to this, but for an import of the name.
+                if is_unsure && !is_known && !self.is_loose && self.imports_as(file, name).next().is_none() {
+                    return Named::Unknown;
+                }
             }
             // The function around it may declare others.
             let is_it = |other: Type| self.work.spend(1) && other.is_local && other.name == name;
@@ -741,47 +766,48 @@ impl<'a> Finder<'a> {
         self.is_java(file, path) || (!path.contains('.') && imports.all(&mut may_be) && is_there)
     }
 
-    /// What a type inherits from by itself, and its name there. Some may be there twice.
+    /// What a type inherits from by itself, and its name there. Where the files that declare it do not say the same of
+    /// it, something that is not known is there too. Some may be there twice.
     pub(super) fn supers(&self, ty: Ty) -> Vec<(Named, Name)> {
-        let mut all = Vec::new();
-        for ty in self.twins(ty) {
-            let (record, outer) = (self.record(ty.file), self.type_of(ty).outer);
-            for (name, _) in record.supers(ty.at) {
-                let named = if name == 0 { Named::Unknown } else { self.path(ty.file, outer, self.text(name)) };
-                all.push((named, name));
+        let twins = self.twins(ty);
+        let (mut all, mut are_alike) = (Vec::new(), true);
+        for (at, &ty) in twins.iter().enumerate() {
+            let (record, t) = (self.record(ty.file), self.type_of(ty));
+            let named = |name| if name == 0 { Named::Unknown } else { self.path(ty.file, t.outer, self.text(name)) };
+            let own = record.supers(ty.at).map(|(name, _)| (named(name), name));
+            if twins.len() == 1 {
+                all.extend(own);
+                break;
+            }
+            let own: Vec<_> = own.map(|(named, name)| (self.spread(named), name)).collect();
+            if at == 0 {
+                all = own;
+            } else if own != all {
+                are_alike = false;
+                all.extend(own);
             }
         }
-        if self.work.is_done() {
+        if self.work.is_done() || !are_alike {
             all.push((Named::Unknown, 0));
         }
         all
     }
 
     pub(super) fn line(&self, ty: Ty) -> Rc<Line> {
-        let known = self.lines.borrow().0.get(&(ty.key(), 0)).copied();
-        if let Some(known) = known {
-            let line = Rc::clone(&self.lines.borrow().1[known as usize]);
-            // Most go over it.
-            self.work.look(LOOKUP + line.types.len());
-            return line;
-        }
-        // What asks for it before it is found, as `class A extends B.C` does when `B` inherits from `A`, ends here.
-        let own = {
-            let mut lines = self.lines.borrow_mut();
-            let own = lines.1.len();
-            lines.1.push(Rc::new(Line { types: vec![ty], classes: 1, is_known: false, ..Line::default() }));
-            lines.0.insert((ty.key(), 0), own as u32);
-            own
-        };
-        if let Some(line) = self.linked(|| Rc::new(self.find_line(ty))) {
-            self.lines.borrow_mut().1[own] = line;
-        }
-        Rc::clone(&self.lines.borrow().1[own])
+        // What asks for itself, as `class A extends B.C` does when `B` inherits from `A`, ends with this.
+        let cut = || Rc::new(Line { types: vec![ty], classes: 1, is_known: false, ..Line::default() });
+        let state = (&self.links, self.work, &self.has_gap);
+        let line =
+            self.found.lines.find(state, (ty.key(), u32::from(ty.is_shared)), cut, || Rc::new(self.find_line(ty)));
+        // Most go over it.
+        self.work.look(LOOKUP + line.types.len());
+        line
     }
 
     fn find_line(&self, ty: Ty) -> Line {
         let mut line = Line { is_known: true, ..Line::default() };
-        let mut seen = Map::from_iter([((ty.key(), 0), 0)]);
+        let key = |ty: Ty| (ty.key(), u32::from(ty.is_shared));
+        let mut seen = Map::from_iter([(key(ty), 0)]);
         let (mut class, mut interfaces, mut next) = (Some(ty), Vec::new(), 0);
         loop {
             let own = if let Some(class) = class.take() {
@@ -801,7 +827,7 @@ impl<'a> Finder<'a> {
             let is_interface = self.type_of(own).kind == TypeKind::Interface;
             for (named, name) in self.supers(own) {
                 match named {
-                    Named::Type(ty) if seen.insert((ty.key(), 0), 0).is_some() => {}
+                    Named::Type(ty) if seen.insert(key(ty), 0).is_some() => {}
                     Named::Type(ty)
                         if class.is_none() && !is_interface && self.type_of(ty).kind != TypeKind::Interface =>
                     {
@@ -946,17 +972,23 @@ impl<'a> Finder<'a> {
         // Nearer ones that take another number of arguments.
         let mut unfit: Vec<(Ty, usize)> = Vec::new();
         for (at, &ty) in line.types.iter().enumerate().skip(from) {
-            let twins = self.twins(ty).into_iter();
-            let mut found: Vec<_> =
-                twins.flat_map(|ty| self.members_in(ty, name, want, line.is_mixed, at == from)).collect();
+            let (mut found, mut is_everywhere) = (Vec::new(), true);
+            for ty in self.twins(ty) {
+                let own = self.members_in(ty, name, want, line.is_mixed, at == from);
+                is_everywhere &=
+                    own.iter().any(|&own| !matches!(want, Want::Call(Some(count)) if !self.takes(own, count)));
+                found.extend(own);
+            }
             if found.is_empty() {
                 continue;
             }
+            // Where one file declares it and another one does not, that may mean one further up.
+            let is_one = is_everywhere || !ty.is_shared || !self.is_further_up(&line, at, name, want);
             if !matches!(want, Want::Call(_) | Want::Any) {
                 // A class that is not known comes before interfaces.
                 let is_first =
                     at == from || (line.is_known && (at < line.classes || !self.may_inherit(&line, name, want)));
-                return Some(Hit { members: found, fits: is_first });
+                return Some(Hit { members: found, fits: is_first && is_one });
             }
             // Without arguments it can only be declared anew. With some, another one may fit better.
             let is_first = if want == Want::Call(Some(0)) && at < line.classes {
@@ -986,10 +1018,17 @@ impl<'a> Finder<'a> {
                     }
                 }
                 all.members.push(own);
-                all.fits &= is_first;
+                all.fits &= is_first && is_one;
             }
         }
         if all.members.is_empty() { far } else { Some(all) }
+    }
+
+    /// Whether something behind a place in a line has such a member, or may have one.
+    fn is_further_up(&self, line: &Line, at: usize, name: &str, want: Want) -> bool {
+        let mut all = line.types[at + 1..].iter().flat_map(|&ty| self.twins(ty));
+        self.may_inherit(line, name, want)
+            || all.any(|ty| !self.members_in(ty, name, want, line.is_mixed, false).is_empty())
     }
 
     /// Whether every object, or every enum, has another function of this name that takes arguments.
@@ -1055,13 +1094,19 @@ impl<'a> Finder<'a> {
         }
         let named = names.iter().map(|name| self.id(name)).filter(|&id| id != 0);
         named.flat_map(|id| line.types.iter().map(move |&ty| (ty, id))).find_map(|(ty, id)| {
-            let record = self.record(ty.file);
-            let is_it = |&at: &usize| {
-                let member = record.member(at);
-                member.kind == MemberKind::Field && !member.is_static
-            };
-            let found = record.named(ty.at, id).find(is_it).filter(|_| record.tongue() == Tongue::Java)?;
-            Some(Hit { members: vec![(ty, found)], fits: record.has_made() })
+            let (twins, mut own) = (self.twins(ty), Hit { members: Vec::new(), fits: true });
+            for &ty in &twins {
+                let record = self.record(ty.file);
+                let is_it = |&at: &usize| {
+                    let member = record.member(at);
+                    member.kind == MemberKind::Field && !member.is_static
+                };
+                let found = record.named(ty.at, id).find(is_it).filter(|_| record.tongue() == Tongue::Java);
+                own.members.extend(found.map(|at| (ty, at)));
+                own.fits &= record.has_made();
+            }
+            own.fits &= own.members.len() == twins.len();
+            Some(own).filter(|own| !own.members.is_empty())
         })
     }
 
@@ -1078,6 +1123,7 @@ impl<'a> Finder<'a> {
     }
 
     pub(super) fn is_in_line(&self, below: Ty, above: Ty) -> bool {
-        self.line(below).types.iter().any(|ty| (ty.file, ty.at) == (above.file, above.at))
+        let is_it = |ty: Ty| (ty.file, ty.at) == (above.file, above.at);
+        self.line(below).types.iter().any(|&ty| is_it(ty) || ty.is_shared && self.twins(ty).into_iter().any(is_it))
     }
 }
