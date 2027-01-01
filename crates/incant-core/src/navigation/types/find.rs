@@ -644,6 +644,10 @@ impl<'a> Finder<'a> {
                         found => return sure(found, is_unsure),
                     }
                 }
+                // All that is left to look at leads to this, but for an import of the name.
+                if is_unsure && !is_known && !self.is_loose && self.imports_as(file, name).next().is_none() {
+                    return Named::Unknown;
+                }
             }
             // The function around it may declare others.
             let is_it = |other: Type| self.work.spend(1) && other.is_local && other.name == name;

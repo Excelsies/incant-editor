@@ -1868,6 +1868,65 @@ fn lambdas_in_each_other_are_looked_at_once_for_each_depth() {
     assert!(twice < once * 2, "{once} steps for 50, {twice} for 100");
 }
 
+/// A place in too many lambdas is not known, and that says nothing of the place behind it in the same slice.
+#[test]
+fn a_place_behind_too_many_lambdas_is_known() {
+    for (count, wanted) in [(1, Meant), (20, Possible), (40, Possible)] {
+        let (open, close) = ("with(b) { ".repeat(count), " }".repeat(count));
+        let text = format!(
+            "class T {{ val size = 1; val b = T(); fun f(a: T) {{ {open}size{close}\na.size\nwith(a) {{ size }} }} }}"
+        );
+        let mut index = TypeIndex::new();
+        assert!(index.give(0, "A.kt", for_file("A.kt"), &text));
+        let starts: Vec<_> = text.match_indices("size").map(|(at, _)| at).collect();
+        let family = family_of(&mut index, 0, starts[0], 100);
+        let uses = starts[1..].iter().map(|&at| at..at + 4);
+        let (mut amount, mut kept) = (usize::MAX, Kept::default());
+        let told = index.judge(&code("A.kt", &text), 0, &family, uses, &mut amount, &mut kept);
+        assert_eq!(told.0, [wanted, Meant, Meant], "{count}");
+    }
+}
+
+/// The name of each type above leads to all types around it, and behind too many of them nothing is known.
+#[test]
+fn types_in_each_other_take_few_steps_however_deep_they_are() {
+    let most = |count: usize| {
+        let (open, close) = ("new T() { int b = size; T a = ".repeat(count), "; }".repeat(count));
+        let text = format!("class T {{ int size; T a = {open}a{close}; }}");
+        steps_alone("A.java", &text, &[]).into_iter().max().expect("a use")
+    };
+    let (few, many) = (most(30), most(120));
+    // Nothing is given up.
+    assert!(few < WORK / 8 && many < WORK / 2, "{few} steps for 30, {many} for 120");
+}
+
+/// What a type around a name inherits from may declare the name; an import of it counts all the same.
+#[test]
+fn an_import_is_taken_where_a_type_around_it_is_not_known() {
+    let text =
+        "package p; import q.Box; class A extends A.B.C { int size; class In { int f(Box b) { return b.size; } } }";
+    for (import, wanted) in [("import q.Box;", Other), ("import q.*;", Possible)] {
+        let text = text.replace("import q.Box;", import);
+        let others = ["package q; public class Box { public int size; }"];
+        let verdicts = alike("A.java", &text, text.find("size").expect("a name"), &others);
+        assert_eq!(verdicts, [Meant, wanted], "{import}");
+    }
+}
+
+/// The type around `In` may have a `Base` of its own, but most likely has none. No file is missing for that.
+#[test]
+fn a_type_below_counts_where_the_type_around_it_is_not_known() {
+    let text = "package p; class Base { int size() { return 1; } } class A extends A.B.C { \
+                class In extends Base { int size() { return 2; } int f(In in) { return in.size(); } } }";
+    let mut index = TypeIndex::new();
+    put(&mut index, 0, text);
+    let starts: Vec<_> = text.match_indices("size").map(|(at, _)| at).collect();
+    let family = family_of(&mut index, 0, starts[0], 100);
+    let uses: Vec<_> = starts[1..].iter().map(|&at| at..at + 4).collect();
+    let told = judged_all(&mut index, &code("A.java", text), 0, &family, &uses);
+    assert_eq!(told, (vec![Possible, Possible], false));
+}
+
 /// What is given up early leaves its time to others.
 #[test]
 fn a_name_that_is_given_up_counts_as_what_it_took() {

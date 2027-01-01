@@ -533,9 +533,9 @@ The [protocol](protocol.md#failures-order-and-limits) has the largest sizes of f
   looking for the types above and below that a declaration has to do with; when these are more, uses are not told apart.
   A chain has at most 100,000 names, and a name at most 1,000 bytes. Nothing is known of a type that more than 100 files
   declare alike, of a name behind more than 40 others that stand for each other or are found through what a type
-  inherits, as in `class A extends B.C`, of a member or function that is named in more than about 15 lambdas of Kotlin
-  in each other, of a name in more than 8 loops, `try (...)` or `catch (...)` that stand in the parentheses of each
-  other, and of a parameter behind the first 100 words of a list. In Kotlin, `T` counts as the parameter of
+  inherits, as in `class A extends B.C`, of a member or function that is named in more than about 10 to 15 lambdas of
+  Kotlin in each other, of a name in more than 8 loops, `try (...)` or `catch (...)` that stand in the parentheses of
+  each other, and of a parameter behind the first 100 words of a list. In Kotlin, `T` counts as the parameter of
   `fun <T> a() = ...` up to the end of what is around it when more than 200 words and groups in brackets follow the `=`.
 - A name that is declared very often is looked for by going through all files, up to 10,000 places for each reply.
 
