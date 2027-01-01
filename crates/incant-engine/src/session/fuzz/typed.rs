@@ -2,7 +2,7 @@
 
 use super::*;
 pub(super) use crate::session::typed::FAILED;
-use incant_core::navigation::{NO_FILE, TypeIndex, has_types, name_at};
+use incant_core::navigation::{HAS_GAPS, NO_FILE, TypeIndex, has_types, name_at};
 use incant_core::syntax::for_content;
 
 /// Pieces of code with types and members that have few names.
@@ -361,27 +361,40 @@ impl Round {
         let (document, (path, content), start) = (EDITED[self.own], self.given[&file].clone(), place.start);
         let declared = [number(file as usize), number(place.mark), number(file as usize)].concat();
         let fields = [&text("")[..], &text(&path), &text(&content), &number(0), &text(""), &declared].concat();
+        self.session.types.has_run_out = false;
         let reply = self.ask(20, document, &fields)?;
-        let (found, verdicts) = Self::read_uses(&reply)?;
+        let (found, verdicts, has_gaps) = Self::read_uses(&reply)?;
         let name = &content[start..place.end];
         self.check_all(&path, &content, name, &found)?;
-        // What has no name of its own is found nowhere.
+        // What has no name of its own is found nowhere, and what comes behind the time for a file is not known.
         let is_named = name.chars().any(char::is_alphanumeric) && name != "object";
-        if is_named && !found.iter().zip(&verdicts).any(|(&at, &verdict)| at == start && verdict == 1) {
+        let has_run_out = self.session.types.has_run_out;
+        let is_told = |verdict: u8| verdict == 1 || (verdict == 0 && has_run_out);
+        if is_named && !found.iter().zip(&verdicts).any(|(&at, &verdict)| at == start && is_told(verdict)) {
             return Err(format!("the declaration at {start} of file {file} is no use of itself: {found:?}"));
         }
-        // Those from one on are the rest of them.
-        if let Some(&second) = found.get(1) {
-            let fields = [&text("")[..], &text(&path), &text(&content), &number(second), &text(""), &declared].concat();
+        // Those from one on are the rest of them, whatever was asked before. Only the time for a file may end at
+        // another place.
+        let mut starts = vec![1, found.len() / 2, found.len().saturating_sub(1)];
+        starts.sort_unstable();
+        starts.dedup();
+        for from in starts {
+            let Some(&first) = found.get(from).filter(|_| from > 0) else { continue };
+            let fields = [&text("")[..], &text(&path), &text(&content), &number(first), &text(""), &declared].concat();
             let reply = self.ask(20, document, &fields)?;
-            if Self::read_uses(&reply)? != (found[1..].to_vec(), verdicts[1..].to_vec()) {
-                return Err(format!("other uses from {second} on"));
+            let (rest, own, has_own) = Self::read_uses(&reply)?;
+            let has_run_out = self.session.types.has_run_out;
+            let is_same = |(one, other)| one == other || (has_run_out && (one == 0 || other == 0));
+            let are_same =
+                own.len() == verdicts.len() - from && own.into_iter().zip(verdicts[from..].to_vec()).all(is_same);
+            if rest != found[from..] || !are_same || (has_own && !has_gaps && !has_run_out) {
+                return Err(format!("other uses from {first} on"));
             }
         }
         // The document's own ones, which may be of another language.
         let fields = [&number(0)[..], &number(0), &number(file as usize), &number(place.mark), &number(own)].concat();
         let reply = self.ask(11, document, &fields)?;
-        let (found, verdicts) = Self::read_uses(&reply)?;
+        let (found, verdicts, _) = Self::read_uses(&reply)?;
         if let Some(asked) = asked
             && !found.iter().zip(&verdicts).any(|(&at, &verdict)| at == asked && verdict != 2)
         {
@@ -425,8 +438,8 @@ impl Round {
         Ok(())
     }
 
-    /// Where the uses start, and their verdicts.
-    fn read_uses(reply: &Reply) -> Result<(Vec<usize>, Vec<u8>), String> {
+    /// Where the uses start, their verdicts, and whether a file is missing.
+    fn read_uses(reply: &Reply) -> Result<(Vec<usize>, Vec<u8>, bool), String> {
         let mut fields = Fields(&reply.fields);
         if reply.kind != 3 || fields.byte()? != 1 {
             return Err(format!("uses get {} {}", reply.kind, reply.fields.escape_ascii()));
@@ -447,6 +460,10 @@ impl Round {
             return Err(format!("the verdicts {verdicts:?}"));
         }
         let notes = fields.byte()?;
-        if fields.is_empty() && notes < 8 { Ok((found, verdicts)) } else { Err(format!("{notes} follows the uses")) }
+        if fields.is_empty() && notes < 8 {
+            Ok((found, verdicts, notes & HAS_GAPS != 0))
+        } else {
+            Err(format!("{notes} follows the uses"))
+        }
     }
 }

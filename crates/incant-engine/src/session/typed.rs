@@ -144,6 +144,9 @@ pub(super) struct Types {
     family: Option<(u32, u32, Rc<Family>)>,
     /// An index that comes in parts. There are no files while it does.
     coming: Option<IndexReader>,
+    /// Whether the time for a file was over before all of its uses were looked at.
+    #[cfg(test)]
+    pub(super) has_run_out: bool,
 }
 
 impl Judging {
@@ -200,6 +203,10 @@ impl Judging {
             self.has_gaps |= has_gaps;
             self.left = self.left.saturating_sub(steps);
             return self.verdicts.len() == uses.len();
+        }
+        #[cfg(test)]
+        if self.left == 0 && self.verdicts.len() < uses.len() {
+            types.has_run_out = true;
         }
         self.verdicts.resize(uses.len(), Verdict::Possible);
         true
